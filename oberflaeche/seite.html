@@ -77,6 +77,13 @@
   .bild { border: 1px solid var(--rand); border-radius: 6px; padding: 12px; margin-bottom: 10px; }
   .bild .kopf { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .bild .name { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; }
+  /* DER WEG ZUM BILD (A0851): die Zahl im Kopf ist ein Link zur juengsten Karte. Schrift-
+     farbe und Unterstrich statt einer neuen Farbe; der Fokusring ist 2 px, am Link wie an
+     der Karte, auf die der Sprung den Fokus setzt. */
+  #stand a { color: var(--schrift); text-underline-offset: 3px; }
+  #stand a:focus-visible, .bild:focus { outline: 2px solid var(--schrift); outline-offset: 2px; }
+  /* Nicht buendig an der Oberkante: sonst ist der Fokusring oben abgeschnitten. */
+  #juengstes-bild { scroll-margin-top: 16px; }
 
   /* DAS ABZEICHEN SITZT AUF DEM BILD, nicht daneben.
      Ein Bild wird angesehen, eine Liste daneben gelesen — und beim Weiterreichen
@@ -929,8 +936,40 @@ function zeigeBilder(d) {
       karte.append(feld("div", "satz", b.unterlage_hinweis));
     }
     karte.append(benennFeld(d, "bild", b));
+    // DIE JUENGSTE KARTE IST DAS ZIEL DES LINKS IM KOPF (A0851). Die Mappe haengt neue
+    // Bilder hinten an, also ist es die letzte. `tabIndex = -1`: fokussierbar fuer den
+    // Sprung, aber kein weiterer Halt beim Durchgehen mit Tab.
+    if (b === d.bilder[d.bilder.length - 1]) {
+      karte.id = "juengstes-bild";
+      karte.tabIndex = -1;
+    }
     ziel.append(karte);
   }
+}
+
+/** DIE ZAHL IM KOPF FUEHRT ZUM BILD (A0851, externes Audit 24.11.2026, Station 5).
+ *  Bis dahin stand hier «1 Bilder, 0 Läufe» als Text, und die Karte mit dem Urteil lag
+ *  rund 3 300 px tiefer, hinter Modell, Warteschlange, Standpunkt und Skizze. Jetzt ist die
+ *  Zahl ein Link, der die jüngste Karte ins Bild holt und den Fokus daraufsetzt. Ohne Bild
+ *  gibt es nichts zu zeigen, dann bleibt es Text. Kein Sprung von selbst nach einem Lauf. */
+function zeigeStand(d) {
+  const stand = $("stand");
+  const n = d.bilder.length, l = d.laeufe.length;
+  const laeufe = l + (l === 1 ? " Lauf" : " Läufe");
+  stand.replaceChildren();
+  if (!n) { stand.textContent = "0 Bilder, " + laeufe; return; }
+  const weg = feld("a", null, n + (n === 1 ? " Bild" : " Bilder") + " ansehen");
+  weg.href = "#juengstes-bild";
+  weg.addEventListener("click", (e) => { e.preventDefault(); zumJuengstenBild(); });
+  stand.append(weg, document.createTextNode(", " + laeufe));
+}
+
+/** Die jüngste Bildkarte ins Bild holen und fokussieren (Klick und Enter auf den Link). */
+function zumJuengstenBild() {
+  const ziel = $("juengstes-bild");
+  if (!ziel) return;
+  ziel.scrollIntoView({block: "start"});
+  ziel.focus({preventScroll: true});
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════
@@ -991,7 +1030,7 @@ async function laden(verlangt) {
     zeigeOrdnerhinweis();
     zeigeModell(d); zeigeBaum(d); zeigeBilder(d); zeigeSkizzenteil(d); zeigeGrundriss(d);
     zeigeWarteschlange(d);
-    $("stand").textContent = d.bilder.length + " Bilder, " + d.laeufe.length + " Läufe";
+    zeigeStand(d);
   } catch (f) {
     $("stand").textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + f;
   }
