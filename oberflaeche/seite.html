@@ -240,7 +240,14 @@
   #riss { display: block; width: 100%; max-width: 760px; height: auto; margin: 10px 0;
           border: 1px solid var(--rand); border-radius: 6px; background: #0e1013;
           cursor: crosshair; touch-action: none; }
-  .skizze { border: 1px solid var(--rand); border-radius: 6px; padding: 8px 12px;
+  /* DIE ANLEITUNG ZUM STANDPUNKT steht vor dem Grundriss und in Schrift, nicht leise:
+     Sie ist der erste Schritt, keine Fussnote (A0849). */
+  #standpunkt .anleitung { font-size: 14px; color: var(--schrift); margin: 0 0 2px; }
+  /* GESPERRT SIEHT GESPERRT AUS: «Standpunkt übernehmen» geht erst mit beiden Punkten. */
+  #standpunkt button:disabled { color: var(--leise); border-style: dashed; cursor: not-allowed; }
+  /* Die Bedienteile bleiben einzeilig; umbrechen darf nur der Statussatz daneben. */
+  #standpunkt .knopfzeile > button { white-space: nowrap; flex-shrink: 0; }
+  #rissstatus { flex: 1 1 12em; margin-top: 0; }  .skizze { border: 1px solid var(--rand); border-radius: 6px; padding: 8px 12px;
             margin-top: 8px; font-size: 13px; }
   .skizze .stand { font-size: 12px; font-weight: 600; letter-spacing: .03em;
                    color: var(--ungemessen); }
@@ -309,12 +316,18 @@
     <h2>Standpunkt</h2>
     <div id="rissgrund" class="meldung">Noch kein Projekt geöffnet.</div>
     <div id="rissblock" hidden>
+      <!-- ERST DER SATZ, DANN DIE FLAECHE (A0849, Audit 24.11.2026 Station 4): Wer den
+           Grundriss sieht, liest zuerst, was zu tun ist. Der Satz wechselt mit jedem Schritt. -->
+      <div id="rissanleitung" class="anleitung" aria-live="polite">Schritt 1 von 2: Klicke in den Grundriss, wo du stehst.</div>
       <div class="knopfzeile">
         <button id="risszurueck" type="button">Zurücksetzen</button>
         <label class="leise" for="augenhoeheRiss">Augenhöhe</label>
         <input id="augenhoeheRiss" type="number" step="0.5" value="1.6" style="width:5.5em">
         <span class="leise">m</span>
-        <button id="rissuebernehmen" type="button">Standpunkt übernehmen</button>
+        <button id="rissuebernehmen" type="button" disabled
+                aria-describedby="rissanleitung rissstatus">Standpunkt übernehmen</button>
+        <!-- FEHLER UND BESTAETIGUNG STEHEN AN DER AKTION, nicht oben im Kopf der Seite. -->
+        <span id="rissstatus" class="satz" role="status" aria-live="polite"></span>
       </div>
       <canvas id="riss" width="760" height="420"></canvas>
       <div id="risssatz" class="satz"></div>
@@ -1164,7 +1177,7 @@ async function rechnen() {
 // Grundriss ist die X/Y-Ebene, die Hoehe ist Z.
 // ══════════════════════════════════════════════════════════════════════════════════
 
-const riss = { bbox: null, auge: null, ziel: null, rand: 0.35 };
+const riss = { bbox: null, auge: null, ziel: null, rand: 0.35, grund: "" };
 
 /** Weltkoordinate → Bildpunkt auf der Rissflaeche.
  *
@@ -1240,21 +1253,32 @@ function rissKlick(e) {
   zeigeRisssatz();
 }
 
+/** Der Satz VOR der Flaeche sagt den naechsten Schritt; «Standpunkt uebernehmen» geht erst
+ *  mit Standort und Blickziel (A0849). Unter der Flaeche bleibt, was zum Ergebnis gehoert:
+ *  der Abstand und der Vorbehalt der Bibliothek. */
 function zeigeRisssatz() {
+  const vollstaendig = !!(riss.auge && riss.ziel);
+  $("rissuebernehmen").disabled = !vollstaendig;
   if (!riss.auge) {
-    $("risssatz").textContent = "Klicken Sie, wo Sie stehen. Dann, wohin Sie sehen.";
+    $("rissanleitung").textContent = "Schritt 1 von 2: Klicke in den Grundriss, wo du stehst.";
+    $("risssatz").textContent = riss.grund;
     return;
   }
   if (!riss.ziel) {
-    $("risssatz").textContent = "Standpunkt gesetzt. Jetzt klicken, wohin Sie sehen.";
+    $("rissanleitung").textContent =
+      "Schritt 2 von 2: Standort gesetzt. Jetzt das Blickziel wählen: klicke, wohin du siehst.";
+    $("risssatz").textContent = riss.grund;
     return;
   }
+  $("rissanleitung").textContent =
+    "Standort und Blickziel gesetzt. Prüfe die Augenhöhe und drücke «Standpunkt übernehmen». " +
+    "Ein neuer Klick beginnt von vorn.";
   const dx = riss.ziel[0] - riss.auge[0], dy = riss.ziel[1] - riss.auge[1];
   const weite = Math.hypot(dx, dy);
   $("risssatz").textContent =
-    `Abstand ${weite.toFixed(1)} m. Übernehmen schreibt 'auge' und 'blick_auf' in die ` +
-    `Einstellungen — die Höhe des Standpunkts kommt aus der Augenhöhe über der ` +
-    `Unterkante des Bauwerks.`;
+    `Abstand ${weite.toFixed(1)} m. «Standpunkt übernehmen» schreibt 'auge' und 'blick_auf' ` +
+    `in die Einstellungen; die Höhe des Standorts ist die Augenhöhe über der Unterkante des ` +
+    `Bauwerks.` + (riss.grund ? " " + riss.grund : "");
 }
 
 function zeigeGrundriss(d) {
@@ -1262,6 +1286,8 @@ function zeigeGrundriss(d) {
   riss.bbox = g.bbox || null;
   riss.auge = null;
   riss.ziel = null;
+  riss.grund = g.grund || "";
+  $("rissstatus").textContent = "";
   $("rissblock").hidden = !riss.bbox;
   $("rissgrund").hidden = !!riss.bbox;
   if (!riss.bbox) {
@@ -1277,8 +1303,10 @@ function zeigeGrundriss(d) {
 }
 
 async function rissUebernehmen() {
+  // Der Knopf ist bis dahin gesperrt; die Pruefung bleibt, falls ihn etwas anderes ausloest.
   if (!riss.auge || !riss.ziel) {
-    $("stand").textContent = "Erst Standpunkt und Blickziel anklicken.";
+    $("rissstatus").textContent =
+      "Noch nicht übernommen: Es fehlt ein Punkt. Klicke erst, wo du stehst, dann, wohin du siehst.";
     return;
   }
   const hoehe = Number($("augenhoeheRiss").value) || 1.6;
@@ -1290,7 +1318,14 @@ async function rissUebernehmen() {
     auge: [riss.auge[0], riss.auge[1], unterkante + hoehe],
     blick_auf: [riss.ziel[0], riss.ziel[1], mitte],
   };
+  $("rissstatus").textContent = "Übernimmt …";
   await einstellungenSchicken(neu);
+  // DIE ANTWORT STEHT AUCH AN DER AKTION. `einstellungenSchicken` schreibt sie wie bisher in
+  // den Kopf (gemeinsamer Weg mit «Einstellungen übernehmen»); hier wird sie nur gelesen.
+  const antwort = $("stand").textContent;
+  $("rissstatus").textContent = antwort === "Einstellungen übernommen."
+    ? "Standpunkt übernommen: Standort und Blickziel stehen in den Einstellungen."
+    : "Nicht übernommen: " + antwort + " Prüfe Punkte und Augenhöhe und drücke noch einmal «Standpunkt übernehmen».";
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════
