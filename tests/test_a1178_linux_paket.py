@@ -388,6 +388,7 @@ def test_das_skript_weist_ab_mit_satz_und_ausgang_zwei(tmp_path, art):
     kw, satz, _ = ABWEISUNGEN[art]
     r = _skript(tmp_path, ordner=_entpackt(tmp_path), **kw)
     assert r.returncode == 2, (r.stdout, r.stderr)
+    assert r.stderr.strip(), "Abweisung ohne Satz"
     assert satz in r.stderr, (art, r.stderr)
     assert "Wheel fehlt" not in r.stderr
     assert not (tmp_path / "venv").exists(), "abgewiesen, aber trotzdem etwas angelegt"
