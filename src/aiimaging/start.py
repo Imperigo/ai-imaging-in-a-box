@@ -199,6 +199,51 @@ class _Abholschleife:
         self._faden.join(timeout=FRIST_INT_S + FRIST_TERM_S + 8)
 
 
+#: Die Signale, die ``visbox`` beenden (A1180): SIGHUP (Terminal geschlossen, SSH bricht ab),
+#: SIGTERM (``kill``, Dienst-Manager, Herunterfahren) und SIGINT (Strg+C). Wo es SIGHUP nicht gibt
+#: (Windows), fehlt es hier einfach.
+_BEENDE_SIGNALE = tuple(getattr(signal, n) for n in ("SIGHUP", "SIGTERM", "SIGINT") if hasattr(signal, n))
+
+
+class _Beenden:
+    """Der Handler für alle Beende-Signale (A1180, Restmangel G-A1177 R3).
+
+    **Der Anlass:** Seit A1177 Runde 2 laufen Fläche und Abholer in eigenen Prozessgruppen. Wer das
+    Terminalfenster schliesst, schickt SIGHUP an die Gruppe von ``visbox``, also nur an ``visbox``;
+    ohne Handler starb es ohne Aufräumen, und die Fläche lauschte verwaist weiter.
+
+    **Was er tut:** Das erste Signal löst einmal ``KeyboardInterrupt`` aus; ``main`` räumt dann im
+    ``finally`` auf (Abholer, dann Fläche, je samt Gruppe). Jedes weitere Signal (zweites Strg+C,
+    SIGTERM hinterher, SIGHUP nach dem Fenster) wird nur vermerkt: Es bricht das Aufräumen nicht
+    ab, denn ein abgebrochenes Aufräumen liesse genau die Kinder zurück, die es beenden soll. Das
+    Aufräumen selbst ist begrenzt (Fristen ``FRIST_INT_S`` und ``FRIST_TERM_S``, dann SIGKILL),
+    ein Hängen ist darum nicht zu befürchten.
+    """
+
+    def __init__(self):
+        self.beendet_durch: int | None = None
+        self.spaeter: list[int] = []
+
+    def __call__(self, nr, _rahmen):
+        if self.beendet_durch is not None:
+            self.spaeter.append(nr)
+            return
+        self.beendet_durch = nr
+        raise KeyboardInterrupt
+
+
+def _beenden_anmelden() -> _Beenden:
+    """Hängt den einen Handler an SIGHUP, SIGTERM und SIGINT. Ausserhalb des Hauptfadens (dort
+    lassen sich keine Handler setzen) bleibt alles, wie es ist."""
+    halter = _Beenden()
+    for nr in _BEENDE_SIGNALE:
+        try:
+            signal.signal(nr, halter)
+        except (ValueError, OSError):
+            pass
+    return halter
+
+
 def _anschluss_satz(anschluss: int) -> str | None:
     """Ein Satz, wenn die Fläche an diesem Anschluss nicht starten kann; sonst ``None``.
 
@@ -371,14 +416,7 @@ def main(argv=None) -> int:
           + ("" if a.ohne_abholer else f", Abholer alle {a.takt:g} s")
           + f". Aufträge und Bilder unter {daten.name}/. Beenden mit Strg+C.")
 
-    def _sigterm(_nr, _rahmen):
-        raise KeyboardInterrupt
-
-    try:
-        signal.signal(signal.SIGTERM, _sigterm)
-    except (ValueError, OSError):
-        pass            # nicht im Hauptfaden: dann gibt es nichts umzuhängen
-
+    _beenden_anmelden()
     schleife = None
     try:
         fl = subprocess.Popen(flaeche_befehl, env=env, **_EIGENE_GRUPPE)
@@ -391,6 +429,8 @@ def main(argv=None) -> int:
             schleife.starte()
         code = fl.wait()
     except KeyboardInterrupt:
+        # Ein Beende-Signal (oder Strg+C vor dem Anmelden): geordnet aufräumen und mit 0 enden.
+        # 0 statt 128+n, weil das Aufräumen vollständig läuft; ``tests/test_a1180_beenden.py``.
         code = 0
     finally:
         # ERST DER ABHOLER, DANN DIE FLÄCHE: Ein Durchgang ohne Fläche hätte keinen, der ihm
