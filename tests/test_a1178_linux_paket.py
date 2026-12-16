@@ -646,3 +646,129 @@ def _lauf_mit(tmp_path, schein_python, **kw):
         return _lauf(tmp_path, **kw)
     finally:
         _SCHEIN_PYTHON = alt
+
+
+# ============================================================== A1181 (Restmängel G-A1178 R2)
+# Mangel 1: die Bauprobe hing an genau setuptools 78.1.1 im aufrufenden Python und war darum in der
+# Repo-Prüfung (setuptools 79.0.1) und in jeder anderen Umgebung rot. Jetzt: der gewöhnliche Bau
+# nimmt die vorhandene Fassung und nennt sie; nur ``--freigabe`` verlangt 78.1.1 (sonst Ausgang 2).
+# Mangel 2: das Skript legte venv eines anderen Pythons über eine halb angelegte Umgebung.
+
+def _setuptools_hier() -> str:
+    return subprocess.run([sys.executable, "-c", "import setuptools; print(setuptools.__version__)"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_der_gewoehnliche_bau_nennt_die_setuptools_fassung(tmp_path):
+    """Satz 1: gebaut wird mit der vorhandenen Fassung (welche es auch ist), und die Ausgabe nennt sie."""
+    r = _baue(tmp_path)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-1500:]
+    assert f"Bau mit setuptools {_setuptools_hier()}" in r.stdout, r.stdout
+    assert (tmp_path / f"{NAME}.tar.gz").is_file()
+
+
+@pytest.mark.parametrize("fassung", ["79.0.1", "82.0.1", ""], ids=["79.0.1", "82.0.1", "fehlt"])
+def test_der_freigabe_bau_verlangt_genau_die_festgelegte_fassung(tmp_path, monkeypatch, capsys, fassung):
+    """Satz 2: mit ``--freigabe`` und einer anderen (nachgebildeten) Fassung Ausgang 2, ein Satz mit
+    der gefundenen und der verlangten Fassung, und kein Archiv."""
+    modul = _werkzeug()
+    monkeypatch.setattr(modul, "_setuptools_fassung", lambda: fassung)
+    code = modul.main(["--freigabe", "--ausgabe", str(tmp_path / "aus")])
+    fehler = capsys.readouterr().err
+    assert code == 2, fehler
+    assert f"setuptools {fassung or '(fehlt)'}" in fehler and modul.SETUPTOOLS in fehler, fehler
+    assert "Nächster Schritt" in fehler, fehler
+    assert not (tmp_path / "aus").exists() or not any((tmp_path / "aus").iterdir())
+
+
+def test_der_freigabe_bau_baut_mit_der_festgelegten_fassung(tmp_path, monkeypatch, capsys):
+    """Satz 2, Gegenstück: mit 78.1.1 (nachgebildet) baut ``--freigabe`` und nennt die Festlegung."""
+    modul = _werkzeug()
+    monkeypatch.setattr(modul, "_setuptools_fassung", lambda: modul.SETUPTOOLS)
+    code = modul.main(["--freigabe", "--ausgabe", str(tmp_path)])
+    aus = capsys.readouterr()
+    assert code == 0, aus.err[-1500:]
+    assert f"Bau mit setuptools {modul.SETUPTOOLS} (festgelegt für die Freigabe)" in aus.out, aus.out
+    assert (tmp_path / f"{NAME}.tar.gz").is_file()
+
+
+def test_ohne_freigabe_baut_auch_eine_andere_fassung(tmp_path, monkeypatch, capsys):
+    """Satz 1 ohne Prozess: eine andere Fassung (nachgebildet) hält den gewöhnlichen Bau nicht auf."""
+    modul = _werkzeug()
+    monkeypatch.setattr(modul, "_setuptools_fassung", lambda: "79.0.1")
+    code = modul.main(["--ausgabe", str(tmp_path)])
+    aus = capsys.readouterr()
+    assert code == 0, aus.err[-1500:]
+    assert "Bau mit setuptools 79.0.1" in aus.out and "--freigabe" in aus.out, aus.out
+
+
+def _schein_mit_lib() -> str:
+    """Wie das Schein-Python oben, legt bei ``venv`` aber wie das echte Python lib/python3.11 an."""
+    return _SCHEIN_PYTHON.replace('mkdir -p "$d/bin" &&', 'mkdir -p "$d/bin" "$d/lib/python3.11" &&')
+
+
+def _halbe_umgebung(ziel: Path, cfg: str, lib: str | None) -> None:
+    """Eine halb angelegte Umgebung wie nach ``python3.X -m venv --without-pip``: Python ohne pip."""
+    (ziel / "bin").mkdir(parents=True)
+    (ziel / "bin" / "python").write_text("#!/bin/sh\nexit 1\n")
+    (ziel / "bin" / "python").chmod(0o755)
+    (ziel / "pyvenv.cfg").write_text(cfg)
+    if lib:
+        (ziel / "lib" / f"python{lib}" / "site-packages").mkdir(parents=True)
+
+
+def _summe(datei: Path) -> str:
+    return hashlib.sha256(datei.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("cfg, lib", [
+    ("home = /opt/py\ninclude-system-site-packages = false\nversion = 3.12.13\n", "3.12"),
+    ("home = /opt/py\nversion_info = 3.12.13.final.0\n", "3.12"),
+    ("home = /opt/py\n", "3.12"),
+], ids=["version", "version_info", "nur-lib"])
+def test_eine_umgebung_anderer_fassung_wird_vor_jeder_aenderung_abgewiesen(tmp_path, cfg, lib):
+    """Satz 3: die halbe Umgebung gehört zu 3.12, das Skript hat 3.11 gewählt. Ausgang 2 mit Satz
+    (beide Fassungen, nächster Schritt), unter lib/ genau ein Ordner, pyvenv.cfg unverändert, und
+    ein zweiter Lauf endet gleich."""
+    ziel = tmp_path / "venv"
+    _halbe_umgebung(ziel, cfg, lib)
+    vorher = _summe(ziel / "pyvenv.cfg")
+    ergebnisse = [_lauf_mit(tmp_path, _schein_mit_lib(), ziel=ziel)[0] for _ in range(2)]
+    for r in ergebnisse:
+        assert r.returncode == 2, (r.stdout, r.stderr)
+        assert "Python 3.12" in r.stderr and "Python 3.11" in r.stderr, r.stderr
+        assert "Nächster Schritt" in r.stderr and "--python" in r.stderr and "--ziel" in r.stderr, r.stderr
+        assert sorted(p.name for p in (ziel / "lib").iterdir()) == ["python3.12"]
+        assert _summe(ziel / "pyvenv.cfg") == vorher
+    assert ergebnisse[0].stderr == ergebnisse[1].stderr
+    assert not (tmp_path / "heim" / ".local" / "bin" / "visbox").exists()
+
+
+def test_eine_halbe_umgebung_gleicher_fassung_wird_weiter_ergaenzt(tmp_path):
+    """Satz 5: gleiche Fassung (3.11 in pyvenv.cfg und lib/) wird ergänzt, Ausgang 0, zweiter Lauf 0."""
+    ziel = tmp_path / "venv"
+    _halbe_umgebung(ziel, "home = /opt/py\nversion = 3.11.15\n", "3.11")
+    r1, _, heim = _lauf_mit(tmp_path, _schein_mit_lib(), ziel=ziel)
+    assert r1.returncode == 0, (r1.stdout, r1.stderr)
+    assert "unvollständig" in r1.stdout, r1.stdout
+    befehl = heim / ".local" / "bin" / "visbox"
+    vorher = os.lstat(befehl)
+    r2, _, _ = _lauf_mit(tmp_path, _schein_mit_lib(), ziel=ziel)
+    assert r2.returncode == 0, (r2.stdout, r2.stderr)
+    assert (os.lstat(befehl).st_ino, os.lstat(befehl).st_mtime_ns) == (vorher.st_ino, vorher.st_mtime_ns)
+    assert sorted(p.name for p in (ziel / "lib").iterdir()) == ["python3.11"]
+
+
+def test_eine_schon_gemischte_umgebung_wird_abgewiesen_auch_bei_passender_fassung(tmp_path):
+    """Gegenprobe A1181: eine Umgebung, die das alte Skript schon gemischt hat (lib/python3.11 und
+    lib/python3.12), wird nicht weiter ergänzt, auch wenn pyvenv.cfg zur gewählten Fassung passt."""
+    ziel = tmp_path / "venv"
+    _halbe_umgebung(ziel, "home = /opt/py\nversion = 3.11.15\n", "3.11")
+    (ziel / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
+    vorher = _summe(ziel / "pyvenv.cfg")
+    r, _, _ = _lauf_mit(tmp_path, _schein_mit_lib(), ziel=ziel)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "gemischt" in r.stderr and "3.11" in r.stderr and "3.12" in r.stderr, r.stderr
+    assert "Nächster Schritt" in r.stderr and "--ziel" in r.stderr, r.stderr
+    assert _summe(ziel / "pyvenv.cfg") == vorher
+    assert sorted(p.name for p in (ziel / "lib").iterdir()) == ["python3.11", "python3.12"]

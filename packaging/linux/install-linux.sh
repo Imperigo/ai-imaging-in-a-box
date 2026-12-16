@@ -77,6 +77,38 @@ if { [ -e "$befehl" ] || [ -L "$befehl" ]; } && ! eigener_befehl; then
 fi
 
 # 4 · Umgebung
+# Eine vorhandene Umgebung gehört zu genau einer Python-Fassung (A1181). venv mit einem anderen
+# Python über sie gelegt ergäbe eine gemischte Umgebung (zwei Ordner unter lib/), die jeder weitere
+# Lauf mit falschem Rat abwiese. Darum zuerst die Fassung der vorhandenen Umgebung lesen
+# (pyvenv.cfg, sonst der eine Ordner lib/pythonX.Y) und bei einer anderen Fassung als der des
+# gewählten Pythons abweisen, bevor etwas geändert wird.
+fassung_der_umgebung() {
+  local zeile v
+  if [ -f "$ziel/pyvenv.cfg" ]; then
+    while IFS= read -r zeile || [ -n "$zeile" ]; do
+      case "$zeile" in
+        version*=*|version_info*=*)
+          v="${zeile#*=}"; v="${v//[[:space:]]/}"
+          case "$v" in [0-9]*.[0-9]*) echo "${v%%.*}.$(echo "${v#*.}" | cut -d. -f1)"; return ;; esac ;;
+      esac
+    done < "$ziel/pyvenv.cfg"
+  fi
+  local ordner=() d
+  for d in "$ziel"/lib/python[0-9]*.[0-9]*; do [ -d "$d" ] && ordner+=("${d##*/python}"); done
+  [ "${#ordner[@]}" -eq 1 ] && echo "${ordner[0]}"
+  return 0
+}
+if [ -e "$ziel/pyvenv.cfg" ] || [ -d "$ziel/lib" ]; then
+  libs=""
+  for d in "$ziel"/lib/python[0-9]*.[0-9]*; do [ -d "$d" ] && libs="$libs ${d##*/python}"; done
+  case "$libs" in
+    " "*" "*) abweisen "die vorhandene Umgebung $ziel ist schon gemischt (Python-Ordner für${libs} unter lib/), vermutlich aus einem früheren Lauf mit einem anderen Python; sie lässt sich nicht verlässlich ergänzen, und das Skript entfernt nichts. Nächster Schritt: mit --ziel einen neuen Ordner wählen (den alten Ordner danach von Hand prüfen)." ;;
+  esac
+  vf="$(fassung_der_umgebung)"
+  if [ -n "$vf" ] && [ "$vf" != "$f" ]; then
+    abweisen "die vorhandene Umgebung $ziel gehört zu Python $vf, gewählt ist Python $f ($python). Das Skript legt keine Umgebung einer anderen Fassung darüber und ändert nichts. Nächster Schritt: mit --python <pfad zu python$vf> das passende Python angeben, oder mit --ziel einen neuen Ordner wählen."
+  fi
+fi
 venv_rat="Nächster Schritt: das venv-Modul installieren (Paket python3.12-venv bzw. python3.11-venv) und das Skript erneut starten; es ergänzt die Umgebung."
 if [ -x "$ziel/bin/python" ] && "$ziel/bin/python" -m pip --version >/dev/null 2>&1; then
   echo "Umgebung vorhanden: $ziel (wird ergänzt, nichts wird entfernt)"

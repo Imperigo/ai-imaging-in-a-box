@@ -2,6 +2,7 @@
 
     python3 tools/linux_paket.py                  # nach dist/
     python3 tools/linux_paket.py --ausgabe <ordner>
+    python3 tools/linux_paket.py --freigabe       # Bau für eine Freigabe: genau setuptools 78.1.1
 
 Ergebnis: ``visbox-<fassung>-linux-x86_64.tar.gz`` und ``SHA256SUMS`` daneben. Im Archiv liegt
 ein Ordner gleichen Namens mit genau vier Dateien:
@@ -17,8 +18,11 @@ ein Ordner gleichen Namens mit genau vier Dateien:
 
 Gleicher Kopf, gleiche Bytes: Zeitstempel kommen aus ``SOURCE_DATE_EPOCH`` (sonst aus der Zeit
 des letzten Commits), Eigentümer und Rechte im Archiv sind fest. Ohne Netz: das Wheel wird ohne
-Build-Isolation mit dem setuptools des aufrufenden Pythons gebaut. Weil dessen Fassung in die
-Bytes des Wheels eingeht, baut das Werkzeug nur mit ``SETUPTOOLS`` (sonst Ausgang 1 mit Satz).
+Build-Isolation mit dem setuptools des aufrufenden Pythons gebaut. Dessen Fassung geht in die
+Bytes des Wheels ein. Der gewöhnliche Bau (Proben, Repo-Prüfung) nimmt die vorhandene Fassung und
+nennt sie in der Ausgabe; nur der Bau für eine Freigabe (``--freigabe``) verlangt genau
+``SETUPTOOLS`` und endet sonst mit Satz und Ausgang 2 (A1181: die Festlegung macht die Datei
+der Freigabe reproduzierbar, sie soll nicht die Proben in fremden Umgebungen rot machen).
 Die Dateirechte der Kopie sind fest (644, ausführbare Dateien und Ordner 755) und der Bau läuft
 unter umask 022: ein Klon unter umask 002 ergibt dasselbe Wheel wie einer unter 022 (Runde 2).
 
@@ -93,14 +97,30 @@ def _setuptools_fassung() -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def pruefe_bauumgebung() -> None:
+class FreigabeFehler(PaketFehler):
+    """Der Bau für eine Freigabe läuft nicht mit der festgelegten setuptools-Fassung (Ausgang 2)."""
+
+
+def pruefe_bauumgebung(freigabe: bool = True) -> str:
+    """Gibt die gefundene setuptools-Fassung zurück.
+
+    ``freigabe=True`` (Bau für eine Freigabe, und die Vorgabe dieser Funktion): nur genau
+    ``SETUPTOOLS``, sonst :class:`FreigabeFehler`. ``freigabe=False`` (gewöhnlicher Bau): jede
+    vorhandene Fassung; fehlt setuptools ganz, :class:`PaketFehler`, denn ohne es baut nichts.
+    """
     gefunden = _setuptools_fassung()
-    if gefunden != SETUPTOOLS:
+    if not gefunden and not freigabe:
         raise PaketFehler(
+            "setuptools fehlt im aufrufenden Python; ohne es lässt sich das Wheel nicht bauen (ohne Netz, "
+            "ohne Build-Isolation). Nächster Schritt: «python3 -m pip install setuptools» in der "
+            "Umgebung, mit deren Python das Werkzeug läuft.")
+    if freigabe and gefunden != SETUPTOOLS:
+        raise FreigabeFehler(
             f"setuptools {gefunden or '(fehlt)'} im aufrufenden Python, festgelegt ist setuptools {SETUPTOOLS}; "
             "eine andere Fassung ergibt ein Wheel mit anderen Bytes. Nächster Schritt: in einer eigenen "
             f"Umgebung «python3 -m pip install setuptools=={SETUPTOOLS}» und das Werkzeug mit deren "
-            "Python aufrufen.")
+            "Python aufrufen. Für einen gewöhnlichen Bau ohne Freigabe genügt der Aufruf ohne --freigabe.")
+    return gefunden
 
 
 def _rechte_festlegen(wurzel: Path) -> None:
@@ -239,15 +259,22 @@ def schreibe_archiv(whl: Path, ausgabe: Path, zeit: int) -> Path:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Baut das Linux-Paket von Visbox (tar.gz mit Wheel und Skript).")
     p.add_argument("--ausgabe", default=str(WURZEL / "dist"), help="Zielordner (Vorgabe: dist/)")
+    p.add_argument("--freigabe", action="store_true",
+                   help=f"Bau für eine Freigabe: verlangt genau setuptools {SETUPTOOLS} (sonst Ausgang 2)")
     a = p.parse_args(argv)
     zeit = zeitpunkt()
     try:
-        pruefe_bauumgebung()
+        st = pruefe_bauumgebung(freigabe=a.freigabe)
+        print(f"Bau mit setuptools {st}" + (" (festgelegt für die Freigabe)" if a.freigabe else
+              f" (gewöhnlicher Bau; für eine Freigabe --freigabe, verlangt setuptools {SETUPTOOLS})"))
         with tempfile.TemporaryDirectory(prefix="visbox-linux-") as tmp:
             whl = baue_wheel(Path(tmp), zeit)
             pruefe(whl)
             archiv = schreibe_archiv(whl, Path(a.ausgabe), zeit)
             wheel_summe = hashlib.sha256(whl.read_bytes()).hexdigest()
+    except FreigabeFehler as e:
+        print(f"linux_paket: {e}", file=sys.stderr)
+        return 2
     except PaketFehler as e:
         print(f"linux_paket: {e}", file=sys.stderr)
         return 1
