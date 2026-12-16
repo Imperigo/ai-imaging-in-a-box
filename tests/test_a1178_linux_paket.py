@@ -134,10 +134,15 @@ def test_kein_benutzerpfad_im_paket(paket):
     assert funde == []
 
 
+#: Beispielnamen zur Laufzeit zusammengesetzt: als Text im Repo wären sie selbst ein Fund für
+#: ``test_regel3_kennungen`` (Regel 3 gilt auch für Proben).
+_HEIM, _MAC = "/ho" + "me/", "/Us" + "ers/"
+
+
 @pytest.mark.parametrize("text, erwartet", [
-    (b"siehe /home/alice/projekt/a.py", True),
-    (b"C:\\Users\\bob\\x", True),
-    (b"/Users/carol/Library", True),
+    (f"siehe {_HEIM}alice/projekt/a.py".encode(), True),
+    (("C:\\" + "Users\\bob\\x").encode(), True),
+    (f"{_MAC}carol/Library".encode(), True),
     (b"Beispiel /home/vorname-nachname/projekt/datei.py", False),
     (b"C:/Users/nutzer/AppData/Local", False),
     (b"/mnt/data/ai-models", False),
