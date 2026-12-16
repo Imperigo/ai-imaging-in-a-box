@@ -103,31 +103,59 @@ def _zeile(befehl: list[str]) -> str:
     return " ".join(shlex.quote(t) for t in befehl)
 
 
+#: Eigene Prozessgruppe für jedes Kind (POSIX). Strg+C trifft im Terminal die ganze Vordergrundgruppe;
+#: liefe der Abholer darin, bekäme er SIGINT mitten im Durchgang und druckte einen Traceback. In
+#: einer eigenen Gruppe erreicht ihn nur, was dieser Einstieg ihm schickt, und das Beenden trifft
+#: auch Enkel (zum Beispiel ein rechnendes Blender), die sonst verwaisten (Grenze (f)).
+_EIGENE_GRUPPE = {"process_group": 0} if hasattr(os, "killpg") else {}
+
+
+def _signal_an_gruppe(prozess: subprocess.Popen, signal_) -> None:
+    """Ein Signal an die Gruppe des Kindes; wo es keine Gruppen gibt, an das Kind. Wirft nie."""
+    try:
+        if _EIGENE_GRUPPE:
+            os.killpg(prozess.pid, signal_)
+        else:
+            prozess.send_signal(signal_)
+    except (OSError, ValueError):
+        pass
+
+
 def _beende(prozess: subprocess.Popen, abholer: bool = False) -> None:
-    """Ein Kind sanft beenden, dann hart. Wirft nie.
+    """Ein Kind samt seiner Gruppe sanft beenden, dann hart. Wirft nie.
 
     Die Fläche bekommt zuerst SIGINT (sie räumt dabei auf und sagt «Beendet.»), der Abholer
     gleich SIGTERM, wie ihn auch die Dienst-Einheit beendet: Er fängt SIGINT nicht ab und
-    druckte mitten im Durchgang einen Traceback (Gegenprobe A1177).
+    druckte mitten im Durchgang einen Traceback (Gegenprobe A1177). Die Signale gehen an die
+    **Gruppe** des Kindes; ist das Kind weg, wird, was von der Gruppe übrig blieb (ein Enkel),
+    hart beendet. Ein Kind, das schon vorher endete, wird nicht angefasst: Seine Kennung
+    könnte inzwischen jemand anderem gehören.
     """
     if prozess.poll() is not None:
         return
     folge = ((signal.SIGTERM, FRIST_INT_S + FRIST_TERM_S),) if abholer else \
         ((signal.SIGINT, FRIST_INT_S), (signal.SIGTERM, FRIST_TERM_S))
+    beendet = False
     for signal_, frist in folge:
+        _signal_an_gruppe(prozess, signal_)
         try:
-            prozess.send_signal(signal_)
             prozess.wait(timeout=frist)
-            return
+            beendet = True
+            break
         except subprocess.TimeoutExpired:
             continue
         except (OSError, ValueError):
-            return
-    try:
-        prozess.kill()
-        prozess.wait(timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+            beendet = True
+            break
+    if not beendet:
+        _signal_an_gruppe(prozess, signal.SIGKILL)
+        try:
+            prozess.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    # Das Kind ist weg; ein Enkel in derselben Gruppe lebt vielleicht noch.
+    if _EIGENE_GRUPPE:
+        _signal_an_gruppe(prozess, signal.SIGKILL)
 
 
 class _Abholschleife:
@@ -151,7 +179,7 @@ class _Abholschleife:
                 if self.halt.is_set():
                     return
                 try:
-                    self._kind = subprocess.Popen(self.befehl, env=self.env)
+                    self._kind = subprocess.Popen(self.befehl, env=self.env, **_EIGENE_GRUPPE)
                 except OSError as fehler:
                     print(f"Der Abholer liess sich nicht starten: {fehler.strerror or fehler}. "
                           f"Die Fläche läuft weiter; mit --ohne-abholer entfällt diese Meldung.")
@@ -185,6 +213,12 @@ def _anschluss_satz(anschluss: int) -> str | None:
         return (f"{anschluss} ist kein Anschluss. Nächster Schritt: eine Zahl zwischen 1 und "
                 f"65535 wählen, zum Beispiel «visbox --anschluss {VORGABE_ANSCHLUSS}».")
     with socket.socket() as s:
+        # Gleich binden wie der Server der Fläche (``allow_reuse_address``): Nach einem Besuch
+        # stehen Verbindungen rund 60 s in TIME_WAIT, und ohne diese Option hielte die Vorprüfung
+        # den Anschluss für belegt, obwohl nichts lauscht und der Server starten kann (G-A1177).
+        # Unter Windows erlaubte die Option, einen lauschenden Anschluss mitzubenutzen: dort nicht.
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", anschluss))
         except OSError as fehler:
@@ -292,7 +326,8 @@ def main(argv=None) -> int:
     if server is None:
         print("Die Fläche von Visbox wurde nicht gefunden: Dieses Paket liegt ohne die Dateien "
               "der Fläche da (weder neben dem Paket noch in einem Checkout). Nächster Schritt: "
-              "Visbox aus dem Repo installieren (im geklonten Ordner «pip install .») oder dort "
+              "Visbox aus dem Repo installieren (im geklonten Ordner «pip install -e .», die "
+              f"Option -e ist nötig, sonst fehlen die Dateien der Fläche wieder) oder dort "
               f"«python3 {_FLAECHE}/server.py» aufrufen.")
         return 2
     abholen = None
@@ -302,7 +337,7 @@ def main(argv=None) -> int:
             print("Der Abholer von Visbox wurde nicht gefunden (weder neben dem Paket noch in "
                   "einem Checkout). Nächster Schritt: «visbox --ohne-abholer» startet nur die "
                   "Fläche, oder Visbox aus dem Repo installieren (im geklonten Ordner «pip "
-                  "install .»).")
+                  "install -e .», die Option -e ist nötig).")
             return 2
 
     daten = datenordner()
@@ -346,7 +381,7 @@ def main(argv=None) -> int:
 
     schleife = None
     try:
-        fl = subprocess.Popen(flaeche_befehl, env=env)
+        fl = subprocess.Popen(flaeche_befehl, env=env, **_EIGENE_GRUPPE)
     except OSError as fehler:
         print(f"Die Fläche liess sich nicht starten: {fehler.strerror or fehler}.")
         return 2

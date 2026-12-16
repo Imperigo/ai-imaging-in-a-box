@@ -35,6 +35,19 @@ FASSUNG = tomllib.loads((WURZEL / "pyproject.toml").read_text(encoding="utf-8"))
 
 # ---------------------------------------------------------------------------- Handwerk
 
+@pytest.fixture(scope="module", autouse=True)
+def _sigint_wird_nicht_an_die_kinder_vererbt():
+    """Läuft pytest im Hintergrund einer nicht interaktiven Shell (``cmd &``, ``nohup``), ist SIGINT
+    dort auf «ignorieren» gestellt, und jedes Kind erbt das: Strg+C bliebe wirkungslos, und die
+    Proben zum Beenden wären rot, ohne dass ``visbox`` etwas falsch macht. Ein Python-Handler wird
+    beim Start eines Kindes von selbst auf «Vorgabe» zurückgesetzt, ein «ignorieren» nicht."""
+    alt = signal.getsignal(signal.SIGINT)
+    if alt == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, alt)
+
+
 def _saubere_umgebung(daten: Path) -> dict:
     """Eine Umgebung ohne Einstellungen des Entwicklers: nichts darf eine Probe lenken."""
     env = {k: v for k, v in os.environ.items()
@@ -316,22 +329,44 @@ def test_eine_zweite_instanz_auf_demselben_anschluss_stoert_die_erste_nicht(venv
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as a:
             assert a.status == 200
     finally:
-        if hasattr(os, "killpg"):
-            os.killpg(erste.pid, signal.SIGKILL)
+        if hasattr(os, "getsid"):
+            _raeume_auf(erste.pid)
         else:
             erste.kill()
 
 
 # ------------------------------------------------------------- Satz 3: echter Start, Ende
 
-def _kinder_leben(gruppe: int) -> bool:
-    try:
-        os.killpg(gruppe, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+def _sitzung_pids(sitzung: int) -> list[int]:
+    """Alle Prozesse der Sitzung ``sitzung`` (``start_new_session=True`` der Probe: die Kennung ist
+    die Prozesskennung von ``visbox``). Die Kinder von ``visbox`` laufen in eigenen Prozessgruppen
+    (Runde 2, Mangel 3), bleiben aber in dieser Sitzung; eine Prüfung nur der Gruppe von ``visbox``
+    sähe sie nicht mehr. Zombies zählen nicht (sie leben nicht, sie sind nur nicht abgeholt)."""
+    ausgabe = subprocess.run(["ps", "-A", "-o", "pid=,stat="], capture_output=True, text=True).stdout
+    treffer = []
+    for zeile in ausgabe.splitlines():
+        teile = zeile.split()
+        if len(teile) < 2 or teile[1].startswith("Z"):
+            continue
+        try:
+            if os.getsid(int(teile[0])) == sitzung:
+                treffer.append(int(teile[0]))
+        except (ProcessLookupError, PermissionError, ValueError):
+            continue
+    return treffer
+
+
+def _kinder_leben(sitzung: int) -> bool:
+    return bool(_sitzung_pids(sitzung))
+
+
+def _raeume_auf(sitzung: int) -> None:
+    """Nur für das Aufräumen einer fehlgeschlagenen Probe: alles der Sitzung hart beenden."""
+    for pid in _sitzung_pids(sitzung):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen und SIGINT gibt es dort so nicht")
@@ -369,9 +404,9 @@ def test_echter_start_antwortet_und_strg_c_beendet_alles(venv_voll, tmp_path):
         time.sleep(0.2)
     leben = _kinder_leben(gruppe)
     if p.poll() is None:
-        os.killpg(gruppe, signal.SIGKILL)
+        _raeume_auf(gruppe)
     if leben:
-        os.killpg(gruppe, signal.SIGKILL)
+        _raeume_auf(gruppe)
     ausgabe = p.stdout.read() if p.stdout else ""
     assert p.poll() is not None, "visbox endete nicht nach SIGINT\n" + ausgabe[-800:]
     assert not leben, "Fläche oder Abholer leben nach SIGINT weiter\n" + ausgabe[-800:]
@@ -422,7 +457,7 @@ def test_ein_laufender_abholer_bleibt_nach_dem_signal_nicht_verwaist(venv_voll, 
     finally:
         abholen.write_text(echt, encoding="utf-8")
         if _kinder_leben(gruppe):
-            os.killpg(gruppe, signal.SIGKILL)
+            _raeume_auf(gruppe)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen gibt es dort so nicht")
@@ -438,14 +473,14 @@ def test_endet_die_flaeche_von_selbst_endet_auch_der_abholer(venv_voll, tmp_path
         try:
             ausgabe, _ = p.communicate(timeout=30)
         except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
+            _raeume_auf(p.pid)
             raise
     t1 = time.monotonic()
     while time.monotonic() - t1 < 10 and _kinder_leben(p.pid):
         time.sleep(0.2)
     leben = _kinder_leben(p.pid)
     if leben:
-        os.killpg(p.pid, signal.SIGKILL)
+        _raeume_auf(p.pid)
     assert p.returncode != 0, ausgabe[-800:]
     assert not leben, "der Abholer lebt nach dem Ende der Fläche weiter"
 
@@ -586,3 +621,171 @@ def test_liesmich_der_flaeche_nennt_visbox_vor_dem_alten_aufruf():
     starten = text.split("## Starten", 1)[1].split("\n## ", 1)[0]
     i, k = starten.find("visbox"), starten.find("python3 oberflaeche/server.py")
     assert 0 <= i < k, "«visbox» muss vor dem alten Aufruf stehen, und der alte bleibt für Entwickler"
+
+
+# ============================================================== Runde 2 (Gegenlesen G-A1177)
+# Mangel 1: Neustart nach einem Browserbesuch. Mangel 2: der Rat der Fehlsätze. Mangel 3: eigene
+# Prozessgruppe der Kinder.
+
+def _warte_auf_antwort(port: int, frist_s: float = 20.0) -> bool:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < frist_s:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as a:
+                return a.status == 200
+        except OSError:
+            time.sleep(0.2)
+    return False
+
+
+def _warte_auf_ende(p: subprocess.Popen, sitzung: int, frist_s: float = 15.0) -> None:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < frist_s and (p.poll() is None or _kinder_leben(sitzung)):
+        time.sleep(0.2)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen und SIGINT gibt es dort so nicht")
+def test_neustart_gleich_nach_anfragen_und_strg_c_startet_ohne_nicht_frei(venv_voll, tmp_path):
+    """Mangel 1: Nach Anfragen stehen die Verbindungen rund 60 s in TIME_WAIT (der Server schliesst
+    zuerst). Ein sofortiger Neustart muss trotzdem starten, wie ihn der Server selbst starten kann."""
+    port = _freier_anschluss()
+    daten = tmp_path / "daten"
+    argv = [str(_befehl_pfad(venv_voll)), "--anschluss", str(port), "--ohne-abholer"]
+    erste = subprocess.Popen(argv, env=_saubere_umgebung(daten), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    zweite = None
+    try:
+        assert _warte_auf_antwort(port), "die erste Fläche antwortet nicht"
+        for _ in range(3):                      # mehrere Anfragen, wie ein Browserbesuch
+            # Roher Socket, der erst nach dem Ende der Antwort schliesst: So schliesst der Server
+            # zuerst, und TIME_WAIT steht bei ihm (urllib kann zuerst schliessen und es verstecken).
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+                antwort = b""
+                while (stueck := s.recv(65536)):
+                    antwort += stueck
+            assert antwort.startswith(b"HTTP/1.") and b" 200 " in antwort.split(b"\r\n", 1)[0], antwort[:80]
+        erste.send_signal(signal.SIGINT)
+        _warte_auf_ende(erste, erste.pid)
+        assert erste.poll() is not None and not _kinder_leben(erste.pid), "die erste Fläche endete nicht"
+        zweite = subprocess.Popen(argv, env=_saubere_umgebung(daten), stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        assert _warte_auf_antwort(port), \
+            "Neustart antwortet nicht; Ausgabe: " + (zweite.stdout.read() if zweite.poll() is not None else "(läuft)")
+    finally:
+        for p in (erste, zweite):
+            if p is not None:
+                if p.poll() is None:
+                    p.send_signal(signal.SIGINT)
+                _warte_auf_ende(p, p.pid, 10)
+                _raeume_auf(p.pid)
+    ausgabe = zweite.stdout.read() if zweite.stdout else ""
+    assert "nicht frei" not in ausgabe, ausgabe
+    assert zweite.returncode == 0, f"Ausgang {zweite.returncode}\n{ausgabe}"
+
+
+def test_die_vorpruefung_bindet_wie_der_server_und_ein_wartender_anschluss_gilt_als_frei():
+    """Mangel 1, ohne Prozess: Verbindung, die der Server zuerst schloss (TIME_WAIT), und gleich
+    danach fragt die Vorprüfung. Ein wirklich belegter Anschluss bleibt «nicht frei»."""
+    from aiimaging import start
+    with socket.socket() as lauscher:
+        lauscher.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        lauscher.bind(("127.0.0.1", 0))
+        lauscher.listen(1)
+        port = lauscher.getsockname()[1]
+        kunde = socket.create_connection(("127.0.0.1", port))
+        verbindung, _ = lauscher.accept()
+        verbindung.close()                      # der Server schliesst zuerst: TIME_WAIT bei ihm
+        kunde.close()
+        assert start._anschluss_satz(port) is not None, "der Anschluss lauscht noch und gilt als frei"
+    assert start._anschluss_satz(port) is None, \
+        "ein Anschluss in TIME_WAIT ohne Lauscher ist frei (der Server bindet mit SO_REUSEADDR)"
+
+
+def test_beide_nicht_gefunden_saetze_raten_zu_pip_install_e(venv_nackt, venv_voll, tmp_path):
+    """Mangel 2: «pip install .» erzeugt genau den Zustand «ohne Fläche»; nur «pip install -e .» trägt."""
+    ohne_flaeche = _lauf([_befehl_pfad(venv_nackt), "--anschluss", _freier_anschluss()], tmp_path / "a")
+    paket = _paketordner(venv_voll)
+    weg = paket / "_beilage" / "tools" / "abholen.py"
+    versteckt = weg.with_name("abholen.py.versteckt")
+    weg.rename(versteckt)
+    try:
+        ohne_abholer = _lauf([_befehl_pfad(venv_voll), "--anschluss", _freier_anschluss()], tmp_path / "b")
+    finally:
+        versteckt.rename(weg)
+    for r in (ohne_flaeche, ohne_abholer):
+        ausgabe = r.stdout + r.stderr
+        assert r.returncode == 2 and "Traceback" not in ausgabe, ausgabe
+        assert "pip install -e ." in ausgabe, "der Satz nennt «pip install -e .» nicht: " + ausgabe
+        assert not re.search(r"pip install (?!-e )\.", ausgabe.replace("pip \ninstall", "pip install")), \
+            "der Satz rät noch zu «pip install .»: " + ausgabe
+
+
+_STELLVERTRETER_MIT_ENKEL = (
+    "import os, pathlib, subprocess, sys, time\n"
+    "d = pathlib.Path(sys.argv[sys.argv.index('--store') + 1])\n"
+    "enkel = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+    "(d / 'abholer.pgid').write_text(str(os.getpgid(0)))\n"
+    "(d / 'enkel.pid').write_text(str(enkel.pid))\n"
+    "time.sleep(300)\n")
+
+
+def _lebt(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    ausgabe = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return bool(ausgabe.strip()) and not ausgabe.strip().startswith("Z")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen und Signale gibt es dort so nicht")
+@pytest.mark.parametrize("signal_", [signal.SIGINT, signal.SIGTERM], ids=["Strg+C an die Gruppe", "SIGTERM an visbox"])
+def test_die_kinder_laufen_in_eigener_gruppe_und_beenden_nimmt_auch_den_enkel_mit(venv_voll, tmp_path, signal_):
+    """Mangel 3: Der Abholer startet selbst ein Kind (Blender). Das Beenden trifft die Gruppe des
+    Abholers (killpg): kein Enkel bleibt übrig, und Strg+C (SIGINT an die Vordergrundgruppe, also
+    an ``visbox``) erreicht den Abholer nie direkt und erzeugt dort keinen Traceback."""
+    abholen = _paketordner(venv_voll) / "_beilage" / "tools" / "abholen.py"
+    echt = abholen.read_text(encoding="utf-8")
+    abholen.write_text(_STELLVERTRETER_MIT_ENKEL, encoding="utf-8")   # nur die Kopie dieser venv
+    port = _freier_anschluss()
+    daten = tmp_path / "daten"
+    ablage = daten / "visbox" / "auftraege"
+    log = tmp_path / "ausgabe.txt"
+    p = None
+    try:
+        with open(log, "w", encoding="utf-8") as aus:
+            p = subprocess.Popen([str(_befehl_pfad(venv_voll)), "--anschluss", str(port)],
+                                 env=_saubere_umgebung(daten), stdout=aus, stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 20 and not (ablage / "enkel.pid").exists():
+                time.sleep(0.1)
+            assert (ablage / "enkel.pid").exists(), "der Stellvertreter-Abholer startete nicht"
+            time.sleep(0.3)
+            enkel = int((ablage / "enkel.pid").read_text())
+            pgid = int((ablage / "abholer.pgid").read_text())
+            assert pgid != p.pid, "der Abholer läuft in der Gruppe von visbox statt in einer eigenen"
+            assert _lebt(enkel)
+            if signal_ == signal.SIGINT:
+                os.killpg(p.pid, signal.SIGINT)     # so trifft Strg+C die Vordergrundgruppe
+            else:
+                p.send_signal(signal.SIGTERM)
+            _warte_auf_ende(p, p.pid)
+            leben = _kinder_leben(p.pid)
+            enkel_lebt = _lebt(enkel)
+    finally:
+        abholen.write_text(echt, encoding="utf-8")
+        if p is not None:
+            _raeume_auf(p.pid)
+            try:
+                os.kill(enkel, signal.SIGKILL)
+            except (OSError, UnboundLocalError):
+                pass
+    ausgabe = log.read_text(encoding="utf-8", errors="replace")
+    assert p.poll() is not None, "visbox endete nicht"
+    assert not leben, "ein Kind lebt nach dem Signal weiter\n" + ausgabe[-800:]
+    assert not enkel_lebt, "der Enkel des Abholers (Blender-Ersatz) lebt weiter"
+    assert "Traceback" not in ausgabe, ausgabe[-1500:]
