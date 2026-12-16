@@ -1,0 +1,32 @@
+Visbox für Linux (x86_64)
+=========================
+
+In drei Schritten:
+
+  1. Entpacken:      tar xzf visbox-<fassung>-linux-x86_64.tar.gz
+                     cd visbox-<fassung>-linux-x86_64
+  2. Installieren:   ./install-linux.sh
+  3. Starten:        visbox
+
+Danach ist die Fläche unter http://127.0.0.1:8731 im Browser erreichbar.
+«visbox --selbsttest» zeigt, welche Bausteine da sind und welche fehlen.
+
+Voraussetzungen
+---------------
+- Linux auf einem 64-Bit-Intel- oder AMD-Rechner, Python 3.11 oder 3.12 mit venv.
+- Für KI-Bilder eine NVIDIA-Grafikkarte mit aktuellem Treiber. Ohne Karte laufen nur die
+  Fläche und der Selbsttest.
+- Beim ersten Installieren lädt pip die Rechen-Umgebung vom Standard-Paketindex
+  (mehrere GB). Jede Datei wird gegen ihre Prüfsumme in anforderungen-linux.txt geprüft.
+- Kein root und kein sudo nötig. Die Umgebung liegt unter ~/.local/share/visbox/venv,
+  der Befehl unter ~/.local/bin/visbox. Ein zweiter Lauf des Skripts ergänzt nur.
+
+Nicht im Paket
+--------------
+- Die Modellgewichte (rund 10 GB). Sie gehören in den Modellordner, den
+  «visbox --selbsttest» nennt; ein Abruf beim ersten Start folgt in einer späteren Fassung.
+- Blender und die IFC-Umgebung für den Import von Modellen.
+
+Lizenz: Visbox steht unter Apache-2.0 (siehe NOTICE im Paket). Die Rechen-Umgebung bringt
+eigene Lizenzen mit; die NVIDIA-Bibliotheken, die PyTorch unter Linux nachzieht, sind
+proprietär und kommen direkt vom Paketindex, nicht von Visbox.

@@ -110,6 +110,12 @@ visbox = "aiimaging.start:main"
 package-dir = { "" = "src" }
 packages = ["aiimaging", "aiimaging.runners"]
 
+# Die Beilage des Linux-Pakets (A1178): `tools/linux_paket.py` kopiert Fläche, Abholer und den
+# Bau der Knotenansicht beim Bauen nach `src/aiimaging/_beilage/` eines Zwischenordners. Im Repo
+# gibt es den Ordner nicht; ohne ihn ändert diese Angabe am Wheel nichts.
+[tool.setuptools.package-data]
+aiimaging = ["_beilage/**/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
