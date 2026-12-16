@@ -219,7 +219,29 @@ def _selbsttest() -> int:
         print(f"  Modellordner: {wurzel} (Herkunft: {herkunft})")
     except Exception as fehler:  # noqa: BLE001
         print(f"  Modellordner: nicht ermittelt ({type(fehler).__name__}).")
+    _gewichte_zeile(render)
     return 0
+
+
+def _gewichte_zeile(render) -> None:
+    """Liegen die Gewichte des Vorgabe-Bildmodells im Modellordner? (A1178, Satz 3)
+
+    Nur nachgesehen, nichts geladen: eine Gewichtsdatei (``*.safetensors``) im Ordner des
+    Vorgabe-Bildmodells heisst «da». Das Linux-Paket bringt keine Gewichte mit; nach der
+    Installation steht hier darum «fehlen», mit dem Ort, an den sie gehören.
+    """
+    name = render.VORGABE_BACKBONE
+    try:
+        ordner = render.wurzel_fuer(name)
+        da = ordner.is_dir() and next(ordner.rglob("*.safetensors"), None) is not None
+    except Exception as fehler:  # noqa: BLE001 — der Selbsttest endet mit 0
+        print(f"  Gewichte: nicht geprüft ({type(fehler).__name__}).")
+        return
+    if da:
+        print(f"  Gewichte: da. Das Bildmodell {name} liegt in {ordner}.")
+    else:
+        print(f"  Gewichte: fehlen. Das Bildmodell {name} gehört nach {ordner}; die Gewichte "
+              f"sind nicht im Paket. Ohne sie laufen Fläche und Selbsttest, Bilder noch nicht.")
 
 
 def _positiv(text: str) -> float:

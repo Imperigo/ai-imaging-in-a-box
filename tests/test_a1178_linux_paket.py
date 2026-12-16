@@ -297,3 +297,32 @@ def test_das_skript_ist_gueltiges_bash_ohne_sudo():
     befehle = "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
     assert not re.search(r"\bsudo\b", befehle), "das Skript ruft sudo auf"
     assert "--require-hashes" in text and "--only-binary=:all:" in text and "--no-deps" in text
+
+
+# ---------------------------------------------------------------------------- Satz 3 (Selbsttest)
+
+def test_der_selbsttest_aus_dem_wheel_nennt_fehlende_gewichte_und_den_modellordner(venv_aus_wheel, tmp_path):
+    """Nach der Installation liegen keine Gewichte vor; der Selbsttest sagt es und wo sie hingehören."""
+    venv, env = venv_aus_wheel
+    env = dict(env, XDG_DATA_HOME=str(tmp_path / "leer"))
+    r = subprocess.run([str(venv / "bin" / "visbox"), "--selbsttest"], capture_output=True, text=True,
+                       env=env, cwd=tmp_path, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gewichte = [z for z in r.stdout.splitlines() if z.strip().startswith("Gewichte:")]
+    assert len(gewichte) == 1, r.stdout
+    assert gewichte[0].strip().startswith("Gewichte: fehlen."), gewichte[0]
+    assert "nicht im Paket" in gewichte[0]
+    assert [z for z in r.stdout.splitlines() if z.strip().startswith("Modellordner:")], r.stdout
+
+
+def test_der_selbsttest_sieht_vorhandene_gewichte(tmp_path, monkeypatch, capsys):
+    """Gegenstück: liegt im Ordner des Vorgabe-Bildmodells eine Gewichtsdatei, heisst es «da»."""
+    sys.path.insert(0, str(WURZEL / "src"))
+    from aiimaging import render, start
+    ordner = tmp_path / "modelle" / render.VORGABE_BACKBONE / "transformer"
+    ordner.mkdir(parents=True)
+    (ordner / "teil.safetensors").write_bytes(b"0")
+    monkeypatch.setenv("AIIMAGING_MODELLE", str(tmp_path / "modelle"))
+    start._selbsttest()
+    zeilen = [z for z in capsys.readouterr().out.splitlines() if z.strip().startswith("Gewichte:")]
+    assert len(zeilen) == 1 and zeilen[0].strip().startswith("Gewichte: da."), zeilen
