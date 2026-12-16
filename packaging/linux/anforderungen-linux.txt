@@ -13,10 +13,12 @@
 # der Produktumgebung, wo sie dort vorkommen (keine Paket-Updates, E8). Die NVIDIA-Pakete
 # zieht torch unter Linux zwingend nach; ihre Lizenz ist proprietär (Abschnitt 4.4 der
 # Lizenzprüfung). Sie werden nicht mit Visbox ausgeliefert, sondern beim Nutzer vom
-# Paketindex geholt.
+# Paketindex geholt. cuda-bindings steht auf der geprüften 13.3.1 (torch verlangt >=13.0.3,<14),
+# cuda-pathfinder auf 1.6.0 wie in der Produktumgebung.
 #
 # Erzeugt mit:
-#   uv pip compile <kern> -c <fassungen der produktumgebung> --python-version 3.11
+#   uv pip compile <kern> -c <fassungen der produktumgebung, dazu hf-xet==1.6.0,
+#     cuda-bindings==13.3.1, cuda-pathfinder==1.6.0> --python-version 3.11
 #     --python-platform x86_64-manylinux_2_28 --generate-hashes --only-binary :all:
 #     --no-header --no-annotate
 annotated-doc==0.0.5 \
@@ -204,37 +206,27 @@ charset-normalizer==3.5.1 \
 click==8.4.2 \
     --hash=sha256:9a6cea6e60b17ebe0a44c5cc636d94f09bd66142c1cd7d8b4cd731c4917a15f6 \
     --hash=sha256:e6f9f66136c816745b9d65817da91d61d957fb16e02e4dcd0552553c5a197b76
-cuda-bindings==13.5.1 \
-    --hash=sha256:004b615a69fd07eca12f3dcf8a934bbbbd77bb76c5c3b2c3b938b87e13c88676 \
-    --hash=sha256:030fa3058475592a89d39a3e1c1f266ea1fc76b23a8761ef4c12838099280f30 \
-    --hash=sha256:0b1b81306a3eda6768aa5a1b1c19c61411db4df0e6aa81541a09d76b776e35d0 \
-    --hash=sha256:1a6fe31714413025475fe73ec7713031b8ece8fb6789300ba4010f9663a64245 \
-    --hash=sha256:25aaf2c2fdd5ea901e6af1db09eb7e7b18d9829ba12ffcdbbee1f7023d75285d \
-    --hash=sha256:27865083179fc13eb02b3ce9a4c8a6f24f1e55d91365b3a7919c69e5c20f61a3 \
-    --hash=sha256:44df263b020cee2b4c74724201ad454c8b3abfb33aeb0a99a965d5e582228c89 \
-    --hash=sha256:47eb037d2f4091a35722978a0787513702cdffdcecf8646f4829331fdae029fb \
-    --hash=sha256:48f07db5c8b6181bfb6c8af29fecea42d2d854e99db86db50670f5a0874a16cd \
-    --hash=sha256:4b9d751665e4b9ab5e3a37b6499b8e0114d238456b0d111f71074b84541f468d \
-    --hash=sha256:5a3b958b521b97fd4cf86bd0f14d3529a2389b44cf68be021b0533ab142785a3 \
-    --hash=sha256:6d6e6895dbecd7d31c8a27529b83fb6898b4326d23730263f55442fb910eb560 \
-    --hash=sha256:7b30f496c90b3881c8616b9a0aca81424c4c2f52076de740072ec6c281a85db2 \
-    --hash=sha256:7d3f100fc74b05d0d9cb5ae85f6f9f59871a7eb665313f4c73aafbc88f2bb3bb \
-    --hash=sha256:8927056505dc702720e9d7af8d729cb178d1207ac81696fa2e2d2eed4bb1547b \
-    --hash=sha256:8a427799890c94b94ad919d9d752ada2228a33f939bb89314616219b07aee80d \
-    --hash=sha256:8eb2ee5a7949db8b03676aaee19f1c7a263cc75c3b7bfe95af52b4c3f5f2cc0b \
-    --hash=sha256:956b02834f51bbc18149f1b064ec494027bd30af164cbedcb2f836958ef36ddc \
-    --hash=sha256:a8098605ab84560f97087c09e6fd82be707bb5bbab50e13cb0eabbf8450a7234 \
-    --hash=sha256:b69a347ba7b5e16e8a300d1b85754f0d6990e7d71654b3ca3cbec230713ce091 \
-    --hash=sha256:cc17d3c18194558b8089fb4f548e2a7fed7c29cae3946fc0566d07f5da949560 \
-    --hash=sha256:e7275193cdbede19e8c79bffb9fb91e24d94732ed3dac5d167b4001a226c6901 \
-    --hash=sha256:e8e4ca4cffdb596470160546341b269d93447337e2301eed0fd37cb7805bc924 \
-    --hash=sha256:ea6086c34620b9f9db3c4cbefef2d8ae429b7f1b79c1f5910bb22d250d63bc13 \
-    --hash=sha256:efe96a2c6734a819ba4957468b595522f2c9bed29e367369df050a7cba6b3813 \
-    --hash=sha256:f1fd9c01994140cf2992da9f0cba3386b27e7117b9d0ae4f1136acdab14f4f14 \
-    --hash=sha256:f9cf9b8107ac00b057cba5532a8611805d87081dd1917e3df3c313f824d4dfa4 \
-    --hash=sha256:fb2dc7ec757658eaa49cabb6cc940fef6c52e896dfd1c26e13f34f389240e31b
-cuda-pathfinder==1.10.0 \
-    --hash=sha256:5eaf5aa3b8c921c4e4434b5e2118409fc3251b0198cd5fa42a6e24bbfac448c3
+cuda-bindings==13.3.1 \
+    --hash=sha256:04436a9364059c84b8f9636f359eccda1cf814341f5b670c71d80d2f79dbc708 \
+    --hash=sha256:120fcc53d57903df529c3486962c56528cba5b7d6c57c99537320ed9922c8b86 \
+    --hash=sha256:18c8c167c8907b8f02531ca810534315c458dabef31f7965095619bf647b9202 \
+    --hash=sha256:1ab2f74ed65bfef4163ba07a8db16f1085e0729291db12a2423aff84ee8278b8 \
+    --hash=sha256:2732904099e0a4d4db774a5fc6d91ee95fae065b4d2ecabb4968c5fe2406c9d7 \
+    --hash=sha256:36febb7c1079d68a981dbbd8d5a67235b399802b82075c9388624719607e52b9 \
+    --hash=sha256:507b0e19e7f934c5e30f30f0244ad70a75812619a7d3a0d742543caae1bd50f1 \
+    --hash=sha256:61120b5e4f4a63f67efd7e7396914cb9ef871bb1f0021e990fb70277be240a4d \
+    --hash=sha256:8de12ef60bf40756852cb62bbb40460609269f6ece522903d1cc93d73a3ececb \
+    --hash=sha256:9851b0caa8bfd3bc6fa054eaf57bea7c8e9c3a62db2d2621224677f49f3c53d0 \
+    --hash=sha256:9efb21c1ee64981e184b9e0ba5eb3179e5ba3d4b51665a6cb52b8ef3d01a7cbf \
+    --hash=sha256:b134dd8c5c66ae4c4ad814f7aee88fd215353c077010cbc47e3b55ed35ec9eff \
+    --hash=sha256:c0c4b1a995098c46695c24257a342dc97d6e6d3f3050b944c9f43bd26d734051 \
+    --hash=sha256:c3c772dfff49681541d59630c90f858e173ac926b9c593a2b7123f2a1043cc76 \
+    --hash=sha256:c5879712accf6e14bb01aa5e67440eb84998b8d104b509cc7a6dc0b8f656a474 \
+    --hash=sha256:c7855c4868aabc0cfae28abbe83d56734bdfbd08f08fc234ac1912a12858bf49 \
+    --hash=sha256:e32d08f71ebcdf00f0f41eab2eb37e8da94c8ed411cc9f7f7a019ce6b34abe3a \
+    --hash=sha256:efd4c814d311ec08c981f6dded1dbe7d4b371067ee4f6c14cccec4bde9590f80
+cuda-pathfinder==1.6.0 \
+    --hash=sha256:1503af579d8379c24bdd65528379bc57039b0455be9f5f9686cf8e473a1fce51
 cuda-toolkit==13.0.3.0 \
     --hash=sha256:d693caaa261214ddd7dbb60d68e71cbed884e68c2be7509778f3051da0b91c3f
 diffusers==0.39.0 \
