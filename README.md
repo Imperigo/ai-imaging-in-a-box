@@ -1,8 +1,9 @@
 # Visbox
 
 *Das Repo heisst `ai-imaging-in-a-box`, die Software heisst **Visbox** (Owner-Entscheid
-18.09.2026). Auf PyPI: `pip install visbox`. Der Importpfad bleibt `aiimaging` — wie bei
-`pip install pillow` → `import PIL`; die Begründung steht in `pyproject.toml`.*
+18.09.2026). Der Name des Pakets ist `visbox`; **auf PyPI ist es noch nicht veröffentlicht**,
+installiert wird heute aus dem Repo (Abschnitt «Starten»). Der Importpfad bleibt `aiimaging` —
+wie bei `pip install pillow` → `import PIL`; die Begründung steht in `pyproject.toml`.*
 
 Vertiefungsarbeit ETH Zürich · HS26 · ITA · Betreuung Gonzalo Casas
 
@@ -14,6 +15,37 @@ Das Wort, auf das es ankommt, ist *verifiziert*. Ein Bildmodell erfindet gern ei
 Geschoss dazu. Der Kern dieser Arbeit ist darum nicht das Erzeugen, sondern das **Messen**:
 ein Verfahren, das ein erzeugtes Bild gegen die Geometrie hält, aus der es entstanden ist,
 und eine erfundene Kubatur nachweislich durchfallen lässt.
+
+---
+
+## Starten
+
+Voraussetzung: Python 3.11 oder neuer. Im geklonten Ordner einmal installieren:
+
+    pip install -e .
+
+Danach genügt ein Befehl:
+
+    visbox
+
+Er startet die Fläche (nur auf diesem Rechner, `http://127.0.0.1:8731`) und daneben den
+Abholer, der bestellte Bilder rechnet. Aufträge und Bilder liegen im Datenordner des Systems
+(Linux `~/.local/share/visbox/`, macOS `~/Library/Application Support/Visbox/`), nicht im
+Repo. Freigeben tut der Mensch in der Fläche; der Abholer rechnet nichts Fremdes von sich
+aus. Beenden mit Strg+C, dann endet auch der Abholer. Es verlässt nichts das Gerät.
+
+Was am Rechner da ist (Blender, Grafikkarte, Assistent, Himmelsbilder, Modellordner), sagt:
+
+    visbox --selbsttest
+
+Die Fassung:
+
+    visbox --version
+
+`python -m aiimaging` tut dasselbe wie `visbox`. Weitere Schalter (`--ordner`, `--anschluss`,
+`--ohne-abholer`, `--takt`, `--trocken`) nennt `visbox --help`. *Ein gewöhnliches
+`pip install .` kopiert nur das Paket; die Fläche liegt im Repo und wird dort gefunden, wo das
+Paket aus dem Repo läuft. Fehlt sie, sagt `visbox` es mit einem Satz und dem nächsten Schritt.*
 
 ---
 
@@ -128,7 +160,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **15638**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **15677**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---

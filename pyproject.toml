@@ -100,6 +100,10 @@ dev = ["pytest", "numpy", "Pillow", "PyYAML"]
 # hebt, muss `baue_server()` auf die neue Schnittstelle umschreiben.
 mcp = ["mcp>=1.27,<2"]
 
+# Der Befehl `visbox` (A1177): startet die Flaeche und den Abholer. Keine Abhaengigkeit.
+[project.scripts]
+visbox = "aiimaging.start:main"
+
 # src-Layout: der importierbare Code liegt unter src/, damit Tests gegen das
 # installierte Paket laufen und nicht versehentlich gegen das Arbeitsverzeichnis.
 [tool.setuptools]

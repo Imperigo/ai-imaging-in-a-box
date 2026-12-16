@@ -87,6 +87,16 @@ zweimal — und die zweite veraltet, ohne dass jemand es merkt.*
 
 ## Starten
 
+    visbox
+
+startet die Fläche **und** den Abholer, beide mit denselben Vorgaben für Aufträge und Bilder
+(Datenordner des Systems), und die Fläche ist dann unter `http://127.0.0.1:8731` erreichbar.
+`visbox --ordner <projektordner>` zeigt gleich ein Projekt; `visbox --selbsttest` sagt, was am
+Rechner da ist; `visbox --ohne-abholer` startet nur die Fläche.
+
+**Für Entwickler** bleibt der alte Aufruf, der nur die Fläche startet (ohne Abholer, und ohne
+`--auftragsablage` endet das Bestellen mit 503 «Keine Auftragsablage»):
+
     python3 oberflaeche/server.py --ordner <projektordner>
 
 Dann im Browser `http://127.0.0.1:8731`. Ohne `--ordner` startet sie leer und fragt danach.
