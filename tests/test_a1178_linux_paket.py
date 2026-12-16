@@ -271,7 +271,8 @@ def _schein_befehl(ordner: Path, name: str, ausgabe: str) -> None:
     datei.chmod(0o755)
 
 
-def _skript(tmp_path, *, uname_s="Linux", uname_m="x86_64", py="3.11", uid="1000"):
+def _skript(tmp_path, *, uname_s="Linux", uname_m="x86_64", py="3.11", uid="1000", ziel=None,
+            ordner=None, heim=None):
     schein = tmp_path / "schein"
     schein.mkdir()
     (schein / "uname").write_text(
@@ -280,8 +281,9 @@ def _skript(tmp_path, *, uname_s="Linux", uname_m="x86_64", py="3.11", uid="1000
     _schein_befehl(schein, "id", uid)
     (schein / "python3").write_text(f"#!/bin/sh\necho {py}\n")
     (schein / "python3").chmod(0o755)
-    env = {"PATH": f"{schein}:/usr/bin:/bin", "HOME": str(tmp_path / "heim")}
-    return subprocess.run(["bash", str(LINUX / "install-linux.sh"), "--ziel", str(tmp_path / "venv"),
+    env = {"PATH": f"{schein}:/usr/bin:/bin", "HOME": str(heim or tmp_path / "heim")}
+    skript = (ordner or LINUX) / "install-linux.sh"
+    return subprocess.run(["bash", str(skript), "--ziel", str(ziel or tmp_path / "venv"),
                            "--python", str(schein / "python3")],
                           capture_output=True, text=True, env=env, timeout=60)
 
@@ -331,3 +333,46 @@ def test_der_selbsttest_sieht_vorhandene_gewichte(tmp_path, monkeypatch, capsys)
     start._selbsttest()
     zeilen = [z for z in capsys.readouterr().out.splitlines() if z.strip().startswith("Gewichte:")]
     assert len(zeilen) == 1 and zeilen[0].strip().startswith("Gewichte: da."), zeilen
+
+
+# ---------------------------------------------------------------------------- Gegenprobe (Funde)
+
+def _entpackt(tmp_path, mit_wheel=True) -> Path:
+    """Ein Ordner wie nach dem Entpacken; das Wheel ist eine leere Attrappe (wird nie installiert)."""
+    ordner = tmp_path / "entpackt"
+    ordner.mkdir()
+    for datei in ("install-linux.sh", "anforderungen-linux.txt"):
+        (ordner / datei).write_bytes((LINUX / datei).read_bytes())
+    if mit_wheel:
+        (ordner / f"visbox-{FASSUNG}-py3-none-any.whl").write_bytes(b"")
+    return ordner
+
+
+def test_ein_ziel_mit_anfuehrungszeichen_wird_mit_satz_abgewiesen(tmp_path):
+    """pip schreibt den Pfad in das Startskript von ``visbox``; ein ``"`` darin zerbricht es."""
+    r = _skript(tmp_path, ziel=tmp_path / 'Häuser "neu"' / "venv", ordner=_entpackt(tmp_path))
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "Anführungszeichen" in r.stderr
+    assert not (tmp_path / 'Häuser "neu"').exists()
+
+
+def test_fehlt_das_wheel_sagt_das_skript_es(tmp_path):
+    r = _skript(tmp_path, ordner=_entpackt(tmp_path, mit_wheel=False))
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "Wheel fehlt" in r.stderr
+    assert not (tmp_path / "venv").exists()
+
+
+def test_ein_heim_ohne_schreibrecht_wird_vor_der_installation_gemeldet(tmp_path):
+    heim = tmp_path / "heim"
+    heim.mkdir()
+    heim.chmod(0o555)
+    try:
+        if os.access(heim, os.W_OK):
+            pytest.skip("läuft mit Rechten, die jedes Verzeichnis beschreiben (root)")
+        r = _skript(tmp_path, heim=heim, ordner=_entpackt(tmp_path))
+    finally:
+        heim.chmod(0o755)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert ".local/bin" in r.stderr
+    assert not (tmp_path / "venv").exists(), "erst geprüft, dann angelegt"

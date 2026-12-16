@@ -45,6 +45,9 @@ BEIGABEN = ("install-linux.sh", "anforderungen-linux.txt", "LIESMICH-LINUX.txt")
 #: Was als Beilage ins Wheel geht, relativ zum Repo (Quelle) und zu ``_beilage/`` (Ziel).
 BEILAGE = ("oberflaeche/server.py", "oberflaeche/seite.html", "oberflaeche/rundruf.py",
            "tools/abholen.py", "kosmovis/apps/visbox-knoten/dist")
+#: Was den Inhalt des Pakets bestimmt (für die Zeit, siehe :func:`zeitpunkt`).
+INHALT_PFADE = ("src", "pyproject.toml", "README.md", "LICENSE", "NOTICE", "packaging/linux",
+                "tools/linux_paket.py", *BEILAGE)
 GEWICHTE = (".safetensors", ".bin", ".ckpt", ".pt", ".gguf")
 #: ``/home/<x>`` und ``/Users/<x>``; erlaubt sind nur die Platzhalter, die der Code in Beispielen nennt.
 BENUTZERPFAD = re.compile(rb"(?:/home|/Users|[A-Za-z]:[/\\\\]Users)[/\\\\]([A-Za-z0-9._-]+)")
@@ -66,7 +69,9 @@ def zeitpunkt() -> int:
     if os.environ.get("SOURCE_DATE_EPOCH", "").isdigit():
         return int(os.environ["SOURCE_DATE_EPOCH"])
     try:
-        r = subprocess.run(["git", "-C", str(WURZEL), "log", "-1", "--format=%ct"],
+        # Die Zeit des letzten Commits, der den Inhalt des Pakets ändert: ein Commit, der nur
+        # Proben oder Unterlagen anfasst, ändert die Bytes des Pakets dann nicht.
+        r = subprocess.run(["git", "-C", str(WURZEL), "log", "-1", "--format=%ct", "--", *INHALT_PFADE],
                            capture_output=True, text=True, timeout=30)
         if r.returncode == 0 and r.stdout.strip().isdigit():
             return int(r.stdout.strip())

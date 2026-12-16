@@ -48,30 +48,44 @@ fi
 f="$(fassung_von "$python")"
 case "$f" in 3.11|3.12) ;; *) abweisen "Python $f gefunden, gebraucht wird 3.11 oder 3.12. Nächster Schritt: Python 3.12 installieren oder mit --python <pfad> angeben." ;; esac
 
-whl="$(ls "$hier"/visbox-*-py3-none-any.whl 2>/dev/null | head -n 1)"
-[ -n "$whl" ] || abweisen "das Visbox-Wheel fehlt neben dem Skript. Das Archiv bitte vollständig entpacken."
-[ -f "$hier/anforderungen-linux.txt" ] || abweisen "anforderungen-linux.txt fehlt neben dem Skript."
+whl=""
+for w in "$hier"/visbox-*-py3-none-any.whl; do [ -f "$w" ] && { whl="$w"; break; }; done
+[ -n "$whl" ] || abweisen "das Visbox-Wheel fehlt neben dem Skript (visbox-<fassung>-py3-none-any.whl). Nächster Schritt: das Archiv vollständig neu entpacken."
+[ -f "$hier/anforderungen-linux.txt" ] || abweisen "anforderungen-linux.txt fehlt neben dem Skript. Nächster Schritt: das Archiv vollständig neu entpacken."
 
-# 3 · Umgebung
+# 3 · Ziel und Rechte, bevor etwas angelegt wird
+case "$ziel" in /*) ;; *) ziel="$PWD/$ziel" ;; esac
+case "$ziel" in
+  *[\"\'\\]*|*$'\n'*) abweisen "der Zielordner enthält Anführungszeichen, einen Rückstrich oder einen Zeilenumbruch. pip kann solche Pfade nicht in den Befehl visbox schreiben. Nächster Schritt: mit --ziel einen Ordner ohne diese Zeichen wählen (Leerzeichen und Umlaute gehen)." ;;
+esac
+schreibbar() {  # der nächste vorhandene Ordner auf dem Weg zu $1 muss beschreibbar sein
+  local d="$1"
+  while [ ! -e "$d" ]; do d="$(dirname "$d")"; done
+  [ -d "$d" ] && [ -w "$d" ]
+}
+[ -x "$ziel/bin/python" ] || schreibbar "$ziel" || abweisen "in den Zielordner $ziel kann nicht geschrieben werden. Nächster Schritt: mit --ziel einen Ordner im eigenen Benutzerkonto wählen."
+schreibbar "$HOME/.local/bin" || abweisen "in $HOME/.local/bin kann nicht geschrieben werden; dort entsteht der Befehl visbox. Nächster Schritt: die Rechte des eigenen Heimordners prüfen."
+
+# 4 · Umgebung
 if [ -x "$ziel/bin/python" ]; then
   echo "Umgebung vorhanden: $ziel (wird ergänzt, nichts wird entfernt)"
 else
   echo "Lege die Umgebung an: $ziel"
-  mkdir -p "$(dirname "$ziel")"
+  mkdir -p "$(dirname "$ziel")" || abweisen "der Ordner für $ziel liess sich nicht anlegen."
   "$python" -m venv "$ziel" || abweisen "die Umgebung liess sich nicht anlegen. Nächster Schritt: das venv-Modul installieren (Paket python3.12-venv bzw. python3.11-venv)."
 fi
 vpy="$ziel/bin/python"
 
-# 4 · Rechen-Umgebung (feste Fassungen mit Prüfsumme), dann Visbox selbst
+# 5 · Rechen-Umgebung (feste Fassungen mit Prüfsumme), dann Visbox selbst
 echo "Installiere die Rechen-Umgebung (beim ersten Mal mehrere GB, das dauert)."
 "$vpy" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
   -r "$hier/anforderungen-linux.txt"
 echo "Installiere Visbox."
 "$vpy" -m pip install --disable-pip-version-check --no-deps "$whl"
 
-# 5 · Befehl
-mkdir -p "$HOME/.local/bin"
-ln -sfn "$ziel/bin/visbox" "$HOME/.local/bin/visbox"
+# 6 · Befehl
+mkdir -p "$HOME/.local/bin" || abweisen "$HOME/.local/bin liess sich nicht anlegen."
+ln -sfn "$ziel/bin/visbox" "$HOME/.local/bin/visbox" || abweisen "der Befehl visbox liess sich nicht nach $HOME/.local/bin legen."
 echo "Fertig: $("$ziel/bin/visbox" --version)"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) echo "Starten mit: visbox   (Prüfen mit: visbox --selbsttest)" ;;
