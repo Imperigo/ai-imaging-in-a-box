@@ -20,6 +20,8 @@ Voraussetzungen
   (mehrere GB). Jede Datei wird gegen ihre Prüfsumme in anforderungen-linux.txt geprüft.
 - Kein root und kein sudo nötig. Die Umgebung liegt unter ~/.local/share/visbox/venv,
   der Befehl unter ~/.local/bin/visbox. Ein zweiter Lauf des Skripts ergänzt nur.
+  Liegt dort schon ein anderer Befehl visbox, hält das Skript an und ersetzt ihn nicht.
+  Bricht die Installation ab (z. B. ohne Netz), das Skript einfach erneut starten.
 
 Nicht im Paket
 --------------

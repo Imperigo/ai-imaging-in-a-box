@@ -17,7 +17,10 @@ ein Ordner gleichen Namens mit genau vier Dateien:
 
 Gleicher Kopf, gleiche Bytes: Zeitstempel kommen aus ``SOURCE_DATE_EPOCH`` (sonst aus der Zeit
 des letzten Commits), Eigentümer und Rechte im Archiv sind fest. Ohne Netz: das Wheel wird ohne
-Build-Isolation mit dem setuptools des aufrufenden Pythons gebaut.
+Build-Isolation mit dem setuptools des aufrufenden Pythons gebaut. Weil dessen Fassung in die
+Bytes des Wheels eingeht, baut das Werkzeug nur mit ``SETUPTOOLS`` (sonst Ausgang 1 mit Satz).
+Die Dateirechte der Kopie sind fest (644, ausführbare Dateien und Ordner 755) und der Bau läuft
+unter umask 022: ein Klon unter umask 002 ergibt dasselbe Wheel wie einer unter 022 (Runde 2).
 
 Vor dem Schreiben wird geprüft: keine Modellgewichte, kein Benutzer- oder Plattenpfad in einer
 Datei des Pakets, Archiv unter 50 MB. Sonst Ausgang 1 mit Satz und kein Archiv.
@@ -55,6 +58,10 @@ PLATZHALTER = {b"nutzer", b"benutzer", b"user", b"vorname-nachname", b"name", b"
 #: Plattenpfade sind kein Abbruchgrund, werden aber genannt (Befund an die Steuerung).
 PLATTENPFAD = re.compile(rb"/mnt/[A-Za-z0-9._-]+")
 GRENZE_BYTE = 50 * 1024 * 1024
+#: Die setuptools-Fassung, mit der das Wheel gebaut wird; eine andere ergibt andere Bytes.
+SETUPTOOLS = "78.1.1"
+#: Kontonamen, die keine Person nennen: als Name des Bauenden kein Fund (Bau als root im Container).
+ALLGEMEINE_KONTEN = {"root", "runner", "user", "nobody", "builder"}
 
 
 class PaketFehler(Exception):
@@ -80,6 +87,33 @@ def zeitpunkt() -> int:
     return 315532800  # 01.01.1980, die früheste Zeit, die ein Zip kennt
 
 
+def _setuptools_fassung() -> str:
+    r = subprocess.run([sys.executable, "-c", "import setuptools; print(setuptools.__version__)"],
+                       capture_output=True, text=True, timeout=60)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def pruefe_bauumgebung() -> None:
+    gefunden = _setuptools_fassung()
+    if gefunden != SETUPTOOLS:
+        raise PaketFehler(
+            f"setuptools {gefunden or '(fehlt)'} im aufrufenden Python, festgelegt ist setuptools {SETUPTOOLS}; "
+            "eine andere Fassung ergibt ein Wheel mit anderen Bytes. Nächster Schritt: in einer eigenen "
+            f"Umgebung «python3 -m pip install setuptools=={SETUPTOOLS}» und das Werkzeug mit deren "
+            "Python aufrufen.")
+
+
+def _rechte_festlegen(wurzel: Path) -> None:
+    """644 für Dateien, 755 für Ordner und ausführbare Dateien: unabhängig von umask und Checkout."""
+    for pfad in [wurzel, *wurzel.rglob("*")]:
+        if pfad.is_symlink():
+            continue
+        if pfad.is_dir() or pfad.stat().st_mode & 0o100:
+            pfad.chmod(0o755)
+        else:
+            pfad.chmod(0o644)
+
+
 def _quelle_vorbereiten(ziel: Path, zeit: int) -> None:
     """Kopie von pyproject, README, LICENSE, NOTICE, src/ und Beilage in einen Zwischenordner."""
     ohne = shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info")
@@ -98,6 +132,7 @@ def _quelle_vorbereiten(ziel: Path, zeit: int) -> None:
         else:
             (beilage / teil).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(quelle, beilage / teil)
+    _rechte_festlegen(ziel)
     for pfad in sorted(ziel.rglob("*")):
         os.utime(pfad, (zeit, zeit), follow_symlinks=False)
 
@@ -109,7 +144,8 @@ def baue_wheel(arbeit: Path, zeit: int) -> Path:
     env = dict(os.environ, SOURCE_DATE_EPOCH=str(zeit), PYTHONDONTWRITEBYTECODE="1")
     r = subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation",
                         "--no-index", "--disable-pip-version-check", "--quiet", "-w", str(aus), str(quelle)],
-                       capture_output=True, text=True, env=env, cwd=arbeit, timeout=600)
+                       capture_output=True, text=True, env=env, cwd=arbeit, timeout=600,
+                       preexec_fn=lambda: os.umask(0o022))
     if r.returncode != 0:
         raise PaketFehler("Das Wheel liess sich nicht bauen (gebraucht: pip und setuptools im aufrufenden "
                           "Python, ohne Netz).\n" + r.stderr[-1500:])
@@ -125,13 +161,19 @@ def baue_wheel(arbeit: Path, zeit: int) -> Path:
 
 
 def benutzerpfade(daten: bytes) -> list[bytes]:
-    """Echte Benutzerpfade in ``daten``: ``/home/<x>`` ohne Platzhalter, dazu Heim und Name des Bauenden."""
+    """Echte Benutzerpfade in ``daten``: ``/home/<x>`` ohne Platzhalter, dazu Heim und Name des Bauenden.
+
+    Das Heim des Bauenden zählt nur als Pfadteil, also mit einem Namen darunter (``/root/x``,
+    nicht das blosse ``"/root"`` im Quelltext, Runde 2); allgemeine Kontonamen wie ``root`` nennen
+    keine Person und zählen als Name nicht.
+    """
     treffer = [m.group(0) for m in BENUTZERPFAD.finditer(daten) if m.group(1).lower() not in PLATZHALTER]
-    heim = os.path.expanduser("~").encode()
-    if len(heim) > 1 and heim in daten:
+    heim = os.path.expanduser("~").rstrip("/").encode()
+    if len(heim) > 1 and re.search(rb"(?<![A-Za-z0-9._-])" + re.escape(heim) + rb"/[A-Za-z0-9._-]", daten):
         treffer.append(heim)
-    name = os.environ.get("USER", "").encode()
-    if len(name) >= 3 and re.search(rb"(?<![A-Za-z0-9])" + re.escape(name) + rb"(?![A-Za-z0-9])", daten):
+    name = os.environ.get("USER", "")
+    if len(name) >= 3 and name.lower() not in ALLGEMEINE_KONTEN and re.search(
+            rb"(?<![A-Za-z0-9])" + re.escape(name.encode()) + rb"(?![A-Za-z0-9])", daten):
         treffer.append(b"<Benutzername>")
     return treffer
 
@@ -200,6 +242,7 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     zeit = zeitpunkt()
     try:
+        pruefe_bauumgebung()
         with tempfile.TemporaryDirectory(prefix="visbox-linux-") as tmp:
             whl = baue_wheel(Path(tmp), zeit)
             pruefe(whl)

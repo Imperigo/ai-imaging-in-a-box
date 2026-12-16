@@ -10,7 +10,8 @@
 # jede Datei mit Prüfsumme, nur fertige Wheels) und danach Visbox selbst, und legt den
 # Befehl «visbox» nach ~/.local/bin. Ausserhalb von Ziel und Verknüpfung ändert es nichts.
 # Netz braucht es nur für pip gegen den Standard-Paketindex. Die Modellgewichte liegen
-# nicht im Paket.
+# nicht im Paket. Ausgang 0: fertig; 2: abgewiesen, bevor etwas angelegt wurde; 1: ein
+# Schritt der Installation ist gescheitert (Satz mit nächstem Schritt, ein neuer Lauf setzt fort).
 set -euo pipefail
 
 hier="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,12 +21,13 @@ ziel="$daten/visbox/venv"
 python=""
 
 abweisen() { echo "Visbox-Installation: $1" >&2; exit 2; }
+scheitern() { echo "Visbox-Installation: $1" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --ziel) [ $# -ge 2 ] || abweisen "--ziel braucht einen Ordner."; ziel="$2"; shift 2 ;;
     --python) [ $# -ge 2 ] || abweisen "--python braucht einen Pfad."; python="$2"; shift 2 ;;
-    -h|--hilfe|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--hilfe|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) abweisen "unbekannter Schalter «$1». Erlaubt sind --ziel, --python und --hilfe." ;;
   esac
 done
@@ -65,28 +67,48 @@ schreibbar() {  # der nächste vorhandene Ordner auf dem Weg zu $1 muss beschrei
 }
 [ -x "$ziel/bin/python" ] || schreibbar "$ziel" || abweisen "in den Zielordner $ziel kann nicht geschrieben werden. Nächster Schritt: mit --ziel einen Ordner im eigenen Benutzerkonto wählen."
 schreibbar "$HOME/.local/bin" || abweisen "in $HOME/.local/bin kann nicht geschrieben werden; dort entsteht der Befehl visbox. Nächster Schritt: die Rechte des eigenen Heimordners prüfen."
+if [ -e "$ziel/bin/python" ] && [ ! -f "$ziel/pyvenv.cfg" ]; then
+  abweisen "in $ziel liegt ein Python, aber keine Python-Umgebung (pyvenv.cfg fehlt); das Skript fasst diesen Ordner nicht an. Nächster Schritt: mit --ziel einen leeren oder neuen Ordner wählen."
+fi
+befehl="$HOME/.local/bin/visbox"
+eigener_befehl() { [ -L "$befehl" ] && [ "$(readlink "$befehl")" = "$ziel/bin/visbox" ]; }
+if { [ -e "$befehl" ] || [ -L "$befehl" ]; } && ! eigener_befehl; then
+  abweisen "unter $befehl liegt schon ein anderer Befehl visbox; das Skript ersetzt ihn nicht still. Nächster Schritt: ihn umbenennen oder entfernen (oder mit --ziel die Umgebung angeben, auf die er zeigt) und das Skript erneut starten."
+fi
 
 # 4 · Umgebung
-if [ -x "$ziel/bin/python" ]; then
+venv_rat="Nächster Schritt: das venv-Modul installieren (Paket python3.12-venv bzw. python3.11-venv) und das Skript erneut starten; es ergänzt die Umgebung."
+if [ -x "$ziel/bin/python" ] && "$ziel/bin/python" -m pip --version >/dev/null 2>&1; then
   echo "Umgebung vorhanden: $ziel (wird ergänzt, nichts wird entfernt)"
+elif [ -x "$ziel/bin/python" ]; then
+  # Halb angelegt (z. B. venv ohne ensurepip abgebrochen): pip fehlt. venv über dem Ordner
+  # ergänzt pip, ohne etwas zu entfernen.
+  echo "Umgebung unvollständig (pip fehlt): $ziel wird ergänzt"
+  "$python" -m venv "$ziel" || scheitern "die Umgebung $ziel liess sich nicht ergänzen. $venv_rat"
 else
   echo "Lege die Umgebung an: $ziel"
-  mkdir -p "$(dirname "$ziel")" || abweisen "der Ordner für $ziel liess sich nicht anlegen."
-  "$python" -m venv "$ziel" || abweisen "die Umgebung liess sich nicht anlegen. Nächster Schritt: das venv-Modul installieren (Paket python3.12-venv bzw. python3.11-venv)."
+  mkdir -p "$(dirname "$ziel")" || scheitern "der Ordner für $ziel liess sich nicht anlegen. Nächster Schritt: die Rechte prüfen oder mit --ziel einen anderen Ordner wählen."
+  "$python" -m venv "$ziel" || scheitern "die Umgebung liess sich nicht anlegen. $venv_rat"
 fi
 vpy="$ziel/bin/python"
+"$vpy" -m pip --version >/dev/null 2>&1 || scheitern "in der Umgebung $ziel fehlt pip. $venv_rat"
 
 # 5 · Rechen-Umgebung (feste Fassungen mit Prüfsumme), dann Visbox selbst
 echo "Installiere die Rechen-Umgebung (beim ersten Mal mehrere GB, das dauert)."
 "$vpy" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
-  -r "$hier/anforderungen-linux.txt"
+  -r "$hier/anforderungen-linux.txt" \
+  || scheitern "die Rechen-Umgebung liess sich nicht installieren (Meldung von pip oben). Häufige Gründe: kein Netz zum Paketindex, zu wenig Platz (rund 8 GB frei nötig) oder eine beschädigte Datei (Prüfsumme). Nächster Schritt: Netz und freien Platz prüfen und das Skript erneut starten; schon Geladenes bleibt."
 echo "Installiere Visbox."
-"$vpy" -m pip install --disable-pip-version-check --no-deps "$whl"
+"$vpy" -m pip install --disable-pip-version-check --no-deps "$whl" \
+  || scheitern "Visbox selbst liess sich nicht installieren (Meldung von pip oben). Nächster Schritt: das Archiv vollständig neu entpacken und das Skript erneut starten."
 
 # 6 · Befehl
-mkdir -p "$HOME/.local/bin" || abweisen "$HOME/.local/bin liess sich nicht anlegen."
-ln -sfn "$ziel/bin/visbox" "$HOME/.local/bin/visbox" || abweisen "der Befehl visbox liess sich nicht nach $HOME/.local/bin legen."
-echo "Fertig: $("$ziel/bin/visbox" --version)"
+mkdir -p "$HOME/.local/bin" || scheitern "$HOME/.local/bin liess sich nicht anlegen. Nächster Schritt: die Rechte des eigenen Heimordners prüfen."
+if ! eigener_befehl; then
+  ln -s "$ziel/bin/visbox" "$befehl" || scheitern "der Befehl visbox liess sich nicht nach $HOME/.local/bin legen. Nächster Schritt: die Rechte von $HOME/.local/bin prüfen."
+fi
+fassung="$("$ziel/bin/visbox" --version)" || scheitern "visbox --version endet mit einem Fehler; Visbox ist installiert, startet aber nicht. Nächster Schritt: «$ziel/bin/visbox --selbsttest» aufrufen und die Meldung lesen, dann das Skript erneut starten."
+echo "Fertig: $fassung"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) echo "Starten mit: visbox   (Prüfen mit: visbox --selbsttest)" ;;
   *) echo "Hinweis: ~/.local/bin liegt nicht im PATH. Entweder $HOME/.local/bin/visbox aufrufen oder die Zeile"

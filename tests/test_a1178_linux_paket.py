@@ -168,6 +168,90 @@ def test_zwei_laeufe_ergeben_dasselbe_wheel(paket, tmp_path):
     assert (paket / "SHA256SUMS").read_text() == (tmp_path / "SHA256SUMS").read_text()
 
 
+# Runde 2, G-A1178 Mangel 1: Bau als root. Das Heim des Bauenden zählt nur als Pfadteil
+# (darunter ein weiterer Name), nicht das blosse Wort im Quelltext; «root» ist kein Personenname.
+
+@pytest.mark.parametrize("text, erwartet", [
+    (b'if ordner.startswith(("/home/", "/Users/", "/root")):', False),
+    (b"Vorgabe fuer root: kein Heim", False),
+    (b"/root/.cache/visbox/x.py", True),
+    (b"liegt unter /root/projekt", True),
+    (b"/rootfs/etc", False),
+])
+def test_als_root_trifft_nur_das_heim_als_pfadteil(monkeypatch, text, erwartet):
+    monkeypatch.setenv("HOME", "/root")
+    monkeypatch.setenv("USER", "root")
+    assert bool(_werkzeug().benutzerpfade(text)) is erwartet, text
+
+
+def test_das_werkzeug_baut_auch_als_root(tmp_path):
+    """Wie in einem Container oder CI-Läufer als root: HOME=/root, USER=root."""
+    env = dict(os.environ, HOME="/root", USER="root", LOGNAME="root")
+    r = subprocess.run([sys.executable, str(WERKZEUG), "--ausgabe", str(tmp_path)],
+                       capture_output=True, text=True, cwd=WURZEL, env=env, timeout=600)
+    assert r.returncode == 0, r.stderr[-1500:]
+    assert (tmp_path / f"{NAME}.tar.gz").is_file()
+
+
+# Runde 2, G-A1178 Mangel 2: gleicher Stand in zwei Ablagen mit verschiedener umask
+# (002 wie viele Desktop-Systeme, 022 wie CI) ergibt dasselbe Wheel.
+
+def _ablage(ziel: Path, umask: int) -> Path:
+    """Kopie der Dateien, die das Paket bestimmen, mit den Rechten, die ein Klon unter ``umask`` hätte."""
+    for teil in _werkzeug().INHALT_PFADE:
+        quelle = WURZEL / teil
+        if quelle.is_dir():
+            import shutil
+            shutil.copytree(quelle, ziel / teil, ignore=shutil.ignore_patterns("__pycache__", "*.pyc",
+                                                                                 "*.egg-info"))
+        elif quelle.exists():
+            (ziel / teil).parent.mkdir(parents=True, exist_ok=True)
+            (ziel / teil).write_bytes(quelle.read_bytes())
+            (ziel / teil).chmod(quelle.stat().st_mode & 0o777)
+    for pfad in [ziel, *ziel.rglob("*")]:
+        if pfad.is_symlink():
+            continue
+        ausfuehrbar = pfad.is_dir() or pfad.stat().st_mode & stat.S_IXUSR
+        pfad.chmod((0o777 if ausfuehrbar else 0o666) & ~umask)
+    return ziel
+
+
+def _wheel_summe_aus(ablage: Path, ausgabe: Path, umask: int) -> str:
+    env = dict(os.environ, SOURCE_DATE_EPOCH="1765843200")
+    r = subprocess.run([sys.executable, str(ablage / "tools" / "linux_paket.py"), "--ausgabe", str(ausgabe)],
+                       capture_output=True, text=True, cwd=ablage, env=env, timeout=600,
+                       preexec_fn=lambda: os.umask(umask))
+    assert r.returncode == 0, r.stderr[-1500:]
+    with tarfile.open(ausgabe / f"{NAME}.tar.gz", "r:gz") as t:
+        return hashlib.sha256(t.extractfile(f"{NAME}/visbox-{FASSUNG}-py3-none-any.whl").read()).hexdigest()
+
+
+def test_umask_002_und_022_ergeben_dasselbe_wheel(tmp_path):
+    summen = {}
+    for umask in (0o002, 0o022):
+        ablage = _ablage(tmp_path / f"klon-{umask:03o}", umask)
+        summen[umask] = _wheel_summe_aus(ablage, tmp_path / f"dist-{umask:03o}", umask)
+    assert summen[0o002] == summen[0o022], summen
+
+
+def test_im_wheel_sind_die_rechte_fest(paket):
+    import io
+    import zipfile
+    with tarfile.open(paket / f"{NAME}.tar.gz", "r:gz") as t:
+        whl = zipfile.ZipFile(io.BytesIO(t.extractfile(f"{NAME}/visbox-{FASSUNG}-py3-none-any.whl").read()))
+    # RECORD schreibt setuptools selbst immer mit 664, unabhängig von umask und Checkout
+    rechte = {(i.external_attr >> 16) & 0o777 for i in whl.infolist() if not i.filename.endswith(".dist-info/RECORD")}
+    assert rechte <= {0o644, 0o755}, sorted(oct(r) for r in rechte)
+
+
+def test_eine_fremde_setuptools_fassung_wird_mit_satz_abgewiesen(tmp_path, monkeypatch):
+    """Die setuptools-Fassung geht in die Bytes ein; das Werkzeug baut nur mit der festgelegten."""
+    modul = _werkzeug()
+    monkeypatch.setattr(modul, "_setuptools_fassung", lambda: "0.0.1")
+    with pytest.raises(modul.PaketFehler, match=r"setuptools 0\.0\.1.*" + re.escape(modul.SETUPTOOLS)):
+        modul.pruefe_bauumgebung()
+
+
 def test_das_skript_im_archiv_ist_ausfuehrbar(paket):
     m = [m for m in _mitglieder(paket / f"{NAME}.tar.gz") if m.name.endswith("install-linux.sh")][0]
     assert m.mode & stat.S_IXUSR
@@ -288,14 +372,43 @@ def _skript(tmp_path, *, uname_s="Linux", uname_m="x86_64", py="3.11", uid="1000
                           capture_output=True, text=True, env=env, timeout=60)
 
 
-@pytest.mark.parametrize("art", ["system", "maschine", "python", "root"])
+#: Je Abweisung: Schalter für ``_skript``, der Satz, der kommen muss, und die Prüfzeile im Skript,
+#: an der er hängt (für die Sabotage unten). Runde 2 (G-A1178 Mangel 3): das Wheel liegt neben
+#: dem Skript, damit kein Fall über die spätere Abweisung «Wheel fehlt» grün wird.
+ABWEISUNGEN = {
+    "system": ({"uname_s": "Darwin"}, "dieses Paket ist für Linux", '[ "$(uname -s)" = "Linux" ]'),
+    "maschine": ({"uname_m": "aarch64"}, "gefunden wurde aarch64", '[ "$(uname -m)" = "x86_64" ]'),
+    "python": ({"py": "3.10"}, "Python 3.10 gefunden, gebraucht wird 3.11 oder 3.12", 'case "$f" in 3.11|3.12)'),
+    "root": ({"uid": "0"}, "bitte nicht als root ausführen", '[ "$(id -u)" != "0" ]'),
+}
+
+
+@pytest.mark.parametrize("art", sorted(ABWEISUNGEN))
 def test_das_skript_weist_ab_mit_satz_und_ausgang_zwei(tmp_path, art):
-    kw = {"system": {"uname_s": "Darwin"}, "maschine": {"uname_m": "aarch64"},
-          "python": {"py": "3.10"}, "root": {"uid": "0"}}[art]
-    r = _skript(tmp_path, **kw)
+    kw, satz, _ = ABWEISUNGEN[art]
+    r = _skript(tmp_path, ordner=_entpackt(tmp_path), **kw)
     assert r.returncode == 2, (r.stdout, r.stderr)
-    assert r.stderr.strip(), "Abweisung ohne Satz"
+    assert satz in r.stderr, (art, r.stderr)
+    assert "Wheel fehlt" not in r.stderr
     assert not (tmp_path / "venv").exists(), "abgewiesen, aber trotzdem etwas angelegt"
+
+
+@pytest.mark.parametrize("art", sorted(ABWEISUNGEN))
+def test_ohne_ihre_pruefzeile_faellt_die_abweisung_durch(tmp_path, art):
+    """Sabotage je Prüfzeile: ohne die Zeile kommt der Satz nicht, die Probe oben hat also Zähne."""
+    kw, satz, zeile = ABWEISUNGEN[art]
+    ordner = _entpackt(tmp_path)
+    skript = ordner / "install-linux.sh"
+    text = skript.read_text(encoding="utf-8")
+    treffer = [z for z in text.splitlines() if zeile in z]
+    assert len(treffer) == 1, f"Prüfzeile für {art} nicht eindeutig: {treffer}"
+    if zeile.startswith("case"):  # die Python-Prüfung: jede Fassung gelten lassen
+        text = text.replace(zeile, 'case "3.11" in 3.11|3.12)')
+    else:
+        text = text.replace(treffer[0], ": # entfernt")
+    skript.write_text(text, encoding="utf-8")
+    r = _skript(tmp_path, ordner=ordner, **kw)
+    assert satz not in r.stderr, "die Abweisung kommt auch ohne ihre Prüfzeile"
 
 
 def test_das_skript_ist_gueltiges_bash_ohne_sudo():
@@ -376,3 +489,159 @@ def test_ein_heim_ohne_schreibrecht_wird_vor_der_installation_gemeldet(tmp_path)
     assert r.returncode == 2, (r.stdout, r.stderr)
     assert ".local/bin" in r.stderr
     assert not (tmp_path / "venv").exists(), "erst geprüft, dann angelegt"
+
+
+# ---------------------------------------------------------------------------- Runde 2, Mangel 4 (Skript)
+# Ein Schein-Python spielt venv, pip und visbox nach: so laufen die Wege des Skripts ohne Netz
+# und ohne echte Installation bis zum Ende.
+
+_SCHEIN_PYTHON = r"""#!/bin/bash
+# Schein-Python für die Probe A1178 (venv, pip und visbox nachgestellt, nichts aus dem Netz).
+hier="$(cd "$(dirname "$0")" && pwd)"
+case "$1" in
+  -c) echo 3.11; exit 0 ;;
+  -m)
+    case "$2" in
+      venv)
+        for a in "$@"; do d="$a"; done
+        mkdir -p "$d/bin" && cp "$0" "$d/bin/python" && echo "home = schein" > "$d/pyvenv.cfg"
+        cp "$hier/schein.conf" "$d/bin/schein.conf"
+        . "$hier/schein.conf"
+        if [ "$ENSUREPIP" = 1 ]; then touch "$d/bin/pip-da"; exit 0; fi
+        echo "ensurepip is not available" >&2; exit 1 ;;
+      pip)
+        [ -e "$hier/pip-da" ] || { echo "No module named pip" >&2; exit 1; }
+        . "$hier/schein.conf"
+        case "$3" in
+          --version) echo "pip 24.0"; exit 0 ;;
+          install)
+            echo "$*" >> "$hier/pip.log"
+            [ "$PIP_RC" = 0 ] || { echo "ERROR: Could not find a version (schein)" >&2; exit "$PIP_RC"; }
+            printf '#!/bin/sh\necho "Visbox 0.3.76"\nexit %s\n' "$VISBOX_RC" > "$hier/visbox"
+            chmod 755 "$hier/visbox"; exit 0 ;;
+        esac ;;
+    esac ;;
+esac
+echo "schein: unbekannter Aufruf $*" >&2; exit 9
+"""
+
+
+def _lauf(tmp_path, *, ensurepip=1, pip_rc=0, visbox_rc=0, ordner=None, heim=None, ziel=None):
+    """Das Skript bis zum Ende, mit Schein-Python; gibt (Ergebnis, Ziel, Heim) zurück."""
+    schein = tmp_path / "schein"
+    schein.mkdir(exist_ok=True)
+    for name, text in (("uname", '#!/bin/sh\ncase "$1" in -m) echo x86_64;; *) echo Linux;; esac\n'),
+                       ("id", "#!/bin/sh\necho 1000\n"), ("python3.11", _SCHEIN_PYTHON)):
+        (schein / name).write_text(text, encoding="utf-8")
+        (schein / name).chmod(0o755)
+    (schein / "schein.conf").write_text(f"ENSUREPIP={ensurepip}\nPIP_RC={pip_rc}\nVISBOX_RC={visbox_rc}\n")
+    heim = heim or tmp_path / "heim"
+    heim.mkdir(exist_ok=True)
+    ziel = ziel or tmp_path / "venv"
+    ordner = ordner or (tmp_path / "entpackt" if (tmp_path / "entpackt").exists() else _entpackt(tmp_path))
+    env = {"PATH": f"{schein}:/usr/bin:/bin", "HOME": str(heim)}
+    r = subprocess.run(["bash", str(ordner / "install-linux.sh"), "--ziel", str(ziel),
+                        "--python", str(schein / "python3.11")],
+                       capture_output=True, text=True, env=env, timeout=60)
+    return r, ziel, heim
+
+
+def test_der_schein_lauf_endet_gruen(tmp_path):
+    """Gegenstück zu den Fehlerfällen: alles gelingt, Ausgang 0, Befehl verknüpft."""
+    r, ziel, heim = _lauf(tmp_path)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "Fertig: Visbox 0.3.76" in r.stdout
+    assert os.readlink(heim / ".local" / "bin" / "visbox") == str(ziel / "bin" / "visbox")
+
+
+def test_scheitert_visbox_version_endet_das_skript_nicht_mit_null(tmp_path):
+    """Mangel 4a: «Fertig» nur, wenn ``visbox --version`` gelingt."""
+    r, _, _ = _lauf(tmp_path, visbox_rc=1)
+    assert r.returncode != 0, (r.stdout, r.stderr)
+    assert "Fertig" not in r.stdout
+    assert "visbox --version" in r.stderr and "Nächster Schritt" in r.stderr, r.stderr
+
+
+def test_eine_halb_angelegte_umgebung_wird_ergaenzt(tmp_path):
+    """Mangel 4b: erst scheitert venv (kein ensurepip), der zweite Lauf ergänzt pip und wird fertig."""
+    r1, ziel, _ = _lauf(tmp_path, ensurepip=0)
+    assert r1.returncode != 0 and "Nächster Schritt" in r1.stderr, (r1.stdout, r1.stderr)
+    assert (ziel / "bin" / "python").exists() and not (ziel / "bin" / "pip-da").exists()
+    r2, _, _ = _lauf(tmp_path, ensurepip=1)
+    assert r2.returncode == 0, (r2.stdout, r2.stderr)
+    assert "unvollständig" in r2.stdout, r2.stdout
+    assert (ziel / "bin" / "pip-da").exists()
+
+
+def test_ein_ziel_mit_python_aber_ohne_venv_wird_abgewiesen(tmp_path):
+    ziel = tmp_path / "fremd"
+    (ziel / "bin").mkdir(parents=True)
+    (ziel / "bin" / "python").write_text("#!/bin/sh\nexit 0\n")
+    (ziel / "bin" / "python").chmod(0o755)
+    r, _, heim = _lauf(tmp_path, ziel=ziel)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "keine Python-Umgebung" in r.stderr
+    assert not (ziel / "pyvenv.cfg").exists()
+
+
+@pytest.mark.parametrize("art", ["datei", "fremde-verknuepfung"])
+def test_ein_fremder_befehl_visbox_wird_nicht_ersetzt(tmp_path, art):
+    """Mangel 4c: liegt schon ein anderes ``~/.local/bin/visbox``, Satz und Ausgang 2, nichts angelegt."""
+    heim = tmp_path / "heim"
+    (heim / ".local" / "bin").mkdir(parents=True)
+    befehl = heim / ".local" / "bin" / "visbox"
+    if art == "datei":
+        befehl.write_text("#!/bin/sh\necho fremd\n")
+    else:
+        befehl.symlink_to(tmp_path / "anderswo" / "visbox")
+    vorher = os.readlink(befehl) if befehl.is_symlink() else befehl.read_text()
+    r, ziel, _ = _lauf(tmp_path, heim=heim)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "schon ein anderer Befehl visbox" in r.stderr and "Nächster Schritt" in r.stderr, r.stderr
+    nachher = os.readlink(befehl) if befehl.is_symlink() else befehl.read_text()
+    assert nachher == vorher
+    assert not ziel.exists(), "erst geprüft, dann angelegt"
+
+
+def test_der_zweite_lauf_laesst_die_eigene_verknuepfung_stehen(tmp_path):
+    r1, ziel, heim = _lauf(tmp_path)
+    assert r1.returncode == 0, r1.stderr
+    befehl = heim / ".local" / "bin" / "visbox"
+    vorher = os.lstat(befehl)
+    time.sleep(0.05)
+    r2, _, _ = _lauf(tmp_path)
+    assert r2.returncode == 0, (r2.stdout, r2.stderr)
+    nachher = os.lstat(befehl)
+    assert (nachher.st_ino, nachher.st_mtime_ns) == (vorher.st_ino, vorher.st_mtime_ns)
+
+
+@pytest.mark.parametrize("schritt", ["rechenumgebung", "wheel"])
+def test_ein_pip_fehler_endet_mit_satz_und_naechstem_schritt(tmp_path, schritt):
+    """Mangel 4d: kein Netz, falsche Prüfsumme: Satz mit nächstem Schritt statt nur Ausgang 1."""
+    if schritt == "wheel":
+        # erst die Rechen-Umgebung gelingen lassen, dann scheitert nur die Installation des Wheels
+        ordner = _entpackt(tmp_path)
+        text = (ordner / "install-linux.sh").read_text(encoding="utf-8")
+        (ordner / "install-linux.sh").write_text(
+            text.replace('-r "$hier/anforderungen-linux.txt"', '-r "$hier/anforderungen-linux.txt" --schein-gut'),
+            encoding="utf-8")
+        _SCHEIN = _SCHEIN_PYTHON.replace(
+            'echo "$*" >> "$hier/pip.log"',
+            'echo "$*" >> "$hier/pip.log"; case "$*" in *--schein-gut*) exit 0;; esac')
+        r, _, _ = _lauf_mit(tmp_path, _SCHEIN, pip_rc=1, ordner=ordner)
+        erwartet = "Visbox selbst liess sich nicht installieren"
+    else:
+        r, _, _ = _lauf(tmp_path, pip_rc=1)
+        erwartet = "Rechen-Umgebung liess sich nicht installieren"
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert erwartet in r.stderr and "Nächster Schritt" in r.stderr, r.stderr
+    assert "Fertig" not in r.stdout
+
+
+def _lauf_mit(tmp_path, schein_python, **kw):
+    global _SCHEIN_PYTHON
+    alt, _SCHEIN_PYTHON = _SCHEIN_PYTHON, schein_python
+    try:
+        return _lauf(tmp_path, **kw)
+    finally:
+        _SCHEIN_PYTHON = alt
