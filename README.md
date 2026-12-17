@@ -18,6 +18,25 @@ und eine erfundene Kubatur nachweislich durchfallen lässt.
 
 ---
 
+## Installation
+
+**Linux (x86_64), ohne das Repo zu klonen:** die Datei `visbox-<fassung>-linux-x86_64.tar.gz`
+einer Freigabe herunterladen, dann
+
+    tar xzf visbox-<fassung>-linux-x86_64.tar.gz
+    cd visbox-<fassung>-linux-x86_64
+    ./install-linux.sh
+    visbox
+
+Das Skript braucht Python 3.11 oder 3.12 und kein root. Es legt eine eigene Umgebung unter
+`~/.local/share/visbox/venv` an, installiert die Rechen-Umgebung mit festen Fassungen und
+Prüfsummen (`anforderungen-linux.txt`, nur fertige Wheels vom Standard-Paketindex) und legt
+den Befehl `visbox` nach `~/.local/bin`. Ein zweiter Lauf ergänzt nur. Die Modellgewichte
+liegen nicht im Paket; `visbox --selbsttest` nennt den Modellordner. Gebaut wird die Datei mit
+`python3 tools/linux_paket.py` (nach `dist/`, mit `SHA256SUMS`).
+
+**Aus dem Repo:** wie im nächsten Abschnitt.
+
 ## Starten
 
 Voraussetzung: Python 3.11 oder neuer. Im geklonten Ordner einmal installieren:
@@ -160,7 +179,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **15692**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **15756**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---
