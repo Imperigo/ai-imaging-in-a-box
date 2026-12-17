@@ -218,18 +218,38 @@ class _Beenden:
     ab, denn ein abgebrochenes Aufräumen liesse genau die Kinder zurück, die es beenden soll. Das
     Aufräumen selbst ist begrenzt (Fristen ``FRIST_INT_S`` und ``FRIST_TERM_S``, dann SIGKILL),
     ein Hängen ist darum nicht zu befürchten.
+
+    **Gesperrt** (Runde 2, G-A1180 R1 Mangel 1): Endet die Fläche selbst, räumt ``main`` auf, ohne
+    dass ein Signal kam; das erste Signal *während* dieses Aufräumens hätte sonst KeyboardInterrupt
+    mitten im ``finally`` ausgelöst und den Abholer samt Enkel verwaist zurückgelassen. Darum sperrt
+    ``main`` den Handler, bevor es aufräumt: Gesperrt wird jedes Signal nur vermerkt (das erste als
+    Anlass in ``beendet_durch``). Dasselbe gilt kurz um den Start der Fläche, damit ein Signal dort
+    nicht eine Fläche ohne bekannte Kennung zurücklässt; ``entsperren`` löst ein dabei vermerktes
+    Signal danach einmal aus, wenn die Fläche bekannt ist.
     """
 
     def __init__(self):
         self.beendet_durch: int | None = None
         self.spaeter: list[int] = []
+        self.gesperrt = False
 
     def __call__(self, nr, _rahmen):
         if self.beendet_durch is not None:
             self.spaeter.append(nr)
             return
         self.beendet_durch = nr
-        raise KeyboardInterrupt
+        if not self.gesperrt:
+            raise KeyboardInterrupt
+
+    def sperren(self) -> None:
+        """Ab jetzt wird jedes Signal nur vermerkt (Aufräumen, Start der Fläche)."""
+        self.gesperrt = True
+
+    def entsperren(self) -> None:
+        """Nach dem Start der Fläche: Kam inzwischen ein Signal, wirkt es jetzt, einmal."""
+        self.gesperrt = False
+        if self.beendet_durch is not None:
+            raise KeyboardInterrupt
 
 
 def _beenden_anmelden() -> _Beenden:
@@ -416,23 +436,34 @@ def main(argv=None) -> int:
           + ("" if a.ohne_abholer else f", Abholer alle {a.takt:g} s")
           + f". Aufträge und Bilder unter {daten.name}/. Beenden mit Strg+C.")
 
-    _beenden_anmelden()
+    halter = _beenden_anmelden()
     schleife = None
+    # Gesperrt starten: Ein Signal mitten in ``Popen`` liesse sonst eine Fläche zurück, deren
+    # Kennung ``visbox`` nie erfährt (Runde 2). Es wird vermerkt und wirkt beim ``entsperren``.
+    halter.sperren()
     try:
         fl = subprocess.Popen(flaeche_befehl, env=env, **_EIGENE_GRUPPE)
     except OSError as fehler:
         print(f"Die Fläche liess sich nicht starten: {fehler.strerror or fehler}.")
         return 2
     try:
+        halter.entsperren()
         if abholer_befehl:
             schleife = _Abholschleife(abholer_befehl, a.takt, env)
             schleife.starte()
         code = fl.wait()
+        # Die Fläche endete selbst. Ab hier wird jedes Signal nur vermerkt: Das Aufräumen läuft
+        # bis zum Ende (Runde 2, G-A1180 R1 Mangel 1). Als letzte Zeile im ``try``, nicht erst im
+        # ``finally``: Ein Signal vor dieser Zeile landet noch im ``except`` unten.
+        halter.sperren()
     except KeyboardInterrupt:
         # Ein Beende-Signal (oder Strg+C vor dem Anmelden): geordnet aufräumen und mit 0 enden.
         # 0 statt 128+n, weil das Aufräumen vollständig läuft; ``tests/test_a1180_beenden.py``.
         code = 0
     finally:
+        # Gesperrt ist der Handler hier schon (nach einem Signal ist ``beendet_durch`` gesetzt,
+        # sonst durch die Zeile oben); diese Zeile hält es für jeden anderen Weg hierher fest.
+        halter.sperren()
         # ERST DER ABHOLER, DANN DIE FLÄCHE: Ein Durchgang ohne Fläche hätte keinen, der ihm
         # Aufträge freigibt, und beide Prozesse gehören zu diesem einen Befehl.
         if schleife is not None:
