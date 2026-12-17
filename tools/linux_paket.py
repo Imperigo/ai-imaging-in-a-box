@@ -5,7 +5,7 @@
     python3 tools/linux_paket.py --freigabe       # Bau für eine Freigabe: genau setuptools 78.1.1
 
 Ergebnis: ``visbox-<fassung>-linux-x86_64.tar.gz`` und ``SHA256SUMS`` daneben. Im Archiv liegt
-ein Ordner gleichen Namens mit genau vier Dateien:
+ein Ordner gleichen Namens mit genau fünf Dateien:
 
 * ``visbox-<fassung>-py3-none-any.whl``: das Paket ``aiimaging`` und unter
   ``aiimaging/_beilage/`` die Fläche (``oberflaeche/``), der Abholer (``tools/abholen.py``)
@@ -13,8 +13,8 @@ ein Ordner gleichen Namens mit genau vier Dateien:
   im Repo. So tragen die relativen Pfade in ``server.py`` und ``abholen.py`` ohne Änderung,
   und ``visbox`` (A1177) findet beide neben dem Paket. Die Beilage wird nur in einen
   Zwischenordner kopiert, nie ins Repo.
-* ``install-linux.sh``, ``anforderungen-linux.txt``, ``LIESMICH-LINUX.txt`` aus
-  ``packaging/linux/``.
+* ``install-linux.sh``, ``anforderungen-linux.txt``, ``LIESMICH-LINUX.txt`` und der geprüfte
+  Lizenzhinweis ``HINWEIS-LIZENZEN.txt`` (A1183, seit A1184 im Archiv) aus ``packaging/linux/``.
 
 Gleicher Kopf, gleiche Bytes: Zeitstempel kommen aus ``SOURCE_DATE_EPOCH`` (sonst aus der Zeit
 des letzten Commits), Eigentümer und Rechte im Archiv sind fest. Ohne Netz: das Wheel wird ohne
@@ -48,7 +48,7 @@ from pathlib import Path
 
 WURZEL = Path(__file__).resolve().parents[1]
 LINUX = WURZEL / "packaging" / "linux"
-BEIGABEN = ("install-linux.sh", "anforderungen-linux.txt", "LIESMICH-LINUX.txt")
+BEIGABEN = ("install-linux.sh", "anforderungen-linux.txt", "LIESMICH-LINUX.txt", "HINWEIS-LIZENZEN.txt")
 #: Was als Beilage ins Wheel geht, relativ zum Repo (Quelle) und zu ``_beilage/`` (Ziel).
 BEILAGE = ("oberflaeche/server.py", "oberflaeche/seite.html", "oberflaeche/rundruf.py",
            "tools/abholen.py", "kosmovis/apps/visbox-knoten/dist")
@@ -121,6 +121,24 @@ def pruefe_bauumgebung(freigabe: bool = True) -> str:
             f"Umgebung «python3 -m pip install setuptools=={SETUPTOOLS}» und das Werkzeug mit deren "
             "Python aufrufen. Für einen gewöhnlichen Bau ohne Freigabe genügt der Aufruf ohne --freigabe.")
     return gefunden
+
+
+def pruefe_beigaben() -> None:
+    """Jede Beigabe liegt lesbar in ``packaging/linux/``; sonst :class:`PaketFehler` mit Satz (A1184).
+
+    Vor dem Bau des Wheels: fehlt etwa der Lizenzhinweis, endet das Werkzeug mit Ausgang 1 und
+    schreibt nichts, statt nach dem Bau mit einem Traceback abzubrechen.
+    """
+    fehlt = []
+    for b in BEIGABEN:
+        try:
+            (LINUX / b).read_bytes()
+        except OSError as e:
+            fehlt.append(f"{b} ({e.strerror or type(e).__name__})")
+    if fehlt:
+        raise PaketFehler("Beigabe fehlt oder ist nicht lesbar in packaging/linux/: " + ", ".join(fehlt)
+                          + ". Ohne sie wird kein Archiv geschrieben; nächster Schritt: den Stand des "
+                          "Repos prüfen.")
 
 
 def _rechte_festlegen(wurzel: Path) -> None:
@@ -264,6 +282,7 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     zeit = zeitpunkt()
     try:
+        pruefe_beigaben()
         st = pruefe_bauumgebung(freigabe=a.freigabe)
         print(f"Bau mit setuptools {st}" + (" (festgelegt für die Freigabe)" if a.freigabe else
               f" (gewöhnlicher Bau; für eine Freigabe --freigabe, verlangt setuptools {SETUPTOOLS})"))
