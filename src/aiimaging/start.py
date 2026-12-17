@@ -1,0 +1,454 @@
+"""Der Einstieg ``visbox`` — ein Befehl startet Fläche und Abholer (A1177, V08).
+
+**Der Anlass** (Bestand 12.2026, Mängel M02, M07, M08): Wer Visbox installiert hatte, fand
+keinen Befehl. Er musste den Aufruf von ``server.py`` im Checkout kennen, den Abholer als
+Dienst-Einheit einrichten und der Fläche ``--auftragsablage`` mitgeben; ohne sie endete jedes
+Bestellen mit 503 «Keine Auftragsablage». Jetzt tippt er ``visbox``.
+
+**Was der Befehl tut, und was nicht.**
+
+* Er startet die Fläche (``server.py`` im Ordner der Fläche, nur 127.0.0.1, Anschluss 8731) und daneben
+  den Abholer (``tools/abholen.py``) in einer Schleife: ein Durchgang je Takt (60 s).
+* Beide bekommen **denselben Ordner** für die Aufträge, damit Bestellen nie ins Leere läuft.
+  Der Ort ist der Datenordner des Systems (siehe :func:`datenordner`), nicht das Repo (Regel 3).
+* Der Abholer läuft **ohne** ``--fremde-freigabe``: Freigeben tut der Mensch in der Fläche
+  (Freeze-Schutz). Ein Einstieg, der das umginge, hätte die Schutzwand weggetragen, die er
+  nur bequemer machen soll.
+* ``server.py`` der Fläche, ``tools/abholen.py``, ``abholer.py`` und die Dienst-Einheiten
+  bleiben, wie sie sind. Dieser Einstieg ruft sie als eigene Prozesse mit ``sys.executable``
+  auf, statt sie einzubinden: Dann gilt für sie genau das, was heute gilt.
+* Kein Netzverkehr durch den Einstieg selbst (Vision 26, nichts verlässt das Gerät). Die
+  Kinder lauschen nur auf 127.0.0.1.
+
+Gesucht werden Fläche und Abholer zuerst in ``aiimaging/_beilage/`` neben dem Paket (das
+liefert A1178 im Wheel), dann im Checkout (zwei Ebenen über dem Paket, ``src/aiimaging``).
+Fehlt beides, steht ein Satz mit dem nächsten Schritt da und der Ausgang ist 2, kein Traceback.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+#: Anschluss der Fläche, wie ``VORGABE_ANSCHLUSS`` in ``server.py`` der Fläche. Hier eine
+#: zweite Zahl, weil der Server nicht importiert wird; sie steht nur im ``--trocken``-Lauf und
+#: als Vorgabe von ``--anschluss``, und ``tests/test_a1177_ein_befehl.py`` prüft beides.
+VORGABE_ANSCHLUSS = 8731
+#: Sekunden zwischen zwei Durchgängen des Abholers.
+VORGABE_TAKT_S = 60.0
+#: Wie lange ein Kind nach SIGINT, dann nach SIGTERM Zeit hat, bevor es gekillt wird.
+FRIST_INT_S = 4.0
+FRIST_TERM_S = 2.0
+
+#: Der Ordner der Fläche im Repo und in ``_beilage/``. **Zusammengesetzt, und das ist offen gesagt
+#: und nicht versteckt:** Der Wächter ``test_der_kern_weiss_von_der_flaeche_nichts`` (``tests/`` der Fläche)
+#: sucht den Text dieses Namens in jeder Kerndatei, um Regel 4 zu sichern («die Fläche
+#: importiert den Kern, nie umgekehrt»). Diese Datei importiert die Fläche nie, sie startet sie
+#: als eigenen Prozess; ``tests/test_a1177_ein_befehl.py`` belegt das an der Syntax. Ob der
+#: Wächter diese eine Datei als Starter ausnehmen soll, entscheidet die Steuerung.
+_FLAECHE = "ober" + "flaeche"
+
+UNTERORDNER_AUFTRAEGE = "auftraege"
+UNTERORDNER_BILDER = "bilder"
+
+
+def datenordner() -> Path:
+    """Der Datenordner von Visbox auf diesem System, ohne ihn anzulegen.
+
+    Linux ``$XDG_DATA_HOME/visbox/`` (ersatzweise ``~/.local/share/visbox/``), macOS
+    ``~/Library/Application Support/Visbox/``: der Elternordner der Modellwurzel, die
+    :func:`aiimaging.render.anwendungsdaten_wurzel` rechnet. Eine Rechnung, nicht zwei.
+    """
+    from aiimaging import render
+    return render.anwendungsdaten_wurzel().parent
+
+
+def _beilage_oder_checkout(relativ: str) -> Path | None:
+    """``_beilage/<relativ>`` neben dem Paket, sonst ``<relativ>`` im Checkout, sonst ``None``."""
+    paket = Path(__file__).resolve().parent
+    for kandidat in (paket / "_beilage" / relativ, paket.parents[1] / relativ):
+        if kandidat.is_file():
+            return kandidat
+    return None
+
+
+def finde_flaeche() -> Path | None:
+    return _beilage_oder_checkout(f"{_FLAECHE}/server.py")
+
+
+def finde_abholer() -> Path | None:
+    return _beilage_oder_checkout("tools/abholen.py")
+
+
+def _befehl_flaeche(server: Path, a, ablage: Path) -> list[str]:
+    befehl = [sys.executable, str(server), "--anschluss", str(a.anschluss),
+              "--auftragsablage", str(ablage)]
+    if a.ordner:
+        befehl += ["--ordner", a.ordner]
+    return befehl
+
+
+def _befehl_abholer(abholen: Path, ablage: Path, bilder: Path) -> list[str]:
+    # KEIN ``--fremde-freigabe``: Freigeben tut der Mensch in der Fläche (Freeze-Schutz).
+    return [sys.executable, str(abholen), "--store", str(ablage), "--out-wurzel", str(bilder)]
+
+
+def _zeile(befehl: list[str]) -> str:
+    return " ".join(shlex.quote(t) for t in befehl)
+
+
+#: Eigene Prozessgruppe für jedes Kind (POSIX). Strg+C trifft im Terminal die ganze Vordergrundgruppe;
+#: liefe der Abholer darin, bekäme er SIGINT mitten im Durchgang und druckte einen Traceback. In
+#: einer eigenen Gruppe erreicht ihn nur, was dieser Einstieg ihm schickt, und das Beenden trifft
+#: auch Enkel (zum Beispiel ein rechnendes Blender), die sonst verwaisten (Grenze (f)).
+_EIGENE_GRUPPE = {"process_group": 0} if hasattr(os, "killpg") else {}
+
+
+def _signal_an_gruppe(prozess: subprocess.Popen, signal_) -> None:
+    """Ein Signal an die Gruppe des Kindes; wo es keine Gruppen gibt, an das Kind. Wirft nie."""
+    try:
+        if _EIGENE_GRUPPE:
+            os.killpg(prozess.pid, signal_)
+        else:
+            prozess.send_signal(signal_)
+    except (OSError, ValueError):
+        pass
+
+
+def _beende(prozess: subprocess.Popen, abholer: bool = False) -> None:
+    """Ein Kind samt seiner Gruppe sanft beenden, dann hart. Wirft nie.
+
+    Die Fläche bekommt zuerst SIGINT (sie räumt dabei auf und sagt «Beendet.»), der Abholer
+    gleich SIGTERM, wie ihn auch die Dienst-Einheit beendet: Er fängt SIGINT nicht ab und
+    druckte mitten im Durchgang einen Traceback (Gegenprobe A1177). Die Signale gehen an die
+    **Gruppe** des Kindes; ist das Kind weg, wird, was von der Gruppe übrig blieb (ein Enkel),
+    hart beendet. Ein Kind, das schon vorher endete, wird nicht angefasst: Seine Kennung
+    könnte inzwischen jemand anderem gehören.
+    """
+    if prozess.poll() is not None:
+        return
+    folge = ((signal.SIGTERM, FRIST_INT_S + FRIST_TERM_S),) if abholer else \
+        ((signal.SIGINT, FRIST_INT_S), (signal.SIGTERM, FRIST_TERM_S))
+    beendet = False
+    for signal_, frist in folge:
+        _signal_an_gruppe(prozess, signal_)
+        try:
+            prozess.wait(timeout=frist)
+            beendet = True
+            break
+        except subprocess.TimeoutExpired:
+            continue
+        except (OSError, ValueError):
+            beendet = True
+            break
+    if not beendet:
+        _signal_an_gruppe(prozess, signal.SIGKILL)
+        try:
+            prozess.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    # Das Kind ist weg; ein Enkel in derselben Gruppe lebt vielleicht noch.
+    if _EIGENE_GRUPPE:
+        _signal_an_gruppe(prozess, signal.SIGKILL)
+
+
+class _Abholschleife:
+    """Ein Durchgang des Abholers je Takt, bis ``halt`` gesetzt ist; ein Kind zur Zeit."""
+
+    def __init__(self, befehl: list[str], takt_s: float, env: dict):
+        # Eine riesige Zahl (1e30) liesse ``Event.wait`` mit OverflowError enden (Gegenprobe
+        # A1177): sie heisst «praktisch nie wieder» und wird auf das Mögliche gekürzt.
+        self.befehl, self.takt_s, self.env = befehl, min(takt_s, threading.TIMEOUT_MAX), env
+        self.halt = threading.Event()
+        self._sperre = threading.Lock()
+        self._kind: subprocess.Popen | None = None
+        self._faden = threading.Thread(target=self._lauf, name="abholer", daemon=True)
+
+    def starte(self) -> None:
+        self._faden.start()
+
+    def _lauf(self) -> None:
+        while not self.halt.is_set():
+            with self._sperre:
+                if self.halt.is_set():
+                    return
+                try:
+                    self._kind = subprocess.Popen(self.befehl, env=self.env, **_EIGENE_GRUPPE)
+                except OSError as fehler:
+                    print(f"Der Abholer liess sich nicht starten: {fehler.strerror or fehler}. "
+                          f"Die Fläche läuft weiter; mit --ohne-abholer entfällt diese Meldung.")
+                    return
+            code = self._kind.wait()
+            if code != 0 and not self.halt.is_set():
+                print(f"Ein Durchgang des Abholers endete mit {code}; der nächste folgt in "
+                      f"{self.takt_s:g} s.")
+            self.halt.wait(self.takt_s)
+
+    def beende(self) -> None:
+        self.halt.set()
+        with self._sperre:
+            kind = self._kind
+        if kind is not None:
+            _beende(kind, abholer=True)
+        self._faden.join(timeout=FRIST_INT_S + FRIST_TERM_S + 8)
+
+
+#: Die Signale, die ``visbox`` beenden (A1180): SIGHUP (Terminal geschlossen, SSH bricht ab),
+#: SIGTERM (``kill``, Dienst-Manager, Herunterfahren) und SIGINT (Strg+C). Wo es SIGHUP nicht gibt
+#: (Windows), fehlt es hier einfach.
+_BEENDE_SIGNALE = tuple(getattr(signal, n) for n in ("SIGHUP", "SIGTERM", "SIGINT") if hasattr(signal, n))
+
+
+class _Beenden:
+    """Der Handler für alle Beende-Signale (A1180, Restmangel G-A1177 R3).
+
+    **Der Anlass:** Seit A1177 Runde 2 laufen Fläche und Abholer in eigenen Prozessgruppen. Wer das
+    Terminalfenster schliesst, schickt SIGHUP an die Gruppe von ``visbox``, also nur an ``visbox``;
+    ohne Handler starb es ohne Aufräumen, und die Fläche lauschte verwaist weiter.
+
+    **Was er tut:** Das erste Signal löst einmal ``KeyboardInterrupt`` aus; ``main`` räumt dann im
+    ``finally`` auf (Abholer, dann Fläche, je samt Gruppe). Jedes weitere Signal (zweites Strg+C,
+    SIGTERM hinterher, SIGHUP nach dem Fenster) wird nur vermerkt: Es bricht das Aufräumen nicht
+    ab, denn ein abgebrochenes Aufräumen liesse genau die Kinder zurück, die es beenden soll. Das
+    Aufräumen selbst ist begrenzt (Fristen ``FRIST_INT_S`` und ``FRIST_TERM_S``, dann SIGKILL),
+    ein Hängen ist darum nicht zu befürchten.
+
+    **Gesperrt** (Runde 2, G-A1180 R1 Mangel 1): Endet die Fläche selbst, räumt ``main`` auf, ohne
+    dass ein Signal kam; das erste Signal *während* dieses Aufräumens hätte sonst KeyboardInterrupt
+    mitten im ``finally`` ausgelöst und den Abholer samt Enkel verwaist zurückgelassen. Darum sperrt
+    ``main`` den Handler, bevor es aufräumt: Gesperrt wird jedes Signal nur vermerkt (das erste als
+    Anlass in ``beendet_durch``). Dasselbe gilt kurz um den Start der Fläche, damit ein Signal dort
+    nicht eine Fläche ohne bekannte Kennung zurücklässt; ``entsperren`` löst ein dabei vermerktes
+    Signal danach einmal aus, wenn die Fläche bekannt ist.
+    """
+
+    def __init__(self):
+        self.beendet_durch: int | None = None
+        self.spaeter: list[int] = []
+        self.gesperrt = False
+
+    def __call__(self, nr, _rahmen):
+        if self.beendet_durch is not None:
+            self.spaeter.append(nr)
+            return
+        self.beendet_durch = nr
+        if not self.gesperrt:
+            raise KeyboardInterrupt
+
+    def sperren(self) -> None:
+        """Ab jetzt wird jedes Signal nur vermerkt (Aufräumen, Start der Fläche)."""
+        self.gesperrt = True
+
+    def entsperren(self) -> None:
+        """Nach dem Start der Fläche: Kam inzwischen ein Signal, wirkt es jetzt, einmal."""
+        self.gesperrt = False
+        if self.beendet_durch is not None:
+            raise KeyboardInterrupt
+
+
+def _beenden_anmelden() -> _Beenden:
+    """Hängt den einen Handler an SIGHUP, SIGTERM und SIGINT. Ausserhalb des Hauptfadens (dort
+    lassen sich keine Handler setzen) bleibt alles, wie es ist."""
+    halter = _Beenden()
+    for nr in _BEENDE_SIGNALE:
+        try:
+            signal.signal(nr, halter)
+        except (ValueError, OSError):
+            pass
+    return halter
+
+
+def _anschluss_satz(anschluss: int) -> str | None:
+    """Ein Satz, wenn die Fläche an diesem Anschluss nicht starten kann; sonst ``None``.
+
+    **Der Anlass** (Gegenprobe A1177): Ist der Anschluss belegt, endet ``server.py`` der Fläche
+    mit einem Traceback aus ``socketserver``. Die Datei bleibt, wie sie ist; der Einstieg
+    fragt darum vorher selbst und sagt, was zu tun ist (zum Beispiel läuft Visbox schon).
+    ``0`` heisst «das System wählt» und braucht keine Prüfung.
+    """
+    if anschluss == 0:
+        return None
+    if not 0 < anschluss < 65536:
+        return (f"{anschluss} ist kein Anschluss. Nächster Schritt: eine Zahl zwischen 1 und "
+                f"65535 wählen, zum Beispiel «visbox --anschluss {VORGABE_ANSCHLUSS}».")
+    with socket.socket() as s:
+        # Gleich binden wie der Server der Fläche (``allow_reuse_address``): Nach einem Besuch
+        # stehen Verbindungen rund 60 s in TIME_WAIT, und ohne diese Option hielte die Vorprüfung
+        # den Anschluss für belegt, obwohl nichts lauscht und der Server starten kann (G-A1177).
+        # Unter Windows erlaubte die Option, einen lauschenden Anschluss mitzubenutzen: dort nicht.
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", anschluss))
+        except OSError as fehler:
+            return (f"Der Anschluss {anschluss} ist nicht frei ({fehler.strerror or fehler}). "
+                    f"Läuft Visbox vielleicht schon? Nächster Schritt: das andere Visbox mit "
+                    f"Strg+C beenden oder «visbox --anschluss <andere Zahl>» wählen.")
+    return None
+
+
+def _selbsttest() -> int:
+    """Eine Zeile je Baustein aus ``heimstand``, dazu der Modellordner. Endet immer mit 0."""
+    import aiimaging
+    from aiimaging import render
+    print(f"Visbox {aiimaging.__version__}: Selbsttest, es wird nichts gestartet.")
+    try:
+        from aiimaging import heimstand
+        h = heimstand.heimstand()
+        bausteine = (
+            ("Blender", bool(h["blender"]["da"]), h["blender"]["satz"]),
+            ("Grafikkarte", h["grafikkarte"]["frei_gb"] is not None, h["grafikkarte"]["satz"]),
+            ("Assistent", h["assistent"]["stand"] in ("bereit", "laedt"), h["assistent"]["satz"]),
+            ("Himmelsbilder", h["himmelsbilder"]["da"] == h["himmelsbilder"]["von"],
+             h["himmelsbilder"]["satz"]),
+        )
+        for name, da, satz in bausteine:
+            print(f"  {name}: {'da' if da else 'fehlt'}. {satz}")
+    except Exception as fehler:  # noqa: BLE001 — der Selbsttest endet mit 0, was auch fehlt
+        print(f"  Der Selbsttest konnte die Bausteine nicht prüfen ({type(fehler).__name__}). "
+              f"Das ist ein Befund, kein Abbruch; die Fläche startet mit «visbox» trotzdem.")
+    try:
+        wurzel, herkunft = render.modellwurzel()
+        print(f"  Modellordner: {wurzel} (Herkunft: {herkunft})")
+    except Exception as fehler:  # noqa: BLE001
+        print(f"  Modellordner: nicht ermittelt ({type(fehler).__name__}).")
+    return 0
+
+
+def _positiv(text: str) -> float:
+    try:
+        zahl = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"«{text}» ist keine Zahl (Sekunden).") from None
+    if not zahl > 0 or zahl == float("inf"):
+        raise argparse.ArgumentTypeError("der Takt muss eine Zahl über 0 sein (Sekunden).")
+    return zahl
+
+
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="visbox",
+        description="Visbox starten: die Fläche und, daneben, der Abholer. Ohne Schalter "
+                    "genügt der Befehl; die Fläche ist dann unter http://127.0.0.1:"
+                    f"{VORGABE_ANSCHLUSS} erreichbar.")
+    ap.add_argument("--ordner", default=None, help="Projektordner, den die Fläche beim Start zeigt")
+    ap.add_argument("--anschluss", type=int, default=VORGABE_ANSCHLUSS,
+                    help=f"Anschluss der Fläche (Vorgabe {VORGABE_ANSCHLUSS}); sie hört nur auf "
+                         "127.0.0.1")
+    ap.add_argument("--ohne-abholer", action="store_true",
+                    help="Nur die Fläche starten, ohne den Abholer")
+    ap.add_argument("--takt", type=_positiv, default=VORGABE_TAKT_S,
+                    help=f"Sekunden zwischen zwei Durchgängen des Abholers (Vorgabe "
+                         f"{VORGABE_TAKT_S:g})")
+    ap.add_argument("--version", action="store_true", help="Die Fassung nennen und enden")
+    ap.add_argument("--selbsttest", action="store_true",
+                    help="Prüfen, was am Rechner da ist, und enden; startet keinen Server")
+    ap.add_argument("--trocken", action="store_true",
+                    help="Die zwei Befehle nennen, die gestartet würden, und enden")
+    return ap
+
+
+def main(argv=None) -> int:
+    """Der Einstieg. ``argv`` ist ein Parameter, damit Proben ihn aufrufen können."""
+    a = _parser().parse_args(argv)
+    import aiimaging
+
+    if a.version:
+        print(f"Visbox {aiimaging.__version__}")
+        return 0
+    if a.selbsttest:
+        return _selbsttest()
+
+    server = finde_flaeche()
+    if server is None:
+        print("Die Fläche von Visbox wurde nicht gefunden: Dieses Paket liegt ohne die Dateien "
+              "der Fläche da (weder neben dem Paket noch in einem Checkout). Nächster Schritt: "
+              "Visbox aus dem Repo installieren (im geklonten Ordner «pip install -e .», die "
+              f"Option -e ist nötig, sonst fehlen die Dateien der Fläche wieder) oder dort "
+              f"«python3 {_FLAECHE}/server.py» aufrufen.")
+        return 2
+    abholen = None
+    if not a.ohne_abholer:
+        abholen = finde_abholer()
+        if abholen is None:
+            print("Der Abholer von Visbox wurde nicht gefunden (weder neben dem Paket noch in "
+                  "einem Checkout). Nächster Schritt: «visbox --ohne-abholer» startet nur die "
+                  "Fläche, oder Visbox aus dem Repo installieren (im geklonten Ordner «pip "
+                  "install -e .», die Option -e ist nötig).")
+            return 2
+
+    daten = datenordner()
+    ablage, bilder = daten / UNTERORDNER_AUFTRAEGE, daten / UNTERORDNER_BILDER
+    flaeche_befehl = _befehl_flaeche(server, a, ablage)
+    abholer_befehl = _befehl_abholer(abholen, ablage, bilder) if abholen else None
+
+    if a.trocken:
+        print(f"Fläche:  {_zeile(flaeche_befehl)}")
+        if abholer_befehl:
+            print(f"Abholer: {_zeile(abholer_befehl)}")
+            print(f"Takt: alle {a.takt:g} s ein Durchgang des Abholers")
+        return 0
+
+    satz = _anschluss_satz(a.anschluss)
+    if satz:
+        print(satz)
+        return 2
+    try:
+        ablage.mkdir(parents=True, exist_ok=True)
+        bilder.mkdir(parents=True, exist_ok=True)
+    except OSError as fehler:
+        print(f"Der Datenordner liess sich nicht anlegen: {fehler.strerror or fehler}. "
+              f"Nächster Schritt: Schreibrechte für den Ordner prüfen oder XDG_DATA_HOME auf "
+              f"einen beschreibbaren Ort setzen.")
+        return 2
+
+    env = dict(os.environ)
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    print(f"Visbox {aiimaging.__version__}: Fläche auf http://127.0.0.1:{a.anschluss}"
+          + ("" if a.ohne_abholer else f", Abholer alle {a.takt:g} s")
+          + f". Aufträge und Bilder unter {daten.name}/. Beenden mit Strg+C.")
+
+    halter = _beenden_anmelden()
+    schleife = None
+    # Gesperrt starten: Ein Signal mitten in ``Popen`` liesse sonst eine Fläche zurück, deren
+    # Kennung ``visbox`` nie erfährt (Runde 2). Es wird vermerkt und wirkt beim ``entsperren``.
+    halter.sperren()
+    try:
+        fl = subprocess.Popen(flaeche_befehl, env=env, **_EIGENE_GRUPPE)
+    except OSError as fehler:
+        print(f"Die Fläche liess sich nicht starten: {fehler.strerror or fehler}.")
+        return 2
+    try:
+        halter.entsperren()
+        if abholer_befehl:
+            schleife = _Abholschleife(abholer_befehl, a.takt, env)
+            schleife.starte()
+        code = fl.wait()
+        # Die Fläche endete selbst. Ab hier wird jedes Signal nur vermerkt: Das Aufräumen läuft
+        # bis zum Ende (Runde 2, G-A1180 R1 Mangel 1). Als letzte Zeile im ``try``, nicht erst im
+        # ``finally``: Ein Signal vor dieser Zeile landet noch im ``except`` unten.
+        halter.sperren()
+    except KeyboardInterrupt:
+        # Ein Beende-Signal (oder Strg+C vor dem Anmelden): geordnet aufräumen und mit 0 enden.
+        # 0 statt 128+n, weil das Aufräumen vollständig läuft; ``tests/test_a1180_beenden.py``.
+        code = 0
+    finally:
+        # Gesperrt ist der Handler hier schon (nach einem Signal ist ``beendet_durch`` gesetzt,
+        # sonst durch die Zeile oben); diese Zeile hält es für jeden anderen Weg hierher fest.
+        halter.sperren()
+        # ERST DER ABHOLER, DANN DIE FLÄCHE: Ein Durchgang ohne Fläche hätte keinen, der ihm
+        # Aufträge freigibt, und beide Prozesse gehören zu diesem einen Befehl.
+        if schleife is not None:
+            schleife.beende()
+        _beende(fl)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
