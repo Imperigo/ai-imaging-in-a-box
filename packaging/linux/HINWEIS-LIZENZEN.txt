@@ -13,14 +13,34 @@ Dies ist eine technische Aufstellung, keine Rechtsberatung.
 - Keine Modellgewichte. Die Modellgewichte (rund 10 GB) sind nicht enthalten; sie
   gehören in den Modellordner, den «visbox --selbsttest» nennt, und haben eigene
   Lizenzen.
-- Kein Fremdpaket. Alles Folgende liegt nicht im Archiv.
+- Fremdkomponenten im Visbox-Wheel (gebündelt, nicht vom Paketindex): Das Wheel trägt
+  die Knotenansicht fertig gebaut unter aiimaging/_beilage/kosmovis/apps/visbox-knoten/dist/.
+  Darin liegen
+  · React, three.js und zustand im Bündel assets/*.js (MIT; laut NOTICE auch react-dom,
+    scheduler, zod und html-to-image, MIT),
+  · die Schriften IBM Plex Mono, Lato und PT Sans Narrow (SIL OFL-1.1, die Lizenztexte
+    liegen in dist/fonts/),
+  · CC0-Bilddaten: Materialtexturen von ambientCG (dist/vis/materialien/) und
+    Himmelsbilder von Poly Haven (dist/vis/stimmungen/); die Quellen stehen in den
+    Dateien quellen.json daneben.
+  Herkunft, Lizenz und Prüfsummen im NOTICE, das im Wheel unter
+  visbox-<Fassung>.dist-info/licenses/NOTICE liegt, Abschnitt «Die Knotenansicht im
+  Browser».
+- Sonst kein Fremdpaket. Alles Folgende liegt nicht im Archiv.
 
 2 · Was install-linux.sh vom Paketindex nachlädt
 ------------------------------------------------
 pip holt beim ersten Installieren 60 Pakete vom Standard-Paketindex (pypi.org), jedes
 in der Fassung und mit der Prüfsumme aus anforderungen-linux.txt. Sie kommen direkt
 von ihren Herausgebern, nicht von Visbox. Ihre Lizenzdateien liegen nach der
-Installation in der Umgebung unter lib/python3.*/site-packages/*.dist-info/.
+Installation in der Umgebung unter lib/python3.*/site-packages/*.dist-info/, mit drei
+Ausnahmen:
+  · cuda-toolkit: keine Lizenzdatei im Paket (NVIDIA-Metapaket ohne eigenen Inhalt,
+    nur METADATA, WHEEL, RECORD); es wird wie die übrigen NVIDIA-Pakete in b) geführt.
+  · nvidia-cusparselt-cu13: die Lizenzdatei liegt nicht im dist-info, sondern unter
+    lib/python3.*/site-packages/nvidia/cusparselt/LICENSE.txt.
+  · tokenizers: keine Lizenzdatei im Paket; die Lizenz (Apache-2.0) steht in den
+    Paketmetadaten, Näheres in Abschnitt 3.
 
 a) 42 Pakete freier Lizenz (Paket, Fassung, Lizenz laut Paket und Lizenzdatei):
 
@@ -71,7 +91,9 @@ b) NVIDIA: 18 Pakete, nicht ausgeliefert, vom Paketindex, Lizenz von NVIDIA.
    PyTorch zieht sie unter Linux zwingend nach. Die meisten stehen unter
    proprietären Verträgen von NVIDIA (CUDA Toolkit End User License Agreement,
    License Agreement for NVIDIA Software Development Kits, NVIDIA Software License);
-   der Vertrag liegt jedem Paket bei. Wer sie installiert, nimmt sie unter diesen
+   der Vertrag liegt den Paketen bei (ausser bei cuda-toolkit, einem Metapaket ohne
+   Lizenzdatei; bei nvidia-cusparselt-cu13 unter nvidia/cusparselt/LICENSE.txt).
+   Wer sie installiert, nimmt sie unter diesen
    Bedingungen von NVIDIA entgegen. Dazu gehört auch der NVIDIA-Anteil in triton
    (ptxas, cuobjdump, nvdisasm, CUPTI-Bibliotheken, rund 90 MB, ohne eigene
    Lizenzdatei im triton-Paket).
@@ -114,7 +136,10 @@ b) NVIDIA: 18 Pakete, nicht ausgeliefert, vom Paketindex, Lizenz von NVIDIA.
   Python Software Foundation; All Rights Reserved.
 - regex ist aus dem Modul re von CPython 2.6 und 3.1 abgeleitet, copyright (c)
   1998-2001 by Secret Labs AB, lizenziert unter CNRI's Python 1.6 license; alle
-  Ergänzungen stehen unter Apache-2.0.
+  Ergänzungen stehen unter Apache-2.0. Der Text der CNRI Python License liegt dem
+  regex-Paket nicht bei (dessen Lizenzdatei enthält nur diesen Herkunftssatz und
+  Apache-2.0). Bezugsort: https://spdx.org/licenses/CNRI-Python.html, Verweis dort auf
+  https://opensource.org/license/CNRI-Python.
 - requests, NOTICE: «Requests / Copyright 2019 Kenneth Reitz».
 - pillow bringt FreeType mit (FreeType License gewählt, nicht GPL-2.0): Portions of
   this software are copyright © The FreeType Project (www.freetype.org). All rights
@@ -130,6 +155,7 @@ b) NVIDIA: 18 Pakete, nicht ausgeliefert, vom Paketindex, Lizenz von NVIDIA.
   autocommand bestätigt am 17.12.2026: unverändert, von niemandem eingebunden, mit
   setuptools austauschbar; im NOTICE von Visbox deklariert. Lizenztext:
   setuptools/_vendor/autocommand-2.2.2.dist-info/LICENSE (Prüfung, Abschnitt 4.1).
-- shellingham steht unter ISC; regex teilweise unter CNRI-Python; beide sind
-  permissiv (Regel 1 von Visbox nennt ISC, PSF-2.0 und CNRI-Python seit dem
-  17.12.2026 ausdrücklich). Lizenztexte jeweils im *.dist-info des Pakets.
+- shellingham steht unter ISC (Lizenztext im dist-info des Pakets); regex teilweise
+  unter CNRI-Python (Text nicht im Paket, Bezugsort oben); beide sind permissiv
+  (Regel 1 von Visbox nennt ISC, PSF-2.0 und CNRI-Python seit dem 17.12.2026
+  ausdrücklich).

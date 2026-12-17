@@ -39,7 +39,9 @@ und Lizenzdateien wurden für die hier gebundene Fassung trotzdem neu gelesen. W
 abweicht (tokenizers, cuda-toolkit, NVIDIA-Bibliotheken), steht die dort geprüfte Fassung dabei.
 
 **Nicht Gegenstand:** Modellgewichte (nicht im Paket, `LIZENZPRUEFUNG_2026-08-18.md`), das Wheel
-von Visbox selbst (Apache-2.0, `LICENSE` und `NOTICE` im Wheel), pip und venv (kommen mit dem
+von Visbox selbst (Apache-2.0, `LICENSE` und `NOTICE` im Wheel; die darin gebündelte Knotenansicht trägt
+Fremdkomponenten (React, three.js, zustand, OFL-Schriften, CC0-Bilddaten), die laut `NOTICE` geführt und im Hinweis
+Abschnitt 1 genannt sind), pip und venv (kommen mit dem
 Python des Nutzers, werden nicht nachgeladen). Statisch gelinkte Rust-Kisten in `tokenizers`,
 `safetensors`, `hf-xet` bleiben wie in der Binärprüfung §6 ungeprüft.
 
@@ -118,7 +120,7 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | 42 | pillow | 12.3.0 | Expression `MIT-CMU` | 70 307 Byte, 18 Fremdbibliotheken einzeln | Wheel `pillow-12.3.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 115, §4.3: FreeType-Nennung (FTL) im Hinweis Abschnitt 4 |
 | 43 | pygments | 2.21.0 | Expression `BSD-2-Clause` | BSD-2-Clause-Text, dazu `AUTHORS` | Wheel `pygments-2.21.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 44 | pyyaml | 6.0.3 | License `MIT`; Klassifikator `MIT License` | MIT-Text | Wheel `pyyaml-6.0.3-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei) | zulässig | `_yaml…so` linkt libyaml 0.2.5 statisch (am Binary: `yaml_get_version`, «0.2.5»), libyaml ist MIT mit denselben Urhebern |
-| 45 | regex | 2026.7.19 | Expression `Apache-2.0 AND CNRI-Python` | Herkunftssatz CNRI Python 1.6, dann Apache-2.0-Volltext; CNRI-Text selbst fehlt | Wheel `regex-2026.7.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | Herkunftshinweis Secret Labs AB / CNRI im Hinweis Abschnitt 4 |
+| 45 | regex | 2026.7.19 | Expression `Apache-2.0 AND CNRI-Python` | Herkunftssatz CNRI Python 1.6, dann Apache-2.0-Volltext; CNRI-Text selbst fehlt | Wheel `regex-2026.7.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | Herkunftshinweis Secret Labs AB / CNRI und Bezugsort des CNRI-Textes (https://spdx.org/licenses/CNRI-Python.html) im Hinweis Abschnitt 4; Owner-Entscheid 17.12.2026: CNRI-Python gilt als permissiv, die Auflage ist die Nennung |
 | 46 | requests | 2.34.2 | License `Apache-2.0`; Klassifikator `Apache Software License` | Apache-2.0-Volltext, dazu `NOTICE` | Wheel `requests-2.34.2-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | Apache-2.0 §4d: `NOTICE`-Inhalt im Hinweis Abschnitt 4 |
 | 47 | rich | 15.0.0 | License `MIT`; Klassifikator `MIT License` | MIT-Text | Wheel `rich-15.0.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 48 | safetensors | 0.8.0 | Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl` (METADATA, Lizenzdatei) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 117; Rust-Fremdanteil dort offen (§6) |
@@ -141,7 +143,7 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 |---|---|---|
 | certifi, tqdm | MPL-2.0 §3.2: wer die ausführbare Form weitergibt, nennt, wo die Quellform zu haben ist. Visbox gibt beide nicht weiter (pip holt sie), der Hinweis nennt den Bezugsort trotzdem | Abschnitt 3 «MPL-2.0» |
 | typing-extensions (auch in setuptools eingebettet) | PSF-2.0 §2: Lizenz und Copyright-Hinweis der PSF bleiben erhalten | Abschnitt 4, wörtlicher Hinweis |
-| regex | Herkunft aus dem `re`-Modul (Secret Labs AB, CNRI Python 1.6); der CNRI-Text liegt dem Wheel nicht bei | Abschnitt 4 |
+| regex | Herkunft aus dem `re`-Modul (Secret Labs AB, CNRI Python 1.6); der CNRI-Text liegt dem Wheel nicht bei (`regex-2026.7.19.dist-info/licenses/LICENSE.txt` enthält nur den Herkunftssatz und Apache-2.0) | Abschnitt 4: Herkunftssatz und Bezugsort des CNRI-Textes (SPDX-Verzeichnis, dort Verweis auf OSI); die Nennung ist die Auflage |
 | requests | Apache-2.0 §4d: Inhalt der `NOTICE`-Datei | Abschnitt 4, wörtlich |
 | pillow | FreeType License: Nennung in der Dokumentation | Abschnitt 4, wörtlicher Satz |
 | numpy, torch | `libquadmath` (LGPL-2.1+, Ausnahme 101), `libgfortran` und `libgomp` (GPL-3.0+ mit GCC-Ausnahme), GPL-3.0-Text ohne Code in torch | Abschnitt 4; im Produkt-`NOTICE` schon geführt |
