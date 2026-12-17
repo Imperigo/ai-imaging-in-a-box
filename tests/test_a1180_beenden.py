@@ -370,3 +370,137 @@ def test_jedes_signal_hat_einen_handler_und_das_aufraeumen_sperrt_weitere_signal
     handler(signal.SIGINT, None)        # das zweite Signal: still, kein Abbruch
     handler(signal.SIGTERM, None)
     assert halter.beendet_durch == signal.SIGHUP
+
+
+# ------------------------------------------------------------------ Runde 2: Signal im Aufräumen
+
+#: Stellvertreter-Fläche der Runde 2: antwortet auf GET / mit 200 und endet selbst (Absturz,
+#: Ausgang 3), sobald die Probe die Datei ``flaeche.ende`` anlegt. Danach räumt ``visbox`` auf,
+#: ohne dass ein Signal kam: das Fenster, das G-A1180 R1 (Mangel 1) gefunden hat.
+_FLAECHE_ENDET_SELBST = (
+    "import http.server, os, pathlib, sys, threading, time\n"
+    "a = sys.argv\n"
+    "d = pathlib.Path(a[a.index('--auftragsablage') + 1])\n"
+    "d.mkdir(parents=True, exist_ok=True)\n"
+    "port = int(a[a.index('--anschluss') + 1])\n"
+    "class H(http.server.BaseHTTPRequestHandler):\n"
+    "    def do_GET(self):\n"
+    "        self.send_response(200); self.end_headers(); self.wfile.write(b'ok')\n"
+    "    def log_message(self, *x):\n"
+    "        pass\n"
+    "class S(http.server.ThreadingHTTPServer):\n"
+    "    allow_reuse_address = True\n"
+    "    daemon_threads = True\n"
+    "srv = S(('127.0.0.1', port), H)\n"
+    "threading.Thread(target=srv.serve_forever, daemon=True).start()\n"
+    "(d / 'flaeche.pgid').write_text(str(os.getpgid(0)))\n"
+    "while not (d / 'flaeche.ende').exists():\n"
+    "    time.sleep(0.05)\n"
+    "os._exit(3)\n")
+
+#: Stellvertreter-Abholer der Runde 2: wie oben mit Enkel, aber er überhört SIGTERM (ein rechnendes
+#: Blender, das nicht sofort endet) und meldet es mit ``abholer.sigterm``. ``visbox`` braucht darum
+#: rund ``FRIST_INT_S + FRIST_TERM_S`` (6 s), bis es ihn hart beendet: Zeit für ein Signal mitten
+#: im Aufräumen.
+_ABHOLER_ZAEH = (
+    "import os, pathlib, signal, subprocess, sys, time\n"
+    "d = pathlib.Path(sys.argv[sys.argv.index('--store') + 1])\n"
+    "signal.signal(signal.SIGTERM, lambda *_: (d / 'abholer.sigterm').write_text('1'))\n"
+    "enkel = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+    "(d / 'enkel.pid').write_text(str(enkel.pid))\n"
+    "(d / 'abholer.pgid').write_text(str(os.getpgid(0)))\n"
+    "while True:\n"
+    "    time.sleep(1)\n")
+
+
+@pytest.mark.parametrize("fall", ["SIGINT", "SIGHUP"])
+def test_ein_signal_waehrend_des_aufraeumens_nach_selbst_beendeter_flaeche(venv_a1180, tmp_path, fall):
+    """Runde 2 (G-A1180 R1, Mangel 1): Die Fläche endet selbst; ``visbox`` räumt auf und wartet auf
+    den Abholer, der SIGTERM überhört. Genau dann kommt Strg+C (SIGINT an die Vordergrundgruppe)
+    oder das Fenster schliesst (SIGHUP an die Gruppe). Das Signal wird nur vermerkt: Das Aufräumen
+    läuft bis zum Ende, innert 15 s lebt nichts mehr (auch kein Enkel des Abholers), und ``visbox``
+    druckt keinen Traceback. Vorher löste das erste Signal KeyboardInterrupt mitten im ``finally``
+    aus, und der Abholer samt Enkel blieb verwaist."""
+    port = _freier_anschluss()
+    lauf = _Lauf(venv_a1180, tmp_path, port)
+    with _Stellvertreter(venv_a1180, _FLAECHE_ENDET_SELBST) as sv:
+        sv.abholen.write_text(_ABHOLER_ZAEH, encoding="utf-8")
+        try:
+            lauf.starte()
+            (lauf.ablage / "flaeche.ende").write_text("1")
+            assert _warte_auf(lambda: (lauf.ablage / "abholer.sigterm").exists(), 5, 0.01), \
+                "das Aufräumen erreichte den Abholer nicht innert 5 s: " + lauf.ausgabe()[-1500:]
+            assert lauf.p.poll() is None, "visbox endete vor dem Signal: " + lauf.ausgabe()[-1500:]
+            os.killpg(lauf.p.pid, getattr(signal, fall))   # mitten im Aufräumen
+            rest, dauer = lauf.warte_bis_aufgeraeumt(15)
+            print(f"A1180 R2 Messgrösse {fall} im Aufräumen: {dauer:.2f} s bis kein verwaister Prozess")
+            assert not rest, f"{fall} im Aufräumen: nach 15 s lebt noch: {', '.join(rest)}\n" \
+                + lauf.ausgabe()[-1500:]
+        finally:
+            lauf.notfall()
+    assert "Traceback" not in lauf.ausgabe(), lauf.ausgabe()[-1500:]
+    ok, text = _neustart_antwortet(venv_a1180, tmp_path, port)
+    assert ok, f"{fall} im Aufräumen: der Anschluss ist danach nicht frei ({text})"
+
+
+def test_ein_signal_waehrend_des_starts_der_flaeche_laesst_sie_nicht_verwaist(monkeypatch, tmp_path):
+    """Runde 2, das Fenster aus «offen» von G-A1180 R1: kommt das erste Signal, während
+    ``subprocess.Popen`` die Fläche startet, durfte es dort nicht abbrechen; sonst lief die Fläche
+    weiter, ohne dass ``visbox`` ihre Kennung kannte. Nachgestellt im Prozess der Probe: ein
+    Stellvertreter für ``Popen`` startet das Kind und schickt dann sich selbst SIGINT, bevor er
+    zurückkehrt. Danach lebt die Gruppe der Fläche nicht mehr."""
+    from aiimaging import start
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "daten"))
+    monkeypatch.setattr(start, "_befehl_flaeche",
+                        lambda *_: [sys.executable, "-c", "import time; time.sleep(300)"])
+    echt = start.subprocess.Popen
+    kinder = []
+
+    def popen_mit_signal(*a, **k):
+        p = echt(*a, **k)
+        kinder.append(p)
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(0.2)        # das Signal kommt hier an, noch im «Start»
+        return p
+
+    monkeypatch.setattr(start.subprocess, "Popen", popen_mit_signal)
+    alt = {nr: signal.getsignal(nr) for nr in start._BEENDE_SIGNALE}
+    try:
+        try:
+            code = start.main(["--anschluss", "0", "--ohne-abholer"])
+        except KeyboardInterrupt:
+            code = "KeyboardInterrupt"
+        assert kinder, "die Fläche wurde nicht gestartet"
+        lebt = _warte_auf(lambda: not _gruppe_lebt(kinder[0].pid), 10) is False
+        assert not lebt, f"die Fläche lebt nach dem Signal im Start weiter (main: {code})"
+        assert code == 0, f"main endete mit {code!r}, nicht geordnet mit 0"
+    finally:
+        for nr, h in alt.items():
+            signal.signal(nr, h)
+        for p in kinder:
+            _notfall_aufraeumen([p.pid])
+            p.wait(timeout=5)
+
+
+def test_gesperrt_wird_jedes_signal_nur_vermerkt_und_wirkt_beim_entsperren(monkeypatch):
+    """Runde 2, ohne Prozess: Im Zustand «gesperrt» (Aufräumen, Start der Fläche) löst kein Signal
+    KeyboardInterrupt aus; das erste wird als Anlass vermerkt. ``entsperren`` löst es dann einmal
+    aus. Nach ``sperren`` für das Aufräumen bleibt jedes weitere Signal still."""
+    from aiimaging import start
+    gesetzt = {}
+    monkeypatch.setattr(start.signal, "signal", lambda nr, h: gesetzt.__setitem__(nr, h))
+    halter = start._beenden_anmelden()
+    halter.sperren()
+    halter(signal.SIGHUP, None)
+    halter(signal.SIGINT, None)
+    assert halter.beendet_durch == signal.SIGHUP
+    with pytest.raises(KeyboardInterrupt):
+        halter.entsperren()
+    halter.sperren()
+    halter(signal.SIGTERM, None)
+    assert halter.spaeter == [signal.SIGINT, signal.SIGTERM]
+    frisch = start._Beenden()
+    frisch.sperren()
+    frisch.entsperren()          # ohne Signal: nichts geschieht
+    with pytest.raises(KeyboardInterrupt):
+        frisch(signal.SIGINT, None)
