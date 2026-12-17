@@ -35,8 +35,10 @@ FASSUNG = tomllib.loads((WURZEL / "pyproject.toml").read_text(encoding="utf-8"))
 WERKZEUG = WURZEL / "tools" / "linux_paket.py"
 LINUX = WURZEL / "packaging" / "linux"
 NAME = f"visbox-{FASSUNG}-linux-x86_64"
+#: Seit A1184 liegt auch der geprüfte Lizenzhinweis aus A1183 im Archiv (fünf Dateien; der Name
+#: der Probe «genau die vier Dateien» bleibt, damit ihre Geschichte lesbar bleibt).
 INHALT = {f"visbox-{FASSUNG}-py3-none-any.whl", "install-linux.sh", "anforderungen-linux.txt",
-          "LIESMICH-LINUX.txt"}
+          "LIESMICH-LINUX.txt", "HINWEIS-LIZENZEN.txt"}
 GEWICHTE = (".safetensors", ".bin", ".ckpt", ".pt", ".gguf")
 
 
@@ -93,6 +95,103 @@ def test_das_werkzeug_baut_genau_die_vier_dateien(paket):
     assert dateien == INHALT
     # alles in einem Ordner, damit Entpacken nichts verstreut
     assert {Path(m.name).parts[0] for m in _mitglieder(archiv)} == {NAME}
+
+
+# ---------------------------------------------------------------------------- A1184
+
+def test_a1184_das_archiv_traegt_den_lizenzhinweis_unveraendert(paket):
+    """A1184 Satz 1: wer das Archiv herunterlädt, findet darin den geprüften Lizenzhinweis.
+
+    Byte-gleich mit ``packaging/linux/HINWEIS-LIZENZEN.txt``, Rechte 644, im Ordner des Pakets.
+    """
+    with tarfile.open(paket / f"{NAME}.tar.gz", "r:gz") as t:
+        treffer = [m for m in t.getmembers() if Path(m.name).name == "HINWEIS-LIZENZEN.txt"]
+        assert len(treffer) == 1, "HINWEIS-LIZENZEN.txt fehlt im Archiv (oder liegt doppelt darin)"
+        m = treffer[0]
+        assert m.name == f"{NAME}/HINWEIS-LIZENZEN.txt"
+        assert m.isfile() and m.mode == 0o644
+        assert t.extractfile(m).read() == (LINUX / "HINWEIS-LIZENZEN.txt").read_bytes()
+
+
+def test_a1184_das_werkzeug_fuehrt_den_hinweis_als_beigabe():
+    """A1184 Satz 1, an der Regel selbst: die Beigaben (und damit die Pfadprüfung) nennen den Hinweis."""
+    assert "HINWEIS-LIZENZEN.txt" in _werkzeug().BEIGABEN
+
+
+def test_a1184_fehlt_der_hinweis_endet_das_werkzeug_mit_satz_und_ohne_archiv(tmp_path, capsys):
+    """Gegenprobe F1/F7: fehlt eine Beigabe oder ist sie nicht lesbar, Ausgang 1 mit Satz, kein Archiv."""
+    modul = _werkzeug()
+    linux = tmp_path / "linux"
+    linux.mkdir()
+    for b in modul.BEIGABEN:
+        if b != "HINWEIS-LIZENZEN.txt":
+            (linux / b).write_bytes((LINUX / b).read_bytes())
+    modul.LINUX = linux
+    aus = tmp_path / "aus"
+    rc = modul.main(["--ausgabe", str(aus)])
+    fehler = capsys.readouterr().err
+    assert rc == 1, fehler
+    assert "HINWEIS-LIZENZEN.txt" in fehler and "Traceback" not in fehler
+    assert not aus.exists(), "trotz fehlender Beigabe wurde etwas geschrieben"
+
+
+def _notice_block(wort: str) -> str:
+    """Der Block des ``NOTICE`` (Trenner: 80 Bindestriche), der ``wort`` nennt; genau einer."""
+    bloecke = re.split(r"^-{80}$", (WURZEL / "NOTICE").read_text(encoding="utf-8"), flags=re.M)
+    treffer = [b for b in bloecke if wort in b]
+    assert len(treffer) == 1, f"NOTICE: {len(treffer)} Blöcke nennen {wort!r}, erwartet genau einer"
+    return treffer[0]
+
+
+def _hinweis_punkt(wort: str) -> str:
+    """Der Spiegelstrich-Punkt im Abschnitt 4 des Hinweises, der ``wort`` nennt; genau einer."""
+    text = (LINUX / "HINWEIS-LIZENZEN.txt").read_text(encoding="utf-8")
+    abschnitt = text[text.index("4 · Hinweise"):]
+    treffer = [p for p in abschnitt.split("\n- ") if wort in p]
+    assert len(treffer) == 1, f"Hinweis Abschnitt 4: {len(treffer)} Punkte nennen {wort!r}"
+    return treffer[0]
+
+
+def test_a1184_hinweis_und_notice_fuehren_autocommand_als_mitgeliefert():
+    """A1184 Satz 2, erster Teil (Owner-Entscheid O-20261217-02)."""
+    for name, teil in (("Hinweis", _hinweis_punkt("autocommand")), ("NOTICE", _notice_block("autocommand"))):
+        assert "autocommand 2.2.2" in teil and "LGPL-3.0" in teil, f"{name}: autocommand 2.2.2 (LGPL-3.0) fehlt"
+        assert re.search(r"^\s*AUFLOESUNG: Mitgeliefert\b", teil, re.M), \
+            f"{name}: autocommand ohne «AUFLOESUNG: Mitgeliefert»"
+        assert "Ausnahme 101" in teil, f"{name}: kein Verweis auf Ausnahme 101"
+        assert "Owner-Frage" not in teil, f"{name}: autocommand steht noch als Owner-Frage"
+
+
+def test_a1184_hinweis_und_notice_fuehren_cuda_toolkit_bei_nvidia():
+    """A1184 Satz 2, zweiter Teil (Owner-Entscheid O-20261217-03)."""
+    text = (LINUX / "HINWEIS-LIZENZEN.txt").read_text(encoding="utf-8")
+    nvidia = text[text.index("b) NVIDIA"):text.index("3 · Quellform")]
+    assert "nicht ausgeliefert, vom Paketindex" in nvidia
+    assert re.search(r"^\s+cuda-toolkit\s+13\.0\.3\.0\s", nvidia, re.M), "Hinweis: cuda-toolkit nicht bei NVIDIA"
+    block = _notice_block("cuda-toolkit")
+    assert "NVIDIA" in block and "nicht ausgeliefert, vom Paketindex" in block, \
+        "NOTICE: cuda-toolkit nicht unter den NVIDIA-Paketen «nicht ausgeliefert, vom Paketindex»"
+
+
+def test_a1184_lizenzbericht_hat_keine_owner_frage_mehr():
+    """A1184 Satz 3: die zwei Owner-Fragen sind mit dem Entscheid vom 17.12.2026 «zulässig mit Auflage»."""
+    bericht = (WURZEL / "docs" / "LIZENZPRUEFUNG_LINUX_2026-12.md").read_text(encoding="utf-8")
+    # auch mit Doppelgängern des Bindestrichs (U+2011 u. a.) und in anderer Schreibung (Gegenprobe F3b)
+    assert [z for z in bericht.splitlines() if re.search(r"owner\W{0,3}frage", z, re.I)] == []
+    zeilen = {z.split("|")[2].strip(): z for z in bericht.splitlines() if re.match(r"^\| \d+ \|", z)}
+    for name in ("setuptools", "cuda-toolkit"):
+        z = zeilen[name]
+        assert "| zulässig mit Auflage |" in z, f"{name}: Urteil nicht «zulässig mit Auflage»"
+        assert "17.12.2026" in z, f"{name}: Entscheid vom 17.12.2026 nicht genannt"
+
+
+def test_a1184_regel_1_nennt_isc_psf_und_cnri():
+    """A1184 Satz 4 (O-20261217-04): der erste Satz von Regel 1 nennt die drei Lizenzen als zulässig."""
+    text = (WURZEL / "CLAUDE.md").read_text(encoding="utf-8")
+    regel1 = text[text.index("### 1 · Permissive Lizenzen"):text.index("### 2 · ")]
+    satz = next(z for z in regel1.splitlines() if z.startswith("Alles, was in das ausgelieferte Produkt"))
+    for name in ("ISC", "PSF-2.0", "CNRI-Python"):
+        assert name in satz, f"Regel 1 nennt {name} nicht"
 
 
 def test_sha256sums_stimmt_fuer_die_datei(paket):

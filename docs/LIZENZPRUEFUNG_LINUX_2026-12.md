@@ -50,16 +50,15 @@ Python des Nutzers, werden nicht nachgeladen). Statisch gelinkte Rust-Kisten in 
 | Urteil | Zahl |
 |---|---|
 | zulässig | 31 |
-| zulässig mit Auflage | 27 |
-| Owner-Frage | 2 |
+| zulässig mit Auflage | 29 |
 | **zusammen** | **60** |
 
 - **Kein GPL- oder AGPL-Fund** unter den 41 Neuzugängen. Die bekannten Funde der Binärprüfung
   (GPL-3.0-Lizenzdatei ohne Code in torch, `libgomp`/`libgfortran` mit GCC-Ausnahme,
   `libquadmath` LGPL mitgeliefert in numpy) gelten für dieselben Fassungen unverändert.
-- **Neuer LGPL-Fund (Owner-Frage):** `setuptools` 78.1.0 bettet **autocommand 2.2.2 unter
+- **Neuer LGPL-Fund (Entscheid 17.12.2026: zulässig mit Auflage, Ausnahme 101):** `setuptools` 78.1.0 bettet **autocommand 2.2.2 unter
   LGPL-3.0** ein (Abschnitt 4.1).
-- **Keine Lizenzangabe (Owner-Frage):** `cuda-toolkit` 13.0.3.0, ein Metapaket von NVIDIA ohne
+- **Keine Lizenzangabe (Entscheid 17.12.2026: zulässig mit Auflage, wie NVIDIA):** `cuda-toolkit` 13.0.3.0, ein Metapaket von NVIDIA ohne
   eigenes Werk (Abschnitt 4.2).
 - **NVIDIA:** 18 Pakete von NVIDIA. 14 tragen einen proprietären Vertrag (CUDA-Toolkit-EULA,
   SDK-Vertrag, «NVIDIA SOFTWARE LICENSE»), `nvidia-nccl-cu13` trägt einen BSD-3-Text,
@@ -84,7 +83,7 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | 5 | click | 8.4.2 | Expression `BSD-3-Clause` | BSD-3-Clause-Text | Wheel `click-8.4.2-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 6 | cuda-bindings | 13.3.1 | Expression `LicenseRef-NVIDIA-SOFTWARE-LICENSE` | «NVIDIA SOFTWARE LICENSE» (CUDA Python), 11 076 Byte | Wheel `cuda_bindings-13.3.1-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | O-20261217-01: im Hinweis «nicht ausgeliefert, vom Paketindex, Lizenz von NVIDIA»; `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 139 |
 | 7 | cuda-pathfinder | 1.6.0 | Expression `Apache-2.0` | Apache-2.0-Volltext, Copyright NVIDIA | Wheel `cuda_pathfinder-1.6.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig | im Hinweis bei den NVIDIA-Paketen geführt (Apache-2.0) |
-| 8 | cuda-toolkit | 13.0.3.0 | keine Angabe | keine; Wheel enthält nur `METADATA`, `WHEEL`, `RECORD` (Metapaket ohne Werk) | Wheel `cuda_toolkit-13.0.3.0-py2.py3-none-any.whl` (METADATA, Lizenzdatei) | Owner-Frage | keine Lizenzangabe; Empfehlung: als NVIDIA-Paket nach O-20261217-01 führen; `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 131 (dort 13.3.1) |
+| 8 | cuda-toolkit | 13.0.3.0 | keine Angabe | keine; Wheel enthält nur `METADATA`, `WHEEL`, `RECORD` (Metapaket ohne Werk) | Wheel `cuda_toolkit-13.0.3.0-py2.py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | keine Lizenzangabe; Owner-Entscheid 17.12.2026: wie die NVIDIA-Pakete nach O-20261217-01 geführt (nicht ausgeliefert, vom Paketindex); `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 131 (dort 13.3.1) |
 | 9 | diffusers | 0.39.0 | License `Apache 2.0 License`; Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `diffusers-0.39.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 113 |
 | 10 | filelock | 3.32.3 | Expression `MIT`; Klassifikator `MIT License` | MIT-Text | Wheel `filelock-3.32.3-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 11 | fsspec | 2026.7.0 | Expression `BSD-3-Clause` | BSD-3-Clause-Text | Wheel `fsspec-2026.7.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
@@ -125,8 +124,8 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | 46 | requests | 2.34.2 | License `Apache-2.0`; Klassifikator `Apache Software License` | Apache-2.0-Volltext, dazu `NOTICE` | Wheel `requests-2.34.2-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | Apache-2.0 §4d: `NOTICE`-Inhalt im Hinweis Abschnitt 4 |
 | 47 | rich | 15.0.0 | License `MIT`; Klassifikator `MIT License` | MIT-Text | Wheel `rich-15.0.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 48 | safetensors | 0.8.0 | Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl` (METADATA, Lizenzdatei) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 117; Rust-Fremdanteil dort offen (§6) |
-| 49 | setuptools | 78.1.0 | Klassifikator `MIT License` | MIT-Text, dazu 18 Lizenzdateien von 16 eingebetteten Paketen unter `setuptools/_vendor/`, darunter **autocommand 2.2.2: LGPL-3.0** | Wheel `setuptools-78.1.0-py3-none-any.whl` (METADATA, Lizenzdatei) | Owner-Frage | LGPL ohne Prozessgrenze (eingebettet, unverändert, nur von zwei Hilfsskripten mit Bindestrich-Namen importiert); torch verlangt `setuptools>=77.0.3` ohne Bedingung; Abschnitt 4.1 |
-| 50 | shellingham | 1.5.4 | License `ISC License`; Klassifikator `ISC License (ISCL)` | ISC-Text | Wheel `shellingham-1.5.4-py2.py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | ISC steht nicht wörtlich in Regel 1 (BSD-artig); Lesart als Owner-Frage zur Bestätigung |
+| 49 | setuptools | 78.1.0 | Klassifikator `MIT License` | MIT-Text, dazu 18 Lizenzdateien von 16 eingebetteten Paketen unter `setuptools/_vendor/`, darunter **autocommand 2.2.2: LGPL-3.0** | Wheel `setuptools-78.1.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | LGPL ohne Prozessgrenze (eingebettet, unverändert, nur von zwei Hilfsskripten mit Bindestrich-Namen importiert); Owner-Entscheid 17.12.2026: Ausnahme 101 «Mitgeliefert», Nennung im Hinweis und im `NOTICE`; torch verlangt `setuptools>=77.0.3` ohne Bedingung; Abschnitt 4.1 |
+| 50 | shellingham | 1.5.4 | License `ISC License`; Klassifikator `ISC License (ISCL)` | ISC-Text | Wheel `shellingham-1.5.4-py2.py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | ISC stand nicht wörtlich in Regel 1 (BSD-artig); Lesart vom Owner am 17.12.2026 bestätigt, Regel 1 nennt ISC seither |
 | 51 | sympy | 1.14.0 | License `BSD`; Klassifikator `BSD License` | BSD-3-Clause-Text, dazu `AUTHORS` | Wheel `sympy-1.14.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 52 | tokenizers | 0.22.2 | Klassifikator `Apache Software License` | keine im Wheel; Quell-Archiv `tokenizers-0.22.2.tar.gz` (`pip download --no-deps --no-binary`): `tokenizers/LICENSE` = Apache-2.0-Volltext | Wheel `tokenizers-0.22.2-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 118 (dort 0.23.1); Lizenztext fehlt im Artefakt, im Hinweis Apache-2.0 genannt; Rust-Fremdanteil offen (§6) |
 | 53 | torch | 2.13.0 | Expression `Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT` | 98 Dateien (eigene + 34 Komponenten unter `third_party/`) | Wheel `torch-2.13.0-cp311-cp311-manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 112, §4.1 (GPL-3.0-Text ohne Code), §4.2 (`libgomp` GCC-Ausnahme); im Hinweis Abschnitt 4 |
@@ -134,7 +133,7 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | 55 | transformers | 5.15.0 | License `Apache 2.0 License` | Apache-2.0-Volltext | Wheel `transformers-5.15.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 114 |
 | 56 | triton | 3.7.1 | Klassifikator `MIT License` | MIT-Text (Tillet/OpenAI) | Wheel `triton-3.7.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 140, §4.5: rund 90 MB NVIDIA-Werkzeuge ohne Lizenzdatei; im Hinweis bei NVIDIA genannt |
 | 57 | typer | 0.27.1 | Expression `MIT` | MIT-Text | Wheel `typer-0.27.1-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
-| 58 | typing-extensions | 4.16.0 | Expression `PSF-2.0` | PSF-2.0-Volltext (Geschichte, PSF, BeOpen, CNRI, CWI) | Wheel `typing_extensions-4.16.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | PSF-2.0 §2: Copyright-Hinweis der PSF beibehalten; im Hinweis Abschnitt 4. PSF-2.0 steht nicht wörtlich in Regel 1: Lesart als Owner-Frage zur Bestätigung |
+| 58 | typing-extensions | 4.16.0 | Expression `PSF-2.0` | PSF-2.0-Volltext (Geschichte, PSF, BeOpen, CNRI, CWI) | Wheel `typing_extensions-4.16.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | PSF-2.0 §2: Copyright-Hinweis der PSF beibehalten; im Hinweis Abschnitt 4. PSF-2.0 stand nicht wörtlich in Regel 1: Lesart vom Owner am 17.12.2026 bestätigt, Regel 1 nennt PSF-2.0 seither |
 | 59 | urllib3 | 2.7.0 | Expression `MIT` | MIT-Text | Wheel `urllib3-2.7.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 60 | zipp | 4.1.0 | Expression `MIT` | MIT-Text | Wheel `zipp-4.1.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 
@@ -150,7 +149,9 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | numpy, torch | `libquadmath` (LGPL-2.1+, Ausnahme 101), `libgfortran` und `libgomp` (GPL-3.0+ mit GCC-Ausnahme), GPL-3.0-Text ohne Code in torch | Abschnitt 4; im Produkt-`NOTICE` schon geführt |
 | triton | rund 90 MB NVIDIA-Werkzeuge ohne eigene Lizenzdatei (Binärprüfung §4.5) | Abschnitt 2 «NVIDIA» |
 | tokenizers | Lizenztext fehlt im Wheel | Abschnitt 3, Apache-2.0 genannt |
-| shellingham (ISC), typing-extensions (PSF-2.0), regex (CNRI-Python) | Regel 1 nennt diese permissiven Lizenzen nicht wörtlich | Bestätigung der Lesart als Owner-Frage (Abschnitt 5) |
+| shellingham (ISC), typing-extensions (PSF-2.0), regex (CNRI-Python) | Regel 1 nannte diese permissiven Lizenzen nicht wörtlich | Owner-Entscheid 17.12.2026: `CLAUDE.md` Regel 1 nennt sie seither (Abschnitt 5) |
+| setuptools (autocommand 2.2.2, LGPL-3.0) | Ausnahme 101 «Mitgeliefert»: unverändert, austauschbar, deklariert (Entscheid 17.12.2026) | Abschnitt 4, mit `AUFLOESUNG: Mitgeliefert`; dazu im Produkt-`NOTICE` |
+| cuda-toolkit | wie die NVIDIA-Pakete (Entscheid 17.12.2026) | Abschnitt 2 b |
 | alle NVIDIA-Pakete | O-20261217-01 | Abschnitt 2, Formel wörtlich |
 
 ## 4 · Die Funde, einzeln
@@ -175,17 +176,19 @@ erreichbar. setuptools selbst und Visbox laden autocommand nicht.
 Einordnung nach Regel 1: Es ist eine LGPL-Komponente **ohne Prozessgrenze** im Produkt-venv.
 Sie reist unverändert in einem permissiven Paket mit, niemand bindet sie direkt ein, sie ist mit
 setuptools austauschbar: das ist der Fall der **Ausnahme 101** («Mitgeliefert», wie libquadmath).
-Die Ausnahme ist aber für libquadmath entschieden worden, und der Auftrag verlangt bei LGPL ohne
-Prozessgrenze eine Owner-Frage. Darum: **Urteil «Owner-Frage»**, Empfehlung im Abschnitt 5.
-Bis zur Antwort nennt der Hinweis den Fund (Abschnitt 4 dort).
+Die Ausnahme war für libquadmath entschieden worden, und der Auftrag A1183 verlangte bei LGPL
+ohne Prozessgrenze eine Frage an den Owner. **Entscheid 17.12.2026:** die Ausnahme 101 gilt auch
+hier. Darum: **Urteil «zulässig mit Auflage»** (Nennung im Hinweis, Abschnitt 4 dort, und im
+Produkt-`NOTICE` mit `AUFLOESUNG: Mitgeliefert`).
 
 ### 4.2 cuda-toolkit trägt keine Lizenzangabe
 
 `cuda-toolkit` 13.0.3.0 hat weder `License-Expression` noch `License` noch einen
 Lizenz-Klassifikator, und das Wheel enthält nur `METADATA`, `WHEEL` und `RECORD`: ein
 Metapaket, das über seine Extras die `nvidia-*`-Bibliotheken nachzieht. Es liefert kein Werk,
-dessen Lizenz zu prüfen wäre; trotzdem ist «keine Angabe» nach dem Auftrag eine Owner-Frage.
-Empfehlung: als NVIDIA-Paket nach O-20261217-01 führen (steht schon so im Hinweis).
+dessen Lizenz zu prüfen wäre; nach dem Auftrag A1183 ging «keine Angabe» trotzdem an den Owner.
+**Entscheid 17.12.2026:** wie die übrigen NVIDIA-Pakete nach O-20261217-01, nicht ausgeliefert, vom
+Paketindex. **Urteil «zulässig mit Auflage»** (Auflage: im Hinweis unter NVIDIA geführt).
 
 ### 4.3 Metadaten und Lizenzdatei widersprechen sich bei zwei NVIDIA-Paketen
 
@@ -203,7 +206,8 @@ strengere Lesart (proprietär) ändert am Urteil nichts.
 ISC (`shellingham`), PSF-2.0 (`typing-extensions`, eingebettet auch in setuptools) und
 CNRI-Python (Anteil von `regex`) sind permissiv, ohne Copyleft, OSI-anerkannt; Regel 1 zählt
 aber nur MIT, Apache-2.0, BSD und MPL-2.0 auf. Der Auftrag nennt PSF-2.0 selbst als Auflage. Das
-Urteil ist darum «zulässig mit Auflage», und die Lesart geht zur Bestätigung in die Owner-Frage.
+Urteil ist darum «zulässig mit Auflage»; die Lesart hat der Owner am 17.12.2026 bestätigt, und Regel 1
+nennt die drei Lizenzen seither ausdrücklich.
 
 ### 4.5 Was gegenüber A1178 neu belegt ist
 
@@ -215,19 +219,22 @@ Sammelzeile Z. 134 ohne Fassung und verweisen darauf. Die Angaben aus A1178
 mit den hier gelesenen Metadaten überein; neu ist die Lizenzdatei je Paket und der
 setuptools-Fund.
 
-## 5 · Owner-Frage (Owner-Tor 2 Lizenzen)
+## 5 · Entscheide des Owners vom 17.12.2026 (Owner-Tor 2 Lizenzen)
 
-1. **setuptools/autocommand (LGPL-3.0):** Gilt die Ausnahme 101 «Mitgeliefert» auch für
-   autocommand in setuptools? **Empfehlung: ja**, Eintrag im Produkt-`NOTICE` mit
-   `AUFLOESUNG: Mitgeliefert` in einem Folgeauftrag. Begründung: unverändert, nicht
-   eingebunden, nicht importierbar geladen, austauschbar; setuptools ist für torch Pflicht, ein
-   Weglassen ginge nur mit `--no-deps` gegen die Anforderung von torch.
-2. **cuda-toolkit ohne Lizenzangabe:** **Empfehlung:** als NVIDIA-Paket nach O-20261217-01
-   führen, es enthält kein Werk.
-3. **ISC, PSF-2.0, CNRI-Python:** **Empfehlung:** als permissiv im Sinn von Regel 1 lesen, mit
-   Nennung im Hinweis (so umgesetzt); bei Gelegenheit in `CLAUDE.md` Regel 1 ergänzen.
+Die drei Fragen aus A1183 hat der Owner am 17.12.2026 beantwortet, jede mit der Empfehlung:
 
-Bis zur Antwort ist der öffentliche Download nach O-20261217-01 nicht frei.
+1. **setuptools/autocommand (LGPL-3.0):** «Ja, mit Hinweis». Die Ausnahme 101 «Mitgeliefert» gilt
+   auch für autocommand in setuptools: unverändert, nicht eingebunden, nicht importierbar geladen,
+   austauschbar; setuptools ist für torch Pflicht. Urteil **zulässig mit Auflage**; Eintrag im
+   Produkt-`NOTICE` mit `AUFLOESUNG: Mitgeliefert` und im Hinweis (A1184).
+2. **cuda-toolkit ohne Lizenzangabe:** «Ja, wie NVIDIA». Geführt wie die übrigen NVIDIA-Pakete nach
+   O-20261217-01, nicht ausgeliefert, vom Paketindex; es enthält kein Werk. Urteil **zulässig mit
+   Auflage**.
+3. **ISC, PSF-2.0, CNRI-Python:** «Ja, Regel ergänzen». Sie gelten als permissiv im Sinn von
+   Regel 1; `CLAUDE.md` nennt sie in Regel 1 seit A1184 ausdrücklich.
+
+Damit trägt jede der 60 Zeilen ein Urteil «zulässig» oder «zulässig mit Auflage». Die
+Veröffentlichung des Linux-Pakets selbst bleibt eine Entscheidung des Owners.
 
 ## 6 · Wie die Probe zählt
 

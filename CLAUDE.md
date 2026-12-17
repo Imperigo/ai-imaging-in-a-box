@@ -14,7 +14,7 @@ Prototyp zur Vertiefungsarbeit an der ETH Zürich (HS26, ITA, Betreuung Gonzalo 
 
 ### 1 · Permissive Lizenzen, ohne GPL/AGPL
 
-Alles, was in das ausgelieferte Produkt eingeht, ist MIT, Apache-2.0, BSD oder MPL-2.0.
+Alles, was in das ausgelieferte Produkt eingeht, ist MIT, Apache-2.0, BSD, MPL-2.0, ISC, PSF-2.0 oder CNRI-Python.
 **Kein GPL, kein AGPL** — weder als Abhängigkeit noch als gebündelte Komponente.
 
 - GPL/AGPL-Funde werden **ausdrücklich als solche gemeldet**, nie stillschweigend übergangen.
