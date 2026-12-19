@@ -470,6 +470,25 @@ def test_bei_einem_neuvermerk_zielt_der_klick_auf_das_juengste_bild(
         assert erste["ziele"] == 1, "das Ziel gibt es genau einmal"
 
 
+def test_am_echten_server_zielt_der_klick_beim_neuvermerk_auf_das_juengste_bild(
+        browser, server_modul, tmp_path):
+    """Nachtrag Runde 2, Mangel 2 am ECHTEN Server (kein ``monkeypatch``): ``_bild_fuer_die_flaeche``
+    reicht ``zuletzt_vermerkt`` an die Fläche durch, und die Seite zielt auf das neu vermerkte
+    erste Bild statt starr auf die letzte Karte."""
+    wurzel = _mappe_mit(tmp_path, 2)
+    _neu_vermerkt(wurzel, 0, "2026-12-01T10:05:00Z", "2026-12-01T10:00:00Z")
+    eintrag = {"bild": "x.png", "zuletzt_vermerkt": "2026-12-01T10:05:00Z"}
+    assert server_modul._bild_fuer_die_flaeche(eintrag)["zuletzt_vermerkt"] == \
+        "2026-12-01T10:05:00Z"
+    assert server_modul._bild_fuer_die_flaeche({"bild": "y.png"})["zuletzt_vermerkt"] is None
+    with _Flaeche(server_modul, wurzel) as adresse, _Offen(browser, adresse) as tab:
+        tab.klicke("#stand a")
+        tab.warte_auf(f"{_LAGE_NR}(0).fokus", frist=3)
+        erste, zweite = tab.werte(f"{_LAGE_NR}(0)"), tab.werte(f"{_LAGE_NR}(1)")
+        assert erste["fokus"] and erste["kennung"] == "juengstes-bild", erste
+        assert not zweite["fokus"] and zweite["kennung"] == "", zweite
+
+
 def test_ohne_vermerkzeit_in_der_sicht_bleibt_es_die_letzte_karte(
         browser, server_modul, tmp_path):
     """Eine Sicht ohne ``zuletzt_vermerkt`` (so liefert sie der Server heute, und so lieferte sie
