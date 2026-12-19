@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
+import { createElement, act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KMeldungen } from '@kosmo/ui';
 import { History, KosmoDoc, type VisGraph } from '@kosmo/kernel';
 import { useProject } from '../../kosmo-orbit/src/state/project-store';
 import { anfangFallsLeer } from '../../kosmo-orbit/src/modules/vis/start-graph';
+import type { AutosaveLage } from '../../kosmo-orbit/src/state/project-vault';
 import {
+  graphDerNeuenMappe,
   ladeGesichertenGraph,
+  satzZurLesung,
   oeffneGesichertenGraph,
   registriereGraphOeffnen,
   legeGraphen,
@@ -189,5 +195,176 @@ describe('A0832: bleibt — die bestätigt leere Mappe (Entscheid 91)', () => {
     expect(renderGraphen().map((g) => g.id)).toEqual(['visgraph_gesichert']);
     expect(saetze).toHaveLength(0);
     stopp();
+  });
+});
+
+/**
+ * A0832 Runde 2 (Gegenlesen 19.12.2026, Mängel 3 bis 5). Der Weg von `main.tsx`: Öffnen angemeldet,
+ * `ladeGesichertenGraph`, dazu «Nochmals laden» und der Wechsel in eine andere Mappe.
+ */
+const IRGENDEINE_ANTWORT = { gesichert: true, stand: 'neu' };
+
+async function imWirt(holen: () => Promise<Response>) {
+  const wege: string[] = [];
+  const senden = vi.fn(async (_rumpf: string) => {
+    wege.push(sicherWeg());
+    return ok(JSON.stringify(IRGENDEINE_ANTWORT));
+  });
+  const lagen: AutosaveLage[] = [];
+  const schliesse = vi.fn();
+  const saetze: { satz: string; nochmals: () => Promise<GraphLesung> }[] = [];
+  let ab: (() => void) | null = null;
+  registriereGraphOeffnen({
+    sichern: () => {
+      ab = sichereBeiAenderung(senden, 1000);
+    },
+    meldeLage: (lage) => lagen.push(lage),
+    zeigeSatz: (satz, nochmals) => saetze.push({ satz, nochmals }),
+    schliesseSatz: schliesse,
+  });
+  await ladeGesichertenGraph(vi.fn(holen) as unknown as typeof fetch, '?mappe=Probemappe');
+  anfangFallsLeer();
+  return { senden, wege, lagen, schliesse, saetze, stopp: () => ab?.() };
+}
+
+const nicht503 = async () => new Response('', { status: 503 });
+const zweiteMappe = (graphen: VisGraph[]) => (async () => ok(JSON.stringify({ graphen, mappe: 'Zweite', stand: 's2' }))) as unknown as typeof fetch;
+
+describe('A0832 R2, Mangel 4: ein Wechsel der Mappe im Fehlerzustand', () => {
+  afterEach(() => registriereGraphOeffnen(null));
+
+  it('gelesen: die Seite sichert ab jetzt (in die neue Mappe), die Lage ist «gesichert», der alte Satz ist zu', async () => {
+    const { senden, wege, lagen, schliesse, stopp } = await imWirt(nicht503);
+    expect(lagen.at(-1)?.stand).toBe('fehler');
+    const zahl = await graphDerNeuenMappe(zweiteMappe([{ ...GRAPH, id: 'visgraph_zweite' } as VisGraph]));
+    expect(zahl).toBe(1);
+    expect(schliesse, 'der alte Satz «Nochmals laden» verschwindet').toHaveBeenCalledTimes(1);
+    expect(lagen.at(-1)).toEqual({ stand: 'gesichert', iso: null });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(senden, 'das Legen selbst ist kein Grund zu sichern').toHaveBeenCalledTimes(0);
+    legeGraphen([{ ...GRAPH, id: 'visgraph_aenderung' } as VisGraph]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(senden, 'die erste Änderung wird gesichert').toHaveBeenCalledTimes(1);
+    expect(wege).toEqual(['./graph?mappe=Zweite&stand=s2']);
+    stopp();
+  });
+
+  it('die neue Mappe ist bestätigt leer: der fertige Anfang entsteht und wird gesichert', async () => {
+    const { senden, wege, stopp } = await imWirt(nicht503);
+    expect(await graphDerNeuenMappe(zweiteMappe([]))).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(senden).toHaveBeenCalledTimes(1);
+    expect(wege).toEqual(['./graph?mappe=Zweite&stand=s2']);
+    stopp();
+  });
+
+  it('auch das Lesen der neuen Mappe schlägt fehl: es wird nichts gesichert, der Satz bleibt', async () => {
+    const { senden, lagen, schliesse, stopp } = await imWirt(nicht503);
+    await graphDerNeuenMappe((async () => new Response('', { status: 503 })) as unknown as typeof fetch);
+    legeGraphen([{ ...GRAPH, id: 'visgraph_aenderung' } as VisGraph]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(senden).toHaveBeenCalledTimes(0);
+    expect(schliesse).not.toHaveBeenCalled();
+    expect(lagen.at(-1)?.stand).toBe('fehler');
+    stopp();
+  });
+
+  it('die neue Mappe antwortet «leer, aber nicht lesbar» (leere Liste mit satz): es wird nichts gesichert, der Satz bleibt', async () => {
+    const { senden, lagen, schliesse, stopp } = await imWirt(nicht503);
+    const unlesbar = (async () => ok(JSON.stringify({ graphen: [], mappe: 'Zweite', satz: 'Die Datei ist beschädigt.' }))) as unknown as typeof fetch;
+    await graphDerNeuenMappe(unlesbar);
+    legeGraphen([{ ...GRAPH, id: 'visgraph_aenderung' } as VisGraph]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(senden).toHaveBeenCalledTimes(0);
+    expect(schliesse).not.toHaveBeenCalled();
+    expect(lagen.at(-1)?.stand).toBe('fehler');
+    stopp();
+  });
+
+  it('ohne Fehler davor: der Wechsel ändert nichts an Lage und Satz (die Seite sicherte schon)', async () => {
+    const { lagen, schliesse, stopp } = await imWirt(async () => ok(JSON.stringify({ graphen: [GRAPH], mappe: 'Probemappe', stand: 's1' })));
+    await graphDerNeuenMappe(zweiteMappe([{ ...GRAPH, id: 'visgraph_zweite' } as VisGraph]));
+    expect(lagen).toEqual([]);
+    expect(schliesse).not.toHaveBeenCalled();
+    stopp();
+  });
+});
+
+describe('A0832 R2, Mangel 5: nach «Nochmals laden» sagt der Speichern-Kreis den richtigen Stand', () => {
+  afterEach(() => registriereGraphOeffnen(null));
+
+  it('vom Fehler zu «Gesichert», sobald der gesicherte Graph geladen ist; der Satz ist zu', async () => {
+    let heimPc: () => Promise<Response> = nicht503;
+    const { lagen, saetze, schliesse, stopp } = await imWirt(() => heimPc());
+    expect(lagen).toEqual([{ stand: 'fehler', iso: null, grund: 'Der gesicherte Graph ist nicht geladen.' }]);
+    heimPc = async () => ok(JSON.stringify({ graphen: [GRAPH], mappe: 'Probemappe', stand: 'stand-1' }));
+    await saetze[0]!.nochmals();
+    expect(lagen.at(-1)).toEqual({ stand: 'gesichert', iso: null });
+    expect(schliesse).toHaveBeenCalledTimes(1);
+    stopp();
+  });
+
+  it('ein zweiter Fehlschlag lässt den Kreis auf «fehler»', async () => {
+    const { lagen, saetze, stopp } = await imWirt(nicht503);
+    await saetze[0]!.nochmals();
+    expect(lagen.map((l) => l.stand)).toEqual(['fehler', 'fehler']);
+    stopp();
+  });
+
+  it('ohne Fehler beim Öffnen meldet die Seite dem Kreis nichts (er steht schon auf «Gesichert»)', async () => {
+    const { lagen, schliesse, stopp } = await imWirt(async () => ok(JSON.stringify({ graphen: [GRAPH], mappe: 'Probemappe', stand: 's1' })));
+    expect(lagen).toEqual([]);
+    expect(schliesse).not.toHaveBeenCalled();
+    stopp();
+  });
+});
+
+describe('A0832 R2, Mangel 3: der stehende Satz bleibt kurz (er deckt «GRAPH-Insel öffnen» nicht)', () => {
+  // Die Karte wächst mit dem Satz nach oben (`visbox.css`, A0468); bei 1024 x 640 reicht sie ab etwa vier
+  // Zeilen über die Knöpfe der leeren Ansicht. Die Messung im Browser steht im Bildbeleg (Zentrale, anhang).
+  const GRENZE = 150;
+  it('beide Sätze haben höchstens 150 Zeichen, nennen Grund und nächsten Schritt', () => {
+    for (const lesung of [{ art: 'nicht_erreichbar' }, { art: 'nicht_lesbar', satz: null }] as GraphLesung[]) {
+      const satz = satzZurLesung(lesung);
+      expect(satz.length, satz).toBeLessThanOrEqual(GRENZE);
+      expect(satz).toContain('«Nochmals laden»');
+      expect(satz).toMatch(/nichts wird gesichert|wird nichts gesichert/);
+    }
+  });
+});
+
+describe('A0832 R2: der Satz verschwindet wirklich (Meldung im DOM)', () => {
+  afterEach(() => registriereGraphOeffnen(null));
+
+  it('nach «Nochmals laden» und nach dem Wechsel der Mappe steht kein Satz mehr auf der Seite', async () => {
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const wurzel = document.createElement('div');
+    document.body.appendChild(wurzel);
+    const root = createRoot(wurzel);
+    await act(async () => root.render(createElement(KMeldungen)));
+    const steht = () => document.querySelectorAll('[data-testid="graph-nochmals-laden"]').length;
+    try {
+      let heimPc: () => Promise<Response> = nicht503;
+      registriereGraphOeffnen({ sichern: vi.fn() });
+      await act(async () => void (await ladeGesichertenGraph(vi.fn(() => heimPc()) as unknown as typeof fetch, '?mappe=Probemappe')));
+      expect(steht(), 'der Satz mit «Nochmals laden» steht').toBe(1);
+
+      // Wechsel der Mappe, gelesen: der Satz geht, ohne dass jemand klickt.
+      await act(async () => void (await graphDerNeuenMappe(zweiteMappe([{ ...GRAPH, id: 'visgraph_zweite' } as VisGraph]))));
+      expect(steht(), 'nach dem Wechsel kein Satz mehr').toBe(0);
+
+      // Noch einmal: Fehler, dann «Nochmals laden» gelungen.
+      registriereGraphOeffnen({ sichern: vi.fn() });
+      await act(async () => void (await ladeGesichertenGraph(vi.fn(() => heimPc()) as unknown as typeof fetch, '?mappe=Probemappe')));
+      expect(steht()).toBe(1);
+      heimPc = async () => ok(JSON.stringify({ graphen: [GRAPH], mappe: 'Probemappe', stand: 'stand-1' }));
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="graph-nochmals-laden"]')!.click();
+      });
+      expect(steht(), 'nach «Nochmals laden» kein Satz mehr').toBe(0);
+    } finally {
+      await act(async () => root.unmount());
+      wurzel.remove();
+    }
   });
 });
