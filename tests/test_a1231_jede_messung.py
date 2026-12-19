@@ -29,6 +29,7 @@ import copy
 import json
 import os
 import random
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -589,7 +590,7 @@ SAMEN_BAUM = 2026121902
 #: Wie ein Mass kaputt geht. «seite» ist min oder max, «achse» eine Stelle der Liste.
 DEFEKTE_R2 = ("ohne_beide", "ohne_min", "ohne_max", "leer_min", "leer_max", "kurz", "lang",
               "null_liste", "null_achse", "nan", "plus_inf", "minus_inf", "text", "zahltext",
-              "bool", "riesig", "min_ueber_max", "typ")
+              "bool", "riesig", "min_ueber_max", "typ", "typ_liste", "typ_objekt")
 
 #: Worauf der Defekt trifft: ein POSITION-Accessor, ein Accessor einer Instanz, ein Primitiv
 #: ohne POSITION.
@@ -654,19 +655,24 @@ def _transform(rng):
     return {"matrix": _trs_spalten(t, q, s)}
 
 
-def _baummodell(rng, tmp, nummer, *, beschaedigt):
+def _baummodell(rng, tmp, nummer, *, beschaedigt, einzeln=None):
     """Ein Baum aus 2 bis 40 Knoten. Returns ``(pfad, wahr, beschaedigte_knoten, info)``.
 
     ``wahr`` ist bei einem vollständigen Modell ``(lo, hi, genau)`` in glTF-Koordinaten:
     ``genau`` heisst, ``glbbox`` muss genau diese Box liefern (die Hülle der lokalen Box jedes
     Knotens, in die Welt gerechnet); sonst (Instanzen mit Drehung oder Skalierung) darf die
     gemessene Box nur grösser sein, nie kleiner.
+
+    ``einzeln`` (A1235) ist ``(defekt, i)``: dann trägt jedes Mesh mindestens zwei Primitive,
+    und das Modell bekommt **genau diesen einen** Defekt, bei ungeradem ``i`` am letzten
+    Primitiv seines Meshes (die übrigen Primitive tragen ein gutes Mass und dürfen die Lücke
+    nicht verdecken), bei ``i % 6 == 5`` an einer Instanz, wenn es eine gibt.
     """
     n_knoten = rng.randint(2, 40)
     n_meshes = rng.randint(1, max(1, (2 * n_knoten) // 3))
     js, rest = _json_der_glb(_erzeuger().baue_glb(_zufallsquader(rng, n_meshes)))
     for mesh in js["meshes"]:                          # 0 bis 2 weitere Primitive mit eigenem Mass
-        for _ in range(rng.randint(0, 2)):
+        for _ in range(rng.randint(1, 2) if einzeln else rng.randint(0, 2)):
             kopie = copy.deepcopy(mesh["primitives"][0])
             acc = copy.deepcopy(js["accessors"][kopie["attributes"]["POSITION"]])
             lo = [rng.uniform(-10, 10) for _ in range(3)]
@@ -751,7 +757,9 @@ def _baummodell(rng, tmp, nummer, *, beschaedigt):
     wahr = (_einhuellen(lokal), _einhuellen(echt), genau)
 
     beschaedigte = set()
-    if beschaedigt:
+    if einzeln:
+        beschaedigte = _ein_defekt(rng, js, nutzer, einzeln, info)
+    elif beschaedigt:
         ziele = [z for z in nutzer if z[0] in ("position", "instanz")]
         prim_ziele = [z for z in nutzer if z[0] == "prim"]
         prim_nach_id = {id(p): p for m in js["meshes"] for p in m["primitives"]}
@@ -781,6 +789,36 @@ def _baummodell(rng, tmp, nummer, *, beschaedigt):
     pfad = tmp / f"baum_{nummer}.glb"
     pfad.write_bytes(_glb_aus_json(js, rest))
     return pfad, wahr, {knoten[k]["name"] for k in beschaedigte}, info
+
+
+def _ein_defekt(rng, js, nutzer, einzeln, info):
+    """Genau ein Defekt in einem Mesh mit mehreren Primitiven (A1235, Rest B der G-A1231 R2)."""
+    defekt, i = einzeln
+    genutzt = sorted({m for m, mesh in enumerate(js["meshes"])
+                      for p in mesh["primitives"] if ("prim", id(p)) in nutzer})
+    m = rng.choice(genutzt)
+    prims = js["meshes"][m]["primitives"]
+    assert len(prims) >= 2
+    p = prims[-1] if i % 2 else rng.choice(prims)
+    instanzen = [z for z in nutzer if z[0] == "instanz"
+                 and nutzer[z] & nutzer[("prim", id(prims[0]))]]
+    if defekt == "ohne_position":
+        p["attributes"]["POSITION_ALT"] = p["attributes"].pop("POSITION")
+        ziel, getroffen = "ohne_position", nutzer[("prim", id(p))]
+    elif i % 6 == 5 and instanzen:
+        z = rng.choice(instanzen)
+        _zerstoere_r2(rng, js["accessors"][z[1]], defekt)
+        ziel, getroffen = "instanz", nutzer[z]
+    else:
+        stelle = p["attributes"]["POSITION"]
+        assert sum(q["attributes"].get("POSITION") == stelle
+                   for mesh in js["meshes"] for q in mesh["primitives"]) == 1
+        _zerstoere_r2(rng, js["accessors"][stelle], defekt)
+        ziel, getroffen = "position", nutzer[("prim", id(p))]
+    info["defekte"] = [(defekt, ziel)]
+    info["einzeln"] = {"primitive": len(prims), "letztes": p is prims[-1]}
+    info["teilmenge_im_knoten"] = True
+    return set(getroffen)
 
 
 def _tiefe(eltern):
@@ -833,6 +871,10 @@ def _zerstoere_r2(rng, acc, defekt):
         acc["min"][achse] = acc["max"][achse] + 1.0 + rng.random()
     elif defekt == "typ":
         acc["type"] = rng.choice(("VEC2", "SCALAR", "VEC4" if acc["type"] == "VEC3" else "VEC3", "MAT4"))
+    elif defekt == "typ_liste":                       # A1235: nicht hashbar, frueher TypeError
+        acc["type"] = [acc["type"]]
+    elif defekt == "typ_objekt":
+        acc["type"] = {acc["type"]: rng.randint(1, 4)}
     else:  # pragma: no cover
         raise AssertionError(defekt)
 
@@ -941,6 +983,166 @@ def test_b2_die_baeume_sind_stabil(tmp_path):
                 (next(_b) for _b in [iter(_baeume(unter))] for _ in range(20))]
     eins, zwei = lauf(tmp_path / "eins"), lauf(tmp_path / "zwei")
     assert eins == zwei and len(set(eins)) == 20
+
+
+# --------------------------------------------------------------------------------------
+# (b2, A1235) Jeder Defekt allein, in einem Mesh mit mehreren Primitiven
+# --------------------------------------------------------------------------------------
+# G-A1231 R2 §3: im gemischten Erzeuger kamen bool, nan, null_achse und zahltext nie als
+# EINZIGER Defekt vor; ein zweiter Defekt im selben Modell verdeckte dann die Lücke (V2 bis V4
+# überlebten). Hier trägt jedes Modell genau einen Defekt, jede Art mindestens zehnmal.
+
+SAMEN_EINZEL = 2026121935
+EINZEL_JE_DEFEKT = 12
+DEFEKTE_EINZEL = DEFEKTE_R2 + ("ohne_position",)
+
+
+def _einzelbaeume(tmp):
+    rng = random.Random(SAMEN_EINZEL)
+    for defekt in DEFEKTE_EINZEL:
+        for i in range(EINZEL_JE_DEFEKT):
+            yield _baummodell(rng, tmp, f"e_{defekt}_{i}", beschaedigt=False, einzeln=(defekt, i))
+
+
+def _nie_eine_zahl(pfad, beschaedigte, info, nummer, tmp, mit_kette):
+    fehler = []
+    for weg, aufruf in (("szenenbox Y", lambda: glbbox.szenenbox(pfad, up_axis="Y")),
+                        ("szenenbox Z", lambda: glbbox.szenenbox(pfad, up_axis="Z")),
+                        ("bauwerksbox Y", lambda: glbbox.bauwerksbox(pfad, up_axis="Y")),
+                        ("bauwerksbox Z", lambda: glbbox.bauwerksbox(pfad, up_axis="Z"))):
+        try:
+            wert = aufruf()
+        except glbbox.GlbError as e:
+            text = str(e)
+            if "min/max" not in text or not any(f"'{b}'" in text for b in beschaedigte):
+                fehler.append((nummer, weg, "Meldung ohne min/max oder ohne Knoten", text[:300]))
+        except Exception as e:  # noqa: BLE001
+            fehler.append((nummer, weg, "falsche Ausnahme", type(e).__name__, str(e)[:200], info["defekte"]))
+        else:
+            fehler.append((nummer, weg, "Zahl statt Meldung", str(wert)[:200], info["defekte"]))
+    if mit_kette:
+        ergebnis = _durch_die_kette(pfad, "Y", tmp)
+        if ergebnis["status"] != kette.STATUS_ABGELEHNT or ergebnis["bbox"] is not None:
+            fehler.append((nummer, "kette", ergebnis["status"], ergebnis["bbox"], info["defekte"]))
+    return fehler
+
+
+def test_b2_jeder_defekt_allein_in_mehreren_primitiven_nie_eine_zahl(tmp_path):
+    fehler = []
+    for nummer, (pfad, _w, beschaedigte, info) in enumerate(_einzelbaeume(tmp_path)):
+        fehler += _nie_eine_zahl(pfad, beschaedigte, info, f"{nummer} {info['defekte']}",
+                                 tmp_path, mit_kette=nummer % 3 == 0)
+    assert not fehler, f"{len(fehler)} Fälle: {fehler[:3]}"
+
+
+def test_b2_einzeln_der_erzeuger_deckt_jede_art_zehnmal_allein(tmp_path):
+    import collections
+    allein, am_letzten, ziele = collections.Counter(), collections.Counter(), collections.Counter()
+    for pfad, _w, beschaedigte, info in _einzelbaeume(tmp_path):
+        js, _rest = _json_der_glb(pfad.read_bytes())
+        assert len(info["defekte"]) == 1 and beschaedigte, info
+        defekt, ziel = info["defekte"][0]
+        assert info["einzeln"]["primitive"] >= 2, info
+        assert all(len(m["primitives"]) >= 2 for m in js["meshes"])
+        allein[defekt] += 1
+        am_letzten[defekt] += info["einzeln"]["letztes"]
+        ziele[ziel] += 1
+    for defekt in DEFEKTE_EINZEL:
+        assert allein[defekt] >= 10, (defekt, allein)
+        assert am_letzten[defekt] >= 6, (defekt, am_letzten)
+    assert {"typ_liste", "typ_objekt"} <= set(allein)
+    assert ziele["instanz"] >= 10 and ziele["position"] >= 150, ziele
+
+
+def test_b2_einzeln_ohne_defekt_ist_dasselbe_modell_messbar(tmp_path):
+    """Gegenprobe: derselbe Erzeuger mit mehreren Primitiven, ohne Defekt, misst eine Zahl.
+
+    Sonst wäre «nie eine Zahl» oben auch dann grün, wenn schon das Mehr an Primitiven die
+    Messung bräche."""
+    rng = random.Random(SAMEN_EINZEL)
+    for i in range(12):
+        pfad, wahr, _b, _i = _baummodell(rng, tmp_path, f"heil_{i}", beschaedigt=False)
+        (lo, hi), _echt, genau = wahr
+        box = glbbox.szenenbox(pfad, up_axis="Z")
+        assert box is not None
+        if genau:
+            assert _box_gleich(box, [lo, hi]), (i, box, [lo, hi])
+
+
+# --------------------------------------------------------------------------------------
+# (b3, A1235) type kein Text, zu tiefes JSON: GlbError, nie TypeError oder RecursionError
+# --------------------------------------------------------------------------------------
+
+TYP_KEIN_TEXT = (["VEC3"], {"VEC3": 3}, 3, None, True, [])
+
+
+def _position_des_hauses(js):
+    return _haus_primitive(js)[0]["attributes"]["POSITION"]
+
+
+@pytest.mark.parametrize("wert", TYP_KEIN_TEXT, ids=[repr(w) for w in TYP_KEIN_TEXT])
+def test_b3_typ_kein_text_ergibt_glberror(tmp_path, wert):
+    def setze(js):
+        js["accessors"][_position_des_hauses(js)]["type"] = wert
+    pfad = _glb(SZENE_Y_OBEN, tmp_path, "typ.glb", setze)
+    for achse in ("Y", "Z"):
+        with pytest.raises(glbbox.GlbError):
+            glbbox.szenenbox(pfad, up_axis=achse)
+        with pytest.raises(glbbox.GlbError):
+            glbbox.bauwerksbox(pfad, up_axis=achse)
+        ergebnis = _durch_die_kette(pfad, achse, tmp_path)
+        assert ergebnis["status"] == kette.STATUS_ABGELEHNT and ergebnis["bbox"] is None, (wert, achse)
+
+
+@pytest.mark.parametrize("wert", TYP_KEIN_TEXT, ids=[repr(w) for w in TYP_KEIN_TEXT])
+def test_b3_typ_kein_text_an_einer_instanz_ergibt_glberror(tmp_path, wert):
+    def setze(js):
+        haus = [n for n in js["nodes"] if n.get("name") == "Haus"][0]
+        js["accessors"].append({"componentType": 5126, "count": 1, "type": wert,
+                                "min": [0.0, 0.0, 0.0], "max": [1.0, 0.0, 0.0]})
+        haus["extensions"] = {glbbox.EXT_INSTANZEN: {"attributes": {
+            "TRANSLATION": len(js["accessors"]) - 1}}}
+    pfad = _glb(SZENE_Y_OBEN, tmp_path, "instanz.glb", setze)
+    with pytest.raises(glbbox.GlbError):
+        glbbox.szenenbox(pfad, up_axis="Y")
+    ergebnis = _durch_die_kette(pfad, "Y", tmp_path)
+    assert ergebnis["status"] == kette.STATUS_ABGELEHNT and ergebnis["bbox"] is None
+
+
+def _glb_roh(js_bytes: bytes) -> bytes:
+    js_bytes += b" " * (-len(js_bytes) % 4)
+    return (struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(js_bytes))
+            + struct.pack("<II", len(js_bytes), 0x4E4F534A) + js_bytes)
+
+
+@pytest.mark.parametrize("tiefe", (100_000, 200_000))
+@pytest.mark.parametrize("form", ("liste", "objekt"))
+@pytest.mark.parametrize("endung", (".glb", ".gltf"))
+def test_b3_zu_tiefes_json_ergibt_glberror(tmp_path, tiefe, form, endung):
+    innen = ("[" * tiefe + "]" * tiefe) if form == "liste" else ('{"a":' * tiefe + "1" + "}" * tiefe)
+    roh = ('{"asset": {"version": "2.0"}, "nodes": ' + innen + "}").encode("utf-8")
+    pfad = tmp_path / f"tief{endung}"
+    pfad.write_bytes(_glb_roh(roh) if endung == ".glb" else roh)
+    with pytest.raises(glbbox.GlbError):
+        glbbox.lies_gltf_json(pfad)
+    with pytest.raises(glbbox.GlbError):
+        glbbox.szenenbox(pfad, up_axis="Y")
+    ergebnis = _durch_die_kette(pfad, "Y", tmp_path)
+    assert ergebnis["status"] == kette.STATUS_ABGELEHNT and ergebnis["bbox"] is None
+
+
+def test_b3_eine_gltf_wird_ueber_denselben_griff_gelesen_wie_eine_glb(tmp_path):
+    """A1235 liest .gltf und .glb an derselben Stelle; die .gltf misst dasselbe wie die .glb."""
+    glb = _glb(SZENE_Y_OBEN, tmp_path, "haus.glb")
+    js, _rest = _json_der_glb(glb.read_bytes())
+    gltf = tmp_path / "haus.gltf"
+    gltf.write_text(json.dumps(js), encoding="utf-8")
+    assert glbbox.lies_gltf_json(gltf) == js
+    assert glbbox.szenenbox(gltf, up_axis="Y") == glbbox.szenenbox(glb, up_axis="Y")
+    with pytest.raises(glbbox.GlbError):
+        glbbox.lies_gltf_json(tmp_path / "fehlt.gltf")
+    with pytest.raises(glbbox.GlbError):
+        glbbox.lies_gltf_json(tmp_path)                     # ein Ordner ist keine Datei
 
 
 # --------------------------------------------------------------------------------------

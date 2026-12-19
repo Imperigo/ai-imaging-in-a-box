@@ -137,52 +137,56 @@ def lies_gltf_json(pfad) -> dict:
         GlbError: Datei fehlt, Kopf unlesbar, oder der erste Block ist kein JSON.
     """
     p = Path(pfad)
+    # Seit A1235: genau EINE lesende Stelle im ganzen Modul (der Waechter prueft es), an dem
+    # Namen, der aus ``pfad`` entsteht. Eine .gltf wird darum ueber denselben Griff ganz gelesen.
+    ist_gltf = p.suffix.lower() == ".gltf"
+    laenge = 0
     try:
-        roh = p.read_bytes() if p.suffix.lower() == ".gltf" else None
+        with p.open("rb") as f:
+            if ist_gltf:
+                roh_js = f.read()
+            else:
+                kopf = f.read(12)
+                if len(kopf) < 12:
+                    raise GlbError(f"{p} ist mit {len(kopf)} Byte zu kurz für einen glb-Kopf.")
+                magic, version, _ = struct.unpack("<III", kopf)
+                if magic != GLB_MAGIC:
+                    raise GlbError(
+                        f"{p} beginnt nicht mit der glb-Kennung 'glTF' (gelesen: {magic:#010x}). "
+                        "Eine .gltf-Datei im JSON-Format wird an der Endung erkannt — diese "
+                        "hier ist weder das eine noch das andere.")
+                if version != 2:
+                    raise GlbError(
+                        f"{p} ist glb-Version {version}; gelesen wird nur Version 2. Der "
+                        "Vertrag über min/max am POSITION-Accessor, auf dem dieses Modul "
+                        "steht, gilt erst ab glTF 2.0.")
+                block = f.read(8)
+                if len(block) < 8:
+                    raise GlbError(f"{p} bricht vor dem ersten Block ab.")
+                laenge, art = struct.unpack("<II", block)
+                if art != CHUNK_JSON:
+                    raise GlbError(
+                        f"{p}: Der erste Block ist {art:#010x} und nicht JSON. Der glb-Vertrag "
+                        "verlangt den JSON-Block an erster Stelle.")
+                roh_js = f.read(laenge)
     except OSError as e:
         raise GlbError(f"{p} nicht lesbar: {e}") from e
-    if roh is not None:
+    if ist_gltf:
         try:
-            js = json.loads(roh)
-        except ValueError as e:
-            raise GlbError(f"{p} ist kein lesbares glTF-JSON: {e}") from e
+            js = json.loads(roh_js)
+        except (ValueError, RecursionError) as e:
+            # RecursionError seit A1235: ein JSON, tiefer verschachtelt als der Leser traegt,
+            # ist eine unlesbare Datei, kein Absturz der Kette.
+            raise GlbError(f"{p} ist kein lesbares glTF-JSON: {type(e).__name__}: {e}") from e
         if not isinstance(js, dict):
             raise GlbError(f"{p}: Das glTF-JSON ist kein Objekt, sondern {type(js).__name__}.")
         return js
-
-    try:
-        with p.open("rb") as f:
-            kopf = f.read(12)
-            if len(kopf) < 12:
-                raise GlbError(f"{p} ist mit {len(kopf)} Byte zu kurz für einen glb-Kopf.")
-            magic, version, _ = struct.unpack("<III", kopf)
-            if magic != GLB_MAGIC:
-                raise GlbError(
-                    f"{p} beginnt nicht mit der glb-Kennung 'glTF' (gelesen: {magic:#010x}). "
-                    "Eine .gltf-Datei im JSON-Format wird an der Endung erkannt — diese "
-                    "hier ist weder das eine noch das andere.")
-            if version != 2:
-                raise GlbError(
-                    f"{p} ist glb-Version {version}; gelesen wird nur Version 2. Der "
-                    "Vertrag über min/max am POSITION-Accessor, auf dem dieses Modul "
-                    "steht, gilt erst ab glTF 2.0.")
-            block = f.read(8)
-            if len(block) < 8:
-                raise GlbError(f"{p} bricht vor dem ersten Block ab.")
-            laenge, art = struct.unpack("<II", block)
-            if art != CHUNK_JSON:
-                raise GlbError(
-                    f"{p}: Der erste Block ist {art:#010x} und nicht JSON. Der glb-Vertrag "
-                    "verlangt den JSON-Block an erster Stelle.")
-            roh_js = f.read(laenge)
-    except OSError as e:
-        raise GlbError(f"{p} nicht lesbar: {e}") from e
     if len(roh_js) < laenge:
         raise GlbError(f"{p}: JSON-Block angekündigt mit {laenge} Byte, gelesen {len(roh_js)}.")
     try:
         js = json.loads(roh_js.decode("utf-8"))
-    except ValueError as e:
-        raise GlbError(f"{p}: JSON-Block nicht lesbar: {e}") from e
+    except (ValueError, RecursionError) as e:
+        raise GlbError(f"{p}: JSON-Block nicht lesbar: {type(e).__name__}: {e}") from e
     if not isinstance(js, dict):
         raise GlbError(f"{p}: Der JSON-Block ist kein Objekt, sondern {type(js).__name__}.")
     return js
@@ -287,9 +291,14 @@ def _accessor_mass(js: dict, stelle, typ: str, was: str):
     Zahl (nie ``null``, NaN, ±Inf, Text oder ``true``); kein ``min`` liegt ueber seinem ``max``.
     """
     acc = _eintrag(js, "accessors", stelle, was)
-    anzahl = dict(ANZAHL_JE_TYP).get(acc.get("type"))
-    if acc.get("type") != typ or anzahl is None:
-        raise GlbError(f"{was}: Accessor {stelle} hat den Typ {acc.get('type')!r}, verlangt {typ}.")
+    art = acc.get("type")
+    # Seit A1235: zuerst die Art des Werts. Ein ``type`` als Liste oder Objekt ist nicht
+    # hashbar; als Schluessel gesucht ergab er einen TypeError, der die Kette stuerzte.
+    if type(art) is not str or art != typ:
+        raise GlbError(f"{was}: Accessor {stelle} hat den Typ {art!r}, verlangt {typ}.")
+    anzahl = dict(ANZAHL_JE_TYP).get(art)
+    if anzahl is None:
+        raise GlbError(f"{was}: Accessor {stelle} hat den Typ {art!r}, verlangt {typ}.")
     if "min" not in acc or "max" not in acc:
         fehlt = " und ".join(s for s in ("min", "max") if s not in acc)
         raise GlbError(f"{was}: Accessor {stelle} traegt kein {fehlt}.")
