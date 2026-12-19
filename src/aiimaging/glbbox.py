@@ -143,9 +143,12 @@ def lies_gltf_json(pfad) -> dict:
         raise GlbError(f"{p} nicht lesbar: {e}") from e
     if roh is not None:
         try:
-            return json.loads(roh)
+            js = json.loads(roh)
         except ValueError as e:
             raise GlbError(f"{p} ist kein lesbares glTF-JSON: {e}") from e
+        if not isinstance(js, dict):
+            raise GlbError(f"{p}: Das glTF-JSON ist kein Objekt, sondern {type(js).__name__}.")
+        return js
 
     try:
         with p.open("rb") as f:
@@ -177,9 +180,12 @@ def lies_gltf_json(pfad) -> dict:
     if len(roh_js) < laenge:
         raise GlbError(f"{p}: JSON-Block angekündigt mit {laenge} Byte, gelesen {len(roh_js)}.")
     try:
-        return json.loads(roh_js.decode("utf-8"))
+        js = json.loads(roh_js.decode("utf-8"))
     except ValueError as e:
         raise GlbError(f"{p}: JSON-Block nicht lesbar: {e}") from e
+    if not isinstance(js, dict):
+        raise GlbError(f"{p}: Der JSON-Block ist kein Objekt, sondern {type(js).__name__}.")
+    return js
 
 
 def _mal(a, b):
@@ -187,8 +193,41 @@ def _mal(a, b):
     return [[sum(a[r][k] * b[k][c] for k in range(4)) for c in range(4)] for r in range(4)]
 
 
-_EINHEIT = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+#: Unveraenderlich (Tupel), seit A1231 R2: In diesem Modul lebt kein Zustand zwischen zwei
+#: Messungen, auch kein veraenderliches Objekt auf Modulebene, das einer fuellen koennte.
+_EINHEIT = ((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0),
+            (0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0))
+
+#: Wie viele Werte ``min``/``max`` eines Accessors je Typ tragen muessen (glTF 2.0, 3.6.2).
+ANZAHL_JE_TYP = (("SCALAR", 1), ("VEC2", 2), ("VEC3", 3), ("VEC4", 4),
+                 ("MAT2", 4), ("MAT3", 9), ("MAT4", 16))
+
+
+def _endlich(v) -> bool:
+    """Eine endliche Zahl im Sinn des Masses: ``int`` oder ``float``, nie ``bool``, nie Text.
+
+    ``bool`` ist in Python ein ``int`` (``True == 1``), im glTF-JSON aber ``true`` und damit
+    keine Zahl. Eine sehr grosse ganze Zahl aus dem JSON (``1e400`` als Ziffernfolge) laesst
+    sich nicht als ``float`` darstellen; sie gilt wie ``Infinity`` als nicht endlich.
+    """
+    if type(v) is int:
+        try:
+            return math.isfinite(float(v))
+        except OverflowError:
+            return False
+    return type(v) is float and math.isfinite(v)
+
+
+def _zahlen(werte, anzahl: int, was: str) -> list[float]:
+    """``werte`` als Liste von genau ``anzahl`` endlichen Zahlen, sonst :class:`GlbError` mit Satz."""
+    if not isinstance(werte, list):
+        raise GlbError(f"{was} ist keine Liste, sondern {type(werte).__name__}.")
+    if len(werte) != anzahl:
+        raise GlbError(f"{was} traegt {len(werte)} Werte, verlangt sind genau {anzahl}.")
+    for i, v in enumerate(werte):
+        if not _endlich(v):
+            raise GlbError(f"{was}[{i}] ist keine endliche Zahl: {v!r}.")
+    return [float(v) for v in werte]
 
 
 def _knotenmatrix(knoten) -> list[list[float]]:
@@ -198,15 +237,23 @@ def _knotenmatrix(knoten) -> list[list[float]]:
     transponiert eingelesen. Wer das verwechselt, bekommt bei reinen Verschiebungen
     (dem häufigsten Fall) eine Box, die *fast* stimmt — und merkt es nie.
     """
-    m = knoten.get("matrix")
-    if isinstance(m, (list, tuple)) and len(m) == 16:
-        return [[float(m[c * 4 + r]) for c in range(4)] for r in range(4)]
+    if not isinstance(knoten, dict):
+        raise GlbError(f"Ein Knoten ist kein Objekt, sondern {type(knoten).__name__}.")
+    name = str(knoten.get("name") or "")
+    if "matrix" in knoten:
+        # Seit A1231 R2 streng: eine Matrix mit 15 Werten, mit null oder Text wurde frueher
+        # still uebergangen (dann galt T·R·S, meist die Einheit) — eine Box an falscher Stelle.
+        m = _zahlen(knoten["matrix"], 16, f"Knoten '{name}': matrix")
+        return [[m[c * 4 + r] for c in range(4)] for r in range(4)]
 
-    t = knoten.get("translation") or (0.0, 0.0, 0.0)
-    r = knoten.get("rotation") or (0.0, 0.0, 0.0, 1.0)
-    s = knoten.get("scale") or (1.0, 1.0, 1.0)
-    x, y, z, w = (float(v) for v in r)
-    sx, sy, sz = (float(v) for v in s)
+    t = _zahlen(knoten["translation"], 3, f"Knoten '{name}': translation") \
+        if "translation" in knoten else (0.0, 0.0, 0.0)
+    r = _zahlen(knoten["rotation"], 4, f"Knoten '{name}': rotation") \
+        if "rotation" in knoten else (0.0, 0.0, 0.0, 1.0)
+    s = _zahlen(knoten["scale"], 3, f"Knoten '{name}': scale") \
+        if "scale" in knoten else (1.0, 1.0, 1.0)
+    x, y, z, w = r
+    sx, sy, sz = s
     # Quaternion → Drehmatrix, Lehrbuchform. glTF speichert (x, y, z, w), nicht (w, x, y, z).
     dreh = [
         [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
@@ -218,34 +265,75 @@ def _knotenmatrix(knoten) -> list[list[float]]:
            [[0.0, 0.0, 0.0, 1.0]]
 
 
-def _mesh_grenzen(js: dict, index: int):
-    """``(lo, hi)`` eines Meshes aus den POSITION-Accessors, oder ``None``.
+def _eintrag(js: dict, feld: str, index, was: str):
+    """``js[feld][index]`` als Objekt, sonst :class:`GlbError` (auch fuer ``True`` als Index)."""
+    liste = js.get(feld)
+    if not isinstance(liste, list):
+        raise GlbError(f"{was}: die Datei traegt keine Liste '{feld}'.")
+    if type(index) is not int or not 0 <= index < len(liste):
+        raise GlbError(f"{was}: Verweis {index!r} zeigt nicht auf einen Eintrag in "
+                       f"'{feld}' (0 bis {len(liste) - 1}).")
+    eintrag = liste[index]
+    if not isinstance(eintrag, dict):
+        raise GlbError(f"{was}: '{feld}'[{index}] ist kein Objekt.")
+    return eintrag
 
-    ``None`` heisst: **mindestens ein** Primitiv trägt kein ``min``/``max``. Nicht „das
-    Mesh ist leer" — die Unterscheidung trägt der Aufrufer weiter.
+
+def _accessor_mass(js: dict, stelle, typ: str, was: str):
+    """``(min, max)`` eines Accessors, geprueft — sonst :class:`GlbError` mit dem Grund.
+
+    Verlangt (A1231 R2): der Accessor hat den Typ ``typ``; ``min`` und ``max`` sind beide da
+    und tragen **genau** so viele Werte, wie der Typ verlangt; jeder Wert ist eine endliche
+    Zahl (nie ``null``, NaN, ±Inf, Text oder ``true``); kein ``min`` liegt ueber seinem ``max``.
+    """
+    acc = _eintrag(js, "accessors", stelle, was)
+    anzahl = dict(ANZAHL_JE_TYP).get(acc.get("type"))
+    if acc.get("type") != typ or anzahl is None:
+        raise GlbError(f"{was}: Accessor {stelle} hat den Typ {acc.get('type')!r}, verlangt {typ}.")
+    if "min" not in acc or "max" not in acc:
+        fehlt = " und ".join(s for s in ("min", "max") if s not in acc)
+        raise GlbError(f"{was}: Accessor {stelle} traegt kein {fehlt}.")
+    mn = _zahlen(acc["min"], anzahl, f"{was}: Accessor {stelle} min")
+    mx = _zahlen(acc["max"], anzahl, f"{was}: Accessor {stelle} max")
+    for i in range(anzahl):
+        if mn[i] > mx[i]:
+            raise GlbError(f"{was}: Accessor {stelle} hat min[{i}] = {mn[i]} ueber "
+                           f"max[{i}] = {mx[i]}.")
+    return mn, mx
+
+
+def _mesh_befund(js: dict, index):
+    """``((lo, hi), "")`` eines Meshes aus den POSITION-Accessors, oder ``(None, grund)``.
+
+    ``None`` heisst: **mindestens ein** Primitiv traegt kein brauchbares Mass. Seit A1231 R2
+    wird kein Primitiv mehr uebergangen: eines ohne POSITION, ein Mesh ohne Primitive und
+    jedes Mass mit falscher Zahl von Werten oder einem Wert, der keine endliche Zahl ist,
+    ergeben ``None`` mit dem Grund — nie eine Box aus dem Rest.
     """
     try:
-        mesh = js["meshes"][index]
-    except (KeyError, IndexError, TypeError):
-        return None
-    lo = [math.inf] * 3
-    hi = [-math.inf] * 3
-    for prim in mesh.get("primitives", []):
-        stelle = (prim.get("attributes") or {}).get("POSITION")
-        if stelle is None:
-            continue
-        try:
-            acc = js["accessors"][stelle]
-        except (KeyError, IndexError, TypeError):
-            return None
-        mn, mx = acc.get("min"), acc.get("max")
-        if not isinstance(mn, (list, tuple)) or not isinstance(mx, (list, tuple)) \
-                or len(mn) < 3 or len(mx) < 3:
-            return None
-        for i in range(3):
-            lo[i] = min(lo[i], float(mn[i]))
-            hi[i] = max(hi[i], float(mx[i]))
-    return (lo, hi) if lo[0] < math.inf else None
+        mesh = _eintrag(js, "meshes", index, f"Mesh {index!r}")
+        primitive = mesh.get("primitives")
+        if not isinstance(primitive, list) or not primitive:
+            raise GlbError(f"Mesh {index}: traegt keine Primitive.")
+        lo = [math.inf] * 3
+        hi = [-math.inf] * 3
+        for nummer, prim in enumerate(primitive):
+            was = f"Mesh {index}, Primitiv {nummer}"
+            attribute = prim.get("attributes") if isinstance(prim, dict) else None
+            if not isinstance(attribute, dict) or "POSITION" not in attribute:
+                raise GlbError(f"{was}: traegt keinen POSITION-Accessor.")
+            mn, mx = _accessor_mass(js, attribute["POSITION"], "VEC3", was)
+            for i in range(3):
+                lo[i] = min(lo[i], mn[i])
+                hi[i] = max(hi[i], mx[i])
+    except GlbError as e:
+        return None, str(e)
+    return (lo, hi), ""
+
+
+def _mesh_grenzen(js: dict, index: int):
+    """``(lo, hi)`` eines Meshes aus den POSITION-Accessors, oder ``None`` (Grund: :func:`_mesh_befund`)."""
+    return _mesh_befund(js, index)[0]
 
 
 #: Die glTF-Erweiterung fuer Instanzen: ein Mesh, viele Lagen (Anfrage 21.10.2026, Steine als
@@ -253,17 +341,16 @@ def _mesh_grenzen(js: dict, index: int):
 EXT_INSTANZEN = "EXT_mesh_gpu_instancing"
 
 
-def _accessor_spanne(js: dict, stelle):
-    """``(min, max)`` eines Accessors als Listen, oder ``None`` ohne beides."""
+#: Die Attribute der Instanz-Erweiterung und ihr verlangter Accessor-Typ.
+INSTANZ_TYPEN = (("TRANSLATION", "VEC3"), ("ROTATION", "VEC4"), ("SCALE", "VEC3"))
+
+
+def _accessor_spanne(js: dict, stelle, typ: str = "VEC3"):
+    """``(min, max)`` eines Accessors als Listen, oder ``None`` ohne brauchbares Mass."""
     try:
-        acc = js["accessors"][stelle]
-    except (KeyError, IndexError, TypeError):
+        return _accessor_mass(js, stelle, typ, "Instanz")
+    except GlbError:
         return None
-    mn, mx = acc.get("min"), acc.get("max")
-    if not isinstance(mn, (list, tuple)) or not isinstance(mx, (list, tuple)) or not mn \
-            or len(mn) != len(mx):
-        return None
-    return [float(v) for v in mn], [float(v) for v in mx]
 
 
 def _instanz_grenzen(js: dict, grenzen, ext):
@@ -281,19 +368,29 @@ def _instanz_grenzen(js: dict, grenzen, ext):
     verlangt es dort nicht), gibt es **keine** Box (``None``) — derselbe Weg wie ein Mesh ohne
     Grenzen: lieber keine Auskunft als eine zu kleine.
     """
-    attribute = (ext or {}).get("attributes") or {}
-    if not isinstance(attribute, dict):
-        return None
+    return _instanz_befund(js, grenzen, ext)[0]
+
+
+def _instanz_befund(js: dict, grenzen, ext):
+    """Wie :func:`_instanz_grenzen`, aber ``(box | None, grund)``.
+
+    Seit A1231 R2: eine Erweiterung, die kein Objekt ist, keine ``attributes`` traegt oder
+    keines der drei Attribute nennt, ergibt keine Box (``None`` mit Grund) — frueher galt
+    dann still das eine Mesh am Knotenursprung.
+    """
+    if not isinstance(ext, dict) or not isinstance(ext.get("attributes"), dict):
+        return None, f"{EXT_INSTANZEN} ohne Objekt 'attributes'."
+    attribute = ext["attributes"]
     lo, hi = grenzen
     spannen = {}
-    for name in ("TRANSLATION", "ROTATION", "SCALE"):
+    for name, typ in INSTANZ_TYPEN:
         if name in attribute:
-            spanne = _accessor_spanne(js, attribute[name])
-            if spanne is None:
-                return None
-            spannen[name] = spanne
+            try:
+                spannen[name] = _accessor_mass(js, attribute[name], typ, f"Instanz {name}")
+            except GlbError as e:
+                return None, str(e)
     if not spannen:
-        return grenzen
+        return None, f"{EXT_INSTANZEN} nennt weder TRANSLATION noch ROTATION noch SCALE."
     if "ROTATION" in spannen or "SCALE" in spannen:
         groesste = 1.0
         if "SCALE" in spannen:
@@ -303,11 +400,9 @@ def _instanz_grenzen(js: dict, grenzen, ext):
         lo, hi = [-radius] * 3, [radius] * 3
     if "TRANSLATION" in spannen:
         tmin, tmax = spannen["TRANSLATION"]
-        if len(tmin) < 3:
-            return None
         lo = [lo[i] + tmin[i] for i in range(3)]
         hi = [hi[i] + tmax[i] for i in range(3)]
-    return lo, hi
+    return (lo, hi), ""
 
 
 def knotenboxen(js: dict) -> dict:
@@ -326,19 +421,30 @@ def knotenboxen(js: dict) -> dict:
         die Auskunft — siehe Modulkopf: eine zu kleine Box zöge die Kamera zu nah heran
         und schnitte das Bauwerk an, ohne dass es der Zahl anzusehen wäre.
     """
-    knoten = js.get("nodes") or []
-    szenen = js.get("scenes") or []
-    nummer = js.get("scene", 0)
-    if 0 <= nummer < len(szenen):
-        wurzeln = list(szenen[nummer].get("nodes") or [])
+    knoten = js.get("nodes", [])
+    szenen = js.get("scenes", [])
+    if not isinstance(knoten, list) or not isinstance(szenen, list):
+        raise GlbError("'nodes' und 'scenes' muessen Listen sein.")
+    for i, n in enumerate(knoten):
+        if not isinstance(n, dict):
+            raise GlbError(f"Knoten {i} ist kein Objekt.")
+        if not isinstance(n.get("children", []), list):
+            raise GlbError(f"Knoten {i}: 'children' ist keine Liste.")
+    if "scene" in js or szenen:
+        nummer = js.get("scene", 0)
+        szene = _eintrag(js, "scenes", nummer, "Szene")
+        wurzeln = szene.get("nodes", [])
+        if not isinstance(wurzeln, list):
+            raise GlbError(f"Szene {nummer}: 'nodes' ist keine Liste.")
     else:
         # Keine Szene benannt: alles nehmen, was kein Kind ist. Ein glTF ohne `scenes`
         # ist zulässig (die Datei ist dann eine Bibliothek von Knoten).
-        kinder = {k for n in knoten for k in (n.get("children") or [])}
+        kinder = {k for n in knoten for k in n.get("children", []) if type(k) is int}
         wurzeln = [i for i in range(len(knoten)) if i not in kinder]
 
     gefunden: list[tuple[str, list[float], list[float]]] = []
     ohne: list[str] = []
+    maengel: list[str] = []
     besucht = 0
     # Kein rekursiver Abstieg: 4771 Knoten sind harmlos, aber ein glTF mit einer Kette
     # von zehntausend Knoten sprengte die Rekursionsgrenze — und ein Zyklus (unzulässig,
@@ -347,20 +453,30 @@ def knotenboxen(js: dict) -> dict:
     gesehen: set[int] = set()
     while stapel:
         index, eltern = stapel.pop()
-        if not isinstance(index, int) or not (0 <= index < len(knoten)) or index in gesehen:
-            continue
+        # Seit A1231 R2 wird kein Knoten still uebergangen: ein Verweis ins Leere, ein Knoten,
+        # der zweimal im Baum haengt, oder ein Zyklus ist ein Fehler der Datei, keine Luecke.
+        if type(index) is not int or not (0 <= index < len(knoten)):
+            raise GlbError(f"Knotenverweis {index!r} zeigt nicht auf einen Knoten "
+                           f"(0 bis {len(knoten) - 1}).")
+        if index in gesehen:
+            raise GlbError(f"Knoten {index} haengt mehr als einmal im Szenenbaum (Zyklus "
+                           "oder geteilter Knoten); glTF 2.0 verlangt einen Baum.")
         gesehen.add(index)
         besucht += 1
         n = knoten[index]
         welt = _mal(eltern, _knotenmatrix(n))
         if "mesh" in n:
-            grenzen = _mesh_grenzen(js, n["mesh"])
-            instanzen = (n.get("extensions") or {}).get(EXT_INSTANZEN)
-            if grenzen is not None and instanzen is not None:
-                grenzen = _instanz_grenzen(js, grenzen, instanzen)
+            grenzen, grund = _mesh_befund(js, n["mesh"])
+            erweiterungen = n.get("extensions", {})
+            if not isinstance(erweiterungen, dict):
+                grenzen, grund = None, "'extensions' ist kein Objekt."
+            instanzen = erweiterungen.get(EXT_INSTANZEN) if grenzen is not None else None
+            if grenzen is not None and EXT_INSTANZEN in erweiterungen:
+                grenzen, grund = _instanz_befund(js, grenzen, instanzen)
             name = str(n.get("name") or "")
             if grenzen is None:
                 ohne.append(name)
+                maengel.append(f"'{name}': {grund}")
             else:
                 lo, hi = grenzen
                 elo = [math.inf] * 3
@@ -373,10 +489,22 @@ def knotenboxen(js: dict) -> dict:
                                      + welt[i][2] * bz + welt[i][3])
                                 elo[i] = min(elo[i], v)
                                 ehi[i] = max(ehi[i], v)
-                gefunden.append((name, elo, ehi))
-        for kind in reversed(n.get("children") or []):
+                if all(math.isfinite(v) for v in elo + ehi):
+                    gefunden.append((name, elo, ehi))
+                else:
+                    # Endliche Werte, aber die Transformation laeuft ueber (1e300 · 1e300).
+                    ohne.append(name)
+                    maengel.append(f"'{name}': die Box im Weltraum ist nicht endlich "
+                                   f"({elo}, {ehi}).")
+        for kind in reversed(n.get("children", [])):
             stapel.append((kind, welt))
-    return {"knoten": gefunden, "ohne_grenzen": ohne, "besucht": besucht}
+    return {"knoten": gefunden, "ohne_grenzen": ohne, "maengel": maengel, "besucht": besucht}
+
+
+def _maengel_satz(gelesen: dict) -> str:
+    """Der Grund des ersten fehlerhaften Knotens als Satz — damit die Meldung sagt, WAS fehlt."""
+    maengel = gelesen.get("maengel") or ()
+    return f" Grund beim ersten: {maengel[0]}" if maengel else ""
 
 
 def nach_welt(lo, hi, up_axis: str = "Y"):
@@ -439,7 +567,8 @@ def szenenbox(pfad, *, up_axis: str = "Y"):
         fehlend = gelesen["ohne_grenzen"]
         raise GlbError(
             f"{len(fehlend)} Mesh-Knoten tragen keinen POSITION-Accessor mit min/max, "
-            f"zuerst: {fehlend[:3]}. Es wird KEINE Box aus dem Rest gebildet.")
+            f"zuerst: {fehlend[:3]}. Es wird KEINE Box aus dem Rest gebildet."
+            + _maengel_satz(gelesen))
     alle = gelesen["knoten"]
     if not alle:
         return None
@@ -566,7 +695,7 @@ def bauwerksbox(pfad, *, up_axis: str = "Y", regel=ist_gelaende) -> dict:
             "Datei hält den Vertrag nicht. Es wird KEINE Box aus dem Rest gebildet: Sie "
             "wäre zu klein, die Kamera stünde zu nah, und das Bauwerk wäre angeschnitten "
             "— ohne dass der Zahl etwas anzusehen wäre. Wer diese Datei rahmen will, "
-            "nimmt den Blender-Weg (a).")
+            "nimmt den Blender-Weg (a)." + _maengel_satz(gelesen))
 
     alle = gelesen["knoten"]
     ergebnis = {"bbox_szene": None, "bbox_bauwerk": None, "note": "",
