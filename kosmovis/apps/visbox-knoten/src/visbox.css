@@ -159,6 +159,34 @@ body,
   );
 }
 
+/* A1227 (zerlegt aus A0832, G-A0832 R2): DIE FEHLERKARTE LÄSST «GRAPH-Insel öffnen» FREI. Die Karte zum Lesefehler
+   («Nochmals laden») steht, solange der Fehler besteht, und wuchs mit dem echten Satz des Heim-PC (JSON-Fehler, rund
+   100 Zeichen) bei 1024x640 auf 171 px; ihre linke Kante (Pille + 44 px + `--k-s3` = 50 % + 52 px) schnitt den Knopf
+   der leeren Ansicht, der mittig steht (Mitte 50 %, 137 px breit, rechte Kante bei 50 % + 69 px): 4 von 6 Prüfpunkten
+   frei. Zwei Dinge, beide nur für die Karte mit «Nochmals laden»: (1) die Karte beginnt nie links von 50 % + 84 px, also
+   rechts vom Knopf mit 15 px Luft, gleich wie hoch sie wird; (2) der Text ist auf sechs Zeilen begrenzt und rollt, der
+   volle Satz bleibt lesbar (Rollen mit Maus, Tastatur oder Berührung), die Karte wächst nicht mehr über die Insel;
+   (3) der Text läuft über die ganze Kartenbreite, «Nochmals laden» und ✕ stehen darunter (sonst blieben dem Satz neben
+   den Knöpfen nur rund 170 px). Ein Fenster, das so schmal ist, dass 50 % + 84 px an die rechte Kante stösst, gibt es bei
+   Visbox nicht (Mindestbreite 1024 px). Die Zeilenhöhe der Karte ist gemessen: 19 px (Chromium, 19.12.2026). */
+.app-wurzel .k-meldungen-host:has([data-testid='graph-nochmals-laden']) {
+  left: max(
+    calc(var(--visbox-meldung-links, calc(var(--visbox-meldung-pille-mitte) + 44px)) + var(--k-s3)),
+    calc(50% + 84px)
+  );
+}
+.app-wurzel .k-meldung:has([data-testid='graph-nochmals-laden']) {
+  flex-wrap: wrap;
+  row-gap: var(--k-s2);
+}
+.app-wurzel .k-meldung:has([data-testid='graph-nochmals-laden']) .k-meldung-text {
+  flex: 1 1 100%;
+  max-height: 7.8em;
+  max-height: 6lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* A0468 (M05): der Abschnitt, zu dem der Heim-PC-Chip springt («Wer rechnet?»), steht oben und trägt den Akzent am
    linken Rand; der Fokus liegt auf ihm (Tab geht von dort in seine Felder). */
 .es-koerper-scroll [data-ziel='ja'] {
