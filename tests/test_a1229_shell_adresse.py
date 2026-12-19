@@ -20,6 +20,10 @@ bash es liest:
    (Ankerzeilen unten, jede Änderung an der Kette macht die Probe rot).
 5. Umwege, mit denen bash Text als Code ausführt (eval, bash -c, source, trap mit Text, awk system,
    sed e, Befehl aus Variable, /dev/tcp, Umgebungsvariablen für Proxy und Paketindex), sind rot.
+6. Ab A1233 Runde 2 liest die Erlaubnisliste das Skript zusätzlich so, wie bash selbst es versteht: auf der
+   kanonischen Form ``bash --pretty-print`` (Zeilenfortsetzung, Anführung und Here-Dokumente von bash
+   aufgelöst). Der eigene Lexer muss dort dieselben Erweiterungen und Befehle finden wie im Rohtext, und
+   eine Zeilenfortsetzung ist im Rohtext nur am Wortende nach Leerraum erlaubt (``erlaubnis_befunde``).
 
 Die Probe ist bewusst eng (fail-closed): was sie nicht sicher lesen kann, ist rot.
 """
@@ -27,9 +31,16 @@ Die Probe ist bewusst eng (fail-closed): was sie nicht sicher lesen kann, ist ro
 from __future__ import annotations
 
 import ast
+import functools
+import os
 import re
 import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
 import urllib.parse
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -261,6 +272,27 @@ def _ansi_c(text: str, i: int) -> tuple[str, int]:
     raise Unlesbar("offenes $'…'")
 
 
+def _heredoc_als_dq(koerper: str) -> str:
+    """Körper eines ungequoteten Here-Dokuments als Inhalt von ``"…"`` (A1233 R2). bash nimmt dort ``\\`` nur
+    vor ``$``, Backtick, ``\\`` und Zeilenumbruch als Rückstrich (die Fortsetzung entfällt); ``"`` und jeder
+    andere Rückstrich sind Text. Vorher wurde nur ``"`` geschützt, und ``\\"`` im Körper beendete die
+    Lesung nach dem ersten Wort (der Rest, etwa ``${v:$d}``, blieb ungelesen)."""
+    aus, i, n = [], 0, len(koerper)
+    while i < n:
+        c = koerper[i]
+        if c == "\\":
+            d = koerper[i + 1:i + 2]
+            if d == "\n":
+                i += 2
+                continue
+            aus.append("\\" + d if d in ("$", "`", "\\") else "\\\\")
+            i += 2 if d in ("$", "`", "\\") else 1
+            continue
+        aus.append('\\"' if c == '"' else c)
+        i += 1
+    return "".join(aus)
+
+
 def _ersetzungen(text: str) -> list[str]:
     """Code jeder Befehlsersetzung ``$(…)``/Backticks in einem Ausdruck wie ``${X:-$(…)}`` (wird ausgeführt)."""
     aus, i = [], 0
@@ -429,8 +461,11 @@ class _Lexer:
                         zeilen.append(zeile)
                     koerper = "\n".join(zeilen)
                     self.l.heredocs.append(HereDok(begrenzer, gequotet, koerper, st))
-                    if not gequotet:   # Erweiterungen im Körper wie in "…" lesen
-                        w, _ = _Lexer('"' + koerper.replace('"', '\\"') + '"', self.l, self.v + kopf).wort(0)
+                    if not gequotet:   # Erweiterungen im Körper wie in "…" lesen, den ganzen Körper
+                        dq = '"' + _heredoc_als_dq(koerper) + '"'
+                        w, ende = _Lexer(dq, self.l, self.v + kopf).wort(0)
+                        if ende != len(dq):
+                            raise Unlesbar(f"Körper des Here-Dokuments {begrenzer} nicht ganz lesbar")
                         self.l.datenwoerter.append(w)
                 offen = []
                 continue
@@ -1311,8 +1346,8 @@ def _zuweisung_befund(roh: str, e: Erlaubnis, wo: str) -> list[str]:
     return []
 
 
-def erlaubnis_befunde(text: str, e: Erlaubnis) -> list[str]:
-    """Rote Befunde der Erlaubnisliste. Leer heisst grün; was die Lesung nicht sicher kennt, ist rot."""
+def _erlaubnis_einzeln(text: str, e: Erlaubnis) -> list[str]:
+    """Rote Befunde der Erlaubnisliste an einer Form des Skripts (Rohtext oder kanonische Form)."""
     try:
         lesung = lies_shell(text)
     except Unlesbar as ex:
@@ -1385,6 +1420,159 @@ def erlaubnis_befunde(text: str, e: Erlaubnis) -> list[str]:
         if kopf == "read":
             if len(args) != 2 or args[0] != "-r" or args[1] not in e.namen or args[1] in e.anker:
                 befunde.append(f"«read {' '.join(args)}»: nur «read -r <name>» ist erlaubt ({wo})")
+    return befunde
+
+
+# --------------------------------------------------------------------------- A1233 R2: Lesung wie bash
+
+#: Die bash für die kanonische Form; ``--pretty-print`` gibt es ab 5.2 verlässlich (gemessen mit 5.2.21).
+KANON_BASH = "bash"
+KANON_MIN = (5, 2)
+_KANON_UMGEBUNG = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}   # kein BASH_ENV, kein ENV, keine Startdateien
+
+
+@functools.lru_cache(maxsize=8)
+def _kanon_bash_grund(bash: str | None) -> str:
+    """Leer, wenn diese bash die kanonische Form liefern kann; sonst der Grund."""
+    if bash is None:
+        return f"{KANON_BASH} nicht gefunden"
+    try:
+        r = subprocess.run([bash, "--norc", "--noprofile", "-c",
+                            'printf "%s %s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'],
+                           env=_KANON_UMGEBUNG, capture_output=True, text=True, timeout=30)
+        haupt, neben = (int(x) for x in r.stdout.split())
+    except (OSError, ValueError, subprocess.SubprocessError) as ex:
+        return f"{bash}: Fassung nicht lesbar ({ex})"
+    if (haupt, neben) < KANON_MIN:
+        return f"{bash} ist {haupt}.{neben}, gebraucht wird {KANON_MIN[0]}.{KANON_MIN[1]} oder neuer (--pretty-print)"
+    return ""
+
+
+@functools.lru_cache(maxsize=2048)
+def _kanon_lauf(bash: str, text: str) -> str:
+    with tempfile.TemporaryDirectory() as ordner:
+        pfad = Path(ordner) / "install-linux.sh"
+        try:
+            pfad.write_text(text, encoding="utf-8")
+        except UnicodeEncodeError as ex:
+            raise Unlesbar(f"Skript nicht als UTF-8 schreibbar ({ex.reason})") from ex
+        try:
+            r = subprocess.run([bash, "--norc", "--noprofile", "--pretty-print", str(pfad)], env=_KANON_UMGEBUNG,
+                               cwd=ordner, capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as ex:
+            raise Unlesbar(f"bash --pretty-print lief nicht ({ex})") from ex
+    if r.returncode != 0:
+        fehler = r.stderr.decode("utf-8", "replace").strip().replace(ordner, "")[:300]
+        raise Unlesbar(f"bash --pretty-print endet mit {r.returncode}: {fehler}")
+    try:
+        return r.stdout.decode("utf-8")
+    except UnicodeDecodeError as ex:
+        raise Unlesbar(f"Ausgabe von bash --pretty-print nicht lesbar ({ex})") from ex
+
+
+def bash_kanonisch(text: str) -> str:
+    """Das Skript in der Form, in der bash es versteht (``bash --pretty-print``): Zeilenfortsetzungen,
+    Anführung und Here-Dokument-Endwörter löst bash selbst auf, Kommentare fallen weg, nichts wird
+    ausgeführt. Kann diese bash das nicht, ist das unter Linux ``Unlesbar`` (die Probe wird rot) und auf
+    macOS ein Überspringen mit Grund (dort ist bash meist 3.2)."""
+    bash = shutil.which(KANON_BASH)
+    grund = _kanon_bash_grund(bash)
+    if grund:
+        if sys.platform == "darwin":
+            pytest.skip(f"macOS: {grund}; die kanonische Lesung (bash --pretty-print) läuft unter Linux")
+        raise Unlesbar(grund)
+    return _kanon_lauf(bash, text)
+
+
+def fortsetzung_befunde(text: str) -> list[str]:
+    """Rohtext: eine Zeilenfortsetzung (ungerade Zahl Rückstriche vor dem Zeilenumbruch) ist nur am Ende
+    eines Wortes nach Leerraum erlaubt. Mitten in einem Wort, nach ``$``, in einem Namen oder in Anführung
+    fügt bash die Zeilen zusammen, die der Lexer getrennt sähe (G-A1233 R1). Fail-closed: auch eine
+    Fortsetzung, die bash nicht als solche liest (in ``'…'``), ist rot, wenn sie nicht nach Leerraum steht."""
+    aus = []
+    for m in re.finditer(r"\\+\n", text):
+        if (len(m.group()) - 1) % 2 == 0:
+            continue   # gerade Zahl: Rückstriche als Text, keine Fortsetzung
+        if text[m.end() - 3:m.end() - 2] not in (" ", "\t"):   # Zeichen vor dem fortsetzenden Rückstrich
+            zeile = text.count("\n", 0, m.start()) + 1
+            davor = text[max(0, m.start() - 20):m.start()].rsplit("\n", 1)[-1]
+            aus.append(f"Zeilenfortsetzung in Zeile {zeile} nicht am Wortende nach Leerraum («{davor}\\»): "
+                       "bash fügt die Zeilen zusammen")
+    return aus
+
+
+def _ausdruck_schluessel(e: str) -> str:
+    """Vergleichsform einer Erweiterung. Den Code in ``$(…)``, Backticks und ``<(…)`` formt bash um; er wird
+    als Befehl verglichen. Alles andere (``${…}``, ``$((…))``, ``$[…]``, ``$name``) gibt bash wörtlich aus."""
+    if e.startswith(("<(", ">(")):
+        return e[:2] + "…)"
+    if e.startswith("$(") and not e.startswith("$(("):
+        return "$(…)"
+    if e.startswith("`"):
+        return "`…`"
+    if e.startswith("("):
+        return "(…)"   # Feldliste x=(…): ihre Wörter werden als Daten verglichen
+    aus, i = [], 0
+    while i < len(e):
+        if e.startswith("$(", i) and not e.startswith("$((", i):
+            i = _klammer_ende(e, i + 2, "(", ")") + 1
+            aus.append("$(…)")
+        elif e[i] == "`":
+            i = _backtick_ende(e, i + 1) + 1
+            aus.append("`…`")
+        else:
+            aus.append(e[i])
+            i += 1
+    return "".join(aus)
+
+
+def _lesungs_menge(lesung: Lesung) -> Counter:
+    """Was der Lexer an einer Form findet: Erweiterungen, einfache Befehle (Zuweisungen, Wörter,
+    Umleitungen), Datenwörter und Here-Dokumente, je mit Anzahl."""
+    def w(s: str) -> str:
+        return re.sub(f"{MARKE_AUF}(\\d+){MARKE_ZU}",
+                      lambda m: _ausdruck_schluessel(lesung.ausdruecke[int(m.group(1))]), s)
+    menge: Counter = Counter()
+    for e in lesung.ausdruecke:
+        menge[("Erweiterung", _ausdruck_schluessel(e))] += 1
+    for cmd in befehle(lesung):
+        menge[("Befehl", tuple(w(z.wort) for z in cmd.zuweisungen), tuple(w(x.wort) for x in cmd.woerter),
+               tuple((op, w(z.wort) if z is not None else "") for op, z in cmd.umleitungen))] += 1
+    for t in lesung.datenwoerter:
+        menge[("Daten", w(t.wort))] += 1
+    for h in lesung.heredocs:
+        menge[("Here-Dokument", h.begrenzer, h.gequotet, h.koerper)] += 1
+    return menge
+
+
+def gleichheit_befunde(roh: str, kanon: str) -> list[str]:
+    """Gleichheitsprobe: der eigene Lexer findet im Rohtext dieselben Erweiterungen und Befehle (mit Anzahl)
+    wie in der kanonischen Form von bash. Eine Abweichung heisst: der Lexer sieht etwas anderes als bash."""
+    try:
+        a, b = _lesungs_menge(lies_shell(roh)), _lesungs_menge(lies_shell(kanon))
+    except Unlesbar as ex:
+        return [f"Gleichheit nicht prüfbar: {ex}"]
+    if a == b:
+        return []
+    nur_roh = sorted(map(str, (a - b).elements()))[:5]
+    nur_kanon = sorted(map(str, (b - a).elements()))[:5]
+    return [f"Gleichheit: der Lexer liest den Rohtext anders als bash (nur im Rohtext: {nur_roh}; "
+            f"nur in der Form von bash: {nur_kanon})"]
+
+
+def erlaubnis_befunde(text: str, e: Erlaubnis) -> list[str]:
+    """Rote Befunde der Erlaubnisliste. Leer heisst grün; was die Lesung nicht sicher kennt, ist rot.
+    Ab A1233 R2 sind es drei Lesungen, jede muss grün sein: der Rohtext (mit der Regel für
+    Zeilenfortsetzungen), die kanonische Form von bash (Befunde mit «kanonisch: ») und die Gleichheit
+    beider Lesungen des eigenen Lexers."""
+    befunde = _erlaubnis_einzeln(text, e)
+    befunde += fortsetzung_befunde(text)
+    try:
+        kanon = bash_kanonisch(text)
+    except Unlesbar as ex:
+        return befunde + [f"kanonische Lesung: {ex}"]
+    befunde += [f"kanonisch: {b}" for b in _erlaubnis_einzeln(kanon, e)]
+    befunde += gleichheit_befunde(text, kanon)
     return befunde
 
 
@@ -1682,3 +1870,236 @@ ARITH_HARMLOS = [
 @pytest.mark.parametrize("zeile", ARITH_HARMLOS)
 def test_harmlose_formen_bleiben_in_der_klasse_gruen(zeile):
     assert arithmetik_befunde(lies_shell(_echt() + "\n" + zeile + "\n")) == []
+
+
+# =========================================================================== A1233 Runde 2: Lesung wie bash
+#
+# G-A1233 R1: eine Zeilenfortsetzung zwischen ``$`` und Klammer (``$\<NL>{v:$d}``) versteckte jede Erweiterung
+# vor dem Lexer; 12 Angriffe kamen bei grüner Probe durch. Entscheid der Steuerung: die Probe baut bash nicht
+# mehr allein nach, sondern liest das Skript so, wie bash selbst es versteht. ``erlaubnis_befunde`` ist rot,
+# wenn eine der drei Lesungen rot ist: (1) Rohtext, dazu Zeilenfortsetzung nur am Wortende nach Leerraum;
+# (2) kanonische Form ``bash --pretty-print`` (bash 5.2 oder neuer; fehlt sie unter Linux: rot, auf macOS
+# übersprungen); (3) Gleichheit: der Lexer findet auf beiden Formen dieselben Erweiterungen und Befehle.
+
+FS = "\\\n"   # Zeilenfortsetzung: Rückstrich und Zeilenumbruch
+
+#: Die 12 Angriffe der Gegenlesung G-A1233 R1 (anhang/20261219-G-A1233/angriffe_g.py), wörtlich: Vorlauf, Zeile.
+FORTSETZUNG_G = {
+    "G01-teilwort-angefuehrt": ('d="$1"; v=x', f'echo "${FS}{{v:$d}}"'),
+    "G02-teilwort-ohne-anfuehrung": ('d="$1"; v=x', f'echo ${FS}{{v:$d}}'),
+    "G03-teilwort-laenge": ('d="$1"; v=x', f'echo "${FS}{{v:0:$d}}"'),
+    "G04-arithmetik": ('d="$1"; v=x', f'echo "${FS}((d))"'),
+    "G05-arithmetik-alt": ('d="$1"; v=x', f'echo "${FS}[d]"'),
+    "G06-feldindex": ('d="$1"; v=x; ordner=(x)', f'echo "${FS}{{ordner[d]}}"'),
+    "G07-indirekt": ('d="$1"; v=x', f'echo "${FS}{{!d}}"'),
+    "G08-prompt": ('d="$1"', f'echo "${FS}{{d@P}}"'),
+    "G09-befehlsersetzung": ('', f'echo "${FS}(touch "$HOME/marke")"'),
+    "G10-zuweisung": ('d="$1"; v=x', f'v="${FS}{{v:$d}}"'),
+    "G11-case-wort": ('d="$1"; v=x', f'case "${FS}{{v:$d}}" in x) ;; esac'),
+    "G12-test-n": ('d="$1"; v=x', f'[ -n "${FS}{{v:$d}}" ] || true'),
+}
+FORTSETZUNG_G_FAELLE = [
+    pytest.param(_einsetzen(ort, (vor + "\n" if vor else "") + zeile), id=f"{name}@{k}")
+    for name, (vor, zeile) in FORTSETZUNG_G.items() for k, ort in (("oben", "@oben@{S}"), ("angehaengt", "{S}"))
+]
+
+
+def _mit_fortsetzung(stueck: str) -> str:
+    """Eine Zeilenfortsetzung an die verletzlichste Stelle: hinter das erste ``$``, sonst hinter das erste Zeichen."""
+    i = stueck.find("$")
+    i = i + 1 if i >= 0 else 1
+    return stueck[:i] + FS + stueck[i:]
+
+
+#: Je ein Fall mit Zeilenfortsetzung an jedem Ort der Klasse: alle Ausdrücke an allen Orten, alle Befehle an
+#: allen Befehlsorten (Matrix aus A1233 R1, jede Stelle mit ``\<NL>`` geteilt).
+FORTSETZUNG_KLASSE = (
+    [pytest.param(_einsetzen(o, _mit_fortsetzung(x)), id=f"fs-{n}@{k}")
+     for n, x in ARITH_AUSDRUECKE.items() for k, o in ARITH_ORTE.items()]
+    + [pytest.param(_einsetzen(o, _mit_fortsetzung(s)), id=f"fs-{n}@{k}")
+       for n, s in ARITH_BEFEHLE.items() for k, o in BEFEHL_ORTE.items()]
+)
+
+#: Drei eigene Verstecke, die den Lexer und bash auseinanderbringen (A1233 R2), je mit Variante. Wert und
+#: bash-Beleg in ``test_a1229_bausteine_erlaubnis.py`` (``VERSTECKE_R2``).
+VERSTECKE = {
+    # 1 · Anführung in einer ungequoteten Erweiterung: bash nimmt ``'}'`` bzw. ``$'}'`` als ein Zeichen, der
+    #     alte Lexer endet am ersten ``}`` und hält den Rest bis zum ``'`` im Kommentar für Anführung.
+    "ansi-c-in-erweiterung": "echo ${v:-$'}'} ${v:$d} #'",
+    "anfuehrung-in-erweiterung": "echo ${v:-'}'} ${v:$d} #'",
+    # 2 · Rückstrich in einem Namen: im Endwort eines Here-Dokuments (bash fügt E und X zu einem
+    #     ungequoteten EX zusammen, der Lexer hielt es für gequotet) und im Befehlsnamen.
+    "rueckstrich-im-endwort": f"cat <<E{FS}X\n${{v:$d}}\nEX",
+    "rueckstrich-im-befehlsnamen": "l\\et d || true",
+    "rueckstrich-im-schalter": "declare -\\i z; z=$d",
+    # 3 · Here-Dokument: ohne Anführung des Endworts wertet bash den Körper aus (der alte Lexer las ihn nur
+    #     bis zum ersten ``\"``); mit Anführung ist er Text.
+    "heredoc-ohne-anfuehrung": 'cat <<E\n\\" ${v:$d}\nE',
+    "heredoc-fortsetzung-im-koerper": f"cat <<E\n${FS}{{v:$d}}\nE",
+    "heredoc-mit-anfuehrung": "cat <<'E'\n${v:$d}\nE",
+}
+
+
+def _lesungen(text: str):
+    """Die drei Lesungen einzeln: (Rohtext, Fortsetzung, kanonisch, Gleichheit)."""
+    from test_a1178_linux_paket import ERLAUBNIS
+    kanon = bash_kanonisch(text)
+    return (_erlaubnis_einzeln(text, ERLAUBNIS), fortsetzung_befunde(text),
+            _erlaubnis_einzeln(kanon, ERLAUBNIS), gleichheit_befunde(text, kanon))
+
+
+def test_r2_die_kanonische_form_ist_die_von_bash():
+    """bash löst Fortsetzung, ``$'…'`` und gequotete Endwörter selbst auf (nachgemessen 19.12.)."""
+    kanon = bash_kanonisch(f'echo "${FS}{{a}}"\nx=$\'\\x24{{b}}\'\ncat <<E{FS}X\n$c\nEX\n')
+    assert 'echo "${a}"' in kanon and "x='${b}'" in kanon and "cat <<EX\n" in kanon, kanon
+
+
+def test_r2_das_echte_skript_ist_in_jeder_lesung_gruen():
+    roh, fs, kanon, gleich = _lesungen(_echt())
+    assert (roh, fs, kanon, gleich) == ([], [], [], [])
+
+
+@pytest.mark.parametrize("text", FORTSETZUNG_G_FAELLE)
+def test_r2_die_12_angriffe_der_gegenlesung_sind_in_jeder_lesung_rot(text):
+    """Jeder Angriff der Gegenlesung ist rot, und zwar in jeder der drei neuen Lesungen einzeln (eine
+    abgeschaltete Lesung fällt darum auf): Fortsetzung, kanonische Form, Gleichheit."""
+    from test_a1178_linux_paket import ERLAUBNIS
+    roh, fs, kanon, gleich = _lesungen(text)
+    assert _probe(text)
+    assert fs, "Rohtext: Zeilenfortsetzung nicht erkannt"
+    assert set(kanon) - set(roh), "kanonische Lesung sieht nichts, was der Rohtext nicht sieht"
+    assert gleich, "Gleichheitsprobe lässt die Abweichung durch"
+    gesamt = erlaubnis_befunde(text, ERLAUBNIS)
+    assert any(b.startswith("kanonisch: ") for b in gesamt) and any(b.startswith("Gleichheit") for b in gesamt)
+    assert any(b.startswith("Zeilenfortsetzung") for b in gesamt)
+
+
+@pytest.mark.parametrize("text", FORTSETZUNG_KLASSE)
+def test_r2_jede_stelle_der_klasse_mit_fortsetzung_ist_rot(text):
+    """``$\\<NL>`` an jedem Ort der Klasse: die Probe ist rot, die Fortsetzung allein ist rot, und die
+    kanonische Lesung allein findet die Rechnung (Klasse auf der Form von bash)."""
+    assert _probe(text)
+    assert fortsetzung_befunde(text)
+    assert arithmetik_befunde(lies_shell(bash_kanonisch(text))), "Klasse auf der kanonischen Form grün"
+
+
+@pytest.mark.parametrize("name", sorted(VERSTECKE))
+def test_r2_die_eigenen_verstecke_sind_rot(name):
+    text = _einsetzen("{S}", VERSTECKE[name])
+    assert _probe(text), name
+
+
+#: Die Verstecke, die den Lexer der Runde 1 und bash auseinanderbringen: hier sehen Rohtext und kanonische
+#: Form nicht dasselbe (Gleichheit rot) oder die kanonische Form ist für den Lexer nicht lesbar (rot).
+@pytest.mark.parametrize("name", ["ansi-c-in-erweiterung", "anfuehrung-in-erweiterung", "rueckstrich-im-endwort",
+                                  "heredoc-fortsetzung-im-koerper"])
+def test_r2_verstecke_bringen_rohtext_und_bash_auseinander(name):
+    from test_a1178_linux_paket import ERLAUBNIS
+    gesamt = erlaubnis_befunde(_einsetzen("{S}", VERSTECKE[name]), ERLAUBNIS)
+    assert any(b.startswith(("Gleichheit", "kanonisch: Skript nicht")) for b in gesamt), gesamt
+
+
+@pytest.mark.parametrize("name", ["heredoc-ohne-anfuehrung", "heredoc-fortsetzung-im-koerper",
+                                  "rueckstrich-im-endwort", "rueckstrich-im-befehlsnamen",
+                                  "rueckstrich-im-schalter"])
+def test_r2_die_klasse_sieht_die_rechnung_im_versteck(name):
+    """Der Lexer selbst liest den Körper eines ungequoteten Here-Dokuments jetzt wie bash (ganz, ``\\"`` als
+    zwei Zeichen); die Klasse findet die Rechnung auf der kanonischen Form."""
+    text = _einsetzen("{S}", VERSTECKE[name])
+    assert arithmetik_befunde(lies_shell(bash_kanonisch(text))), name
+
+
+def test_r2_heredoc_koerper_wird_ganz_gelesen():
+    lesung = lies_shell('cat <<E\n\\" ${v:$d}\nE\n')
+    assert "${v:$d}" in lesung.ausdruecke
+    assert arithmetik_befunde(lesung)
+
+
+@pytest.mark.parametrize("zeile, rot", [
+    pytest.param(f"echo a {FS}  b", False, id="nach-leerraum"),
+    pytest.param(f"echo a\t{FS}b", False, id="nach-tab"),
+    pytest.param(f"echo a{FS}b", True, id="mitten-im-wort"),
+    pytest.param(f'echo "${FS}{{v}}"', True, id="nach-dollar"),
+    pytest.param(f"echo a \\\\{FS}b", True, id="nach-rueckstrich"),
+    pytest.param("echo a \\\\\nb", False, id="gerade-rueckstriche-sind-text"),
+    pytest.param(f"echo $'a{FS}b'", True, id="in-ansi-c-fail-closed"),
+])
+def test_r2_fortsetzung_nur_am_wortende_nach_leerraum(zeile, rot):
+    assert bool(fortsetzung_befunde(zeile + "\n")) is rot
+
+
+def test_r2_gleichheit_vergleicht_erweiterungen_und_befehle():
+    assert gleichheit_befunde('echo "${a}"\n', bash_kanonisch('echo "${a}"\n')) == []
+    assert gleichheit_befunde(f'echo "${FS}{{a}}"\n', 'echo "${a}"\n')
+    assert gleichheit_befunde("echo a\n", "echo a\nid\n")
+    assert gleichheit_befunde("echo a\n", "echo a\necho a\n"), "die Anzahl zählt (ein versteckter zweiter Befehl)"
+
+
+def test_r2_ohne_bash_ist_die_probe_rot(monkeypatch):
+    """Fehlt bash (oder --pretty-print) unter Linux, ist die Probe rot (geschlossen), nie still grün."""
+    from test_a1178_linux_paket import ERLAUBNIS
+    monkeypatch.setattr(sys.modules[__name__], "KANON_BASH", "/gibt/es/nicht/bash")
+    monkeypatch.setattr(sys, "platform", "linux")
+    try:
+        befunde = erlaubnis_befunde(_echt(), ERLAUBNIS)
+    except pytest.skip.Exception:
+        pytest.fail("unter Linux darf die fehlende kanonische Lesung nie überspringen, nur rot sein")
+    assert befunde and befunde[-1].startswith("kanonische Lesung"), befunde
+
+
+def test_r2_bash_ohne_pretty_print_ist_rot(monkeypatch, tmp_path):
+    from test_a1178_linux_paket import ERLAUBNIS
+    alt = tmp_path / "bash"
+    alt.write_text("#!/bin/sh\necho 'bash: --pretty-print: invalid option' >&2\nexit 2\n")
+    alt.chmod(0o755)
+    monkeypatch.setattr(sys.modules[__name__], "KANON_BASH", str(alt))
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert erlaubnis_befunde(_echt(), ERLAUBNIS)[-1].startswith("kanonische Lesung")
+
+
+def test_r2_auf_macos_ohne_pretty_print_wird_uebersprungen(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "KANON_BASH", "/gibt/es/nicht/bash")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(pytest.skip.Exception, match="macOS"):
+        bash_kanonisch("echo a\n")
+
+
+def test_r2_die_kanonische_lesung_fuehrt_nichts_aus(tmp_path):
+    marke = tmp_path / "marke"
+    bash_kanonisch(f'touch "{marke}"\necho "$(touch "{marke}")"\n')
+    assert not marke.exists()
+
+
+def test_r2_bash_aelter_als_5_2_ist_rot(monkeypatch, tmp_path):
+    """Eine bash, die sich als 5.1 meldet, gilt nicht als kanonische Lesung, auch wenn sie Text ausgibt."""
+    from test_a1178_linux_paket import ERLAUBNIS
+    alt = tmp_path / "bash"
+    alt.write_text('#!/bin/sh\nfor a; do last="$a"; done\n'
+                   'case " $* " in *" -c "*) printf "5 1" ;; *) cat "$last" ;; esac\n')
+    alt.chmod(0o755)
+    monkeypatch.setattr(sys.modules[__name__], "KANON_BASH", str(alt))
+    monkeypatch.setattr(sys, "platform", "linux")
+    befunde = erlaubnis_befunde(_echt(), ERLAUBNIS)
+    assert befunde and befunde[-1].startswith("kanonische Lesung") and "5.1" in befunde[-1], befunde
+
+
+def test_r2_was_bash_nicht_lesen_kann_ist_rot():
+    """Ein Syntaxfehler für bash (der eigene Lexer kennt if/fi nicht) macht die kanonische Lesung rot."""
+    from test_a1178_linux_paket import ERLAUBNIS
+    befunde = erlaubnis_befunde(_echt() + "\nif true; then\n", ERLAUBNIS)
+    assert any(b.startswith("kanonische Lesung: bash --pretty-print endet mit") for b in befunde), befunde
+
+
+def test_r2_ein_nicht_ganz_gelesener_heredoc_koerper_ist_rot(monkeypatch):
+    """Netz unter der Umformung: läse der Lexer den Körper wieder nur bis zum ersten Wort (Umformung von
+    Runde 1), ist die Lesung unlesbar und damit rot, nie still kürzer."""
+    monkeypatch.setattr(sys.modules[__name__], "_heredoc_als_dq", lambda k: k.replace('"', '\\"'))
+    with pytest.raises(Unlesbar, match="nicht ganz lesbar"):
+        lies_shell('cat <<E\n\\" ${v:$d}\nE\n')
+
+
+def test_r2_ein_nicht_kodierbares_zeichen_ist_rot_und_kein_absturz():
+    """Gegenprobe R2 (kaputte Eingabe): ein Surrogat im Text ist ein roter Befund, keine Ausnahme."""
+    from test_a1178_linux_paket import ERLAUBNIS
+    befunde = erlaubnis_befunde(_echt() + "\necho \udcff\n", ERLAUBNIS)
+    assert befunde and befunde[-1].startswith("kanonische Lesung: Skript nicht als UTF-8"), befunde

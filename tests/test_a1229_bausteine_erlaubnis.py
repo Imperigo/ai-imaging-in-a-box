@@ -30,7 +30,8 @@ from pathlib import Path
 
 import pytest
 from test_a1178_linux_paket import ERLAUBNIS, ERLAUBTE_HOSTS_SKRIPT
-from test_a1229_shell_adresse import KETTE_G_R2, SATZ1, SATZ2, arithmetik_befunde, erlaubnis_befunde, lies_shell
+from test_a1229_shell_adresse import (FORTSETZUNG_G, KETTE_G_R2, SATZ1, SATZ2, VERSTECKE, arithmetik_befunde,
+                                      erlaubnis_befunde, lies_shell)
 
 from aiimaging import bausteine as B
 
@@ -257,6 +258,52 @@ def test_a1233_die_kette_der_gegenlesung_r2_ist_rot():
 
 def test_a1233_das_echte_skript_bleibt_gruen():
     assert arithmetik_befunde(lies_shell(_echt())) == []
+
+
+
+# =========================================================================== 1b · A1233 R2: Lesung wie bash
+
+#: Werte der Gegenlesung G-A1233 R1 (angriffe_g.py): Feldzugriff mit Befehlsersetzung, für ``@P`` ein Prompt.
+G_WERT, G_PROMPT = 'v[$(touch "$HOME/marke")]', '$(touch "$HOME/marke")'
+
+
+def _g_skript(name: str) -> str:
+    vor, zeile = FORTSETZUNG_G[name]
+    anker = "set -euo pipefail\n"
+    return _echt().replace(anker, anker + (vor + "\n" if vor else "") + zeile + "\n", 1)
+
+
+@pytest.mark.parametrize("name", sorted(FORTSETZUNG_G))
+def test_a1233_r2_die_12_angriffe_der_gegenlesung_fuehren_in_bash_aus_und_sind_rot(name, tmp_path):
+    """G-A1233 R1 nachgefahren: das echte Skript mit dem Angriff nach «set -euo pipefail», der Wert als erstes
+    Argument; bash legt die Marke an (der Angriff ist echt), und die Erlaubnisliste ist rot."""
+    text = _g_skript(name)
+    wert = G_PROMPT if name.startswith("G08") else "" if name.startswith("G09") else G_WERT
+    skript = tmp_path / "install-linux.sh"
+    skript.write_text(text, encoding="utf-8")
+    subprocess.run(["bash", str(skript), wert], env={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                   capture_output=True, timeout=30)
+    assert (tmp_path / "marke").exists(), name
+    befunde = erlaubnis_befunde(text, ERLAUBNIS)
+    assert befunde, name
+    assert any(b.startswith("kanonisch: ") for b in befunde) and any(b.startswith("Gleichheit") for b in befunde)
+
+
+#: Für ``VERSTECKE`` (eigene Verstecke der Runde 2): führt bash den Befehl im Wert aus?
+VERSTECKE_FUEHREN_AUS = {n: n != "heredoc-mit-anfuehrung" for n in VERSTECKE}
+
+
+@pytest.mark.parametrize("name", sorted(VERSTECKE))
+def test_a1233_r2_die_eigenen_verstecke_sind_in_bash_echt_und_rot(name, tmp_path):
+    zeilen = ANGRIFF_WERT + "\n" + VERSTECKE[name]
+    subprocess.run(["bash", "-c", zeilen], env={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                   capture_output=True, timeout=30)
+    assert (tmp_path / "marke").exists() is VERSTECKE_FUEHREN_AUS[name], name
+    assert _rot(zeilen), name
+
+
+def test_a1233_r2_das_echte_skript_bleibt_in_jeder_lesung_gruen():
+    assert erlaubnis_befunde(_echt(), ERLAUBNIS) == []
 
 
 # =========================================================================== 2 · Das Skript ruft nur das Modul
