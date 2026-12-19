@@ -313,6 +313,15 @@ def _sauber_env() -> dict:
     return {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LANG": "C.UTF-8"}
 
 
+def pip_umgebung() -> dict:
+    """Die Umgebung für jeden pip-Aufruf dieses Moduls, vom Modul selbst gebaut (nie aus ``os.environ``).
+
+    ``PIP_CONFIG_FILE=os.devnull`` ist der dokumentierte Weg von pip, keine Konfigurationsdatei zu lesen: auch
+    ``--isolated`` liess die Site- und die globale ``pip.conf`` gelten (G-A1232 R2, Rest R2, A1234). Sonst
+    nur das, was ``_sauber_env`` gibt; kein anderes ``PIP_*``."""
+    return {**_sauber_env(), "PIP_CONFIG_FILE": os.devnull}
+
+
 def da(lauf: Lauf, k: str) -> bool:
     if k == "blender":
         p = _blender_pfad(lauf)
@@ -394,9 +403,10 @@ def hole_ifc(lauf: Lauf) -> None:
         if "--index-url" in lauf.ifc_anforderungen or "--extra-index-url" in lauf.ifc_anforderungen \
                 or "--find-links" in lauf.ifc_anforderungen or "://" in lauf.ifc_anforderungen:
             raise Fehler("die Anforderungsliste der IFC-Umgebung nennt eine Adresse")
-        env = _sauber_env()
+        env = _sauber_env()           # venv: kein pip-Aufruf
+        pip_env = pip_umgebung()      # jeder pip-Aufruf: ohne Konfigurationsdatei (PIP_CONFIG_FILE=os.devnull)
         ok = py.is_file() and lauf.ausfuehren([str(py), "-I", "-m", "pip", "--version"], capture_output=True,
-                                              env=env, timeout=120).returncode == 0
+                                              env=pip_env, timeout=120).returncode == 0
         if not ok:
             r = lauf.ausfuehren([lauf.python, "-I", "-m", "venv", str(venv)], capture_output=True, text=True,
                                 env=env, timeout=600)
@@ -406,7 +416,7 @@ def hole_ifc(lauf: Lauf) -> None:
         r = lauf.ausfuehren([str(py), "-I", "-m", "pip", "install", "--isolated", "--no-input",
                              "--disable-pip-version-check", "--require-hashes", "--only-binary=:all:",
                              "--index-url", PIP_INDEX, "-r", str(anf)],
-                            capture_output=True, text=True, env=env, timeout=3600)
+                            capture_output=True, text=True, env=pip_env, timeout=3600)
         if r.returncode != 0:
             rest = " ".join((r.stderr or r.stdout or "").strip().splitlines()[-3:])
             raise Fehler(f"pip hat die IFC-Umgebung nicht installiert (Prüfsumme, Netz oder zu wenig Platz): {rest}")
@@ -576,11 +586,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--zeigen", action="store_true", help="nur sagen, was fehlt; ohne Netz, ändert nichts")
     a = ap.parse_args(argv)
     lauf = Lauf(ordner=datenordner() / "visbox" / "bausteine")
-    alt = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    # HUP (Terminal geschlossen), INT und TERM gleich: aufräumen, Satz, Ausgang 130 (A1234, G-A1232 R2 Rest R1)
+    abbruchsignale = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+    alt = {s: signal.getsignal(s) for s in abbruchsignale}
 
     def abbruch(_s, _f):
         raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, abbruch)
+    for s in abbruchsignale:
+        signal.signal(s, abbruch)
     try:
         return zeigen(lauf) if a.zeigen else holen(lauf)
     except Abgewiesen as e:
