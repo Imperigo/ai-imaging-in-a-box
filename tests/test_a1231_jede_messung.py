@@ -656,23 +656,31 @@ def _transform(rng):
     return {"matrix": _trs_spalten(t, q, s)}
 
 
-def _prim_boxen(js, prim):
-    """Die Boxen eines Primitivs, wie A1235 R2 sie verlangt: die Basis, und je Morph-Ziel die
-    Basis plus die Verschiebung des Ziels (min zu min, max zu max). Gewichte zaehlen nicht."""
+def _prim_boxen(js, prim, gewichte=None):
+    """Die Box eines Primitivs, wie A1237 sie verlangt (ersetzt die Einzelziel-Regel aus
+    A1235 R2): die Basis plus die gewichtete SUMME der Morph-Ziele. Der Erzeuger setzt feste
+    Gewichte (``mesh.weights``, keine Animation); je Ziel und Achse traegt ``w · [min, max]``
+    bei, bei negativem ``w`` mit vertauschten Enden. Ohne ``weights`` gilt 0 (glTF-Vorgabe).
+    Eigene Rechnung, nicht ``glbbox._intervall_mal``."""
     basis = js["accessors"][prim["attributes"]["POSITION"]]
-    boxen = [(list(basis["min"]), list(basis["max"]))]
-    for ziel in prim.get("targets", []):
+    lo, hi = list(basis["min"]), list(basis["max"])
+    ziele = prim.get("targets", [])
+    gew = gewichte if gewichte is not None else [0.0] * len(ziele)
+    for w, ziel in zip(gew, ziele):
         d = js["accessors"][ziel["POSITION"]]
-        boxen.append(([basis["min"][i] + d["min"][i] for i in range(3)],
-                      [basis["max"][i] + d["max"][i] for i in range(3)]))
-    return boxen
+        for i in range(3):
+            a, b = w * d["min"][i], w * d["max"][i]
+            lo[i] += a if a < b else b
+            hi[i] += b if a < b else a
+    return [(lo, hi)]
 
 
 def _morph_ziele_dazu(js, samen):
     """Haengt an etwa jedes dritte Mesh ein bis zwei Morph-Ziele (eigener Zufallsstrom).
 
     Die Verschiebung eines Ziels hat min und max wie jeder POSITION-Accessor; ``weights``
-    steht am Mesh und wird von der Messung nie gelesen. Returns die Zahl der Ziele."""
+    steht am Mesh, seit A1237 auch ueber 1 und unter 0, und zaehlt als Summe (A1237).
+    Returns die Zahl der Ziele."""
     rng = random.Random(f"morph-{samen}")
     anzahl = 0
     for mesh in js["meshes"]:
@@ -686,7 +694,7 @@ def _morph_ziele_dazu(js, samen):
                                     "min": lo, "max": [v + rng.uniform(0, 40) for v in lo]})
             prim["targets"].append({"POSITION": len(js["accessors"]) - 1})
             anzahl += 1
-        mesh["weights"] = [rng.choice((0.0, 0.5, 1.0)) for _ in prim["targets"]]
+        mesh["weights"] = [rng.choice((0.0, 0.5, 1.0, 2.0, -1.5)) for _ in prim["targets"]]
     return anzahl
 
 
@@ -773,8 +781,9 @@ def _baummodell(rng, tmp, nummer, *, beschaedigt, einzeln=None):
         for p in prims:
             nutzer.setdefault(("position", p["attributes"]["POSITION"]), set()).add(k)
             nutzer.setdefault(("prim", id(p)), set()).add(k)
-        # Seit A1235 R2: je Primitiv die Basis und je Morph-Ziel Basis + Verschiebung des Ziels.
-        ecken_echt = [e for p in prims for mn, mx in _prim_boxen(js, p) for e in _ecken(mn, mx)]
+        # Seit A1237: je Primitiv die Basis plus die gewichtete Summe der Morph-Ziele.
+        gew = js["meshes"][n["mesh"]].get("weights")
+        ecken_echt = [e for p in prims for mn, mx in _prim_boxen(js, p, gew) for e in _ecken(mn, mx)]
         lo, hi = _einhuellen(ecken_echt)
         if k in instanzen_echt:
             for a in instanz_acc[k]:
@@ -1305,8 +1314,9 @@ def test_b3_der_json_kopf_ist_kein_objekt(tmp_path):
 # --------------------------------------------------------------------------------------
 # M1: Ein sehr grosses Mass an einem Mesh mit Instanzen warf OverflowError (``** 2``), und die
 #     Kette stuerzte. Jeder Ueberlauf und jeder nicht endliche Zwischenwert ist GlbError.
-# M2: Ein Morph-Ziel verschiebt die Punkte; die Box umfasst die Basis und je Ziel die Basis
-#     plus die Verschiebung des Ziels. Gewichte zaehlen nicht (eine Animation aendert sie).
+# M2: Ein Morph-Ziel verschiebt die Punkte. Seit A1237 (ersetzt den Entscheid 2 aus A1235 R2)
+#     als gewichtete Summe: Basis plus Σ Gewicht mal Ziel, die Gewichte aus Knoten, Mesh und
+#     Animation (Einzelheiten in test_a1237_morph_summe.py).
 #     Fehlt einem POSITION-Ziel min oder max (glTF verlangt beides), ist das GlbError.
 
 def _vec3(mn, mx):
@@ -1426,18 +1436,22 @@ def test_b4_m2_ein_morph_ziel_vergroessert_die_box(tmp_path):
     assert _durch_die_kette(pfad, "Y", tmp_path)["bbox"][1][2] >= 102.0
 
 
-def test_b4_m2_die_gewichte_zaehlen_nicht(tmp_path):
-    boxen = []
+def test_b4_m2_die_gewichte_zaehlen_als_summe(tmp_path):
+    """Seit A1237 (ersetzt «die Gewichte zaehlen nicht» aus A1235 R2, Entscheid der Steuerung):
+    das Gewicht skaliert die Verschiebung, auch ueber 1 und unter 0; ohne ``weights`` gilt 0."""
+    erwartet = {0: [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]], 1: [[0.0, 0.0, 0.0], [1.0, 102.0, 3.0]],
+                2: [[0.0, -300.0, 0.0], [1.0, 2.0, 3.0]], 3: [[0.0, 0.0, 0.0], [1.0, 5002.0, 3.0]],
+                4: [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]}
     for i, gew in enumerate(([0.0], [1.0], [-3.0], [50.0], None)):
         pfad = _schreibe_modell(tmp_path, f"gew{i}",
                                 _morph_modell([([0, 0, 0], [0, 100, 0])], weights=gew))
-        boxen.append(glbbox.szenenbox(pfad, up_axis="Z"))
-    assert all(b == boxen[0] for b in boxen), boxen
+        assert glbbox.szenenbox(pfad, up_axis="Z") == erwartet[i], gew
 
 
 def test_b4_m2_negative_verschiebung_und_mehrere_ziele(tmp_path):
     pfad = _schreibe_modell(tmp_path, "mehrere", _morph_modell(
-        [([0, 0, 0], [0, 100, 0]), ([0, -40, -5], [0, 0, 0]), ([0, 0, 0], [7, 0, 0])]))
+        [([0, 0, 0], [0, 100, 0]), ([0, -40, -5], [0, 0, 0]), ([0, 0, 0], [7, 0, 0])],
+        weights=[1.0, 1.0, 1.0]))                                  # A1237: ohne weights gilt 0
     assert glbbox.szenenbox(pfad, up_axis="Z") == [[0.0, -40.0, -5.0], [8.0, 102.0, 3.0]]
 
 
@@ -1448,7 +1462,8 @@ def test_b4_m2_ein_ziel_ohne_position_aendert_nichts(tmp_path):
 
 
 def test_b4_m2_morph_an_einer_instanz_wird_mitgemessen(tmp_path):
-    pfad = _schreibe_modell(tmp_path, "inst", _morph_modell([([0, 0, 0], [0, 100, 0])], instanz=True))
+    pfad = _schreibe_modell(tmp_path, "inst", _morph_modell([([0, 0, 0], [0, 100, 0])], weights=[1.0],
+                                                             instanz=True))
     box = glbbox.szenenbox(pfad, up_axis="Z")
     assert box[1][1] >= 102.0 and box[0][1] <= -102.0            # Kugel um den Ursprung, nie kleiner
 
@@ -1510,8 +1525,10 @@ def test_b4_der_erzeuger_baut_morph_ziele_und_rechnet_sie_mit(tmp_path):
             js, _rest = _json_der_glb(gut.read_bytes())
             for mesh in js["meshes"]:
                 for p in mesh["primitives"]:
-                    basis = js["accessors"][p["attributes"]["POSITION"]]["max"]
-                    wirkt += any(b[1][i] > basis[i] + 1e-9 for b in _prim_boxen(js, p) for i in range(3))
+                    basis = js["accessors"][p["attributes"]["POSITION"]]
+                    # Seit A1237 mit den Gewichten des Meshes; ein negatives Gewicht waechst nach unten.
+                    wirkt += any(b[1][i] > basis["max"][i] + 1e-9 or b[0][i] < basis["min"][i] - 1e-9
+                                 for b in _prim_boxen(js, p, mesh.get("weights")) for i in range(3))
     assert mit >= 150, mit
     assert wirkt >= 100, wirkt
 

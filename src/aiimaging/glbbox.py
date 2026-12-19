@@ -126,12 +126,17 @@ class GlbError(ValueError):
     """
 
 
-def lies_gltf_json(pfad) -> dict:
+def lies_gltf_json(pfad, *, mit_bin: bool = False):
     """Den JSON-Kopf einer ``.glb`` (oder einer ``.gltf``) lesen.
 
     Bei einer ``.glb`` wird **nur der erste Block** gelesen — bei der gemessenen
     Bestandsdatei sind das 2,8 von 25 MB, und die restlichen 22 MB Dreiecke werden nie
     angefasst. Das ist der ganze Grund, warum dieser Weg 0,02 s statt 40 s braucht.
+
+    ``mit_bin`` (seit A1237): Rueckgabe ``(js, binaer)``. ``binaer`` ist der Binaerblock einer
+    glb, gelesen ueber denselben Griff, aber **nur**, wenn der JSON-Kopf ``"animations"`` und
+    ``"weights"`` traegt (eine Animation der Morph-Gewichte ist moeglich; ihre Werte stehen im
+    Binaerblock und werden gelesen, nicht vermutet). Sonst und bei einer ``.gltf`` ``None``.
 
     Raises:
         GlbError: Datei fehlt, Kopf unlesbar, oder der erste Block ist kein JSON.
@@ -141,6 +146,7 @@ def lies_gltf_json(pfad) -> dict:
     # Namen, der aus ``pfad`` entsteht. Eine .gltf wird darum ueber denselben Griff ganz gelesen.
     ist_gltf = p.suffix.lower() == ".gltf"
     laenge = 0
+    binaer = None
     try:
         with p.open("rb") as f:
             if ist_gltf:
@@ -169,6 +175,15 @@ def lies_gltf_json(pfad) -> dict:
                         f"{p}: Der erste Block ist {art:#010x} und nicht JSON. Der glb-Vertrag "
                         "verlangt den JSON-Block an erster Stelle.")
                 roh_js = f.read(laenge)
+                if mit_bin and b'"animations"' in roh_js and b'"weights"' in roh_js:
+                    kopf_bin = f.read(8)
+                    if len(kopf_bin) == 8:
+                        laenge_bin, art_bin = struct.unpack("<II", kopf_bin)
+                        if art_bin == CHUNK_BIN:
+                            binaer = f.read(laenge_bin)
+                            if len(binaer) < laenge_bin:
+                                raise GlbError(f"{p}: Binaerblock angekuendigt mit {laenge_bin} "
+                                               f"Byte, gelesen {len(binaer)}.")
     except OSError as e:
         raise GlbError(f"{p} nicht lesbar: {e}") from e
     if ist_gltf:
@@ -180,7 +195,7 @@ def lies_gltf_json(pfad) -> dict:
             raise GlbError(f"{p} ist kein lesbares glTF-JSON: {type(e).__name__}: {e}") from e
         if not isinstance(js, dict):
             raise GlbError(f"{p}: Das glTF-JSON ist kein Objekt, sondern {type(js).__name__}.")
-        return js
+        return (js, None) if mit_bin else js
     if len(roh_js) < laenge:
         raise GlbError(f"{p}: JSON-Block angekündigt mit {laenge} Byte, gelesen {len(roh_js)}.")
     try:
@@ -189,7 +204,7 @@ def lies_gltf_json(pfad) -> dict:
         raise GlbError(f"{p}: JSON-Block nicht lesbar: {type(e).__name__}: {e}") from e
     if not isinstance(js, dict):
         raise GlbError(f"{p}: Der JSON-Block ist kein Objekt, sondern {type(js).__name__}.")
-    return js
+    return (js, binaer) if mit_bin else js
 
 
 def _mal(a, b):
@@ -311,8 +326,324 @@ def _accessor_mass(js: dict, stelle, typ: str, was: str):
     return mn, mx
 
 
-def _mesh_befund(js: dict, index):
+def _intervall_mal(a, b):
+    """Das Produkt zweier Intervalle ``a = (a0, a1)`` und ``b = (b0, b1)``: ``(min, max)`` der
+    vier Eckprodukte (Regel der Intervallrechnung, seit A1237).
+
+    Rein: keine Seiteneffekte, die Eingaben bleiben unberuehrt. Fuer endliche Eingaben ist kein
+    Eckprodukt nan; ein Ueberlauf ergibt ±inf, und den faengt der Aufrufer.
+    """
+    ecken = (a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1])
+    return min(ecken), max(ecken)
+
+
+#: Groesse in Byte je ``componentType`` (glTF 2.0, 3.6.2.2).
+KOMPONENTEN_GROESSE = ((5120, 1), (5121, 1), (5122, 2), (5123, 2), (5125, 4), (5126, 4))
+
+#: Die Interpolationen eines Animations-Samplers (glTF 2.0, 3.11).
+INTERPOLATIONEN = ("LINEAR", "STEP", "CUBICSPLINE")
+
+#: Puffer in der Datei selbst (``data:``-URI, base64). Ein Puffer in einer anderen Datei wird
+#: nicht gelesen: dieses Modul liest genau eine Datei (Waechter A1231/A1235).
+DATEN_PRAEFIXE = ("data:application/octet-stream;base64,", "data:application/gltf-buffer;base64,")
+
+#: Das Alphabet von base64 (RFC 4648), in Wertfolge.
+B64_ZEICHEN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+#: Mehr Werte liest ein Sampler nicht (2^24): eine Animation mit mehr Schluesseln ist keine
+#: echte Eingabe, und der Leser rechnet in reinem Python.
+GRENZE_WERTE = 16777216
+
+
+def _ganz(wert, was: str, mindestens: int = 0) -> int:
+    """``wert`` als ganze Zahl ab ``mindestens`` (nie ``bool``, nie ``float``), sonst GlbError."""
+    if type(wert) is not int or wert < mindestens:
+        raise GlbError(f"{was} ist keine ganze Zahl ab {mindestens}: {wert!r}.")
+    return wert
+
+
+def _gewichtsliste(werte, was: str) -> list[float]:
+    """Morph-Gewichte (``weights`` an Knoten oder Mesh) als Liste endlicher Zahlen, sonst GlbError."""
+    if not isinstance(werte, list):
+        raise GlbError(f"{was} ist keine Liste, sondern {type(werte).__name__}.")
+    for i, v in enumerate(werte):
+        if not _endlich(v):
+            raise GlbError(f"{was}[{i}] ist keine endliche Zahl: {v!r}.")
+    return [float(v) for v in werte]
+
+
+def _b64_spanne(text: str, anfang: int, ende: int, laenge: int, was: str):
+    """Die Bytes ``[anfang, ende)`` eines base64-Texts als Liste von Zahlen 0 bis 255.
+
+    ``laenge`` ist die ``byteLength`` des Puffers; der Text muss mindestens so viele Bytes
+    tragen. Dekodiert werden nur die Vierergruppen, die die Spanne beruehren; geprueft wird der
+    ganze Text (Zeichen und Fuellzeichen), damit ein kaputter Puffer nie halb gilt.
+    """
+    if len(text) % 4:
+        raise GlbError(f"{was}: base64 mit {len(text)} Zeichen, kein Vielfaches von 4.")
+    fuell = 2 if text[-2:] == "==" else 1 if text[-1:] == "=" else 0
+    if not set(text) <= set(B64_ZEICHEN + "=") or "=" in text[:len(text) - fuell]:
+        raise GlbError(f"{was}: der base64-Text traegt Zeichen ausserhalb des Alphabets.")
+    gesamt = len(text) // 4 * 3 - fuell
+    if gesamt < laenge or not 0 <= anfang <= ende <= laenge:
+        raise GlbError(f"{was}: der Puffer traegt {gesamt} Byte, verlangt sind {laenge} "
+                       f"(gelesen wuerde {anfang} bis {ende}).")
+    werte = {c: i for i, c in enumerate(B64_ZEICHEN)}
+    erste = anfang // 3
+    aus = []
+    for g in range(erste, (ende + 2) // 3):
+        n = 0
+        for c in text[g * 4:g * 4 + 4]:
+            n = n * 64 + werte.get(c, 0)
+        aus += [n // 65536, n // 256 % 256, n % 256]
+    return aus[anfang - erste * 3:ende - erste * 3]
+
+
+def _bytes(js: dict, view_nr, anfang: int, anzahl: int, binaer, was: str):
+    """``anzahl`` Bytes ab ``anfang`` in der ``bufferView`` ``view_nr`` — Zahlen 0 bis 255.
+
+    Quellen (seit A1237): der Binaerblock der glb (Puffer 0 ohne ``uri``) oder eine
+    ``data:``-URI. Ein Puffer in einer anderen Datei, eine Ansicht ausserhalb ihres Puffers
+    oder ein zu kurzer Puffer ergeben GlbError: lieber keine Box als eine geratene.
+    """
+    view = _eintrag(js, "bufferViews", view_nr, was)
+    v_off = _ganz(view.get("byteOffset", 0), f"{was}: bufferView {view_nr} byteOffset")
+    v_len = _ganz(view.get("byteLength"), f"{was}: bufferView {view_nr} byteLength", 1)
+    if anfang + anzahl > v_len:
+        raise GlbError(f"{was}: gelesen wuerde bis Byte {anfang + anzahl}, die bufferView "
+                       f"{view_nr} traegt {v_len}.")
+    nr = view.get("buffer")
+    puffer = _eintrag(js, "buffers", nr, f"{was}: bufferView {view_nr}")
+    p_len = _ganz(puffer.get("byteLength"), f"{was}: Puffer {nr} byteLength", 1)
+    if v_off + v_len > p_len:
+        raise GlbError(f"{was}: bufferView {view_nr} reicht bis Byte {v_off + v_len}, der "
+                       f"Puffer {nr} traegt {p_len}.")
+    start = v_off + anfang
+    if "uri" not in puffer:
+        if nr != 0 or binaer is None or len(binaer) < p_len:
+            raise GlbError(f"{was}: Puffer {nr} ohne uri, aber die Datei traegt keinen "
+                           f"Binaerblock mit {p_len} Byte.")
+        return binaer[start:start + anzahl]
+    uri = puffer["uri"]
+    if type(uri) is str:
+        for praefix in DATEN_PRAEFIXE:
+            if uri[:len(praefix)] == praefix:
+                return _b64_spanne(uri[len(praefix):], start, start + anzahl, p_len, was)
+    raise GlbError(f"{was}: Puffer {nr} liegt nicht in dieser Datei ({str(uri)[:60]!r}); "
+                   "gelesen werden nur der Binaerblock und data:-URIs mit base64.")
+
+
+def _komponente(roh, stelle: int, art: int, normiert: bool, was: str):
+    """Ein Wert der Art ``art`` (little endian) ab ``stelle`` in ``roh`` (Zahlen 0 bis 255).
+
+    ``5126`` ist float32 (IEEE 754, von Hand gerechnet: ``struct`` liest keine Liste); NaN und
+    ±Inf ergeben GlbError. Ganzzahlen sind ``normiert`` nach glTF 2.0, 3.11 (``c / 255``,
+    ``max(c / 127, −1)`` …), sonst die Zahl selbst (Indizes).
+    """
+    if art == 5126:
+        bits = roh[stelle] + roh[stelle + 1] * 256 + roh[stelle + 2] * 65536 \
+            + roh[stelle + 3] * 16777216
+        hoch = bits // 8388608 % 256
+        rest = bits % 8388608
+        vorzeichen = -1.0 if bits >= 2147483648 else 1.0
+        if hoch == 255:
+            raise GlbError(f"{was}: ein Wert ist nicht endlich (NaN oder Inf).")
+        if hoch == 0:
+            return vorzeichen * rest * 2.0 ** -149
+        return vorzeichen * (1.0 + rest / 8388608) * 2.0 ** (hoch - 127)
+    groesse = dict(KOMPONENTEN_GROESSE)[art]
+    n = sum(roh[stelle + i] * 256 ** i for i in range(groesse))
+    if art in (5120, 5122) and n >= 2 ** (8 * groesse - 1):
+        n -= 2 ** (8 * groesse)
+    if not normiert:
+        return n
+    if art in (5120, 5122):
+        return max(n / (2 ** (8 * groesse - 1) - 1), -1.0)
+    return n / (2 ** (8 * groesse) - 1)
+
+
+def _accessor_werte(js: dict, stelle, binaer, was: str, *, normiert_erlaubt: bool) -> list:
+    """Alle Werte eines SCALAR-Accessors, gelesen (seit A1237, fuer Animations-Sampler).
+
+    Verlangt: Typ ``SCALAR``; ``float`` oder, wenn ``normiert_erlaubt`` (Ausgabe von Gewichten),
+    eine normierte Ganzzahl; ``count`` ab 1; jede Stelle liegt in ihrer Ansicht und ihrem
+    Puffer. ``byteStride`` und ``sparse`` werden beachtet. Sonst GlbError mit dem Grund.
+    """
+    acc = _eintrag(js, "accessors", stelle, was)
+    art_typ = acc.get("type")
+    if type(art_typ) is not str or art_typ != "SCALAR":
+        raise GlbError(f"{was}: Accessor {stelle} hat den Typ {art_typ!r}, verlangt SCALAR.")
+    art = acc.get("componentType")
+    normiert = acc.get("normalized", False)
+    if type(art) is not int or art not in dict(KOMPONENTEN_GROESSE) or type(normiert) is not bool:
+        raise GlbError(f"{was}: Accessor {stelle} hat componentType {art!r}, normalized "
+                       f"{normiert!r}.")
+    if not (art == 5126 and not normiert) and not (normiert and normiert_erlaubt
+                                                   and art in (5120, 5121, 5122, 5123)):
+        raise GlbError(f"{was}: Accessor {stelle} hat componentType {art} (normalized "
+                       f"{normiert}); verlangt float"
+                       + (" oder eine normierte Ganzzahl." if normiert_erlaubt else "."))
+    anzahl = _ganz(acc.get("count"), f"{was}: Accessor {stelle} count", 1)
+    if anzahl > GRENZE_WERTE:
+        raise GlbError(f"{was}: Accessor {stelle} traegt {anzahl} Werte, gelesen werden "
+                       f"hoechstens {GRENZE_WERTE}.")
+    groesse = dict(KOMPONENTEN_GROESSE)[art]
+    werte = [0.0] * anzahl
+    if "bufferView" in acc:
+        versatz = _ganz(acc.get("byteOffset", 0), f"{was}: Accessor {stelle} byteOffset")
+        view = _eintrag(js, "bufferViews", acc["bufferView"], was)
+        schritt = _ganz(view.get("byteStride", groesse),
+                        f"{was}: bufferView {acc['bufferView']} byteStride", groesse)
+        roh = _bytes(js, acc["bufferView"], versatz, (anzahl - 1) * schritt + groesse, binaer, was)
+        werte = [_komponente(roh, i * schritt, art, normiert, was) for i in range(anzahl)]
+    if "sparse" in acc:
+        werte = _sparse(js, acc["sparse"], werte, art, normiert, binaer,
+                        f"{was}: Accessor {stelle} sparse")
+    return werte
+
+
+def _sparse(js: dict, sparse, werte: list, art: int, normiert: bool, binaer, was: str) -> list:
+    """``werte`` mit den Ersetzungen eines ``sparse``-Blocks (glTF 2.0, 3.6.2.3), als neue Liste."""
+    if not isinstance(sparse, dict):
+        raise GlbError(f"{was} ist kein Objekt.")
+    zahl = _ganz(sparse.get("count"), f"{was} count", 1)
+    indizes, ersatz = sparse.get("indices"), sparse.get("values")
+    if zahl > len(werte) or not isinstance(indizes, dict) or not isinstance(ersatz, dict):
+        raise GlbError(f"{was}: count {zahl} bei {len(werte)} Werten, oder indices/values fehlen.")
+    i_art = indizes.get("componentType")
+    if type(i_art) is not int or i_art not in (5121, 5123, 5125):
+        raise GlbError(f"{was}: indices componentType {i_art!r}, verlangt 5121, 5123 oder 5125.")
+    i_groesse = dict(KOMPONENTEN_GROESSE)[i_art]
+    groesse = dict(KOMPONENTEN_GROESSE)[art]
+    roh_i = _bytes(js, indizes.get("bufferView"),
+                   _ganz(indizes.get("byteOffset", 0), f"{was}: indices byteOffset"),
+                   zahl * i_groesse, binaer, was)
+    roh_w = _bytes(js, ersatz.get("bufferView"),
+                   _ganz(ersatz.get("byteOffset", 0), f"{was}: values byteOffset"),
+                   zahl * groesse, binaer, was)
+    neu = list(werte)
+    vorher = -1
+    for j in range(zahl):
+        i = _komponente(roh_i, j * i_groesse, i_art, False, was)
+        if i <= vorher or i >= len(neu):
+            raise GlbError(f"{was}: Index {i} steigt nicht streng oder liegt ausserhalb "
+                           f"(0 bis {len(neu) - 1}).")
+        vorher = i
+        neu[i] = _komponente(roh_w, j * groesse, art, normiert, was)
+    return neu
+
+
+def _sampler_spannen(js: dict, sampler, ziele: int, binaer, was: str) -> list:
+    """Je Morph-Ziel ``(lo, hi)`` der Gewichte, die ein Sampler auf ``weights`` annehmen kann.
+
+    LINEAR und STEP bleiben zwischen den Schluesselwerten. CUBICSPLINE kann ueberschwingen;
+    die Kurve eines Abschnitts liegt in der Huelle ihrer vier Bezier-Punkte ``v_k``,
+    ``v_k + dt·b_k/3``, ``v_{k+1} − dt·a_{k+1}/3``, ``v_{k+1}`` (Hermite nach Bezier). Vor dem
+    ersten und nach dem letzten Schluessel gilt dessen Wert.
+    """
+    if not isinstance(sampler, dict):
+        raise GlbError(f"{was}: der Sampler ist kein Objekt.")
+    art = sampler.get("interpolation", "LINEAR")
+    if type(art) is not str or art not in INTERPOLATIONEN:
+        raise GlbError(f"{was}: Interpolation {art!r} ist keine von {INTERPOLATIONEN}.")
+    zeiten = _accessor_werte(js, sampler.get("input"), binaer, f"{was}, input",
+                             normiert_erlaubt=False)
+    werte = _accessor_werte(js, sampler.get("output"), binaer, f"{was}, output",
+                            normiert_erlaubt=True)
+    for k in range(1, len(zeiten)):
+        if not zeiten[k - 1] < zeiten[k]:
+            raise GlbError(f"{was}: die Zeiten steigen nicht streng ({zeiten[k - 1]}, {zeiten[k]}).")
+    je = 3 if art == "CUBICSPLINE" else 1
+    if len(werte) != je * len(zeiten) * ziele:
+        raise GlbError(f"{was}: {len(werte)} Ausgabewerte, verlangt {je} mal {len(zeiten)} "
+                       f"Schluessel mal {ziele} Ziele.")
+    spannen = []
+    for j in range(ziele):
+        if art == "CUBICSPLINE":
+            v = [werte[(3 * s + 1) * ziele + j] for s in range(len(zeiten))]
+            reihe = list(v)
+            for s in range(len(zeiten) - 1):
+                dauer = zeiten[s + 1] - zeiten[s]
+                reihe.append(v[s] + dauer * werte[(3 * s + 2) * ziele + j] / 3)
+                reihe.append(v[s + 1] - dauer * werte[3 * (s + 1) * ziele + j] / 3)
+        else:
+            reihe = [werte[s * ziele + j] for s in range(len(zeiten))]
+        # Schutz: mit float32-Daten nicht erreichbar (|dt·b/3| bleibt unter 1,2e77, gemessen mit
+        # der Sabotage SB14 in A1237); er bleibt, falls ein Leser fuer double dazukommt.
+        if not all(math.isfinite(w) for w in reihe):
+            raise GlbError(f"{was}: ein Gewicht des Ziels {j} ist nicht endlich.")
+        spannen.append((min(reihe), max(reihe)))
+    return spannen
+
+
+def _gewichts_kanaele(js: dict) -> dict:
+    """Knoten → ``[(wo, sampler), …]`` aller Animationskanaele mit ``path: "weights"``.
+
+    Eine Animation, deren Form nicht lesbar ist (keine Liste, ein Kanal ohne Ziel), koennte
+    Gewichte treffen; sie ergibt GlbError. Ein Kanal ohne ``node`` trifft keinen Knoten.
+    """
+    animationen = js.get("animations", [])
+    if not isinstance(animationen, list):
+        raise GlbError("'animations' ist keine Liste.")
+    knoten = js.get("nodes", [])
+    kanaele = {}
+    for a, anim in enumerate(animationen):
+        liste = anim.get("channels", []) if isinstance(anim, dict) else None
+        if not isinstance(liste, list):
+            raise GlbError(f"Animation {a}: kein Objekt oder 'channels' ist keine Liste.")
+        for c, kanal in enumerate(liste):
+            wo = f"Animation {a}, Kanal {c}"
+            if not isinstance(kanal, dict) or not isinstance(kanal.get("target"), dict):
+                raise GlbError(f"{wo}: kein Objekt oder ohne Objekt 'target'.")
+            ziel = kanal["target"]
+            if ziel.get("path") != "weights" or "node" not in ziel:
+                continue
+            nummer = ziel["node"]
+            if type(nummer) is not int or not 0 <= nummer < len(knoten):
+                raise GlbError(f"{wo}: Knoten {nummer!r} gibt es nicht.")
+            sampler = _eintrag(anim, "samplers", kanal.get("sampler"), wo)
+            kanaele[nummer] = kanaele.get(nummer, []) + [(wo, sampler)]
+    return kanaele
+
+
+def _knotengewichte(js: dict, knoten: dict, kanaele, binaer):
+    """Je Morph-Ziel das Intervall ``(lo, hi)`` des Gewichts an diesem Knoten, oder ``None``.
+
+    Entscheid der Steuerung (A1237): ``node.weights``, sonst ``mesh.weights``, sonst 0. Zielt
+    eine Animation auf ``weights`` dieses Knotens, umfasst das Intervall das Ruhegewicht und
+    alle Werte, die ihre Sampler annehmen koennen (:func:`_sampler_spannen`). ``None`` heisst:
+    weder Knoten- noch Gewichtsanimation; dann gelten die Ruhegewichte des Meshes.
+    """
+    mesh = _eintrag(js, "meshes", knoten["mesh"], f"Mesh {knoten['mesh']!r}")
+    name = str(knoten.get("name") or "")
+    ruhe = None
+    if "weights" in knoten:
+        ruhe = _gewichtsliste(knoten["weights"], f"Knoten '{name}': weights")
+    elif "weights" in mesh:
+        ruhe = _gewichtsliste(mesh["weights"], f"Mesh {knoten['mesh']}: weights")
+    if ruhe is not None and not kanaele:
+        return [(w, w) for w in ruhe]
+    if not kanaele:
+        return None
+    prims = mesh.get("primitives") if isinstance(mesh.get("primitives"), list) else []
+    ziele = len(ruhe) if ruhe is not None else max(
+        (len(p["targets"]) for p in prims if isinstance(p, dict) and isinstance(p.get("targets"), list)),
+        default=0)
+    spannen = [(w, w) for w in (ruhe if ruhe is not None else [0.0] * ziele)]
+    if not spannen:
+        return spannen               # kein Ziel: eine Animation der Gewichte bewegt keinen Punkt
+    for wo, sampler in kanaele:
+        for j, (s_lo, s_hi) in enumerate(_sampler_spannen(js, sampler, ziele, binaer,
+                                                          f"Knoten '{name}', {wo}")):
+            spannen[j] = (min(spannen[j][0], s_lo), max(spannen[j][1], s_hi))
+    return spannen
+
+
+def _mesh_befund(js: dict, index, gewichte=None):
     """``((lo, hi), "")`` eines Meshes aus den POSITION-Accessors, oder ``(None, grund)``.
+
+    ``gewichte`` (seit A1237) ist je Morph-Ziel das Intervall ``(lo, hi)`` seines Gewichts
+    (:func:`_knotengewichte`); ``None`` heisst: die Ruhegewichte des Meshes, sonst 0.
 
     ``None`` heisst: **mindestens ein** Primitiv traegt kein brauchbares Mass. Seit A1231 R2
     wird kein Primitiv mehr uebergangen: eines ohne POSITION, ein Mesh ohne Primitive und
@@ -332,16 +663,24 @@ def _mesh_befund(js: dict, index):
             if not isinstance(attribute, dict) or "POSITION" not in attribute:
                 raise GlbError(f"{was}: traegt keinen POSITION-Accessor.")
             mn, mx = _accessor_mass(js, attribute["POSITION"], "VEC3", was)
-            for i in range(3):
-                lo[i] = min(lo[i], mn[i])
-                hi[i] = max(hi[i], mx[i])
-            # Seit A1235 R2: Morph-Ziele. Die Box umfasst die Basis und je Ziel die Basis plus
-            # die Verschiebung des Ziels; die Gewichte (am Mesh, von einer Animation aenderbar)
-            # zaehlen nicht. Zu gross messen ist fuer die Visbox sicher, zu klein nicht.
+            plo, phi = list(mn), list(mx)
+            # Seit A1237 (ersetzt A1235 R2): Morph-Ziele als gewichtete SUMME, wie glTF 2.0 sie
+            # rechnet: Punkt = Basis + Σ_k weights[k] · Ziel[k], Gewichte ohne Bereichsgrenze.
+            # Je Achse: Basis-Intervall plus Σ_k (Gewichtsintervall mal Ziel-Intervall). Das ist
+            # eine sichere obere Schranke fuer jede Gewichtskombination in den Intervallen.
             if "targets" in prim:
                 if not isinstance(prim["targets"], list):
                     raise GlbError(f"{was}: 'targets' ist keine Liste, sondern "
                                    f"{type(prim['targets']).__name__}.")
+                gew = gewichte
+                if gew is None:
+                    gew = [(0.0, 0.0)] * len(prim["targets"])
+                    if "weights" in mesh:
+                        gew = [(w, w) for w in _gewichtsliste(mesh["weights"],
+                                                              f"Mesh {index}: weights")]
+                if len(gew) != len(prim["targets"]):
+                    raise GlbError(f"{was}: {len(prim['targets'])} Morph-Ziele, aber {len(gew)} "
+                                   "Gewichte; glTF 2.0 verlangt gleich viele.")
                 for z, ziel in enumerate(prim["targets"]):
                     if not isinstance(ziel, dict):
                         raise GlbError(f"{was}, Morph-Ziel {z}: kein Objekt, sondern "
@@ -351,8 +690,16 @@ def _mesh_befund(js: dict, index):
                     dmn, dmx = _accessor_mass(js, ziel["POSITION"], "VEC3",
                                               f"{was}, Morph-Ziel {z}")
                     for i in range(3):
-                        lo[i] = min(lo[i], mn[i] + dmn[i])
-                        hi[i] = max(hi[i], mx[i] + dmx[i])
+                        dlo, dhi = _intervall_mal(gew[z], (dmn[i], dmx[i]))
+                        plo[i] = plo[i] + dlo
+                        phi[i] = phi[i] + dhi
+                # Ein Ueberlauf (1e300 mal 1e10) oder inf minus inf (nan) ist kein Mass.
+                if not all(math.isfinite(v) for v in plo + phi):
+                    raise GlbError(f"{was}: die gewichtete Summe der Morph-Ziele ist nicht "
+                                   f"endlich ({plo}, {phi}).")
+            for i in range(3):
+                lo[i] = min(lo[i], plo[i])
+                hi[i] = max(hi[i], phi[i])
     except GlbError as e:
         return None, str(e)
     return (lo, hi), ""
@@ -443,13 +790,17 @@ def _instanz_befund(js: dict, grenzen, ext):
     return (lo, hi), ""
 
 
-def knotenboxen(js: dict) -> dict:
+def knotenboxen(js: dict, binaer=None) -> dict:
     """Alle Mesh-Knoten einer glTF-Struktur mit Name und Welt-Hüllbox — in glTF-Koordinaten.
 
     Der Szenengraph wird von den Wurzeln der aktiven Szene aus durchlaufen und die
     Elternmatrizen werden mitgeführt. Die acht Ecken der lokalen Box werden **einzeln**
     transformiert und danach neu eingehüllt; bei einer gedrehten Wand wäre alles andere
     zu klein.
+
+    ``binaer`` (seit A1237) ist der Binaerblock der glb (:func:`lies_gltf_json` mit
+    ``mit_bin``); er wird nur fuer Animationen der Morph-Gewichte gelesen. Fehlt er, wo er
+    gebraucht wird, traegt der Knoten kein Mass (``ohne_grenzen``), nie ein zu kleines.
 
     Returns:
         ``{"knoten": [(name, lo, hi), …], "ohne_grenzen": [name, …], "besucht": n}``.
@@ -480,6 +831,7 @@ def knotenboxen(js: dict) -> dict:
         kinder = {k for n in knoten for k in n.get("children", []) if type(k) is int}
         wurzeln = [i for i in range(len(knoten)) if i not in kinder]
 
+    kanaele = _gewichts_kanaele(js)
     gefunden: list[tuple[str, list[float], list[float]]] = []
     ohne: list[str] = []
     maengel: list[str] = []
@@ -504,7 +856,12 @@ def knotenboxen(js: dict) -> dict:
         n = knoten[index]
         welt = _mal(eltern, _knotenmatrix(n))
         if "mesh" in n:
-            grenzen, grund = _mesh_befund(js, n["mesh"])
+            try:
+                gewichte = _knotengewichte(js, n, kanaele.get(index, []), binaer)
+            except GlbError as e:
+                grenzen, grund = None, str(e)
+            else:
+                grenzen, grund = _mesh_befund(js, n["mesh"], gewichte)
             erweiterungen = n.get("extensions", {})
             if not isinstance(erweiterungen, dict):
                 grenzen, grund = None, "'extensions' ist kein Objekt."
@@ -603,8 +960,8 @@ def szenenbox(pfad, *, up_axis: str = "Y"):
     if achse not in ("Y", "Z"):
         raise GlbError(
             f"up_axis={up_axis!r} ist keine Hochachse, die diese Box kennt (Y oder Z).")
-    js = lies_gltf_json(pfad)
-    gelesen = knotenboxen(js)
+    js, binaer = lies_gltf_json(pfad, mit_bin=True)
+    gelesen = knotenboxen(js, binaer)
     if gelesen["ohne_grenzen"]:
         fehlend = gelesen["ohne_grenzen"]
         raise GlbError(
@@ -727,8 +1084,8 @@ def bauwerksbox(pfad, *, up_axis: str = "Y", regel=ist_gelaende) -> dict:
             (siehe :func:`knotenboxen`).
     """
     beginn = time.monotonic()
-    js = lies_gltf_json(pfad)
-    gelesen = knotenboxen(js)
+    js, binaer = lies_gltf_json(pfad, mit_bin=True)
+    gelesen = knotenboxen(js, binaer)
     if gelesen["ohne_grenzen"]:
         fehlend = gelesen["ohne_grenzen"]
         raise GlbError(
