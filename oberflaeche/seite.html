@@ -1008,8 +1008,10 @@ async function laden(verlangt) {
     const d = await antwort.json();
     // DER LEERE START (A0848): Ohne Eintrag und ohne offene Mappe hat der Dienst keine zu
     // zeigen. Sein Satz ist fuer den, der ihn startet (mit Programmtext); hier steht statt
-    // dessen der Satz am Kopf mit den zwei Wegen.
-    const leererStart = d.fehler && !ordner && offeneMappe === null;
+    // dessen der Satz am Kopf mit den zwei Wegen. Nur dieser eine Fall zaehlt: Jeder andere
+    // Fehler (eine Mappe, die sich nicht oeffnen laesst) zeigt seinen Grund.
+    const leererStart = d.fehler && !ordner && offeneMappe === null
+      && /^Kein Projektordner angegeben/.test(d.fehler);
     if (d.fehler) {
       $("stand").textContent = leererStart ? "" : d.fehler;
       zeigeOrdnerhinweis(); zeigeRechnen(); return;

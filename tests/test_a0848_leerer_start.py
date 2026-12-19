@@ -258,3 +258,22 @@ def test_mit_mappe_ist_rechnen_bedienbar(mit_mappe, breite):
 @pytest.mark.parametrize("breite", [b for b, _ in FENSTER])
 def test_mit_mappe_stehen_die_abschnitte_in_derselben_reihenfolge(mit_mappe, breite):
     assert mit_mappe[breite]["abschnitte"] == ABSCHNITTE
+
+
+# ======================================================================================
+# Runde 2 · Eine Start-Mappe, die sich nicht öffnen lässt, zeigt ihren Grund
+# ======================================================================================
+
+@pytest.fixture(scope="module")
+def kaputte_mappe(server_modul, chrome, tmp_path_factory) -> dict:
+    """Der Dienst mit ``--ordner`` auf eine Mappe ohne ``projekt.json``."""
+    leer_mappe = tmp_path_factory.mktemp("a0848kaputt") / "Atelier"
+    leer_mappe.mkdir()
+    return _miss(server_modul[0], chrome, ordner=leer_mappe)
+
+
+@pytest.mark.parametrize("breite", [b for b, _ in FENSTER])
+def test_dienst_mit_kaputter_start_mappe_zeigt_den_grund(kaputte_mappe, breite):
+    stand = kaputte_mappe[breite]["stand"]
+    assert "projekt.json" in stand, "der Grund des Dienstes steht im Kopf, nicht leer: " + repr(stand)
+    assert "Kein Projektordner angegeben" not in stand
