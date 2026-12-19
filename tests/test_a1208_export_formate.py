@@ -393,3 +393,287 @@ def test_ohne_sichtgang_gilt_der_exportweg_nach_der_endung(tmp_path, monkeypatch
                                        _starte=lambda cmd, timeout: _Lauf())
         assert bericht["status"] == "abgelehnt"
         _hat_exportweg(bericht["naechster_schritt"], programm)
+
+
+# ================================================================== Runde 2 · die Achse der OBJ
+#
+# Gegenlesen G-A1208 (Kopf 37662d27f5af): Eine Rhino-OBJ mit Z oben kam in Blender auf der
+# Seite an (Höhe 8,0 statt 3,2), und der Arbeitsgang erklärte die Achse trotzdem für
+# feststehend. Die Probe der Runde 1 verdeckte es, weil ihre Blender-Attrappe für jede OBJ
+# eine fertige, richtige Hüllbox zurückgab.
+#
+# Diese Probe lässt darum **die echte Probedatei** und **den echten Läufer** laufen. Nur
+# ``bpy`` ist nachgebildet, und zwar so, wie Blender die OBJ liest: Die Achsen des
+# Operators (``forward_axis``, ``up_axis``) drehen die Eckpunkte der Datei nach Blender
+# (Z oben). Was am Ende als «Höhe» ankommt, wird an der Achse gemessen, die der Lauf der
+# Geometrie als «oben» angibt — nicht an einer fertigen Zahl.
+
+import importlib.util
+import sys
+import types
+
+from aiimaging import arbeitsgang, kette, projekt
+
+LAeUFER = Path(importeur.__file__).parent / "runners" / "blender_import_runner.py"
+GEBAEUDEHOEHE_M = 3.2
+
+#: Die Achse, in der die Probedatei gebaut ist (siehe ``_erzeuge_obj``: Rhino Z oben,
+#: SketchUp Y oben). Sie steht in der Datei nicht; die Probe weiss sie, weil sie die Datei
+#: selbst erzeugt hat.
+OBJ_ACHSE = {"rhino_export.obj": "Z", "sketchup_export.obj": "Y"}
+
+
+def _vorzeichen_achse(name: str) -> tuple[int, int, int]:
+    wert = [0, 0, 0]
+    wert["XYZ".index(name[-1])] = -1 if name.startswith("NEGATIVE_") else 1
+    return tuple(wert)
+
+
+def _kreuz(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _punkt(a, b) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+class _Eins:
+    """``obj.matrix_world`` ohne Verschiebung."""
+    def __matmul__(self, ecke):
+        return ecke
+
+
+class _Blender:
+    """Blenders OBJ-Importeur, so weit er für die Achse zählt.
+
+    ``wm.obj_import(filepath, forward_axis="NEGATIVE_Z", up_axis="Y")`` dreht die Datei
+    so, dass ihre ``forward``/``up``-Achsen auf Blenders Y und Z fallen (Rechtssystem, wie
+    ``bpy_extras.io_utils.axis_conversion``). Ohne Angabe gilt Blenders Vorgabe: Y oben.
+    """
+
+    def __init__(self) -> None:
+        self.objekte: list = []
+        self.importe: list[dict] = []
+        self.exporte: list[dict] = []
+        bpy = types.ModuleType("bpy")
+        bpy.app = types.SimpleNamespace(version_string="4.2.0")
+        bpy.context = types.SimpleNamespace(scene=types.SimpleNamespace(objects=self.objekte))
+        bpy.ops = types.SimpleNamespace(
+            wm=types.SimpleNamespace(read_factory_settings=self._leer,
+                                     obj_import=self._obj_import),
+            export_scene=types.SimpleNamespace(gltf=self._gltf))
+        self.bpy = bpy
+
+    def _leer(self, use_empty=True) -> None:
+        self.objekte.clear()
+
+    def _obj_import(self, filepath, forward_axis="NEGATIVE_Z", up_axis="Y") -> None:
+        self.importe.append({"forward_axis": forward_axis, "up_axis": up_axis})
+        vor, hoch = _vorzeichen_achse(forward_axis), _vorzeichen_achse(up_axis)
+        rechts = _kreuz(vor, hoch)
+        aktuell, eckpunkte, dreiecke = None, [], 0
+
+        def abschliessen():
+            if aktuell is not None:
+                aktuell.data.vertices = [types.SimpleNamespace(co=e) for e in eckpunkte]
+                aktuell.data.loop_triangles = [None] * dreiecke
+
+        text = Path(filepath).read_text(encoding="utf-8")
+        for zeile in text.splitlines():
+            teile = zeile.split()
+            if not teile or zeile.startswith("#"):
+                continue
+            if teile[0] in ("o", "g"):
+                abschliessen()
+                eckpunkte, dreiecke = [], 0
+                aktuell = types.SimpleNamespace(
+                    type="MESH", matrix_world=_Eins(),
+                    data=types.SimpleNamespace(calc_loop_triangles=lambda: None))
+                self.objekte.append(aktuell)
+            elif teile[0] == "v":
+                p = tuple(float(t) for t in teile[1:4])
+                eckpunkte.append((_punkt(rechts, p), _punkt(vor, p), _punkt(hoch, p)))
+            elif teile[0] == "f":
+                dreiecke += len(teile) - 3
+        abschliessen()
+
+    def _gltf(self, filepath, export_format="GLB", export_yup=True, use_selection=False) -> None:
+        ecken = [e.co for o in self.objekte for e in o.data.vertices]
+        if export_yup:                                   # glTF ist Y oben: (x, y, z) → (x, z, -y)
+            ecken = [(x, z, -y) for x, y, z in ecken]
+        spannen = [max(e[i] for e in ecken) - min(e[i] for e in ecken) for i in range(3)]
+        self.exporte.append({"export_yup": export_yup, "spannen": spannen})
+        Path(filepath).write_bytes(b"glTF")
+
+
+def _laeufer_in_blender(monkeypatch):
+    """Den echten Läufer laden, gegen die Nachbildung, und einen ``_starte`` daraus bauen."""
+    blender = _Blender()
+    monkeypatch.setitem(sys.modules, "bpy", blender.bpy)
+    spez = importlib.util.spec_from_file_location("laeufer_a1208_r2", LAeUFER)
+    laeufer = importlib.util.module_from_spec(spez)
+    spez.loader.exec_module(laeufer)
+
+    def starte(cmd, timeout):
+        argv = cmd[cmd.index("--") + 1:]
+        laeufer.main(argv)
+        return _Lauf()
+    return blender, starte
+
+
+class _Geometrie:
+    """Der Geometrie-Knoten des Laufs: er hält fest, welche Achse ihm als «oben» gesagt wird."""
+
+    def __init__(self) -> None:
+        self.up_axis = None
+
+    def tabelle(self, wurzel: Path) -> dict:
+        def geometrie(*, knoten, eingaben, out_dir):
+            self.up_axis = knoten.params.get("up_axis")
+            glb = Path(out_dir) / "modell.glb"
+            glb.write_text("glb", encoding="utf-8")
+            return {"glb_path": str(glb), "up_axis": self.up_axis,
+                    "bbox": [[0, 0, 0], [1, 1, 1]]}
+
+        def multipass(*, knoten, eingaben, out_dir):
+            for n in ("tiefe_norm.png", "beauty.png"):
+                (Path(out_dir) / n).write_text(n, encoding="utf-8")
+            return {"status": "ok", "depth_png": str(Path(out_dir) / "tiefe_norm.png"),
+                    "beauty_png": str(Path(out_dir) / "beauty.png"),
+                    "aufloesung": knoten.params["aufloesung"], "samples": knoten.params["samples"]}
+
+        def render(*, knoten, eingaben, out_dir):
+            bild = Path(out_dir) / "bild.png"
+            bild.write_text("bild", encoding="utf-8")
+            return {"status": "ok", "bild_png": str(bild), "seed": knoten.params["seed"]}
+
+        def qa(*, knoten, eingaben, out_dir):
+            return {"status": "ok", "bestanden": True, "score": 0.9,
+                    "schwelle": knoten.params["schwelle"]}
+        return {kette.ART_GEOMETRIE: geometrie, kette.ART_MULTIPASS: multipass,
+                kette.ART_RENDER: render, kette.ART_QA: qa}
+
+
+def _hoehe_entlang(spannen_der_glb: list[float], achse: str) -> float:
+    return round(spannen_der_glb[{"X": 0, "Y": 1, "Z": 2}[achse]], 3)
+
+
+@pytest.mark.parametrize("datei", sorted(OBJ_ACHSE))
+def test_bbox_des_berichts_und_glb_haben_dieselben_achsen(datei, tmp_path, monkeypatch) -> None:
+    """Der Läufer dreht nichts: die Hüllbox im Bericht steht in den Achsen der Datei, wie
+    die glb daneben. Mit Blenders Vorgabe (Y oben) las er die Datei anders als die glb
+    sie schreibt (G-A1208, Mangel 1)."""
+    blender, starte = _laeufer_in_blender(monkeypatch)
+    importeur.importiere(DATEN / datei, tmp_path / "raus.glb", _starte=starte)
+
+    bericht = json.loads((tmp_path / "raus_import.json").read_text(encoding="utf-8"))
+    lo, hi = bericht["bbox"]
+    spannen = [round(h - l, 3) for l, h in zip(lo, hi)]
+    assert spannen == [round(s, 3) for s in blender.exporte[0]["spannen"]], (
+        f"Bericht {spannen} gegen glb {blender.exporte[0]['spannen']}")
+
+
+@pytest.mark.parametrize("datei", sorted(OBJ_ACHSE))
+def test_eine_obj_ohne_angegebene_achse_wird_erfragt_und_nicht_als_y_gesetzt(
+        datei, tmp_path, monkeypatch) -> None:
+    """Der Einlass verspricht eine Abfrage der Hochachse — sie muss es wirklich geben
+    (G-A1208, Mangel 1): ohne Angabe hält der Lauf an, mit einem Satz zur OBJ."""
+    _blender, starte = _laeufer_in_blender(monkeypatch)
+    wurzel = tmp_path / "p"
+    arbeitsgang.lege_an(wurzel, DATEN / datei, einstellungen={"prompt": "Abendlicht"},
+                        _starte=starte)
+
+    einfuhr = projekt.oeffne(wurzel)["projekt"]["import"]
+    assert einfuhr["hochachse_steht_fest"] is False
+    assert einfuhr["hochachse"] is None
+
+    with pytest.raises(arbeitsgang.ArbeitsgangError) as fehler:
+        arbeitsgang.rechne(wurzel, ausfuehrer=_Geometrie().tabelle(wurzel))
+    text = str(fehler.value)
+    assert "up_axis" in text
+    assert "OBJ" in text, "die Frage nennt das Format, aus dem das Modell kam"
+    assert "glTF herein" not in text, "OBJ kam nicht als glTF herein"
+
+
+@pytest.mark.parametrize("datei", sorted(OBJ_ACHSE))
+def test_die_gebaeudehoehe_kommt_mit_der_echten_probedatei_als_3_2_m_an(
+        datei, tmp_path, monkeypatch) -> None:
+    """Mit der echten Probedatei und dem echten Läufer, ohne fertige Hüllbox: Wer die
+    Achse angibt, die zur Datei gehört, bekommt 3,2 m Höhe.
+
+    Gemessen an der Achse, die der Lauf der Geometrie als «oben» sagt. Kippt die Datei auf
+    die Seite, kommen hier 8,0 an.
+    """
+    blender, starte = _laeufer_in_blender(monkeypatch)
+    achse = OBJ_ACHSE[datei]
+    wurzel = tmp_path / "p"
+    arbeitsgang.lege_an(wurzel, DATEN / datei,
+                        einstellungen={"prompt": "Abendlicht", "up_axis": achse},
+                        _starte=starte)
+    geometrie = _Geometrie()
+    arbeitsgang.rechne(wurzel, ausfuehrer=geometrie.tabelle(wurzel))
+
+    assert geometrie.up_axis == achse
+    assert len(blender.exporte) == 1
+    assert _hoehe_entlang(blender.exporte[0]["spannen"], geometrie.up_axis) == GEBAEUDEHOEHE_M, (
+        f"{datei}: die Höhe entlang {geometrie.up_axis} ist {blender.exporte[0]['spannen']}")
+
+
+@pytest.mark.parametrize("datei", sorted(OBJ_ACHSE))
+def test_ohne_angabe_kommt_nie_eine_falsche_hoehe_an(datei, tmp_path, monkeypatch) -> None:
+    """Die Rhino-OBJ (Z oben) lief am Kopf 37662d27f5af ohne Angabe durch, mit «Y» als
+    fest erklärt, und kam mit Höhe 8,0 an. Erlaubt sind nur zwei Ausgänge: der Lauf fragt
+    nach der Achse, oder die Achse, mit der er läuft, gibt 3,2 m."""
+    blender, starte = _laeufer_in_blender(monkeypatch)
+    wurzel = tmp_path / "p"
+    arbeitsgang.lege_an(wurzel, DATEN / datei, einstellungen={"prompt": "Abendlicht"},
+                        _starte=starte)
+    geometrie = _Geometrie()
+    try:
+        arbeitsgang.rechne(wurzel, ausfuehrer=geometrie.tabelle(wurzel))
+    except arbeitsgang.ArbeitsgangError:
+        return                                            # erfragt: der gute Ausgang
+    assert _hoehe_entlang(blender.exporte[0]["spannen"], geometrie.up_axis) == GEBAEUDEHOEHE_M, (
+        f"{datei}: gerechnet mit up_axis={geometrie.up_axis}, glb {blender.exporte[0]['spannen']}")
+
+
+def test_die_probe_misst_wirklich_denn_die_falsche_achse_gibt_die_falsche_hoehe(
+        tmp_path, monkeypatch) -> None:
+    """Gegenprobe der Probe: wird der Rhino-OBJ «Y oben» gesagt, ist die Höhe nicht 3,2."""
+    blender, starte = _laeufer_in_blender(monkeypatch)
+    wurzel = tmp_path / "p"
+    arbeitsgang.lege_an(wurzel, DATEN / "rhino_export.obj",
+                        einstellungen={"prompt": "Abendlicht", "up_axis": "Y"}, _starte=starte)
+    geometrie = _Geometrie()
+    arbeitsgang.rechne(wurzel, ausfuehrer=geometrie.tabelle(wurzel))
+    assert _hoehe_entlang(blender.exporte[0]["spannen"], "Y") != GEBAEUDEHOEHE_M
+
+
+def _blender_bericht_mit(achse, endung=".fbx"):
+    def importiere(modell, ziel, **_):
+        return {"status": "ok", "weg": importeur.WEG_BLENDER, "glb_path": str(ziel),
+                "format": "x", "treue": None, "hinweise": [], "grund": None,
+                "naechster_schritt": None, "hochachse": einlass_achse["wert"],
+                "hochachse_steht_fest": einlass_achse["wert"] is not None,
+                "bericht": {"up_axis": achse, "quelle_endung": endung}, "error": None}
+    return importiere
+
+
+einlass_achse = {"wert": None}
+
+
+@pytest.mark.parametrize("einlass,laeufer,erwartet", [
+    ("Z", None, ("Z", True)),    # der Einlass kennt eine Achse, der Läufer dreht nichts: sie gilt
+    ("Z", "Y", ("Y", True)),     # der Läufer meldet die Achse seiner eigenen glb: sie gilt
+    (None, "Y", ("Y", True)),    # FBX und Co.: Blender liest die Achse aus der Datei
+    (None, None, (None, False)), # keiner weiss es: nicht raten
+])
+def test_der_arbeitsgang_setzt_y_nicht_fest_wenn_der_einlass_eine_achse_kennt(
+        einlass, laeufer, erwartet, tmp_path, monkeypatch) -> None:
+    einlass_achse["wert"] = einlass
+    monkeypatch.setattr(arbeitsgang.importeur, "importiere", _blender_bericht_mit(laeufer))
+    wurzel = tmp_path / "p"
+    arbeitsgang.lege_an(wurzel, DATEN / "rhino_export.obj", einstellungen={"prompt": "x"})
+
+    einfuhr = projekt.oeffne(wurzel)["projekt"]["import"]
+    assert (einfuhr["hochachse"], einfuhr["hochachse_steht_fest"]) == erwartet

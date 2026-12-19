@@ -157,7 +157,22 @@ def _importeintrag(modell, bericht: dict, wurzel: Path, *, melder=None, _starte=
     #
     #   DURCHGEREICHT — dann ist es eine fremde glb, und wir wissen NICHTS. Hier wird
     #       nicht geraten. Der Lauf verlangt die Angabe spaeter ausdruecklich.
-    hochachse = bericht.get("bericht", {}).get("up_axis") if bericht["status"] == "ok" else None
+    #
+    # Wer die Achse KENNT, entscheidet — in dieser Reihenfolge (Gegenlesen G-A1208):
+    #   1. der Läufer, wenn er eine meldet: sie beschreibt die glb, die er geschrieben hat
+    #      (IFC und FBX und Co.: Y oben, das ist eine Tatsache über den eigenen Lauf);
+    #   2. sonst, nur beim Blender-Weg, der Einlass, wenn er sie aus der Datei gelesen hat:
+    #      der Läufer hat die Datei dann ungedreht geschrieben (OBJ), also gilt die Achse
+    #      der Datei und nicht ein festes «Y»;
+    #   3. sonst NIEMAND, und die Achse wird nicht gesetzt. Eine OBJ trägt keine: der
+    #      Läufer meldet für sie `up_axis: None`, und der Lauf fragt danach, statt Y zu
+    #      setzen (eine Rhino-OBJ mit Z oben kam so auf der Seite an).
+    hochachse = None
+    if bericht["status"] == "ok" and bericht["weg"] != importeur.WEG_DURCHGEREICHT:
+        hochachse = (bericht.get("bericht") or {}).get("up_axis")
+        if (not hochachse and bericht["weg"] == importeur.WEG_BLENDER
+                and bericht.get("hochachse_steht_fest")):
+            hochachse = bericht.get("hochachse")
     steht_fest = bool(hochachse) and bericht["weg"] != importeur.WEG_DURCHGEREICHT
 
     if bericht.get("status") == "ok" and bericht.get("weg") == importeur.WEG_IFC:
@@ -1399,10 +1414,19 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
         if einfuhr.get("hochachse_steht_fest"):
             args["up_axis"] = einfuhr["hochachse"]
         else:
+            if "OBJ" in str(einfuhr.get("format") or ""):
+                herkunft_satz = (
+                    "Es kam als OBJ herein, und eine OBJ hat kein Feld dafür — Rhino "
+                    "schreibt sie mit Z oben, SketchUp je nach Einstellung des Exports "
+                    "mit Y oder Z oben. Die Geometrie steht unverändert in den Achsen "
+                    "der Datei.\n")
+            else:
+                herkunft_satz = (
+                    "Es kam als glTF herein, und glTF hat kein Feld dafür — die "
+                    "Erzeuger im Ökosystem sind sich uneinig.\n")
             raise ArbeitsgangError(
-                "Welche Achse oben ist, steht für dieses Modell nicht fest. Es kam als "
-                "glTF herein, und glTF hat kein Feld dafür — die Erzeuger im Ökosystem "
-                "sind sich uneinig.\n"
+                "Welche Achse oben ist, steht für dieses Modell nicht fest. "
+                + herkunft_satz +
                 "Geraten wird hier nicht: Eine falsche Angabe verdreht Tiefenkarte, "
                 "Kamera und Prüfung GEMEINSAM. Das Ergebnis ist dann in sich stimmig und "
                 "vollständig falsch, und es fällt nirgends auf.\n"

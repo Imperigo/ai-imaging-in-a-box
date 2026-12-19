@@ -80,6 +80,22 @@ IMPORTEURE: dict[str, tuple[str, str]] = {
 NUR_DREIECKE = (".stl", ".ply")
 
 
+#: Formate, die **keine Hochachse tragen** und bei denen der Läufer darum keine behauptet.
+#:
+#: Eine OBJ kennt keine Achse; Rhino schreibt sie mit Z oben, SketchUp je nach Einstellung
+#: mit Y oben. Mit Blenders Vorgabe (``up_axis="Y"``) las der Läufer jede OBJ als Y oben,
+#: schrieb ihre Hüllbox in Blenders Z-oben-Achsen (Rhino-OBJ: Höhe 8,0 statt 3,2) und
+#: meldete danach «Y» als Tatsache (Gegenlesen G-A1208). Jetzt liest er die Datei **ohne
+#: Drehung** (die Achsen der Datei sind die Achsen von Blender), schreibt die glb ebenso
+#: ungedreht und meldet **keine** Hochachse. Der Arbeitsgang fragt dann danach, statt Y zu
+#: setzen.
+OHNE_ACHSE = (".obj",)
+
+#: Die Einheitsachsen für ein Format aus :data:`OHNE_ACHSE`: ausdrücklich keine Drehung
+#: (wie ``blender_depth_stage.py``: ``forward_axis="Y"``, ``up_axis="Z"``).
+ACHSEN_OHNE_DREHUNG = {"forward_axis": "Y", "up_axis": "Z"}
+
+
 def _leere_szene() -> None:
     """Alles weg, was Blender beim Start mitbringt — Würfel, Kamera, Lampe.
 
@@ -155,7 +171,10 @@ def importiere(quelle: str, glb: str) -> dict:
 
     _leere_szene()
     try:
-        operator(filepath=str(pfad))
+        if endung in OHNE_ACHSE:
+            operator(filepath=str(pfad), **ACHSEN_OHNE_DREHUNG)
+        else:
+            operator(filepath=str(pfad))
     except Exception as fehler:                      # Fehler als Bericht, nicht als Traceback
         return {"status": "error", "glb_path": None,
                 "error": f"{type(fehler).__name__}: {fehler}"}
@@ -167,8 +186,10 @@ def importiere(quelle: str, glb: str) -> dict:
             f"trägt vermutlich nur Kurven, Punkte oder Hilfsgeometrie."), **gemessen}
 
     Path(glb).parent.mkdir(parents=True, exist_ok=True)
+    # Eine Datei ohne Achse wird nicht auf Y oben gedreht: sonst stünde in der glb eine
+    # Achse, die niemand gewusst hat. Die Zahlen bleiben, wie sie in der Datei standen.
     bpy.ops.export_scene.gltf(filepath=str(glb), export_format="GLB",
-                              export_yup=True, use_selection=False)
+                              export_yup=endung not in OHNE_ACHSE, use_selection=False)
 
     warnungen = []
     if endung in NUR_DREIECKE:
@@ -178,15 +199,28 @@ def importiere(quelle: str, glb: str) -> dict:
             f"Gelände. Für eine Architektur-Visualisierung ist IFC oder glTF der bessere "
             f"Weg.")
 
+    if endung in OHNE_ACHSE:
+        hochachse = None
+        bbox_note = ("bbox und glb stehen in den Achsen der Quelldatei, nichts gedreht. "
+                     "Welche Achse oben ist, trägt die Datei nicht: sie muss angegeben "
+                     "werden (up_axis).")
+        warnungen.append(
+            f"{name} trägt keine Hochachse. Die Geometrie bleibt in den Achsen der Datei; "
+            f"beim Rechnen muss angegeben werden, welche oben ist (Rhino: Z, SketchUp: "
+            f"je nach Export-Einstellung Y oder Z).")
+    else:
+        hochachse = "Y"
+        bbox_note = ("bbox in den Metern der Quelldatei, Z oben — wie beim IFC-Runner. "
+                     "Die glb selbst ist Y-up.")
+
     return {
         "status": "ok",
         "glb_path": str(glb),
         "quelle_format": name,
         "quelle_endung": endung,
         "blender": bpy.app.version_string,
-        "up_axis": "Y",
-        "bbox_note": ("bbox in den Metern der Quelldatei, Z oben — wie beim IFC-Runner. "
-                      "Die glb selbst ist Y-up."),
+        "up_axis": hochachse,
+        "bbox_note": bbox_note,
         "warnungen": warnungen,
         "error": None,
         **gemessen,
