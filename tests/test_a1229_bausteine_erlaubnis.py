@@ -684,8 +684,11 @@ def test_pip_laeuft_ohne_konfiguration_proxy_und_mit_festem_index(server, tmp_pa
     for teil in ("-I", "--isolated", "--require-hashes", "--only-binary=:all:", "--no-input"):
         assert teil in pip[0], teil
     assert pip[0][pip[0].index("--index-url") + 1] == "https://pypi.org/simple"
-    for _a, env in aus.aufrufe:
-        assert set(env) == {"PATH", "HOME", "LANG"}, env
+    for a, env in aus.aufrufe:
+        if "pip" in a:   # A1234: jeder pip-Aufruf trägt genau PIP_CONFIG_FILE=os.devnull dazu (keine Konfigurationsdatei)
+            assert set(env) == {"PATH", "HOME", "LANG", "PIP_CONFIG_FILE"} and env["PIP_CONFIG_FILE"] == os.devnull, env
+        else:
+            assert set(env) == {"PATH", "HOME", "LANG"}, env
 
 
 def test_eine_falsche_pruefsumme_bricht_nur_diesen_baustein_ab(server, tmp_path, capsys):
