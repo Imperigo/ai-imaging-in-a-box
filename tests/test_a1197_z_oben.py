@@ -11,7 +11,8 @@ Diese Probe führt dieselbe Geometrie zweimal durch denselben Weg
 Die Z-Datei wird **nicht** mit der Umrechnung des geprüften Moduls gebaut, sondern hier
 von Hand (Achse vertauscht), sonst prüfte die Probe die Umrechnung gegen sich selbst.
 
-Regel 3: alle Geometrie ist synthetisch und über ``tools/make_test_glb.py`` erzeugt.
+Regel 3: alle Geometrie ist synthetisch: über ``tools/make_test_glb.py`` erzeugt, nur die
+leere glb und die glb ohne Grenzen sind von Hand gebaut (aus derselben Quelle abgeleitet).
 """
 from __future__ import annotations
 
@@ -171,3 +172,39 @@ def _leere_glb() -> bytes:
     js += b" " * (-len(js) % 4)
     return (struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(js))
             + struct.pack("<II", len(js), 0x4E4F534A) + js)
+
+
+def _ohne_grenzen(glb: bytes) -> bytes:
+    """Dieselbe glb, aber die Accessoren tragen kein ``min``/``max`` mehr (von Hand gekappt)."""
+    import json
+
+    laenge_json, art = struct.unpack_from("<II", glb, 12)
+    assert art == 0x4E4F534A
+    js = json.loads(glb[20:20 + laenge_json].decode("utf-8"))
+    for accessor in js["accessors"]:
+        accessor.pop("min", None)
+        accessor.pop("max", None)
+    neu_json = json.dumps(js).encode("utf-8")
+    neu_json += b" " * (-len(neu_json) % 4)
+    rest = glb[20 + laenge_json:]
+    return (struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(neu_json) + len(rest))
+            + struct.pack("<II", len(neu_json), 0x4E4F534A) + neu_json + rest)
+
+
+def test_ein_mesh_ohne_min_max_wird_abgelehnt_und_nie_aus_dem_rest_geraten(tmp_path):
+    """F16, Prüfung «Mesh ohne min/max» in ``glbbox.szenenbox``: kein Raten, keine Teilbox.
+
+    Ohne die Prüfung bekäme eine Datei, deren Mesh keine Grenzen trägt, still eine zu
+    kleine Box und bestünde den Torwächter. Beide Hochachsen, und der Weg durch die Kette
+    endet als abgelehnt mit ``bbox`` ``None``.
+    """
+    kaputt = tmp_path / "ohne_grenzen.glb"
+    kaputt.write_bytes(_ohne_grenzen(_erzeuger().baue_glb(_z_oben(SZENE_Y_OBEN))))
+
+    for achse in ("Z", "Y"):
+        with pytest.raises(glbbox.GlbError, match="min/max"):
+            glbbox.szenenbox(kaputt, up_axis=achse)
+
+    aus = _durch_die_kette(kaputt, "Z", tmp_path)
+    assert aus["status"] == kette.STATUS_ABGELEHNT
+    assert aus["bbox"] is None
