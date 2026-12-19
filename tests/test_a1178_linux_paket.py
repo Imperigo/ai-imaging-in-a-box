@@ -25,6 +25,7 @@ import sys
 import tarfile
 import time
 import tomllib
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -444,30 +445,69 @@ ERLAUBTE_HOSTS_SKRIPT = frozenset({
 })
 
 
+def _adressen(text: str) -> list[str]:
+    """Jede Adresse ``http(s)://…`` im Text, ohne Rücksicht auf die Schreibweise des Schemas."""
+    return re.findall(r"(?i)https?://\S+", text)
+
+
+def _host(url: str) -> str:
+    """Der Rechner, an den die Adresse geht, gelesen wie ein Abrufer es tut (``urlsplit``), nie per Regex.
+
+    Leer, wenn die Adresse nicht eindeutig lesbar ist: Benutzerteil (``@``), Rückwärtsstrich im Rechnerteil,
+    ungültiger Port oder ``urlsplit`` meldet einen Fehler. Leer ist nie erlaubt, die Adresse bleibt rot.
+    """
+    rest = re.sub(r"(?i)^https?://", "", url, count=1)
+    ziel = re.split(r"[/?#\s\"'|]", rest, maxsplit=1)[0]
+    if "@" in ziel or "\\" in ziel:
+        return ""
+    try:
+        teile = urllib.parse.urlsplit("https://" + ziel)
+        teile.port  # ein ungültiger Port löst hier ValueError aus
+        return teile.hostname or ""
+    except ValueError:
+        return ""
+
+
 def _fremde_adressen(text: str, erlaubt=frozenset()) -> list[str]:
     """Jede Adresse ``http(s)://host/…`` im Text, deren Host nicht erlaubt ist."""
-    return [u for u in re.findall(r"https?://\S+", text)
-            if (re.match(r"https?://([^/:\s|\"']+)", u) or [None, ""])[1].lower() not in erlaubt]
+    return [u for u in _adressen(text) if _host(u) not in erlaubt]
 
 
 def test_skript_und_anforderungen_nennen_keinen_fremden_rechner():
     text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
     assert _fremde_adressen(text, ERLAUBTE_HOSTS_SKRIPT) == [], "install-linux.sh"
-    assert re.findall(r"https?://\S+", (LINUX / "anforderungen-linux.txt").read_text(encoding="utf-8")) == []
+    assert _adressen((LINUX / "anforderungen-linux.txt").read_text(encoding="utf-8")) == []
 
 
 @pytest.mark.parametrize("zeile", [
     "https://fremd.example/datei.tar.xz", "http://download.blender.org.fremd.example/x",
-    "https://download.blender.org@fremd.example/x", "https://127.0.0.1/x", "https://pypi.org.evil/x"])
+    "https://download.blender.org@fremd.example/x", "https://127.0.0.1/x", "https://pypi.org.evil/x",
+    # Nachtrag 2 (G-A1206 Mangel 1): Täuschungen mit Benutzerteil, Port, Schreibweise, IDN
+    "https://download.blender.org:x@fremd.example/a", "https://download.blender.org:443@fremd.example/a",
+    "https://download.blender.org:x@fremd.example", "https://ambientcg.com:pw@fremd.example/a",
+    "https://user:pw@download.blender.org/a", "https://download.blender.org\\@fremd.example/a",
+    "https://download.blender.org:abc/a", "https://download.blender.org:99999/a",
+    "HTTPS://fremd.example/x", "Https://FREMD.EXAMPLE/x", "http://Download.Blender.Org.Fremd.Example/x",
+    "https://d\u043ewnload.blender.org/x", "https://download.blender.org\uff0efremd.example/x",
+    "https://xn--dwnload-d9a.blender.org/x"])
 def test_jede_andere_adresse_im_skript_bleibt_rot(zeile):
     """Die feste Liste lässt keine fremde Adresse durch, auch keine, die wie eine erlaubte beginnt."""
     assert _fremde_adressen("curl " + zeile, ERLAUBTE_HOSTS_SKRIPT) == ["" + zeile]
 
 
+@pytest.mark.parametrize("zeile", [
+    "https://download.blender.org/a", "HTTPS://DOWNLOAD.BLENDER.ORG/a", "https://download.blender.org:443/a",
+    "https://Ambientcg.com", 'echo "https://ambientcg.com"', "x='https://dl.polyhaven.org/a?b=c@d'",
+    "https://pypi.org/p#a@b", "curl https://ollama.com | sh"])
+def test_erlaubte_adressen_bleiben_gruen(zeile):
+    """Die Härtung der Host-Lesung trifft keine echte Adresse der Liste (Schreibweise, Port, Anführungszeichen)."""
+    assert _fremde_adressen(zeile, ERLAUBTE_HOSTS_SKRIPT) == []
+
+
 def test_die_erlaubten_hosts_werden_vom_skript_genau_gebraucht():
     """Keine tote Erlaubnis: jeder Host der Liste steht im Skript, und das Skript nennt keinen anderen."""
     text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
-    genannt = {m.lower() for m in re.findall(r"https?://([^/:\s|\"']+)", text)}
+    genannt = {_host(u) for u in _adressen(text)}
     assert genannt == ERLAUBTE_HOSTS_SKRIPT, (sorted(genannt ^ ERLAUBTE_HOSTS_SKRIPT))
 
 
