@@ -67,7 +67,9 @@ done
 #
 # Die Adressen dieser Tabelle sind die einzigen Fremdadressen im Skript; die Probe
 # tests/test_a1178_linux_paket.py lässt genau die Hosts zu, die --bausteine braucht (Entscheid Steuerung
-# 19.12.2026), jede andere Adresse im Skript bleibt rot.
+# 19.12.2026), jede andere Adresse im Skript bleibt rot. Seit A1229 liest tests/test_a1229_shell_adresse.py
+# das Skript wie bash (Anführung, $'…', Verkettung, Erweiterungen): abgerufen wird nur in b_hole, nur mit
+# der Adresse aus dieser Tabelle; jedes andere Abruf-Argument muss zur Prüfzeit feststehen.
 #
 # Tabelle. B: Schlüssel | Name | Fassung | Lizenz | Zustand (geholt: das Skript holt ihn mit
 # --bausteine; verlangt: der Nutzer holt ihn) | Bezugsort | Satz. F (eine Datei eines geholten

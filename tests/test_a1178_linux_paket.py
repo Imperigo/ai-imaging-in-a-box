@@ -30,6 +30,8 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from test_a1229_shell_adresse import ERLAUBTE_HOSTS as ERLAUBTE_HOSTS_A1229
+from test_a1229_shell_adresse import fremde_woerter, genannte_hosts, skript_befunde
 
 WURZEL = Path(__file__).resolve().parents[1]
 FASSUNG = tomllib.loads((WURZEL / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -469,13 +471,22 @@ def _host(url: str) -> str:
 
 
 def _fremde_adressen(text: str, erlaubt=frozenset()) -> list[str]:
-    """Jede Adresse ``http(s)://host/…`` im Text, deren Host nicht erlaubt ist."""
-    return [u for u in _adressen(text) if _host(u) not in erlaubt]
+    """Jede Adresse im Text, deren Host nicht erlaubt ist, auf zwei Wegen gelesen; rot, wenn einer rot ist.
+
+    1. Rohtext (A1206): jede ``http(s)://…`` bis zum Leerraum, Host mit ``_host``.
+    2. Nach Shell-Regeln (A1229, ``test_a1229_shell_adresse``): bash setzt ``"https://a"@b/x`` zu einem
+       Wort mit dem Host b zusammen; die Rohtext-Lesung schnitt am Anführungszeichen ab (G-A1206 R2).
+       Geliefert wird dann der Rohtext des Shell-Worts.
+    """
+    roh = [u for u in _adressen(text) if _host(u) not in erlaubt]
+    return roh + [w for w in fremde_woerter(text, erlaubt) if w not in roh]
 
 
 def test_skript_und_anforderungen_nennen_keinen_fremden_rechner():
     text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
     assert _fremde_adressen(text, ERLAUBTE_HOSTS_SKRIPT) == [], "install-linux.sh"
+    # A1229: das ganze Skript nach Shell-Regeln, mit Abrufbefehlen und der Kette der festen Liste
+    assert skript_befunde(text, ERLAUBTE_HOSTS_SKRIPT) == [], "install-linux.sh (Shell-Lesung)"
     assert _adressen((LINUX / "anforderungen-linux.txt").read_text(encoding="utf-8")) == []
 
 
@@ -489,7 +500,12 @@ def test_skript_und_anforderungen_nennen_keinen_fremden_rechner():
     "https://download.blender.org:abc/a", "https://download.blender.org:99999/a",
     "HTTPS://fremd.example/x", "Https://FREMD.EXAMPLE/x", "http://Download.Blender.Org.Fremd.Example/x",
     "https://d\u043ewnload.blender.org/x", "https://download.blender.org\uff0efremd.example/x",
-    "https://xn--dwnload-d9a.blender.org/x"])
+    "https://xn--dwnload-d9a.blender.org/x",
+    # A1229 (G-A1206 R2 Mangel 1): bash setzt die Teile zu einer Adresse mit Host fremd.example zusammen
+    '"https://download.blender.org"@fremd.example/x', "'https://download.blender.org'@fremd.example/x",
+    '"https://download.blender.org":x@fremd.example/x', 'https://download.blender.org""@fremd.example/x',
+    '"https://download.blender.org"\\@fremd.example/x', "$'https://download.blender.org'@fremd.example/x",
+    "\"https://download.blender.org\"'@fremd.example/x'", '"https://download.blender.org"$X/a'])
 def test_jede_andere_adresse_im_skript_bleibt_rot(zeile):
     """Die feste Liste lässt keine fremde Adresse durch, auch keine, die wie eine erlaubte beginnt."""
     assert _fremde_adressen("curl " + zeile, ERLAUBTE_HOSTS_SKRIPT) == ["" + zeile]
@@ -507,8 +523,13 @@ def test_erlaubte_adressen_bleiben_gruen(zeile):
 def test_die_erlaubten_hosts_werden_vom_skript_genau_gebraucht():
     """Keine tote Erlaubnis: jeder Host der Liste steht im Skript, und das Skript nennt keinen anderen."""
     text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
-    genannt = {_host(u) for u in _adressen(text)}
+    genannt = {_host(u) for u in _adressen(text)} | genannte_hosts(text, ERLAUBTE_HOSTS_SKRIPT)
     assert genannt == ERLAUBTE_HOSTS_SKRIPT, (sorted(genannt ^ ERLAUBTE_HOSTS_SKRIPT))
+
+
+def test_die_host_listen_sind_gleich():
+    """A1229 führt die Liste doppelt (keine Datei braucht die andere zum Sammeln); beide bleiben gleich."""
+    assert ERLAUBTE_HOSTS_A1229 == ERLAUBTE_HOSTS_SKRIPT
 
 
 def test_die_kernfassungen_sind_die_gepruefen():
