@@ -432,10 +432,43 @@ def test_jede_anforderung_traegt_fassung_und_pruefsumme():
     assert fehlend == []
 
 
+#: Nachtrag A1206 (Entscheid Steuerung 19.12.2026): ``install-linux.sh --bausteine`` ruft genau diese Hosts
+#: ab (Vision Antwort 26: Abruf), jeden Abruf mit Prüfsumme. Die Liste ist fest; jede andere Adresse im
+#: Skript bleibt rot, in ``anforderungen-linux.txt`` sind es weiter alle (nur der Standard-Paketindex).
+ERLAUBTE_HOSTS_SKRIPT = frozenset({
+    "download.blender.org", "www.blender.org",   # Blender
+    "pypi.org",                                  # IFC-Umgebung (Bezugsort; pip holt vom Paketindex)
+    "polyhaven.com", "dl.polyhaven.org",         # Himmelsbilder (CC0)
+    "ambientcg.com",                             # Texturen (CC0)
+    "ollama.com",                                # Sprachmodell (nur genannt, nie abgerufen)
+})
+
+
+def _fremde_adressen(text: str, erlaubt=frozenset()) -> list[str]:
+    """Jede Adresse ``http(s)://host/…`` im Text, deren Host nicht erlaubt ist."""
+    return [u for u in re.findall(r"https?://\S+", text)
+            if (re.match(r"https?://([^/:\s|\"']+)", u) or [None, ""])[1].lower() not in erlaubt]
+
+
 def test_skript_und_anforderungen_nennen_keinen_fremden_rechner():
-    for datei in ("install-linux.sh", "anforderungen-linux.txt"):
-        text = (LINUX / datei).read_text(encoding="utf-8")
-        assert re.findall(r"https?://\S+", text) == [], datei
+    text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
+    assert _fremde_adressen(text, ERLAUBTE_HOSTS_SKRIPT) == [], "install-linux.sh"
+    assert re.findall(r"https?://\S+", (LINUX / "anforderungen-linux.txt").read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("zeile", [
+    "https://fremd.example/datei.tar.xz", "http://download.blender.org.fremd.example/x",
+    "https://download.blender.org@fremd.example/x", "https://127.0.0.1/x", "https://pypi.org.evil/x"])
+def test_jede_andere_adresse_im_skript_bleibt_rot(zeile):
+    """Die feste Liste lässt keine fremde Adresse durch, auch keine, die wie eine erlaubte beginnt."""
+    assert _fremde_adressen("curl " + zeile, ERLAUBTE_HOSTS_SKRIPT) == ["" + zeile]
+
+
+def test_die_erlaubten_hosts_werden_vom_skript_genau_gebraucht():
+    """Keine tote Erlaubnis: jeder Host der Liste steht im Skript, und das Skript nennt keinen anderen."""
+    text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
+    genannt = {m.lower() for m in re.findall(r"https?://([^/:\s|\"']+)", text)}
+    assert genannt == ERLAUBTE_HOSTS_SKRIPT, (sorted(genannt ^ ERLAUBTE_HOSTS_SKRIPT))
 
 
 def test_die_kernfassungen_sind_die_gepruefen():

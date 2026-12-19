@@ -65,10 +65,9 @@ done
 # Fürs Prüfen ohne Netz gibt es zwei Nahtstellen, VISBOX_BAUSTEINE_TABELLE (eine Tabelle derselben
 # Form mit anderen Adressen) und VISBOX_IFC_ANFORDERUNGEN; im Betrieb sind sie nicht gesetzt.
 #
-# Adressen stehen ohne Schema («host/pfad»); das Skript setzt https:// beim Abruf davor (b_adresse).
-# Grund: tests/test_a1178_linux_paket.py (test_skript_und_anforderungen_nennen_keinen_fremden_rechner)
-# verlangt, dass im Skript kein «http(s)://» steht; die Adressen der Bausteine sind trotzdem die
-# einzigen Fremdadressen im Skript und stehen nur in dieser Tabelle (Meldung A1206, Befund).
+# Die Adressen dieser Tabelle sind die einzigen Fremdadressen im Skript; die Probe
+# tests/test_a1178_linux_paket.py lässt genau die Hosts zu, die --bausteine braucht (Entscheid Steuerung
+# 19.12.2026), jede andere Adresse im Skript bleibt rot.
 #
 # Tabelle. B: Schlüssel | Name | Fassung | Lizenz | Zustand (geholt: das Skript holt ihn mit
 # --bausteine; verlangt: der Nutzer holt ihn) | Bezugsort | Satz. F (eine Datei eines geholten
@@ -79,32 +78,32 @@ b_ordnung=(blender ifc himmel material umfeld sprache)
 b_tabelle() {
   if [ -n "${VISBOX_BAUSTEINE_TABELLE:-}" ]; then cat -- "$VISBOX_BAUSTEINE_TABELLE"; return; fi
   cat <<'TABELLE'
-B|blender|Blender|5.2.2|GPL-3.0-or-later (Binär-Release), nur als eigener Prozess|geholt|www.blender.org/download/|Blender 5.2.2 (rund 380 MB) von download.blender.org laden und entpacken.
-B|ifc|IFC-Umgebung|IfcOpenShell 0.8.5|LGPL-3.0-or-later (das Wheel bindet CGAL, GPL-3.0-or-later, ein), nur im eigenen Environment|geholt|pypi.org/project/ifcopenshell/0.8.5/|IfcOpenShell 0.8.5 mit trimesh in einer eigenen Umgebung anlegen (fertige Wheels vom Paketindex, jedes mit Prüfsumme).
-B|himmel|Himmelsbilder|8 Vorgabe-Himmel in 2k (Poly Haven, Stand 19.12.2026)|CC0-1.0|geholt|polyhaven.com/hdris|Acht Himmelsbilder (2k) von Poly Haven laden.
-B|material|Texturen|11 Materialien in 1K-JPG (ambientCG, Stand 19.12.2026)|CC0-1.0|geholt|ambientcg.com|Elf Materialien (1K-JPG) von ambientCG laden und die Karten ablegen.
-B|umfeld|Umfeld-Modelle|Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG Grass004|CC0-1.0|verlangt|polyhaven.com/models|Bäume, Büsche, Autos, Gras und Asphalt lädt Visbox beim ersten Umfeld-Knoten selbst, mit Prüfsumme, in den Ordner AIIMAGING_UMFELD_ORDNER; das Skript holt sie nicht, weil die feste Adresse des Kenney-Pakets seit dem 19.12.2026 kein Zip mehr liefert und Poly Haven nur MD5 nennt.
-B|sprache|Sprachmodell|qwen3:14b über Ollama|Apache-2.0 (qwen3:14b), MIT (Ollama)|verlangt|ollama.com/download|Das Sprachmodell für «Lot» (rund 9 GB) holt das Skript nicht: Ollama von ollama.com installieren (eigenes Programm, eigener Dienst) und danach «ollama pull qwen3:14b» ausführen.
-F|blender|blender-5.2.2-linux-x64.tar.xz|download.blender.org/release/Blender5.2/blender-5.2.2-linux-x64.tar.xz|84098912789dc450e95697c4184fb8a90acbe5111c2ba4aede3fecb57806a168|blender-5.2.2
-F|himmel|morgen__kloppenheim_06_puresky_2k.hdr|dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloppenheim_06_puresky_2k.hdr|99451201586489ef3288c97bfac2a2ac232a5491c51a1faf0ec8ea39f3ccd533|morgen
-F|himmel|mittag__kloofendal_43d_clear_puresky_2k.hdr|dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_43d_clear_puresky_2k.hdr|462a3cc63bfcd9fe0299137a0f33f4ade84e237f4cb6115fe46f5ab400693fe6|mittag
-F|himmel|abend__belfast_sunset_puresky_2k.hdr|dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/belfast_sunset_puresky_2k.hdr|273003109ca1cfb798ce6b96e09ac8440f763d0ef0c376bbe77492613540b4a3|abend
-F|himmel|blaue-stunde__qwantani_dusk_2_puresky_2k.hdr|dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/qwantani_dusk_2_puresky_2k.hdr|440d1b5d29c79bea0985a13777642df6829e80399602a9d5f39bc20203ae6d1b|blaue-stunde
-F|himmel|bedeckt__overcast_soil_puresky_2k.hdr|dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/overcast_soil_puresky_2k.hdr|5414e1ac0c35e451d28595b2a2cba05e2ca301fdeb755b0a469408443093dafc|bedeckt
-F|himmel|nebel__kloofendal_misty_morning_puresky_2k.hdr|dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_misty_morning_puresky_2k.hdr|a59683cd08861fb18d69ee8f3938f50ec81c6feda5381e8b8576f340d5a25bb1|nebel
-F|himmel|winter__snow_field_2k.hdr|dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/snow_field_2k.hdr|b805424b9703b826cf86b9b35a3935ee1fcd824af0b15b50654df028fe68780d|winter
-F|himmel|weiss__white_studio_06_2k.hdr|dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/white_studio_06_2k.hdr|bc09cfa14109c988379eda025c99d2fe83552511d8a4dd7a78289ecc0f2a6f30|weiss
-F|material|Concrete037_1K-JPG.zip|ambientcg.com/get?file=Concrete037_1K-JPG.zip|fc852504651b764b586636e1239a03d061fab0796c6dc33639f6bfd6caecc7f7|sichtbeton-sandgestrahlt
-F|material|Concrete002_1K-JPG.zip|ambientcg.com/get?file=Concrete002_1K-JPG.zip|625d804cc77136532e4211dd92ac62fc43459bbf2abb5749014d351ecb24b905|sichtbeton-schalungsglatt
-F|material|Wood096_1K-JPG.zip|ambientcg.com/get?file=Wood096_1K-JPG.zip|3aa0d5cddd866f5993c03a1a9bb036c1f7e82695cdf40f765cbea9faf91684ef|fichte
-F|material|Bricks101_1K-JPG.zip|ambientcg.com/get?file=Bricks101_1K-JPG.zip|0de30f3f5e78086a6b475c38b138ae116945eb61144b51aea1e892deb9233199|backstein
-F|material|Bricks054_1K-JPG.zip|ambientcg.com/get?file=Bricks054_1K-JPG.zip|0477cfdf106190768b599ef92f408f585cf8be98c756f331916a29cd1fc29558|klinker
-F|material|Rock004_1K-JPG.zip|ambientcg.com/get?file=Rock004_1K-JPG.zip|92b65e63d69eddab1be06de52b9f20e1d907f1b04033f1fa94264a499fd8be7d|sandstein
-F|material|Ground104_1K-JPG.zip|ambientcg.com/get?file=Ground104_1K-JPG.zip|bf8d7c4522963da37d6e8defaa1d0a84dbbe3667c857d56cd70ffb844f640486|stampflehm
-F|material|Plaster002_1K-JPG.zip|ambientcg.com/get?file=Plaster002_1K-JPG.zip|99d88bd74b8b764eb376f5bb52b5c4a432ff13b989e72882be517c9b2fa13a03|verputz-weiss-glatt
-F|material|Plaster003_1K-JPG.zip|ambientcg.com/get?file=Plaster003_1K-JPG.zip|3a47249643273c82c53d8d31c9caef43aec940a4c926cf0c74858a8e96631bf1|verputz-weiss-rau
-F|material|Planks021_1K-JPG.zip|ambientcg.com/get?file=Planks021_1K-JPG.zip|9a593ffe4194132bd8c881558b47107f2c3c739018bbdad12fca5d877c90746a|holzlattung-fichte
-F|material|Wood090A_1K-JPG.zip|ambientcg.com/get?file=Wood090A_1K-JPG.zip|bb01c66af32d6b189aea56d6c4e533555038032c335f784241adca656138e245|dreischichtplatte
+B|blender|Blender|5.2.2|GPL-3.0-or-later (Binär-Release), nur als eigener Prozess|geholt|https://www.blender.org/download/|Blender 5.2.2 (rund 380 MB) von download.blender.org laden und entpacken.
+B|ifc|IFC-Umgebung|IfcOpenShell 0.8.5|LGPL-3.0-or-later (das Wheel bindet CGAL, GPL-3.0-or-later, ein), nur im eigenen Environment|geholt|https://pypi.org/project/ifcopenshell/0.8.5/|IfcOpenShell 0.8.5 mit trimesh in einer eigenen Umgebung anlegen (fertige Wheels vom Paketindex, jedes mit Prüfsumme).
+B|himmel|Himmelsbilder|8 Vorgabe-Himmel in 2k (Poly Haven, Stand 19.12.2026)|CC0-1.0|geholt|https://polyhaven.com/hdris|Acht Himmelsbilder (2k) von Poly Haven laden.
+B|material|Texturen|11 Materialien in 1K-JPG (ambientCG, Stand 19.12.2026)|CC0-1.0|geholt|https://ambientcg.com|Elf Materialien (1K-JPG) von ambientCG laden und die Karten ablegen.
+B|umfeld|Umfeld-Modelle|Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG Grass004|CC0-1.0|verlangt|https://polyhaven.com/models|Bäume, Büsche, Autos, Gras und Asphalt lädt Visbox beim ersten Umfeld-Knoten selbst, mit Prüfsumme, in den Ordner AIIMAGING_UMFELD_ORDNER; das Skript holt sie nicht, weil die feste Adresse des Kenney-Pakets seit dem 19.12.2026 kein Zip mehr liefert und Poly Haven nur MD5 nennt.
+B|sprache|Sprachmodell|qwen3:14b über Ollama|Apache-2.0 (qwen3:14b), MIT (Ollama)|verlangt|https://ollama.com/download|Das Sprachmodell für «Lot» (rund 9 GB) holt das Skript nicht: Ollama von ollama.com installieren (eigenes Programm, eigener Dienst) und danach «ollama pull qwen3:14b» ausführen.
+F|blender|blender-5.2.2-linux-x64.tar.xz|https://download.blender.org/release/Blender5.2/blender-5.2.2-linux-x64.tar.xz|84098912789dc450e95697c4184fb8a90acbe5111c2ba4aede3fecb57806a168|blender-5.2.2
+F|himmel|morgen__kloppenheim_06_puresky_2k.hdr|https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloppenheim_06_puresky_2k.hdr|99451201586489ef3288c97bfac2a2ac232a5491c51a1faf0ec8ea39f3ccd533|morgen
+F|himmel|mittag__kloofendal_43d_clear_puresky_2k.hdr|https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_43d_clear_puresky_2k.hdr|462a3cc63bfcd9fe0299137a0f33f4ade84e237f4cb6115fe46f5ab400693fe6|mittag
+F|himmel|abend__belfast_sunset_puresky_2k.hdr|https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/belfast_sunset_puresky_2k.hdr|273003109ca1cfb798ce6b96e09ac8440f763d0ef0c376bbe77492613540b4a3|abend
+F|himmel|blaue-stunde__qwantani_dusk_2_puresky_2k.hdr|https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/qwantani_dusk_2_puresky_2k.hdr|440d1b5d29c79bea0985a13777642df6829e80399602a9d5f39bc20203ae6d1b|blaue-stunde
+F|himmel|bedeckt__overcast_soil_puresky_2k.hdr|https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/overcast_soil_puresky_2k.hdr|5414e1ac0c35e451d28595b2a2cba05e2ca301fdeb755b0a469408443093dafc|bedeckt
+F|himmel|nebel__kloofendal_misty_morning_puresky_2k.hdr|https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_misty_morning_puresky_2k.hdr|a59683cd08861fb18d69ee8f3938f50ec81c6feda5381e8b8576f340d5a25bb1|nebel
+F|himmel|winter__snow_field_2k.hdr|https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/snow_field_2k.hdr|b805424b9703b826cf86b9b35a3935ee1fcd824af0b15b50654df028fe68780d|winter
+F|himmel|weiss__white_studio_06_2k.hdr|https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/white_studio_06_2k.hdr|bc09cfa14109c988379eda025c99d2fe83552511d8a4dd7a78289ecc0f2a6f30|weiss
+F|material|Concrete037_1K-JPG.zip|https://ambientcg.com/get?file=Concrete037_1K-JPG.zip|fc852504651b764b586636e1239a03d061fab0796c6dc33639f6bfd6caecc7f7|sichtbeton-sandgestrahlt
+F|material|Concrete002_1K-JPG.zip|https://ambientcg.com/get?file=Concrete002_1K-JPG.zip|625d804cc77136532e4211dd92ac62fc43459bbf2abb5749014d351ecb24b905|sichtbeton-schalungsglatt
+F|material|Wood096_1K-JPG.zip|https://ambientcg.com/get?file=Wood096_1K-JPG.zip|3aa0d5cddd866f5993c03a1a9bb036c1f7e82695cdf40f765cbea9faf91684ef|fichte
+F|material|Bricks101_1K-JPG.zip|https://ambientcg.com/get?file=Bricks101_1K-JPG.zip|0de30f3f5e78086a6b475c38b138ae116945eb61144b51aea1e892deb9233199|backstein
+F|material|Bricks054_1K-JPG.zip|https://ambientcg.com/get?file=Bricks054_1K-JPG.zip|0477cfdf106190768b599ef92f408f585cf8be98c756f331916a29cd1fc29558|klinker
+F|material|Rock004_1K-JPG.zip|https://ambientcg.com/get?file=Rock004_1K-JPG.zip|92b65e63d69eddab1be06de52b9f20e1d907f1b04033f1fa94264a499fd8be7d|sandstein
+F|material|Ground104_1K-JPG.zip|https://ambientcg.com/get?file=Ground104_1K-JPG.zip|bf8d7c4522963da37d6e8defaa1d0a84dbbe3667c857d56cd70ffb844f640486|stampflehm
+F|material|Plaster002_1K-JPG.zip|https://ambientcg.com/get?file=Plaster002_1K-JPG.zip|99d88bd74b8b764eb376f5bb52b5c4a432ff13b989e72882be517c9b2fa13a03|verputz-weiss-glatt
+F|material|Plaster003_1K-JPG.zip|https://ambientcg.com/get?file=Plaster003_1K-JPG.zip|3a47249643273c82c53d8d31c9caef43aec940a4c926cf0c74858a8e96631bf1|verputz-weiss-rau
+F|material|Planks021_1K-JPG.zip|https://ambientcg.com/get?file=Planks021_1K-JPG.zip|9a593ffe4194132bd8c881558b47107f2c3c739018bbdad12fca5d877c90746a|holzlattung-fichte
+F|material|Wood090A_1K-JPG.zip|https://ambientcg.com/get?file=Wood090A_1K-JPG.zip|bb01c66af32d6b189aea56d6c4e533555038032c335f784241adca656138e245|dreischichtplatte
 TABELLE
 }
 
@@ -140,7 +139,6 @@ IFCANFORDERUNGEN
 declare -A B_NAME B_FASSUNG B_LIZENZ B_ZUSTAND B_BEZUG B_SATZ B_DATEIEN b_status b_text
 b_grund=""; b_kind=""; b_aufraeumen=()
 
-b_adresse() { case "$1" in *://*) printf '%s' "$1" ;; *) printf '%s://%s' https "$1" ;; esac; }
 b_name_ok() { local LC_ALL=C; [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$1" != *..* ]]; }
 
 b_lade() {
@@ -224,9 +222,9 @@ b_zeigen() {
     if b_da "$k"; then
       b_bericht "$k" vorhanden "${B_NAME[$k]} ${B_FASSUNG[$k]}"
     elif [ "${B_ZUSTAND[$k]}" = geholt ]; then
-      b_bericht "$k" verlangt "${B_NAME[$k]} fehlt noch. Mit «./install-linux.sh --nur-bausteine» holt das Skript es von $(b_adresse "${B_BEZUG[$k]}") (${B_FASSUNG[$k]}, ${B_LIZENZ[$k]})."
+      b_bericht "$k" verlangt "${B_NAME[$k]} fehlt noch. Mit «./install-linux.sh --nur-bausteine» holt das Skript es von ${B_BEZUG[$k]} (${B_FASSUNG[$k]}, ${B_LIZENZ[$k]})."
     else
-      b_bericht "$k" verlangt "${B_SATZ[$k]} Bezugsort: $(b_adresse "${B_BEZUG[$k]}") (${B_FASSUNG[$k]}, ${B_LIZENZ[$k]})"
+      b_bericht "$k" verlangt "${B_SATZ[$k]} Bezugsort: ${B_BEZUG[$k]} (${B_FASSUNG[$k]}, ${B_LIZENZ[$k]})"
     fi
   done
   echo "Alle auf einmal holen (ausser Umfeld-Modellen und Sprachmodell): ./install-linux.sh --bausteine   (rund 1 GB, Netz nur jetzt)"
@@ -306,7 +304,7 @@ b_blender() {
   b_name_ok "$datei" || { b_grund="der Dateiname in der Tabelle ist nicht erlaubt"; return 1; }
   top="${datei%.tar.xz}"
   [ "$top" != "$datei" ] || { b_grund="die Datei in der Tabelle ist kein tar.xz"; return 1; }
-  b_hole "$(b_adresse "$adresse")" "$bausteine/blender/_geladen/$datei" "$summe" || return 1
+  b_hole "$adresse" "$bausteine/blender/_geladen/$datei" "$summe" || return 1
   roh="$bausteine/blender/.entpackt-$$"; b_aufraeumen+=("$roh")
   rm -rf -- "$roh"; mkdir -p -- "$roh"
   tar -xJf "$bausteine/blender/_geladen/$datei" -C "$roh" --no-same-owner 2>/dev/null \
@@ -341,7 +339,7 @@ b_himmel() {
     b_name_ok "$datei" || { b_grund="der Dateiname «$datei» in der Tabelle ist nicht erlaubt"; return 1; }
     [ -f "$bausteine/himmel/$datei" ] && continue
     echo "  lade $datei"
-    b_hole "$(b_adresse "$adresse")" "$bausteine/himmel/$datei" "$summe" || { b_grund="$datei: $b_grund"; return 1; }
+    b_hole "$adresse" "$bausteine/himmel/$datei" "$summe" || { b_grund="$datei: $b_grund"; return 1; }
   done < <(b_datei_zeilen himmel)
 }
 
@@ -353,7 +351,7 @@ b_material() {
     basis="${datei%.zip}"
     [ -f "$bausteine/material/${name}__${basis}_Color.jpg" ] && continue
     echo "  lade $datei"
-    b_hole "$(b_adresse "$adresse")" "$bausteine/material/_zips/$datei" "$summe" || { b_grund="$datei: $b_grund"; return 1; }
+    b_hole "$adresse" "$bausteine/material/_zips/$datei" "$summe" || { b_grund="$datei: $b_grund"; return 1; }
     "$python" - "$bausteine/material/_zips/$datei" "$bausteine/material" "$name" "$basis" >"$err" 2>&1 <<'PY' || { b_grund="$datei: $(head -c 300 "$err" | tr '\n' ' ')"; return 1; }
 import os, sys, zipfile
 zipp, ziel, name, basis = sys.argv[1:5]
@@ -429,7 +427,7 @@ b_holen() {
   echo "Bausteine:"
   for k in blender ifc himmel material; do b_bericht "$k" "${b_status[$k]}" "${b_text[$k]}"; done
   for k in umfeld sprache; do
-    b_bericht "$k" verlangt "${B_SATZ[$k]} Bezugsort: $(b_adresse "${B_BEZUG[$k]}") (${B_FASSUNG[$k]}, ${B_LIZENZ[$k]})"
+    b_bericht "$k" verlangt "${B_SATZ[$k]} Bezugsort: ${B_BEZUG[$k]} (${B_FASSUNG[$k]}, ${B_LIZENZ[$k]})"
   done
   [ -f "$bausteine/umgebung.sh" ] && echo "Die Orte für Visbox stehen in $bausteine/umgebung.sh; laden mit:  . \"$bausteine/umgebung.sh\""
   [ "$fehler" -eq 0 ] || return 3

@@ -310,12 +310,6 @@ def test_satz2_eine_falsche_pruefsumme_der_ifc_umgebung_bricht_nur_sie_ab(tmp_pa
     assert "IFC-Umgebung" in r.stderr and "Nächster Schritt" in r.stderr, r.stderr
 
 
-def test_das_skript_nennt_kein_schema_und_haelt_die_probe_der_reihe_1178_gruen():
-    """A1206 braucht Fremdadressen im Skript, die Probe A1178 verbietet ``http(s)://`` dort: Adressen ohne Schema."""
-    assert re.findall(r"https?://\S+", SKRIPT.read_text(encoding="utf-8")) == []
-    assert all("://" not in z[6] for z in _zeilen(_tabelle_text()) if z[0] == "B")
-
-
 def test_satz2_jeder_geholte_baustein_hat_fassung_und_pruefsumme_an_einer_stelle():
     bausteine = _bausteine()
     assert set(bausteine) == set(SECHS)
@@ -323,8 +317,7 @@ def test_satz2_jeder_geholte_baustein_hat_fassung_und_pruefsumme_an_einer_stelle
         assert len(b) == 7 and all(b[1:3]) and b[4] in ("geholt", "verlangt"), (schluessel, b)
     for schluessel, datei, adresse, summe, name in _dateien():
         assert bausteine[schluessel][4] == "geholt", (schluessel, "Datei für einen verlangten Baustein")
-        # Ohne Schema: die Probe der Reihe 1178 verbietet «http(s)://» im Skript; das Skript setzt https:// davor.
-        assert "://" not in adresse and re.fullmatch(r"[a-z0-9.-]+\.[a-z]+/\S+", adresse), (datei, adresse)
+        assert adresse.startswith("https://"), (datei, adresse)
         assert re.fullmatch(r"[0-9a-f]{64}", summe), (datei, summe)
     for schluessel in ("blender", "himmel", "material"):
         assert [d for d in _dateien() if d[0] == schluessel], f"{schluessel}: keine Datei in der Tabelle"
@@ -349,7 +342,7 @@ def test_satz3_der_hinweis_nennt_jeden_baustein_wie_die_tabelle():
         assert fassung in z and lizenz in z, (schluessel, z)
         erwartet = "geholt vom Skript" if zustand == "geholt" else "vom Nutzer zu holen"
         assert erwartet in z, (schluessel, erwartet, z)
-        assert "https://" + bezug in teil, (schluessel, bezug)
+        assert bezug in teil, (schluessel, bezug)
     assert len([z for z in teil.splitlines() if z.startswith("- ")]) == len(SECHS)
 
 
