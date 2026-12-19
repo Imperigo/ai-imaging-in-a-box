@@ -197,8 +197,16 @@ export async function leseGesichertenGraph(holen: typeof fetch = fetch, suche?: 
     merkeMappe(sicht);
     return { art: 'leer' };
   }
+  // Gegenprobe A0832 Runde 2 (Form-Löcher): ein Graph, der sich nicht legen lässt (`null`, ohne Knoten), ist
+  // «nicht lesbar», nicht ein Absturz der Seite. Gelegt wird alles oder nichts (`doc.apply` nach dem Abbilden).
+  let zahl: number;
+  try {
+    zahl = legeGraphen(sicht.graphen as VisGraph[]);
+  } catch {
+    return { art: 'nicht_lesbar', satz: null };
+  }
   merkeMappe(sicht);
-  return { art: 'vorhanden', zahl: legeGraphen(sicht.graphen as VisGraph[]) };
+  return { art: 'vorhanden', zahl };
 }
 
 /** Was der Wirt beim Öffnen tut (`registriereGraphOeffnen`); `null`: nur lesen und legen (Proben, KosmoOrbit-Weg). */

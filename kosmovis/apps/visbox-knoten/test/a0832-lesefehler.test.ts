@@ -104,6 +104,24 @@ describe('A0832: ein Lesefehler beim Öffnen legt keinen Startgraph an und siche
   });
 });
 
+describe('A0832 R2 (Gegenprobe «Form-Löcher»): ein Graph in der Antwort, der sich nicht legen lässt, ist «nicht lesbar»', () => {
+  const LOECHER: [string, string][] = [
+    ['ein Eintrag null', '{"graphen":[null],"mappe":"Probemappe"}'],
+    ['ein Graph ohne Knoten und ohne Kennung', '{"graphen":[{"kind":"visgraph"}],"mappe":"Probemappe"}'],
+  ];
+  for (const [name, rumpf] of LOECHER) {
+    it(`${name}: kein Absturz der Seite, ein Satz mit «Nochmals laden», kein Sichern, kein Startgraph`, async () => {
+      const { lesung, senden, saetze, stopp } = await oeffne(async () => ok(rumpf));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(lesung.art).toBe('nicht_lesbar');
+      expect(saetze).toHaveLength(1);
+      expect(senden).toHaveBeenCalledTimes(0);
+      expect(renderGraphen()).toEqual([]);
+      stopp();
+    });
+  }
+});
+
 describe('A0832: nach dem Fehler «Nochmals laden»', () => {
   it('legt den gesicherten Graph ins Dokument, und erst danach sichert die Seite (mit Kennung und Stand)', async () => {
     let heimPc: () => Promise<Response> = async () => new Response('', { status: 503 });
