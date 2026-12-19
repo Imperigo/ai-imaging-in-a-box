@@ -300,9 +300,13 @@ NAECHSTER_SCHRITT = {
     "Blender": "Blender installieren und die Umgebungsvariable AIIMAGING_BLENDER auf das "
                "Programm setzen oder «blender» in den Suchpfad legen (Installationsanleitung, "
                "Abschnitt «Nicht im Paket»).",
-    "IFC-Umgebung": "im Visbox-Ordner «python3 -m venv .venv-ifc && .venv-ifc/bin/pip install "
-                    "ifcopenshell trimesh numpy» ausführen oder AIIMAGING_IFC_PYTHON auf das "
-                    "Python einer solchen Umgebung setzen.",
+    # Das installierte Paket sucht kein «.venv-ifc» im Paketordner (Gegenlesung A1203 R1, Mangel 1):
+    # der Ort der Umgebung ist frei, entscheidend ist die Variable AIIMAGING_IFC_PYTHON.
+    "IFC-Umgebung": "die Umgebung anlegen mit «python3 -m venv $HOME/visbox-ifc && "
+                    "$HOME/visbox-ifc/bin/pip install ifcopenshell trimesh numpy», dann "
+                    "«export AIIMAGING_IFC_PYTHON=$HOME/visbox-ifc/bin/python» ins Shell-Profil "
+                    "(zum Beispiel ~/.profile) schreiben und ein neues Terminal öffnen; ein "
+                    ".venv-ifc im Paketordner findet das installierte Visbox nicht.",
     "torch": "das Installationsskript «./install-linux.sh» aus dem entpackten Paket erneut "
              "starten, es legt die Rechen-Umgebung samt torch an (Installationsanleitung, "
              "«In drei Schritten»).",

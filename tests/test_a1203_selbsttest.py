@@ -367,3 +367,64 @@ def test_gegenprobe_als_nobody_mit_unlesbaren_ordnern_bleiben_alle_zeilen_da(tmp
             except OSError:
                 pass
         shutil.rmtree(wurzel, ignore_errors=True)
+
+
+# --- Runde 2: der Schritt der IFC-Umgebung wirkt im installierten Paket --------------------------
+# Mangel 1 der Gegenlesung: «.venv-ifc im Visbox-Ordner» sucht ``seams`` im installierten Paket
+# nicht (es sucht unter der aktiven Umgebung). Die Probe baut ein echtes Wheel, installiert es in
+# eine frische venv, liest den Schritt aus der Ausgabe und spielt ihn nach.
+
+def _wheel_installieren(tmp_path: Path) -> Path:
+    import shutil
+    quelle = tmp_path / "quelle"
+    quelle.mkdir()
+    for name in ("pyproject.toml", "README.md", "LICENSE", "src"):
+        p = WURZEL / name
+        if p.is_dir():
+            shutil.copytree(p, quelle / name, ignore=shutil.ignore_patterns("__pycache__"))
+        elif p.exists():
+            shutil.copy2(p, quelle / name)
+    rad = tmp_path / "rad"
+    bau = subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps",
+                          "--no-build-isolation", "--no-index", "-q", "-w", str(rad),
+                          str(quelle)], timeout=600, capture_output=True, text=True)
+    if bau.returncode != 0:
+        # Kein Netz in den Proben: gebaut wird mit dem setuptools dieser Umgebung. Ein zu altes
+        # setuptools (Distributionspaket gegen neue Python-Fassung) baut kein Wheel: das ist ein
+        # Mangel der Umgebung, nicht des Schritts; die Probe nennt es und läuft dort nicht.
+        pytest.skip("Wheel nicht baubar (setuptools dieser Umgebung): " + bau.stderr[-300:])
+    wheel = next(rad.glob("*.whl"))
+    venv = tmp_path / "aktive-venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, timeout=300)
+    subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--no-deps",
+                    "--no-index", "-q", str(wheel)], check=True, timeout=300,
+                   capture_output=True)
+    return venv / "bin" / "python"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="der Schritt nennt Linux-Befehle")
+def test_der_ifc_schritt_fuehrt_im_installierten_wheel_zu_da(tmp_path):
+    py = _wheel_installieren(tmp_path)
+    env = _grundumgebung(tmp_path)
+    r = subprocess.run([str(py), "-c", "from aiimaging import start, seams; import sys; "
+                        "sys.exit(start.main(['--selbsttest']))"], env=env, capture_output=True,
+                       text=True, timeout=120, cwd=env["HOME"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    zeile = _zeile(r.stdout, "IFC-Umgebung")[0]
+    assert zeile.startswith("IFC-Umgebung: fehlt"), zeile
+    schritt = zeile.split(SCHRITT, 1)[1]
+    # der Schritt nennt das Anlegen UND das dauerhafte Setzen der Variablen
+    anlegen = re.search(r"python3 -m venv (\S+)", schritt)
+    setzen = re.search(r"export AIIMAGING_IFC_PYTHON=(\S+?)[»\"']", schritt)
+    assert anlegen and setzen, schritt
+    assert "Visbox-Ordner" not in schritt, schritt
+    ziel = anlegen.group(1).replace("$HOME", env["HOME"])
+    # nachgespielt: Umgebung anlegen (ohne pip, kein Netz) und die Variable setzen
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", ziel], check=True, timeout=300)
+    env2 = dict(env)
+    env2["AIIMAGING_IFC_PYTHON"] = setzen.group(1).replace("$HOME", env["HOME"])
+    r2 = subprocess.run([str(py), "-c", "from aiimaging import start; import sys; "
+                         "sys.exit(start.main(['--selbsttest']))"], env=env2,
+                        capture_output=True, text=True, timeout=120, cwd=env["HOME"])
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert _zeile(r2.stdout, "IFC-Umgebung")[0].startswith("IFC-Umgebung: da"), r2.stdout
