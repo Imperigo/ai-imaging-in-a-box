@@ -312,8 +312,8 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
         return _ablehnung(
             befund or {}, quelle,
             f"Für {endung or 'eine Datei ohne Endung'} hat dieses Programm keinen Weg.",
-            "Die meisten CAD-Programme können glTF 2.0 (.glb) oder IFC ausgeben — beides "
-            "kommt hier direkt herein.")
+            einlass.exportweg_fuer_endung(endung) + " Die meisten CAD-Programme können "
+            "glTF 2.0 (.glb) oder IFC ausgeben — beides kommt hier direkt herein.")
 
     hinweise = list((befund or {}).get("hinweise") or [])
 

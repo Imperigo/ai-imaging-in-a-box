@@ -42,14 +42,16 @@ eine Oberfläche, ein fremdes Environment oder eine Grafikkarte da sein muss.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from aiimaging import herkunft
 
 __all__ = [
-    "EIGENE_UMWANDLUNG", "EinlassError", "FASSUNGSABHAENGIG", "FREMDE_FORMATE",
-    "GROESSE_WARNSCHWELLE_BYTE",
-    "KOPF_LESEFENSTER_BYTE", "UNSERE_FORMATE", "sichte",
+    "EIGENE_UMWANDLUNG", "EXPORTWEG_ALLGEMEIN", "EXPORTWEG_RHINO", "EXPORTWEG_SKETCHUP",
+    "EinlassError", "FASSUNGSABHAENGIG", "FREMDE_FORMATE",
+    "GROESSE_WARNSCHWELLE_BYTE", "KOPF_LESEFENSTER_BYTE", "OBJ_LESEFENSTER_BYTE",
+    "UNSERE_FORMATE", "exportweg_fuer_endung", "sichte",
 ]
 
 
@@ -130,6 +132,172 @@ def _eigene_umwandlung(anfang: bytes, endung: str) -> str | None:
     return None
 
 
+#: **Der Exportweg, Satz für Satz** (A1208, Owner-Antworten 9 und 28: Rhino und SketchUp
+#: kommen über Export-Formate herein, nicht über Plugins).
+#:
+#: Jeder Satz nennt **Programm, Menü und Format**, denn nur so ist er eine Auskunft: *«Nicht
+#: unterstützt» allein ist kein nächster Schritt.* OBJ und glTF liest dieses Werkzeug
+#: selbst (OBJ über Blender, glTF durchgereicht); SketchUps ``.skp`` liest es nicht, weil
+#: kein freier Leser dafür bekannt ist (Frage F2 der Sichtung, Empfehlung übernommen).
+#:
+#: **HERKUNFT DER MENÜNAMEN: GESETZT, nicht an den Programmen gemessen.** Die Menüs
+#: heissen je nach Fassung und Sprache etwas anders; was hier steht, ist der Weg der
+#: aktuellen Fassungen aus deren Dokumentation. Stimmt ein Name nicht, ist der Satz
+#: weiter lesbar — er sagt Programm und Format, und das findet man.
+EXPORTWEG_SKETCHUP = (
+    "SketchUp: Datei → Exportieren → 3D-Modell …, als Dateityp glTF (.glb) oder Wavefront "
+    "OBJ (.obj) wählen und die Einheit Meter einstellen — beides öffnet hier direkt. Auch "
+    "IFC geht (Datei → Exportieren → IFC) und erhält die Bauteile.")
+EXPORTWEG_RHINO = (
+    "Rhino: Datei → Auswahl exportieren …, als Dateityp glTF (.glb) oder Wavefront OBJ "
+    "(.obj) wählen und die Einheit Meter einstellen — beides öffnet hier direkt.")
+EXPORTWEG_ANDERE = (
+    "Revit, ArchiCAD und andere BIM-Programme: Datei → Exportieren → IFC. Blender: Datei → "
+    "Exportieren → glTF 2.0 (.glb).")
+EXPORTWEG_ALLGEMEIN = f"{EXPORTWEG_RHINO} {EXPORTWEG_SKETCHUP} {EXPORTWEG_ANDERE}"
+
+
+def exportweg_fuer_endung(endung: str) -> str:
+    """Der Satz, der sagt, wie man diese Datei aus dem Ausgangsprogramm herausbekommt.
+
+    Für ``.skp`` der SketchUp-Weg, für alles Übrige die Liste der Programme. **Nie leer**:
+    Eine Absage ohne Ausweg ist eine halbe Auskunft.
+    """
+    if str(endung).lower() == ".skp":
+        return EXPORTWEG_SKETCHUP
+    return ("Falls es ein Gebäudemodell ist: aus dem Programm, in dem es entstand, "
+            "exportieren. " + EXPORTWEG_ALLGEMEIN)
+
+
+#: Wieviel von einer OBJ gelesen wird, um sie zu deuten. Eine OBJ hat keinen Kopf; was sie
+#: ist, zeigt der Inhalt. 8 MB sind bei Gebäudemodellen meist alles, und bei grösseren
+#: Dateien genügt der Anfang für das Urteil «Eckpunkte und Flächen sind da». **GESETZT, nicht
+#: gemessen.** Die Hüllbox wird dann nicht angegeben: eine halbe Hüllbox wäre eine falsche.
+OBJ_LESEFENSTER_BYTE = 8 * 1024 * 1024
+
+#: Programmname → Teilzeichenketten, an denen er in der Kommentarzeile oder im
+#: ``generator`` eines Exports erkannt wird (kleingeschrieben verglichen).
+_ERZEUGER = (("Rhino", ("rhino", "mcneel")), ("SketchUp", ("sketchup", "trimble")))
+
+#: Was an der Hochachse zu tun ist, je Programm — als Satz, nicht als Vermutung.
+#: Die Achse **steht in beiden Formaten nicht fest** (OBJ kennt keine; bei glTF hängt sie
+#: bei Rhino an einem Schalter des Exporters, bei SketchUp ist sie nicht gemessen).
+_ACHSE_HINWEIS = {
+    "Rhino": ("Rhino arbeitet im Modell mit Z oben; ob der Export auf Y oben umrechnet, "
+              "hängt an einer Einstellung des Exporters und steht nicht in der Datei. "),
+    "SketchUp": ("SketchUp arbeitet im Modell mit Z oben; ob der Export auf Y oben "
+                 "umrechnet, steht nicht in der Datei. "),
+}
+
+
+def _erzeuger(text: str) -> str | None:
+    klein = (text or "").lower()
+    for name, kennungen in _ERZEUGER:
+        if any(k in klein for k in kennungen):
+            return name
+    return None
+
+
+def _achsen_hinweis(erzeuger: str | None) -> str:
+    return (_ACHSE_HINWEIS.get(erzeuger, "") +
+            "Welche Achse oben ist, steht in dieser Datei nicht fest — sie muss beim "
+            "Rendern angegeben werden, sonst liegt das Gebäude auf der Seite.")
+
+
+def _lies_obj(pfad: Path, anfang: bytes) -> dict:
+    """Eine OBJ deuten: Eckpunkte, Flächen, Gruppennamen, Hüllbox in den Zahlen der Datei.
+
+    Reines Python, kein Blender. **Es wird nichts umgerechnet und nichts zurechtgerückt:**
+    die Hüllbox steht in den Einheiten, die in der Datei stehen (``huellbox_roh``), weil
+    eine OBJ nicht sagt, welche das sind.
+    """
+    try:
+        with pfad.open("rb") as datei:
+            roh = datei.read(OBJ_LESEFENSTER_BYTE + 1)
+    except OSError as fehler:
+        raise EinlassError(
+            f"{pfad.name} lässt sich nicht lesen: {fehler}. Das ist kein Urteil über die "
+            f"Datei, sondern über den Zugriff darauf.") from fehler
+    abgeschnitten = len(roh) > OBJ_LESEFENSTER_BYTE
+    # `utf-8-sig`: ein Byte-Reihenfolge-Zeichen am Anfang (Windows-Programme schreiben es
+    # gern) wäre sonst Teil der ersten Zeile, und die Kommentarzeile mit dem Programmnamen
+    # würde nicht als Kommentar erkannt (Gegenprobe A1208, Fall «BOM und CRLF»).
+    text = roh[:OBJ_LESEFENSTER_BYTE].decode("utf-8-sig", errors="replace")
+
+    erzeuger = None
+    gruppen: list[str] = []
+    n_v = n_f = 0
+    lo = [float("inf")] * 3
+    hi = [float("-inf")] * 3
+    for zeile in text.splitlines():
+        z = zeile.strip()
+        if not z:
+            continue
+        if z.startswith("#"):
+            if erzeuger is None and n_v == 0:
+                erzeuger = _erzeuger(z)
+            continue
+        teile = z.split()
+        marke = teile[0]
+        if marke == "v" and len(teile) >= 4:
+            try:
+                xyz = [float(t) for t in teile[1:4]]
+            except ValueError:
+                continue
+            # «nan» und «inf» lesen sich als Zahlen, sind aber keine Koordinaten: sie
+            # würden die Hüllbox und den Satz zur Einheit mit «inf Einheiten» verderben
+            # (Gegenprobe A1208, Fall «nan und inf»).
+            if not all(math.isfinite(c) for c in xyz):
+                continue
+            n_v += 1
+            for i in range(3):
+                lo[i] = min(lo[i], xyz[i])
+                hi[i] = max(hi[i], xyz[i])
+        elif marke == "f" and len(teile) >= 4:
+            n_f += 1
+        elif marke in ("o", "g") and len(teile) >= 2:
+            name = " ".join(teile[1:])
+            if name not in gruppen and len(gruppen) < 200:
+                gruppen.append(name)
+    voll = n_v > 0 and not abgeschnitten
+    return {
+        "format": "Wavefront OBJ", "erzeuger": erzeuger, "gruppen": gruppen,
+        "n_eckpunkte": n_v, "n_flaechen": n_f,
+        "huellbox_roh": [list(lo), list(hi)] if voll else None,
+        "teilweise_gelesen": abgeschnitten,
+        "laengeneinheit": None, "up_axis": None,
+    }
+
+
+def _obj_hinweise(kopf: dict) -> list[str]:
+    erzeuger = kopf["erzeuger"]
+    hinweise = [
+        "Eine OBJ trägt weder Einheit noch Hochachse. Hier gelten die Zahlen als Meter; "
+        "stehen Millimeter oder Zoll darin, wird nichts umgerechnet — beim Export die "
+        "Einheit Meter wählen."]
+    box = kopf["huellbox_roh"]
+    if box is not None:
+        kante = max(h - l for l, h in zip(*box))
+        # Dieselben Schranken wie der Torwächter, damit nicht zwei Stellen zwei Meinungen
+        # über «plausibel» haben.
+        from aiimaging import torwaechter as tw
+        if kante > tw.MAX_GEBAEUDE_M:
+            hinweise.append(
+                f"Die grösste Kante misst {kante:.6g} Einheiten — als Meter ein Bauwerk "
+                f"von über einem Kilometer. Vermutlich stehen Millimeter in der Datei "
+                f"(Rhino-Dokumente stehen oft in Millimetern): beim Export Meter wählen.")
+        elif kante < tw.MIN_GEBAEUDE_M:
+            hinweise.append(
+                f"Die grösste Kante misst {kante:.6g} Einheiten — als Meter kleiner als "
+                f"ein Meter. Vermutlich stehen Zahlen in einer grösseren Einheit in der "
+                f"Datei: beim Export Meter wählen.")
+    elif kopf["teilweise_gelesen"]:
+        hinweise.append("Die Datei ist gross; gesehen wurde nur ihr Anfang, darum gibt es "
+                        "hier keine Hüllbox.")
+    hinweise.append(_achsen_hinweis(erzeuger))
+    return hinweise
+
+
 #: Formate, die dieses Projekt **nicht** verarbeitet — aber beim Namen nennen kann.
 #:
 #: **Warum das mehr ist als Höflichkeit:** Eine ``.skp`` lief bis zum 19.09.2026 als
@@ -159,8 +327,7 @@ FREMDE_FORMATE: tuple[tuple[bytes, int, str, str], ...] = (
     (b"BLENDER", 0, "Blender-Datei (.blend)",
      "In Blender selbst: Datei → Exportieren → glTF 2.0 (.glb)."),
     (b"SketchUp Model", 0, "SketchUp (.skp)",
-     "SketchUp kann IFC ausgeben (Datei → Exportieren → IFC) — das ist der bessere Weg, "
-     "weil dabei die Bauteile erhalten bleiben."),
+     EXPORTWEG_SKETCHUP),
     (b"PXR-USDC", 0, "USD (binär)",
      "Dieses Werkzeug wandelt USD selbst um — dafür muss die Datei auf .usd oder .usdc "
      "enden. Datei umbenennen, dann geht sie von allein durch."),
@@ -358,6 +525,72 @@ def sichte(pfad) -> dict:
     ist_ifc = b"ISO-10303-21" in anfang.upper()
     ist_gltf = anfang[:4] == b"glTF" or anfang.lstrip()[:1] == b"{"
 
+    endung_klein = pfad.suffix.lower()
+
+    # ── SketchUp: die Datei selbst, nicht ihr Export ────────────────────────────────
+    #
+    # Eine echte ``.skp`` beginnt mit einem UTF-16-Byte-Reihenfolge-Zeichen, dann steht
+    # «SketchUp Model» in zwei Byte je Zeichen — die ASCII-Kennung oben trifft sie also
+    # nicht (GESETZT aus der Formatbeschreibung, nicht an einer echten Datei gemessen).
+    # Darum zählt hier auch die Endung: Der Inhalt entscheidet nur dort, wo er eine
+    # unserer Formate zeigt; sonst ist eine ``.skp`` eine ``.skp``.
+    utf16_skp = (anfang[:2] == b"\xff\xfe"
+                 and "sketchup model" in anfang.decode("utf-16-le", errors="ignore").lower())
+    if (utf16_skp or endung_klein == ".skp") and not (ist_ifc or ist_gltf):
+        return _befund(
+            brauchbar=False, format="SketchUp (.skp)", groesse_byte=groesse,
+            grund="Das ist eine SketchUp-Datei (.skp). Die liest dieses Werkzeug nicht "
+                  f"selbst — es kann {', '.join(UNSERE_FORMATE)}, und OBJ aus SketchUp.",
+            naechster_schritt=EXPORTWEG_SKETCHUP,
+            hinweise=hinweise)
+
+    # ── OBJ: kein Kopf, also zählt der Inhalt ───────────────────────────────────────
+    #
+    # Eine OBJ hat keine Kennung (siehe oben, «Formate ohne eigene Kennung»). Wo die
+    # Endung ``.obj`` sagt, was gemeint ist, sieht der Sichtgang in den Text: Eckpunkte
+    # und Flächen da heisst brauchbar, keine Fläche heisst sicher falsch.
+    if endung_klein == ".obj" and not (ist_ifc or ist_gltf):
+        kopf = _lies_obj(pfad, anfang)
+        if kopf["teilweise_gelesen"] and (kopf["n_eckpunkte"] == 0 or kopf["n_flaechen"] == 0):
+            # NICHT ENTSCHEIDBAR, nicht «keine Fläche»: Manche Exporter schreiben erst alle
+            # Eckpunkte und danach alle Flächen. Fehlt im ersten Fenster das eine, sagt das
+            # nichts über den Rest (Gegenprobe A1208, Fall «über dem Lesefenster»).
+            return _befund(
+                brauchbar=None, format="Wavefront OBJ", groesse_byte=groesse, kopf=kopf,
+                grund=f"{pfad.name} ist gross; im gesehenen Anfang stehen "
+                      f"{kopf['n_eckpunkte']} Eckpunkte und {kopf['n_flaechen']} Flächen. "
+                      f"Ob der Rest brauchbar ist, zeigt erst der Import.",
+                naechster_schritt="Der Import kann beginnen; meldet er keine Flächen, im "
+                                  "Ausgangsprogramm die Körper auswählen und noch einmal "
+                                  "ausgeben.",
+                hinweise=hinweise + _obj_hinweise(kopf))
+        elif kopf["n_eckpunkte"] == 0 or kopf["n_flaechen"] == 0:
+            fehlt = "keinen einzigen Eckpunkt" if kopf["n_eckpunkte"] == 0 else \
+                    "Eckpunkte, aber keine Fläche"
+            return _befund(
+                brauchbar=False, format="Wavefront OBJ", groesse_byte=groesse, kopf=kopf,
+                grund=f"{pfad.name} trägt {fehlt} — mit dem Inhalt lässt sich nichts "
+                      f"zeichnen. Vermutlich wurden beim Export nur Kurven, Punkte oder "
+                      f"Hilfsgeometrie ausgewählt.",
+                naechster_schritt="Im Ausgangsprogramm die Flächen oder Körper auswählen "
+                                  "und noch einmal ausgeben. " + EXPORTWEG_ALLGEMEIN,
+                hinweise=hinweise)
+        else:
+            hinweise.extend(_obj_hinweise(kopf))
+            teile = [f"Wavefront OBJ, {kopf['n_eckpunkte']} Eckpunkte, "
+                     f"{kopf['n_flaechen']} Flächen"]
+            if kopf["gruppen"]:
+                teile.append(f"{len(kopf['gruppen'])} Gruppen")
+            if kopf["erzeuger"]:
+                teile.append(f"erzeugt mit {kopf['erzeuger']}")
+            return _befund(
+                brauchbar=True, format="Wavefront OBJ", groesse_byte=groesse, kopf=kopf,
+                grund=", ".join(teile) + ". Damit lässt sich rechnen — dieses Werkzeug "
+                      "wandelt die Datei beim Import selbst um.",
+                naechster_schritt="Der Lauf kann beginnen, sobald die Hochachse angegeben "
+                                  "ist.",
+                hinweise=hinweise, endung_passt=True)
+
     if not (ist_ifc or ist_gltf):
         # NICHT ENTSCHEIDBAR und ausdrücklich nicht «unbrauchbar»: Wir haben nichts
         # erkannt, und das ist eine Aussage über unsere Kennungen, nicht über die Datei.
@@ -366,8 +599,7 @@ def sichte(pfad) -> dict:
             grund=f"Was in {pfad.name} steht, lässt sich nicht erkennen — es ist weder "
                   f"eine IFC noch eine glTF, und auch keines der Formate, die dieses "
                   f"Werkzeug beim Namen nennen kann.",
-            naechster_schritt="Falls es ein Gebäudemodell ist: aus dem Programm, in dem "
-                              "es entstand, als IFC oder als glTF (.glb) ausgeben.",
+            naechster_schritt=exportweg_fuer_endung(pfad.suffix),
             hinweise=hinweise)
 
     # ── Der Kopf, über das Modul, das es schon kann ──────────────────────────────────
@@ -410,8 +642,19 @@ def sichte(pfad) -> dict:
     if kopf.get("erzeuger") or kopf.get("generator"):
         teile.append(f"erzeugt mit {kopf.get('erzeuger') or kopf.get('generator')}")
 
+    # Die Einheit: glTF ist nach Norm in Metern (die Spezifikation schreibt es vor, es ist
+    # kein Fund des Sichtgangs); bei IFC steht sie in der Datei und wurde oben gelesen.
+    if kopf.get("format") in ("glb", "gltf"):
+        einheit, einheit_fest = "Meter", True
+        wer = _erzeuger(kopf.get("generator") or "")
+        if wer and not steht_fest:
+            hinweise.append(_achsen_hinweis(wer))
+    else:
+        einheit, einheit_fest = einheit, bool(einheit)
+
     return _befund(
         brauchbar=True, format=kopf.get("format"), groesse_byte=groesse,
+        einheit=einheit, einheit_steht_fest=einheit_fest,
         grund=", ".join(teile) + ". Damit lässt sich rechnen.",
         naechster_schritt=(
             "Der Lauf kann beginnen." if steht_fest else
@@ -423,7 +666,8 @@ def sichte(pfad) -> dict:
 
 def _befund(*, brauchbar, format, grund, naechster_schritt, hinweise,
             groesse_byte=None, endung_passt=None, kopf=None,
-            hochachse=None, hochachse_steht_fest=False) -> dict:
+            hochachse=None, hochachse_steht_fest=False,
+            einheit=None, einheit_steht_fest=False) -> dict:
     """Ein Befund in **immer derselben Gestalt** — auch dort, wo wenig davon gefüllt ist.
 
     **Warum jedes Feld immer dasteht:** Ein Aufrufer, der ``befund["hinweise"]`` liest,
@@ -439,6 +683,10 @@ def _befund(*, brauchbar, format, grund, naechster_schritt, hinweise,
         "groesse_byte": groesse_byte,
         "hochachse": hochachse,
         "hochachse_steht_fest": bool(hochachse_steht_fest),
+        # Die Längeneinheit, wenn sie feststeht (glTF: Meter nach Norm; IFC: aus der
+        # Datei). ``None`` heisst NICHT «Meter», sondern «unbekannt» — eine OBJ nennt keine.
+        "einheit": einheit,
+        "einheit_steht_fest": bool(einheit_steht_fest),
         "kopf": kopf,
         "hinweise": list(hinweise),
         "naechster_schritt": naechster_schritt,
