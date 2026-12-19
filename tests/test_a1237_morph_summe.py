@@ -908,3 +908,265 @@ def test_satz3_die_zufallsmodelle_sind_stabil(tmp_path):
         (tmp_path / name).mkdir()
         laeufe.append([p.read_bytes() for _n, p, _pk, _i in _zufallsmodelle(tmp_path / name)])
     assert laeufe[0] == laeufe[1] and len(set(laeufe[0])) == ANZAHL_ZUFALL
+
+
+# --------------------------------------------------------------------------------------
+# (vi) Runde 2 · M1 aus G-A1237 R1: Zahlen mit sehr vielen Stellen
+# --------------------------------------------------------------------------------------
+# M1: ``_bytes`` warf bei ``byteOffset``/``byteLength`` mit 4300 Stellen ValueError («Exceeds the
+#     limit (4300 digits) for integer string conversion») statt GlbError, auch durch die Kette.
+#     Die Ursache sitzt beim Lesen: Python wandelt eine Ganzzahl mit mehr als 4300 Stellen nicht in
+#     Text, und jede Meldung, die so eine Zahl nennt, wirft ValueError.
+# Entscheid der Steuerung (A1237 Runde 2): ``json.loads`` bekommt ein ``parse_int``, das Ganzzahlen
+#     mit mehr als 20 Stellen als GlbError ablehnt; ausserdem gilt fuer jeden Index, Offset und
+#     jede Laenge (``_ganz``) eine Obergrenze, bevor damit gelesen oder gerechnet wird.
+# Eine Ganzzahl mit tausenden Stellen laesst sich nicht mit ``json.dumps`` schreiben (dieselbe
+# Grenze); die Proben setzen einen Platzhalter und tauschen ihn im JSON-Text gegen die Ziffern.
+
+PLATZHALTER = "@@ZAHL@@"
+
+
+def _roh_mit_ziffern(js, stellen):
+    """Das JSON als Text, der Platzhalter ersetzt durch eine Ganzzahl mit ``stellen`` Neunern."""
+    return json.dumps(js).replace(f'"{PLATZHALTER}"', "9" * stellen)
+
+
+def _schreibe_roh(tmp, name, text, daten, form):
+    if form == "gltf":
+        pfad = tmp / f"{name}.gltf"
+        pfad.write_text(text, encoding="utf-8")
+        return pfad
+    roh = text.encode("utf-8")
+    roh += b" " * (-len(roh) % 4)
+    daten = bytes(daten) + b"\0" * (-len(daten) % 4)
+    pfad = tmp / f"{name}.glb"
+    pfad.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(roh) + 8 + len(daten))
+                     + struct.pack("<II", len(roh), 0x4E4F534A) + roh
+                     + struct.pack("<II", len(daten), 0x004E4942) + daten)
+    return pfad
+
+
+def _reiches_modell(form="glb"):
+    """Ein gueltiges Modell, das jede Art Zahl traegt, die ein glTF traegt: Matrix, Verschiebung,
+    Drehung, Skalierung, Gewichte, min/max, Accessor- und Ansichtsfelder, Schrittweite, sparse,
+    Animation, Instanzen und ``extras``. Returns ``(js, daten)``."""
+    bau = _Bau()
+    b, _ = bau.vec3(((0, 0, 0), (1, 2, 3)))
+    z, _ = bau.vec3(ZIEL_Y_100)
+    inst, _ = bau.vec3(((5, 0, 0), (9, 0, 0)))
+    ein, _ = bau.skalar([0.0, 1.0, 2.0])
+    aus, _ = bau.skalar([0.5, 2.5, 1.0], stride=12, offset=8)
+    idx = bau._view(struct.pack("<H", 2))
+    wert = bau._view(struct.pack("<f", 3.5))
+    bau.accs[aus]["sparse"] = {"count": 1, "indices": {"bufferView": idx, "componentType": 5123},
+                               "values": {"bufferView": wert}}
+    meshes = [{"primitives": [{"attributes": {"POSITION": b}, "targets": [{"POSITION": z}]}],
+               "weights": [0.0]},
+              {"primitives": [{"attributes": {"POSITION": b}}]}]
+    knoten = [
+        {"name": "Wurzel", "translation": [1.0, 2.0, 3.0], "rotation": [0.0, 0.0, 0.0, 1.0],
+         "scale": [1.0, 1.0, 1.0], "children": [1, 2], "extras": {"ganz": 7, "kommazahl": 1.5}},
+        {"name": "Haus", "mesh": 0, "weights": [0.5],
+         "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]},
+        {"name": "Steine", "mesh": 1,
+         "extensions": {glbbox.EXT_INSTANZEN: {"attributes": {"TRANSLATION": inst}}}},
+    ]
+    anim = [{"samplers": [{"input": ein, "output": aus, "interpolation": "LINEAR"}],
+             "channels": [{"sampler": 0, "target": {"node": 1, "path": "weights"}}]}]
+    js = bau.js(knoten, meshes, anim, form)
+    js["asset"]["extras"] = {"jahr": 2026}
+    return js, bytes(bau.daten)
+
+
+def _zahlenblaetter(js, pfad=()):
+    """Jeder Weg zu einer Zahl (int oder float, nie bool) im JSON: das sind die Stellen, an
+    denen ein glTF Zahlen traegt."""
+    if isinstance(js, dict):
+        for k, v in js.items():
+            yield from _zahlenblaetter(v, pfad + (k,))
+    elif isinstance(js, list):
+        for i, v in enumerate(js):
+            yield from _zahlenblaetter(v, pfad + (i,))
+    elif type(js) in (int, float):
+        yield pfad
+
+
+def _setze_pfad(js, pfad, wert):
+    ziel = js
+    for k in pfad[:-1]:
+        ziel = ziel[k]
+    ziel[pfad[-1]] = wert
+
+
+def test_vi_das_reiche_modell_ist_messbar_und_traegt_jede_art_zahl(tmp_path):
+    """Gegenprobe: ohne Ziffernflut misst das Modell, und die Blaetter sind vielfaeltig genug."""
+    for form in ("glb", "gltf"):
+        js, daten = _reiches_modell(form)
+        pfad = _schreibe_roh(tmp_path, f"reich_{form}", json.dumps(js), daten, form)
+        assert _box(pfad)[1][1] > 350.0                    # 2 (Basis) + 3,5 mal 100 + Verschiebung 2
+        assert _durch_die_kette(pfad, "Y", tmp_path)["status"] != kette.STATUS_ABGELEHNT
+    blaetter = list(_zahlenblaetter(js))
+    namen = {str(p[-1]) if not isinstance(p[-1], int) else str(p[-2]) for p in blaetter}
+    for erwartet in ("matrix", "translation", "rotation", "scale", "weights", "min", "max",
+                     "count", "byteOffset", "byteLength", "byteStride", "componentType",
+                     "buffer", "bufferView", "sampler", "input", "output", "node", "mesh",
+                     "children", "indices", "values", "sparse", "scene", "nodes", "POSITION",
+                     "TRANSLATION", "ganz", "kommazahl", "jahr"):
+        assert erwartet in namen or any(erwartet in map(str, p) for p in blaetter), erwartet
+    assert len(blaetter) > 100
+
+
+@pytest.mark.parametrize("form", ("glb", "gltf"))
+def test_vi_eine_ganzzahl_mit_21_stellen_ergibt_an_jeder_stelle_glberror(tmp_path, form):
+    """Satz: an jeder Stelle, an der das glTF Zahlen traegt, ergibt eine 21-stellige Ganzzahl
+    GlbError (auf jedem Weg und in der Kette). Die Gegenprobe zu 20 Stellen steht unten."""
+    js0, daten = _reiches_modell(form)
+    blaetter = list(_zahlenblaetter(js0))
+    assert len(blaetter) > 100
+    for nr, pfad_im_js in enumerate(blaetter):
+        js, _ = _reiches_modell(form)
+        _setze_pfad(js, pfad_im_js, PLATZHALTER)
+        pfad = _schreibe_roh(tmp_path, f"zahl{nr}", _roh_mit_ziffern(js, 21), daten, form)
+        try:
+            _nur_glberror(pfad, tmp_path)
+        except BaseException as e:                       # welche Stelle, nicht nur dass
+            raise AssertionError(f"Stelle {pfad_im_js}: {type(e).__name__}: {str(e)[:200]}") from e
+
+
+STELLEN_M1 = {
+    "view_byteOffset_und_byteLength": (("bufferViews", 4, "byteOffset"), ("bufferViews", 4, "byteLength")),
+    "view_byteStride": (("bufferViews", 4, "byteStride"),),
+    "accessor_count": (("accessors", 4, "count"),),
+    "accessor_byteOffset": (("accessors", 4, "byteOffset"),),
+    "sparse_count": (("accessors", 4, "sparse", "count"),),
+    "sparse_indices_byteOffset": (("accessors", 4, "sparse", "indices", "byteOffset"),),
+    "sparse_values_byteOffset": (("accessors", 4, "sparse", "values", "byteOffset"),),
+    "puffer_byteLength": (("buffers", 0, "byteLength"),),
+    "bufferView_index": (("accessors", 4, "bufferView"),),
+    "accessor_index": (("animations", 0, "samplers", 0, "output"),),
+    "knoten_index": (("animations", 0, "channels", 0, "target", "node"),),
+}
+
+
+@pytest.mark.parametrize("stellen", (4300, 4301, 5000))
+@pytest.mark.parametrize("fall", sorted(STELLEN_M1))
+@pytest.mark.parametrize("form", ("glb", "gltf"))
+def test_vi_m1_zahlen_mit_tausenden_stellen_ergeben_glberror_nie_valueerror(tmp_path, fall, stellen,
+                                                                           form):
+    """Der Fall M1 aus der Gegenlesung (4300 Stellen in byteOffset und byteLength) und seine
+    Nachbarn: jede Stelle, die ein Sampler liest. Am Stand von Runde 1 ValueError."""
+    js, daten = _reiches_modell(form)
+    for pfad_im_js in STELLEN_M1[fall]:
+        _setze_pfad(js, pfad_im_js, PLATZHALTER)
+    pfad = _schreibe_roh(tmp_path, "m1", _roh_mit_ziffern(js, stellen), daten, form)
+    _nur_glberror(pfad, tmp_path)
+
+
+def test_vi_m1_die_nachgefahrene_meldung_der_gegenlesung(tmp_path):
+    """Genau die Datei aus der Gegenlesung: Gewichts-Sampler, bufferView mit byteOffset und
+    byteLength von je 4300 Ziffern (t1_grosse_zahl.py)."""
+    js, daten = _reiches_modell("glb")
+    js["bufferViews"][4]["byteOffset"] = PLATZHALTER
+    js["bufferViews"][4]["byteLength"] = PLATZHALTER
+    pfad = _schreibe_roh(tmp_path, "t1", _roh_mit_ziffern(js, 4300), daten, "glb")
+    for weg, aufruf in _wege_alle(pfad):
+        with pytest.raises(glbbox.GlbError):
+            aufruf()
+    gelesen = glbbox.knotenboxen(*glbbox.lies_gltf_json(pfad, mit_bin=True))
+    assert gelesen["ohne_grenzen"] == ["Haus"] and "Haus" in gelesen["maengel"][0]
+    satz = _meldung(pfad)                       # ein Satz, kein ValueError, nie die ganze Zahl
+    assert "Haus" in satz and len(satz) < 400, satz
+
+
+def _wege_alle(pfad):
+    return (("szenenbox Y", lambda: glbbox.szenenbox(pfad, up_axis="Y")),
+            ("szenenbox Z", lambda: glbbox.szenenbox(pfad, up_axis="Z")),
+            ("bauwerksbox Y", lambda: glbbox.bauwerksbox(pfad, up_axis="Y")),
+            ("bauwerksbox Z", lambda: glbbox.bauwerksbox(pfad, up_axis="Z")))
+
+
+@pytest.mark.parametrize("form", ("glb", "gltf"))
+def test_vi_20_stellen_sind_noch_lesbar_wo_keiner_sie_braucht(tmp_path, form):
+    """Gegenprobe: die Grenze ist nicht zu breit. Eine Ganzzahl mit genau 20 Stellen in einem
+    Feld, das niemand liest (extras), laesst das Modell messbar, mit und ohne Vorzeichen; mit
+    21 Stellen ist es ein ``_Gelesen`` und wird nicht gemessen."""
+    js, daten = _reiches_modell(form)
+    js["nodes"][0]["extras"]["ganz"] = PLATZHALTER
+    for vorzeichen in ("", "-"):
+        text = _roh_mit_ziffern(js, 20).replace("9" * 20, vorzeichen + "9" * 20, 1)
+        pfad = _schreibe_roh(tmp_path, f"zwanzig{vorzeichen}", text, daten, form)
+        gelesen = glbbox.lies_gltf_json(pfad)
+        assert type(gelesen) is dict
+        assert gelesen["nodes"][0]["extras"]["ganz"] == int(vorzeichen + "9" * 20)
+        assert _box(pfad) is not None
+        text = _roh_mit_ziffern(js, 21).replace("9" * 21, vorzeichen + "9" * 21, 1)
+        pfad = _schreibe_roh(tmp_path, f"einundzwanzig{vorzeichen}", text, daten, form)
+        gelesen = glbbox.lies_gltf_json(pfad)
+        assert type(gelesen).__name__ == "_Gelesen" and isinstance(gelesen, dict)
+        assert gelesen["nodes"][0]["extras"]["ganz"] == (-math.inf if vorzeichen else math.inf)
+        assert "Ganzzahl mit mehr als 20 Stellen" in _meldung(pfad)
+        _nur_glberror(pfad, tmp_path)
+
+
+def test_vi_der_satz_des_knotens_geht_dem_satz_der_datei_vor(tmp_path):
+    """Die A1231-Proben verlangen fuer ein riesiges ``min``/``max`` den Satz mit «min/max» und dem
+    Knotennamen. Steht zugleich eine zu grosse Zahl in einem Feld, das niemand liest, gilt dieser
+    Satz; steht sie nur dort, der der Datei."""
+    js, daten = _reiches_modell("glb")
+    js["nodes"][0]["extras"]["ganz"] = PLATZHALTER
+    js["accessors"][0]["max"][0] = PLATZHALTER                     # Basis des Hauses: min/max
+    pfad = _schreibe_roh(tmp_path, "beides", _roh_mit_ziffern(js, 401), daten, "glb")
+    satz = _meldung(pfad)
+    assert "min/max" in satz or "max[0]" in satz or "keine endliche Zahl" in satz, satz
+    assert "'Haus'" in satz and "Ganzzahl mit mehr als" not in satz, satz
+    js, daten = _reiches_modell("glb")
+    js["nodes"][0]["extras"]["ganz"] = PLATZHALTER
+    pfad = _schreibe_roh(tmp_path, "nur_extras", _roh_mit_ziffern(js, 401), daten, "glb")
+    assert "Ganzzahl mit mehr als 20 Stellen" in _meldung(pfad)
+
+
+@pytest.mark.parametrize("fall", ("view_byteOffset", "accessor_byteOffset", "stride", "sparse_offset"))
+def test_vi_20_stellen_an_einem_offset_ergeben_glberror(tmp_path, fall):
+    """Die Obergrenze in ``_ganz``: 20 Ziffern passen durch das Lesen, nie durch die Pruefung."""
+    js, daten = _reiches_modell("glb")
+    stelle = {"view_byteOffset": ("bufferViews", 4, "byteOffset"),
+              "accessor_byteOffset": ("accessors", 4, "byteOffset"),
+              "stride": ("bufferViews", 4, "byteStride"),
+              "sparse_offset": ("accessors", 4, "sparse", "indices", "byteOffset")}[fall]
+    _setze_pfad(js, stelle, PLATZHALTER)
+    pfad = _schreibe_roh(tmp_path, "zwanzig_offset", _roh_mit_ziffern(js, 20), daten, "glb")
+    assert glbbox.lies_gltf_json(pfad)                         # gelesen wird es
+    _nur_glberror(pfad, tmp_path)                              # gemessen nicht
+
+
+def test_vi_ganz_hat_eine_obergrenze_und_nennt_nie_die_ganze_zahl():
+    """Die Einheit: ``_ganz`` lehnt ab, was ueber der Grenze liegt, und eine Zahl jenseits der
+    Umwandlungsgrenze von Python ergibt GlbError statt ValueError in der Meldung."""
+    assert glbbox._ganz(5, "x") == 5
+    assert glbbox._ganz(glbbox.GRENZE_BYTES, "x") == glbbox.GRENZE_BYTES
+    for schlecht in (glbbox.GRENZE_BYTES + 1, 10 ** 20, -1, True, 1.0, "3", None, 10 ** 4300,
+                     -10 ** 4300):
+        with pytest.raises(glbbox.GlbError) as fehler:
+            glbbox._ganz(schlecht, "Feld")
+        assert len(str(fehler.value)) < 300
+    with pytest.raises(glbbox.GlbError):
+        glbbox._ganz(11, "Feld", hoechstens=10)
+    assert glbbox._ganz(10, "Feld", hoechstens=10) == 10
+
+
+def test_vi_ein_verweis_mit_tausenden_stellen_aus_python_ergibt_glberror():
+    """Auch ein Aufrufer, der das ``js`` selbst baut (kein JSON-Text, kein parse_int), bekommt
+    GlbError: die Meldung nennt eine solche Zahl nie in voller Laenge."""
+    gross = 10 ** 4300
+    js = {"accessors": [{}], "meshes": [{}], "nodes": [{"mesh": gross}], "scenes": [{"nodes": [gross]}]}
+    with pytest.raises(glbbox.GlbError):
+        glbbox._eintrag(js, "accessors", gross, "Probe")
+    with pytest.raises(glbbox.GlbError):
+        glbbox.knotenboxen(js)
+    js = {"accessors": [{}], "meshes": [{}], "nodes": [{"mesh": gross}], "scenes": [{"nodes": [0]}]}
+    gelesen = glbbox.knotenboxen(js)
+    assert gelesen["knoten"] == [] and gelesen["ohne_grenzen"] == [""]
+    with pytest.raises(glbbox.GlbError):
+        glbbox._zahlen([gross], 1, "Feld")
+    with pytest.raises(glbbox.GlbError):
+        glbbox._gewichtsliste([gross], "Feld")

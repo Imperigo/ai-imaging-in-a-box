@@ -188,7 +188,7 @@ def lies_gltf_json(pfad, *, mit_bin: bool = False):
         raise GlbError(f"{p} nicht lesbar: {e}") from e
     if ist_gltf:
         try:
-            js = json.loads(roh_js)
+            js = _json_laden(roh_js)
         except (ValueError, RecursionError) as e:
             # RecursionError seit A1235: ein JSON, tiefer verschachtelt als der Leser traegt,
             # ist eine unlesbare Datei, kein Absturz der Kette.
@@ -199,7 +199,7 @@ def lies_gltf_json(pfad, *, mit_bin: bool = False):
     if len(roh_js) < laenge:
         raise GlbError(f"{p}: JSON-Block angekündigt mit {laenge} Byte, gelesen {len(roh_js)}.")
     try:
-        js = json.loads(roh_js.decode("utf-8"))
+        js = _json_laden(roh_js.decode("utf-8"))
     except (ValueError, RecursionError) as e:
         raise GlbError(f"{p}: JSON-Block nicht lesbar: {type(e).__name__}: {e}") from e
     if not isinstance(js, dict):
@@ -245,7 +245,7 @@ def _zahlen(werte, anzahl: int, was: str) -> list[float]:
         raise GlbError(f"{was} traegt {len(werte)} Werte, verlangt sind genau {anzahl}.")
     for i, v in enumerate(werte):
         if not _endlich(v):
-            raise GlbError(f"{was}[{i}] ist keine endliche Zahl: {v!r}.")
+            raise GlbError(f"{was}[{i}] ist keine endliche Zahl: {_zeig(v)}.")
     return [float(v) for v in werte]
 
 
@@ -290,7 +290,7 @@ def _eintrag(js: dict, feld: str, index, was: str):
     if not isinstance(liste, list):
         raise GlbError(f"{was}: die Datei traegt keine Liste '{feld}'.")
     if type(index) is not int or not 0 <= index < len(liste):
-        raise GlbError(f"{was}: Verweis {index!r} zeigt nicht auf einen Eintrag in "
+        raise GlbError(f"{was}: Verweis {_zeig(index)} zeigt nicht auf einen Eintrag in "
                        f"'{feld}' (0 bis {len(liste) - 1}).")
     eintrag = liste[index]
     if not isinstance(eintrag, dict):
@@ -355,10 +355,67 @@ B64_ZEICHEN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 GRENZE_WERTE = 16777216
 
 
-def _ganz(wert, was: str, mindestens: int = 0) -> int:
-    """``wert`` als ganze Zahl ab ``mindestens`` (nie ``bool``, nie ``float``), sonst GlbError."""
-    if type(wert) is not int or wert < mindestens:
-        raise GlbError(f"{was} ist keine ganze Zahl ab {mindestens}: {wert!r}.")
+#: Mehr Stellen hat keine Ganzzahl im glTF-JSON (A1237 Runde 2, M1 aus G-A1237 R1). 20 Stellen
+#: reichen fuer jede Zahl, die ein glTF braucht (2^64 hat 20); alles darueber ist keine echte
+#: Eingabe. Python wandelt eine Ganzzahl mit mehr als 4300 Stellen nicht in Text; jede Meldung, die
+#: sie nennt, warf ValueError statt GlbError. Die Ursache wird beim Lesen geschlossen.
+GRENZE_STELLEN = 20
+
+#: Obergrenze fuer jeden Index, Offset und jede Laenge (``_ganz``): ein glb kann keine Zahl ueber
+#: 2^32 - 1 tragen (Kopf- und Blocklaengen sind uint32). Gelesen wird erst, was darunter liegt, und
+#: ob es in der Datei liegt, pruefen dann ``_bytes`` und ``_b64_spanne`` an der echten Groesse.
+GRENZE_BYTES = 4294967295
+
+
+class _Gelesen(dict):
+    """Das glTF-JSON, in dem eine Ganzzahl mit mehr als ``GRENZE_STELLEN`` Stellen stand.
+
+    Ein ``dict`` wie jedes andere (gleich, iterierbar, mit ``get``); nur der Typ sagt es.
+    :func:`knotenboxen` lehnt ein solches JSON ab (:class:`GlbError`), wenn nicht schon ein Knoten
+    mit seinem eigenen Satz scheitert. Der Typ statt eines Felds oder eines Durchlaufs: kein
+    Zustand im Modul, keine Spur im JSON, und der Regelfall (keine solche Zahl) kostet nichts."""
+
+
+def _json_laden(text):
+    """``json.loads`` mit der Grenze ``GRENZE_STELLEN`` fuer Ganzzahlen (A1237 Runde 2, M1).
+
+    Eine Ganzzahl mit mehr Stellen wird beim Lesen zu ``±inf``: dort, wo das Modul sie liest, ist
+    sie nie eine ganze Zahl (``_ganz`` und ``type(...) is int`` lehnen sie ab) und nie eine
+    endliche (``_endlich``), und keine Meldung muss sie je als Text nennen. Gab es eine, kommt ein
+    :class:`_Gelesen` zurueck, und ``knotenboxen`` lehnt es ab, auch wenn die Zahl in einem Feld
+    steht, das dieses Modul nie liest. Scheitert zugleich ein Knoten an einer solchen Zahl, gilt
+    sein Satz mit dem Knotennamen (die A1231-Proben verlangen ihn fuer ``min``/``max``)."""
+    gesehen = []
+
+    def ganz(zahl: str):
+        stellen = len(zahl) - 1 if zahl[:1] == "-" else len(zahl)
+        if stellen <= GRENZE_STELLEN:
+            return int(zahl)
+        gesehen.append(stellen)
+        return -math.inf if zahl[:1] == "-" else math.inf
+
+    js = json.loads(text, parse_int=ganz)
+    return _Gelesen(js) if gesehen and isinstance(js, dict) else js
+
+
+def _zeig(wert) -> str:
+    """``wert`` als Text fuer eine Meldung. Eine Ganzzahl ueber der Stellengrenze von Python (4300)
+    laesst sich nicht in Text wandeln; sie wird nie in voller Laenge genannt."""
+    try:
+        return f"{wert!r}"
+    except ValueError:
+        return f"<{type(wert).__name__} mit Ganzzahl ueber der Stellengrenze von Python>"
+
+
+def _ganz(wert, was: str, mindestens: int = 0, hoechstens=None) -> int:
+    """``wert`` als ganze Zahl von ``mindestens`` bis ``hoechstens`` (nie ``bool``, nie ``float``;
+    ohne Angabe gilt ``GRENZE_BYTES``), sonst GlbError. Die Obergrenze gilt, bevor mit der Zahl
+    gelesen oder gerechnet wird."""
+    if hoechstens is None:
+        hoechstens = GRENZE_BYTES
+    if type(wert) is not int or not mindestens <= wert <= hoechstens:
+        raise GlbError(f"{was} ist keine ganze Zahl von {mindestens} bis {hoechstens}: "
+                       f"{_zeig(wert)}.")
     return wert
 
 
@@ -368,7 +425,7 @@ def _gewichtsliste(werte, was: str) -> list[float]:
         raise GlbError(f"{was} ist keine Liste, sondern {type(werte).__name__}.")
     for i, v in enumerate(werte):
         if not _endlich(v):
-            raise GlbError(f"{was}[{i}] ist keine endliche Zahl: {v!r}.")
+            raise GlbError(f"{was}[{i}] ist keine endliche Zahl: {_zeig(v)}.")
     return [float(v) for v in werte]
 
 
@@ -600,7 +657,7 @@ def _gewichts_kanaele(js: dict) -> dict:
                 continue
             nummer = ziel["node"]
             if type(nummer) is not int or not 0 <= nummer < len(knoten):
-                raise GlbError(f"{wo}: Knoten {nummer!r} gibt es nicht.")
+                raise GlbError(f"{wo}: Knoten {_zeig(nummer)} gibt es nicht.")
             sampler = _eintrag(anim, "samplers", kanal.get("sampler"), wo)
             kanaele[nummer] = kanaele.get(nummer, []) + [(wo, sampler)]
     return kanaele
@@ -614,7 +671,7 @@ def _knotengewichte(js: dict, knoten: dict, kanaele, binaer):
     alle Werte, die ihre Sampler annehmen koennen (:func:`_sampler_spannen`). ``None`` heisst:
     weder Knoten- noch Gewichtsanimation; dann gelten die Ruhegewichte des Meshes.
     """
-    mesh = _eintrag(js, "meshes", knoten["mesh"], f"Mesh {knoten['mesh']!r}")
+    mesh = _eintrag(js, "meshes", knoten["mesh"], f"Mesh {_zeig(knoten['mesh'])}")
     name = str(knoten.get("name") or "")
     ruhe = None
     if "weights" in knoten:
@@ -651,7 +708,7 @@ def _mesh_befund(js: dict, index, gewichte=None):
     ergeben ``None`` mit dem Grund — nie eine Box aus dem Rest.
     """
     try:
-        mesh = _eintrag(js, "meshes", index, f"Mesh {index!r}")
+        mesh = _eintrag(js, "meshes", index, f"Mesh {_zeig(index)}")
         primitive = mesh.get("primitives")
         if not isinstance(primitive, list) or not primitive:
             raise GlbError(f"Mesh {index}: traegt keine Primitive.")
@@ -846,7 +903,7 @@ def knotenboxen(js: dict, binaer=None) -> dict:
         # Seit A1231 R2 wird kein Knoten still uebergangen: ein Verweis ins Leere, ein Knoten,
         # der zweimal im Baum haengt, oder ein Zyklus ist ein Fehler der Datei, keine Luecke.
         if type(index) is not int or not (0 <= index < len(knoten)):
-            raise GlbError(f"Knotenverweis {index!r} zeigt nicht auf einen Knoten "
+            raise GlbError(f"Knotenverweis {_zeig(index)} zeigt nicht auf einen Knoten "
                            f"(0 bis {len(knoten) - 1}).")
         if index in gesehen:
             raise GlbError(f"Knoten {index} haengt mehr als einmal im Szenenbaum (Zyklus "
@@ -897,6 +954,12 @@ def knotenboxen(js: dict, binaer=None) -> dict:
                                    f"({elo}, {ehi}).")
         for kind in reversed(n.get("children", [])):
             stapel.append((kind, welt))
+    if type(js) is _Gelesen and not maengel:
+        # Seit A1237 Runde 2: eine Ganzzahl mit mehr als GRENZE_STELLEN Stellen steht irgendwo in
+        # der Datei (Feld, das niemand liest, oder gelesen ohne Fehler). Keine Messung aus so einer
+        # Datei; scheitert ein Knoten, steht sein Satz in ``maengel`` und gilt vor diesem.
+        raise GlbError(f"die Datei traegt eine Ganzzahl mit mehr als {GRENZE_STELLEN} Stellen; "
+                       "ein glTF mit solchen Zahlen wird nicht gemessen.")
     return {"knoten": gefunden, "ohne_grenzen": ohne, "maengel": maengel, "besucht": besucht}
 
 
