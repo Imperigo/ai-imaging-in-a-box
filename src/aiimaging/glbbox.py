@@ -402,6 +402,53 @@ def nach_welt(lo, hi, up_axis: str = "Y"):
     return ([lo[0], -hi[2], lo[1]], [hi[0], -lo[2], hi[1]])
 
 
+def szenenbox(pfad, *, up_axis: str = "Y"):
+    """Die Hüllbox der **ganzen Szene** einer glb in Weltkoordinaten (Z oben), ohne Blender.
+
+    **Seit A1197 («Z oben fällt nicht durch») auch für Dateien, deren Hochachse Z ist.**
+    Bis dahin kam ``None`` heraus, sobald die Datei Z oben trug (``nach_welt`` weigert
+    sich), und der Torwächter lehnte ein gültiges Modell mit «keine brauchbare bbox» ab.
+
+    * ``"Y"`` — wie bisher :func:`nach_welt`: ``welt = (x, −z, y)``.
+    * ``"Z"`` — **die Welt ist die Datei**: ``welt = (x, y, z)``. Das ist keine neue
+      Konvention, sondern die Verkettung der zwei gemessenen: Blenders glTF-Import dreht
+      Y-up nach Z-up (``R_x(+90)``, das ist :func:`nach_welt`), und für eine Quelle, die
+      schon Z-up ist, nimmt ``contracts.DREHUNG_Z_UP_GRAD`` (−90°, gemessen am 01.09.2026)
+      diese Drehung wieder zurück. ``R_x(−90) ∘ R_x(+90)`` ist die Einheit. **Die Probe
+      am echten Blender-Lauf mit einer Z-glb fährt der Heim-PC** (A1197, Satz 4).
+
+    Das ist nur die **Szenenbox** für den Torwächter (Massstab, Georeferenz). Die
+    Bauwerksbox für die Kamera, :func:`bauwerksbox`, verweigert Z weiterhin: Dort hängt
+    an der Achse eine Geländeregel und eine Rahmung, und die ist für Z nicht gemessen.
+
+    Returns:
+        ``[[xmin,ymin,zmin],[xmax,ymax,zmax]]``, oder ``None``, wenn die Datei keinen
+        einzigen Mesh-Knoten trägt (eine leere Szene hat keine Ausdehnung).
+
+    Raises:
+        GlbError: Datei unlesbar, ein Mesh ohne ``min``/``max``, oder eine Achse, die
+            weder Y noch Z ist (X und Unsinn werden nicht geraten).
+    """
+    achse = str(up_axis).strip().upper()
+    if achse not in ("Y", "Z"):
+        raise GlbError(
+            f"up_axis={up_axis!r} ist keine Hochachse, die diese Box kennt (Y oder Z).")
+    js = lies_gltf_json(pfad)
+    gelesen = knotenboxen(js)
+    if gelesen["ohne_grenzen"]:
+        fehlend = gelesen["ohne_grenzen"]
+        raise GlbError(
+            f"{len(fehlend)} Mesh-Knoten tragen keinen POSITION-Accessor mit min/max, "
+            f"zuerst: {fehlend[:3]}. Es wird KEINE Box aus dem Rest gebildet.")
+    alle = gelesen["knoten"]
+    if not alle:
+        return None
+    lo, hi = _huelle(alle)
+    if achse == "Z":
+        return [list(lo), list(hi)]
+    return [list(v) for v in nach_welt(lo, hi, up_axis="Y")]
+
+
 def _huelle(eintraege):
     lo = [math.inf] * 3
     hi = [-math.inf] * 3
