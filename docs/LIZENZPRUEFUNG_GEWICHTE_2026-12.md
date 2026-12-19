@@ -2,8 +2,8 @@
 
 Stand 19.12.2026, Auftrag A1200 («Gewichte lizenzgeprüft»), Basis `fab/visbox/int-0377-vorab`
 (Kopf d7537b53). Dies ist eine technische Aufstellung, keine Rechtsberatung. Lizenztexte sind
-zitiert, nicht ausgelegt. Urteile «Owner-Frage» und die Code-Lizenz entscheidet der Owner
-(Owner-Tor Lizenzen); dieser Bericht liefert nur Befund und Empfehlung.
+zitiert, nicht ausgelegt. Urteile «Owner-Frage» entscheidet der Owner (Owner-Tor Lizenzen); die Owner-Entscheide vom
+19.12.2026 (Code-Lizenz, Abruf von Qwen-Image-2.1) sind in den Abschnitten 6 und 7 eingetragen.
 
 ## 0 · Was hier gemacht wurde, und was nicht
 
@@ -61,10 +61,13 @@ Freigabe), fehlt in der Tabelle eine Zeile, und die Prüfung ist für dieses Gew
 
 Zehn ladbare Gewichte. Neun stehen unter Apache-2.0 oder MIT und sind zulässig; eines,
 Qwen-Image-2.1, steht unter der Qwen Research License (nur Forschung oder Erprobung) und ist nach
-Owner-Entscheid E128 zulässig mit Marke «Lizenz offen». Kein Gewicht ist gated, keines trägt eine
-Lizenz, die Regel 1 ausschliesst, und jede Lizenzangabe der Registries stimmt mit Modellkarte und
-Lizenzdatei überein. Kein Urteil «Owner-Frage» bei den Gewichten selbst; zwei Fragen zum Abruf
-stehen in Abschnitt 6.
+Owner-Entscheid E128 zulässig mit Marke «Lizenz offen». Regel 1 der Repo-Regeln schliesst
+Non-Commercial-Lizenzen aus; die Qwen Research License (nur nicht-kommerziell, §2a) fällt darunter.
+Qwen-Image-2.1 ist deshalb **eine Ausnahme von Regel 1**, nur über E128 mit den drei Auflagen
+(bestellbar, nie Vorgabe; Marke bis ins Ergebnis; vor einer Veröffentlichung gelöst oder entfernt)
+eingebaut. Die neun übrigen Gewichte tragen keine Lizenz, die Regel 1 ausschliesst. Kein Gewicht ist
+gated, und jede Lizenzangabe der Registries stimmt mit Modellkarte und Lizenzdatei überein. Kein Urteil «Owner-Frage» bei den Gewichten selbst; die zwei Fragen zum Abruf sind am 19.12.2026
+entschieden (Abschnitte 6 und 7).
 
 ## 3 · Die Tabelle
 
@@ -132,6 +135,9 @@ keine Lizenzdatei; zitiert ist der Wortlaut der MIT License, die das Front-Matte
   this Model Card should be interpreted as or deemed a restriction or modification to the license the
   model is released under.» Sie empfiehlt Filter («we encourage deployers to implement these
   mitigations when using the FLUX.2 [klein] 4B models»); das ist eine Empfehlung, keine Auflage.
+  Unter «Out-of-Scope Use» führt die Karte eine Liste von Verboten («The model and its derivatives
+  may not be used: …»), die sie selbst für nicht bindend erklärt (siehe das «Nothing contained …»
+  oben); wie bei G9 eine Empfehlung der Herausgeber, hier genannt, damit sie nicht verschwiegen wird.
   Achtung Verwechslung: die 9B-Fassung derselben Familie steht unter einer Non-Commercial-Lizenz
   (Modellkarte, «Release decision»); `GROESSENGEBUNDENE_FAMILIEN` in `backbone.py` hält das fest.
 - **Hinweissatz vor dem Abruf:** «FLUX.2 [klein] 4B von Black Forest Labs, rund 16,0 GB, aus der offiziellen Ablage auf Hugging Face. Lizenz Apache-2.0 (nur die 4B-Fassung): Nutzung frei, auch kommerziell; wer die Gewichte weitergibt, legt den Lizenztext bei.»
@@ -150,11 +156,17 @@ keine Lizenzdatei; zitiert ist der Wortlaut der MIT License, die das Front-Matte
   «You shall not use the Materials for any commercial purpose without obtaining a separate commercial
   license from us» (2b). Dazu Exportkontrolle (4a), Recht der Volksrepublik China und Gerichtsstand
   Hangzhou (8). Die Lizenz gilt durch blosse Nutzung als angenommen («By clicking to agree or by
-  using or distributing any portion …»).
+  using or distributing any portion …»); die Laufzeit beginnt «upon your acceptance … or access to the
+  Materials» (7a).
+- **Weitere Pflichten und Folgen für den Nutzer beim Abruf:** Freistellung: «You will defend,
+  indemnify and hold harmless us from and against any claim by any third party arising out of or
+  related to your use or distribution of the Materials» (6d). Kündigung bei Verstoss, mit der Pflicht
+  «delete and cease use of the Materials» (7b). Alle Rechte erlöschen bei einer Klage gegen den
+  Herausgeber (5c).
 - **Urteil:** zulässig mit Marke «Lizenz offen», weil Owner-Entscheid E128 (30.09.2026) genau diesen
   Eintrag regulär einbaut, nie als Vorgabe, mit Marke bis ins Ergebnis und mit Lösung vor einer
   Veröffentlichung (`Backbone.lizenz_offen`, Antwort 5).
-- **Hinweissatz vor dem Abruf:** «Qwen-Image-2.1 von Qwen, rund 33,1 GB, aus der offiziellen Ablage auf Hugging Face. Lizenz offen: Qwen Research License, nur für Forschung oder Erprobung, keine kommerzielle Nutzung ohne eigene Lizenz des Herausgebers; mit dem Abruf gilt diese Lizenz als angenommen. Bilder aus diesem Modell tragen die Marke «Lizenz offen» und sind nicht zur Veröffentlichung freigegeben.»
+- **Hinweissatz vor dem Abruf:** «Qwen-Image-2.1 von Qwen, rund 33,1 GB, aus der offiziellen Ablage auf Hugging Face. Lizenz offen: Qwen Research License, nur für Forschung oder Erprobung, keine kommerzielle Nutzung ohne eigene Lizenz des Herausgebers; mit dem Abruf gilt diese Lizenz als angenommen, und du stellst den Herausgeber von Ansprüchen Dritter aus deiner Nutzung frei; bei einem Verstoss endet das Recht, und die Gewichte sind zu löschen. Bilder aus diesem Modell tragen die Marke «Lizenz offen» und sind nicht zur Veröffentlichung freigegeben.»
 
 ### G7 · SigLIP 2 base
 - **Nennung:** keine Pflicht beim Abruf; bei Weitergabe Lizenztext.
@@ -206,9 +218,14 @@ sie nicht anbieten. Lizenzen laut Registry, hier nicht neu geprüft.
    ist dort nachzuführen (ausserhalb dieses Auftrags, gemeldet).
 2. **G3 aus einer Ablage mit zehn Dateien.** Die Ablage hält 53,15 GB in zehn Fassungen; der Abruf muss
    genau die eine Datei holen, die `backbone.py` nennt, sonst lädt er das Achtfache.
-3. **G6 nur auf ausdrückliche Wahl.** Die Lizenz gilt durch Nutzung als angenommen und verbietet
-   kommerzielle Nutzung. Empfehlung: Qwen-Image-2.1 nicht in einem Sammelabruf beim ersten Start,
-   sondern nur einzeln mit eigenem Hinweissatz und Bestätigung (Owner-Frage, in der Meldung).
+3. **G6 und der Abruf (Owner-Entscheid 19.12.2026).** Die Lizenz gilt durch Nutzung als angenommen
+   und verbietet kommerzielle Nutzung. Entschieden: Qwen-Image-2.1 bleibt **bis zur öffentlichen
+   Visbox 1.0 im Standard-Abruf**; **ab der öffentlichen 1.0 nur auf ausdrückliche Wahl** mit dem
+   Hinweissatz aus Abschnitt 4 und Bestätigung.
+   **Bezug E128 Auflage 3** («vor einer Veröffentlichung gelöst oder entfernt»): Der Hinweissatz G6
+   liest «Veröffentlichung» nur auf die Bilder. Die öffentliche 1.0 ist die Veröffentlichung im Sinn
+   von E128; bis dahin gilt der Standard-Abruf, ab dann ist die Lizenz gelöst oder das Gewicht aus dem
+   Standard-Abruf genommen (nur auf ausdrückliche Wahl, als Übergang, nicht als Lösung).
 
 ## 7 · Code-Lizenz
 
@@ -224,8 +241,7 @@ sie nicht anbieten. Lizenzen laut Registry, hier nicht neu geprüft.
 - **Grenze:** Liefert Visbox einmal Gewichte selbst aus oder spiegelt sie, greifen die Auflagen der
   Weitergabe aus Abschnitt 4 (Lizenztexte beilegen, bei G6 zusätzlich die Notice-Zeile aus 3c), und
   G6 dürfte dann nur nicht-kommerziell weitergegeben werden.
-- **Vorschlag:** keine Änderung nötig. Die Empfehlung «Apache-2.0 beibehalten» steht als owner_frage
-  in der Meldung zu A1200; entschieden ist damit nichts.
+- **Entscheid (Owner, 19.12.2026):** Code-Lizenz Apache-2.0 bleibt; keine Änderung nötig.
 
 ## Quellen
 
