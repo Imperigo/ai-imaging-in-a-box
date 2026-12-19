@@ -165,6 +165,11 @@ def _klammer_ende(text: str, i: int, auf: str, zu: str) -> int:
         if c == "\\":
             i += 2
             continue
+        if auf == "{" and c in "'\"":
+            # A1236: bash nimmt in einer Erweiterung ``${…}`` eine Anführung ernst (``${v:-'}'}`` ist ein Wort),
+            # der Lexer endete am ersten ``}`` (G-A1233 R2). Fail-closed statt nachgebaut: das echte Skript
+            # nutzt dort keine Anführung (``'``, ``"``, ``$'``, ``$"``), jede ist rot.
+            raise Unlesbar("Anführung in ${…}")
         if c == "'" and auf != "{":
             j = text.find("'", i + 1)
             if j < 0:
@@ -2103,3 +2108,93 @@ def test_r2_ein_nicht_kodierbares_zeichen_ist_rot_und_kein_absturz():
     from test_a1178_linux_paket import ERLAUBNIS
     befunde = erlaubnis_befunde(_echt() + "\necho \udcff\n", ERLAUBNIS)
     assert befunde and befunde[-1].startswith("kanonische Lesung: Skript nicht als UTF-8"), befunde
+
+
+# --------------------------------------------------------------------------- A1236 · Ebene 3
+# Der Lexer bleibt als Frühwarnung und ist fail-closed: jede Anführung (``'``, ``"``, ``$'``, ``$"``)
+# innerhalb von ``${…}`` ist rot. bash nimmt dort ``'}'`` als ein Zeichen, der Lexer endete am ersten ``}``
+# (G-A1233 R2, Mangel 1). Das echte Skript nutzt keine. Tragend ist nicht dieser Lexer, sondern die
+# festgeschriebene Fassung (``tests/test_a1236_skript_fassung.py``).
+_G2_RUECK = "\\'"   # Rückstrich und ': für bash ein Buchstabe, für den alten Lexer das Ende der Anführung
+_G2_V = 'd="$1"; v=x'
+_G2_ANGRIFFE = [
+    ("A01", _G2_V, "echo ${v:-'}'} ${v:$d} " + _G2_RUECK),
+    ("A02", _G2_V, "echo ${v:+'}'} ${v:$d} " + _G2_RUECK),
+    ("A03", _G2_V, "echo ${v#'}'} ${v:$d} " + _G2_RUECK),
+    ("A04", _G2_V, "echo ${v%'}'} ${v:$d} " + _G2_RUECK),
+    ("A05", _G2_V, "echo ${v/'}'/x} ${v:$d} " + _G2_RUECK),
+    ("A06", _G2_V, "v=${v:-'}'}${v:$d}" + _G2_RUECK),
+    ("A07", _G2_V, "[ -n ${v:-'}'}${v:$d}" + _G2_RUECK + " ] || true"),
+    ("A08", _G2_V, "case ${v:-'}'}${v:$d}" + _G2_RUECK + " in *) ;; esac"),
+    ("A09", _G2_V, "echo ${v:-'}'} $((d)) " + _G2_RUECK),
+    ("A10", _G2_V, "echo ${v:-'}'} $[d] " + _G2_RUECK),
+    ("A11", _G2_V + "; ordner=(x)", "echo ${v:-'}'} ${ordner[d]} " + _G2_RUECK),
+    ("A12", _G2_V, "echo ${v:-'}'}\n((d)) || true\n: " + _G2_RUECK),
+    ("A13", _G2_V, "echo ${v:-'}'}\nlet d || true\n: " + _G2_RUECK),
+    ("A14", _G2_V, "echo ${v:-'}'}\ndeclare -i w=d\n: " + _G2_RUECK),
+    ("A15", _G2_V, "echo ${v:-'}'}\n[[ $d -eq 1 ]] || true\n: " + _G2_RUECK),
+    ("A16", _G2_V, "echo ${v:-'}'} ${#v[d]} " + _G2_RUECK),
+    ("A17", "", "echo ${v:-'}'} $(touch \"$HOME/marke\") " + _G2_RUECK),
+    ("A18", "", "echo ${v:-'}'}\ntouch \"$HOME/marke\"\n: " + _G2_RUECK),
+    ("A19", _G2_V, "echo ${v:-'}'}\"${v:$d}\"" + _G2_RUECK),
+    # B1: die Kette aus G-A1229 R2 (Netz über /dev/tcp) hinter ``'}'``; B2: eine versteckte Befehlszeile mit Netz.
+    ("B1", "", "v='v[$(exec 3<>/dev/t'\nd='cp/127.0.0.1/9)]'\nd=\"$v$d\"\nv=x\necho ${v:-'}'} ${v:$d} " + _G2_RUECK),
+    ("B2", "", "v=x\necho ${v:-'}'}\nexec 3<> \"/dev/t\"\"cp/127.0.0.1/9\"\n: " + _G2_RUECK),
+]
+#: name -> (Text vor der Zeile, Zeile); wird von ``tests/test_a1236_skript_fassung.py`` wieder verwendet.
+ANGRIFFE_G2 = {name: (vor, zeile) for name, vor, zeile in _G2_ANGRIFFE}
+
+
+def angriff_text(name: str, skript: str | None = None) -> str:
+    """Das Skript mit dem Angriff ``name`` hinter ``set -euo pipefail`` (wie die Gegenlesung ihn einsetzte)."""
+    vor, zeile = ANGRIFFE_G2[name]
+    anker = "set -euo pipefail\n"
+    stueck = (vor + "\n" if vor else "") + zeile + "\n"
+    return (_echt() if skript is None else skript).replace(anker, anker + stueck, 1)
+
+
+def test_a1236_das_echte_skript_hat_keine_anfuehrung_in_einer_erweiterung():
+    """Messung der Steuerung (``grep`` leer), als Probe festgehalten: der Lexer liest das echte Skript ohne
+    den neuen Befund, und keine Erweiterung ``${…}`` im Skript enthält ``'`` oder ``"``."""
+    text = _echt()
+    assert not any("Anführung in ${" in b for b in _probe(text))
+    j = 0
+    while (i := text.find("${", j)) >= 0:
+        j = i + 2
+        ende = text.find("}", j)
+        assert ende > 0
+        assert not set(text[i:ende]) & {"'", '"'}, text[i:ende]
+
+
+@pytest.mark.parametrize("name", sorted(ANGRIFFE_G2))
+def test_a1236_jeder_angriff_der_gegenlesung_ist_am_lexer_rot(name):
+    """A01 bis A19, B1 und B2 (G-A1233 R2): rot, und zwar wegen der Anführung in ``${…}`` (auch A02, das
+    schon wegen ``:+`` rot war: der Grund wird mitgeprüft, damit ein Rückfall auffällt)."""
+    befunde = _probe(angriff_text(name))
+    assert any("Anführung in ${" in b for b in befunde), (name, befunde)
+
+
+@pytest.mark.parametrize("zeile", [
+    "echo ${v:-'x'}",
+    'echo ${v:-"x"}',
+    'echo "${v:-"x"}"',
+    "echo ${v:-$'x'}",
+    'echo ${v:-$"x"}',
+    "echo ${v/'a'/b}",
+    "echo ${v#'}'}",
+    "echo $(echo ${v:-'}'})",
+    "x=$(echo \"${v:-'}'}\")",
+], ids=lambda z: z[:40])
+def test_a1236_jede_anfuehrung_in_einer_erweiterung_ist_rot(zeile):
+    """Fail-closed: ``'``, ``"``, ``$'``, ``$"`` innerhalb von ``${…}`` an jedem Ort sind rot, auch dort, wo
+    bash die Anführung als Text liest (``"${v:-'}'}"``)."""
+    assert any("Anführung in ${" in b for b in _probe(_einsetzen("{S}", zeile))), zeile
+
+
+@pytest.mark.parametrize("zeile", [
+    "echo '${v:$d}'",           # einfache Anführung ausserhalb von ${…}: Text, keine Erweiterung
+    'echo "a ${v:-b} c"',       # doppelte Anführung um die Erweiterung, nicht in ihr
+    "echo ${v:-\\'}",           # maskiertes Zeichen: kein Anführungszeichen
+], ids=lambda z: z[:30])
+def test_a1236_anfuehrung_ausserhalb_der_erweiterung_loest_den_neuen_befund_nicht_aus(zeile):
+    assert not any("Anführung in ${" in b for b in _probe(_einsetzen("{S}", zeile))), zeile

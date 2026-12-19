@@ -40,6 +40,15 @@ IFC-Umgebung, Himmelsbilder und Texturen holt `./install-linux.sh --bausteine` (
 ohne Weiterleitung auf einen anderen Host). Gebaut wird die Datei mit
 `python3 tools/linux_paket.py` (nach `dist/`, mit `SHA256SUMS`).
 
+**Das Skript steht in geprüfter Fassung fest.** `tests/test_a1236_skript_fassung.py` rechnet SHA-256 über die
+rohen Bytes von `packaging/linux/install-linux.sh` und vergleicht sie mit der Konstante `GEPRUEFTE_FASSUNG`;
+jede Abweichung, auch ein Leerzeichen am Zeilenende, ist rot («install-linux.sh ist nicht die geprüfte
+Fassung; Änderung braucht Sicherheits-Gegenlesung und neuen Eintrag»). Wer das Skript ändert, ändert die
+Konstante im selben Commit und nennt das in der Meldung mit `sicherheitspruefung: true`; die
+Sicherheits-Gegenlesung liest dann den Diff des Skripts selbst, ohne sich auf den Lexer der Probe
+`tests/test_a1229_shell_adresse.py` zu verlassen (der bleibt als Frühwarnung und ist fail-closed: jede
+Anführung innerhalb von `${…}` ist rot).
+
 **Aus dem Repo:** wie im nächsten Abschnitt.
 
 ## Starten
@@ -184,7 +193,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **17019**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **17102**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---
