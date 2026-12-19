@@ -1124,6 +1124,168 @@ def _wort_befunde(t: Wort, lesung: Lesung) -> list[str]:
     return aus
 
 
+# --------------------------------------------------------------------------- A1233: arithmetischer Kontext
+#
+# G-A1229 R2 Mangel 1: ``${v:$d}`` wertet Versatz und Länge als Rechnung aus; steht im Wert ein Feldzugriff
+# ``v[$(befehl)]``, führt bash den Befehl aus. A1233 schliesst nicht den Fall, sondern die Klasse: jede
+# Stelle, an der bash einen Wert als Rechnung auswertet, ist rot, ausser den festen Formen, die das Skript
+# braucht. Welche Formen auswerten, ist mit echtem bash gemessen (anhang/20261219-A1233/bash-klasse-ausgabe.txt,
+# Wert ``d='a[$(touch MARKE)]'``): Teilwort ``${x:…}``, Feldindex ``${a[…]}``, ``${#a[…]}``, ``a[…]=``,
+# ``([…]=…)``, ``$((…))``, ``$[…]``, ``((…))``, ``for ((…))``, ``let``, ``declare/typeset/local -i``,
+# ``[[ … -eq … ]]`` und ``[[ -v … ]]``, ``[ -v … ]``, ``read``/``printf -v``/``unset``/``declare`` mit einem
+# Namen, der erst zur Laufzeit feststeht, ``declare -n``, ``${!x}`` und Zuweisungen an RANDOM, SRANDOM,
+# OPTIND, HISTCMD. Harmlos gemessen (nicht rot): ``[ "$d" -eq 1 ]``, ``test -gt``, ``shift/exit/return/break
+# "$d"``, ``printf %d "$d"``, ``export "$d"``, ``mapfile -O``, ``${#v}``, ``${#a[@]}``, ``${v:-$d}``.
+
+#: Operatoren, die eine Parameter-Erweiterung tragen darf (keiner davon rechnet). ``${name:…}`` ist nur als
+#: ``${name:-…}`` erlaubt; jede andere Form nach dem Doppelpunkt ist ein Teilwort mit Rechnung.
+_PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!\-]")
+_PARAM_OPS = (":-", "##", "#", "%%", "%", "//", "/")
+#: Feldindex nur als Zahlen-Literal, ``@`` oder ``*``.
+_FELD_LITERAL = re.compile(r"[0-9]+|@|\*")
+#: ``${#…}`` nur in diesen festen Formen (das Skript braucht genau diese eine).
+ERLAUBTE_LAENGEN = frozenset({"${#ordner[@]}"})
+#: Variablen, deren Zuweisung bash als Rechnung auswertet (gemessen).
+ARITH_VARIABLEN = frozenset({"RANDOM", "SRANDOM", "OPTIND", "HISTCMD"})
+_VERGLEICHE = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+_DEKLARATION = frozenset({"declare", "typeset", "local", "export", "readonly"})
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_FELD_WORT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\[(.*)\](\+?=.*)?$", re.S)
+_FELD_DATEN = re.compile(r"^\[(.*)\]\+?=", re.S)
+
+
+def _verschachtelt_befunde(text: str) -> list[str]:
+    """Erweiterungen im Operanden einer Parameter-Erweiterung (``${x:-${v:$d}}``), fail-closed gelesen."""
+    aus, i = [], 0
+    try:
+        while i < len(text):
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text.startswith("$((", i) or text.startswith("$[", i):
+                aus.append(f"«{text}»: Arithmetik in einer Erweiterung")
+                i += 2
+                continue
+            if text.startswith("${", i):
+                j = _klammer_ende(text, i + 2, "{", "}")
+                aus += _param_befunde(text[i:j + 1])
+                i = j + 1
+                continue
+            if text.startswith("$(", i):   # Code: wird als Befehl eigens gelesen, seine Erweiterungen auch
+                i = _klammer_ende(text, i + 2, "(", ")") + 1
+                continue
+            i += 1
+    except Unlesbar as ex:
+        aus.append(f"«{text}»: nicht lesbar ({ex})")
+    return aus
+
+
+def _param_befunde(ausdruck: str) -> list[str]:
+    """``${…}`` gegen die Erlaubnis: Name, Feldindex nur Literal, Operator nur :- # ## % %% / //, Länge nur
+    aus der festen Liste; verschachtelte Erweiterungen ebenso. Leer heisst: keine Rechnung."""
+    innen = ausdruck[2:-1]
+    if innen.startswith("#") and len(innen) > 1:
+        if ausdruck in ERLAUBTE_LAENGEN:
+            return []
+        return [f"«{ausdruck}»: Länge ${{#…}} nicht in der festen Liste (ein Feldindex darin ist Rechnung)"]
+    m = _PARAM_NAME.match(innen)
+    if not m:
+        return [f"«{ausdruck}»: Parameter-Erweiterung ohne lesbaren Namen"]
+    rest = innen[m.end():]
+    aus: list[str] = []
+    if rest.startswith("["):
+        try:
+            j = _klammer_ende(rest, 1, "[", "]")
+        except Unlesbar:
+            return [f"«{ausdruck}»: Feldindex nicht lesbar"]
+        if not _FELD_LITERAL.fullmatch(rest[1:j]):
+            aus.append(f"«{ausdruck}»: Feldindex ist Rechnung (nur Zahlen-Literal, @ oder *)")
+        rest = rest[j + 1:]
+    if rest:
+        op = next((o for o in _PARAM_OPS if rest.startswith(o)), None)
+        if op is None:
+            if rest.startswith(":"):
+                aus.append(f"«{ausdruck}»: Teilwort-Erweiterung wertet Versatz und Länge als Rechnung aus "
+                           "(erlaubt ist nur ${name:-…})")
+            else:
+                aus.append(f"«{ausdruck}»: Operator nicht in der Erlaubnisliste (:- # ## % %% / //)")
+        else:
+            aus += _verschachtelt_befunde(rest[len(op):])
+    return aus
+
+
+def _name_rot(wort: str) -> bool:
+    """Ein Name, den ein Befehl als Variable nimmt, ist nur als festes, einfaches Wort erlaubt."""
+    return not _NAME.fullmatch(wort.split("=", 1)[0])
+
+
+def arithmetik_befunde(lesung: Lesung) -> list[str]:
+    """A1233: jede Stelle, an der bash einen Wert als Rechnung auswerten kann (Klasse «arithmetischer
+    Kontext»). Leer heisst: keine. Fail-closed: was nicht sicher als harmlos gelesen ist, ist rot."""
+    aus: list[str] = []
+    for e in lesung.ausdruecke:
+        if e.startswith(("$((", "$[")):
+            aus.append(f"«{e}»: Arithmetik wertet Text als Code aus")
+        elif e.startswith("${"):
+            aus += _param_befunde(e)
+    toks = lesung.tokens
+    for i, t in enumerate(toks):
+        if isinstance(t, Op):
+            if t.op == "(" and i + 1 < len(toks) and isinstance(toks[i + 1], Op) and toks[i + 1].op == "(":
+                aus.append("«((»: Arithmetik-Befehl oder for ((…)) wertet als Rechnung aus")
+            continue
+        if t.roh == "[[":
+            j, innen = i + 1, []
+            while j < len(toks) and not (isinstance(toks[j], Wort) and toks[j].roh == "]]"):
+                if isinstance(toks[j], Wort):
+                    innen.append(toks[j].wort)
+                j += 1
+            arg = sorted(set(innen) & (_VERGLEICHE | {"-v"}))
+            aus.append(f"«[[ … {' '.join(arg)} ]]»: [[ ]] wertet Vergleiche{' und -v' if '-v' in arg else ''} "
+                       "als Rechnung aus" if arg else "«[[»: [[ ]] kann Operanden als Rechnung auswerten")
+    for t in [x for x in toks if isinstance(x, Wort)] + list(lesung.datenwoerter):
+        m = _FELD_WORT.match(t.wort)
+        if m and not _FELD_LITERAL.fullmatch(m.group(2)):
+            aus.append(f"«{t.roh}»: Feldindex ist Rechnung")
+    for t in lesung.datenwoerter:
+        m = _FELD_DATEN.match(t.wort)
+        if m and not _FELD_LITERAL.fullmatch(m.group(1)):
+            aus.append(f"«{t.roh}»: Feldindex in der Feldliste ist Rechnung")
+    for cmd in befehle(lesung):
+        for z in cmd.zuweisungen:
+            if z.wort.split("=", 1)[0].rstrip("+") in ARITH_VARIABLEN:
+                aus.append(f"«{z.roh}»: Zuweisung an diese Variable wertet als Rechnung aus")
+        woerter = list(cmd.woerter)
+        while woerter and woerter[0].wort in ("command", "builtin"):
+            woerter = woerter[1:]
+        if not woerter:
+            continue
+        kopf, args = woerter[0].wort, [w.wort for w in woerter[1:]]
+        roh = " ".join(w.roh for w in woerter)
+        if kopf == "let":
+            aus.append(f"«{roh}»: let wertet als Rechnung aus")
+        elif kopf in _DEKLARATION:
+            for a in args:
+                if a[:1] in "-+":
+                    if re.search(r"[in]", a[1:]):
+                        aus.append(f"«{roh}»: {a} macht Zuweisungen zur Rechnung bzw. zur Namensreferenz")
+                elif _name_rot(a):
+                    aus.append(f"«{roh}»: Name erst zur Laufzeit oder mit Feldindex (Rechnung)")
+                elif a.split("=", 1)[0] in ARITH_VARIABLEN and "=" in a:
+                    aus.append(f"«{roh}»: Zuweisung an diese Variable wertet als Rechnung aus")
+        elif kopf in ("[", "test") and "-v" in args:
+            aus.append(f"«{roh}»: -v liest den Feldindex eines Namens als Rechnung")
+        elif kopf in ("read", "unset"):
+            for a in args:
+                if a[:1] != "-" and _name_rot(a):
+                    aus.append(f"«{roh}»: Name erst zur Laufzeit oder mit Feldindex (Rechnung)")
+        elif kopf == "printf":
+            for k, a in enumerate(args[:-1]):
+                if a == "-v" and _name_rot(args[k + 1]):
+                    aus.append(f"«{roh}»: printf -v mit einem Namen erst zur Laufzeit (Rechnung)")
+    return aus
+
+
 def _zuweisung_befund(roh: str, e: Erlaubnis, wo: str) -> list[str]:
     m = _ZUWEISUNG.match(roh)
     if not m:
@@ -1144,7 +1306,7 @@ def erlaubnis_befunde(text: str, e: Erlaubnis) -> list[str]:
         lesung = lies_shell(text)
     except Unlesbar as ex:
         return [f"Skript nicht nach Shell-Regeln lesbar: {ex}"]
-    befunde: list[str] = []
+    befunde: list[str] = arithmetik_befunde(lesung)   # A1233: Klasse «arithmetischer Kontext»
     if lesung.heredocs:
         befunde.append("Here-Dokument im Skript (das Skript braucht keins)")
     for name in funktions_namen(text):
@@ -1418,3 +1580,94 @@ def test_die_shell_lesung_setzt_woerter_wie_bash_zusammen():
 def test_kaputte_eingaben_sind_rot(zeile):
     """Was die Probe nicht nach Shell-Regeln lesen kann, ist rot (nie still grün)."""
     assert _sperrliste(_echt() + "\n" + zeile + "\n") and _probe(_echt() + "\n" + zeile + "\n")
+
+
+# =========================================================================== A1233: arithmetischer Kontext
+#
+# Proben über die Klasse, nicht je Fall: jede Form, in der bash einen Wert als Rechnung auswertet (gemessen,
+# siehe ``arithmetik_befunde``), an jedem Ort, an dem sie im Skript stehen könnte. Rot sein muss sowohl der
+# Prüfer der Klasse allein als auch die ganze Probe (``_probe``).
+
+#: Die Kette der Gegenlesung G-A1229 R2 (anhang/20261219-G-A1229-r2/kette.py), wörtlich.
+KETTE_G_R2 = "v='v[$(exec 3<>/dev/t'\nd='cp/fremd.example/80)]'\nd=\"$v$d\"\nv=x\necho \"${v:$d}\""
+
+#: Erweiterungen, die rechnen (Ausdruck ``{X}``); die ersten sieben sind die Varianten der Gegenlesung.
+ARITH_AUSDRUECKE = {
+    "teilwort-versatz": "${v:$d}", "teilwort-name": "${v:d}", "teilwort-leerraum": "${v: $d}",
+    "teilwort-laenge": "${v:0:$d}", "teilwort-laenge-name": "${v:0:d}", "teilwort-feld": "${ordner[@]:$d}",
+    "teilwort-positional": "${@:d}", "teilwort-negativ": "${v: -1}", "teilwort-literal": "${v:1}",
+    "teilwort-verschachtelt": "${daten:-${v:d}}", "teilwort-in-ersetzung": "$(echo ${v:d})",
+    "feldindex-name": "${ordner[d]}", "feldindex-variable": "${ordner[$d]}", "feldindex-negativ": "${ordner[-1]}",
+    "laenge-feldindex": "${#ordner[d]}", "laenge-andere": "${#v}", "arithmetik": "$((d))",
+    "arithmetik-alt": "$[d]", "arithmetik-verschachtelt": "${daten:-$((d))}", "indirekt": "${!d}",
+}
+#: Orte für einen Ausdruck: in Anführung, ohne, in [ -n ], in einer Zuweisung, in einer Feldliste, im case-Wort,
+#: in einer Funktion, als Vorgabewert, nach set -euo pipefail eingefügt (Rest: angehängt).
+ARITH_ORTE = {
+    "angefuehrt": 'echo "{X}"', "ohne-anfuehrung": "echo {X}", "test-n": '[ -n "{X}" ]',
+    "zuweisung": 'v="{X}"', "feldliste": 'ordner=("{X}")', "case-wort": 'case "{X}" in x) ;; esac',
+    "funktion": 'schreibbar() {\n  echo "{X}"\n}', "vorgabewert": 'echo "${daten:-{X}}"',
+    "oben": "@oben@echo {X}",
+}
+#: Befehle der Klasse (ganze Zeilen).
+ARITH_BEFEHLE = {
+    "feld-zuweisung": "ordner[d]=1", "feld-zuweisung-variable": 'ordner[$d]=1',
+    "feldliste-index": "ordner=([d]=1)", "local-feld": 'schreibbar() { local "ordner[$d]=1"; }',
+    "doppelklammer": "((d))", "for-doppelklammer": "for ((i=d;0;)); do :; done",
+    "let": "let d", "let-zuweisung": 'let "v=$d"', "command-let": "command let d", "builtin-let": "builtin let d",
+    "declare-i": "declare -i v", "typeset-i": 'typeset -i v="$d"', "local-i": "schreibbar() { local -i v; }",
+    "declare-ai": "declare -ai v", "declare-n": "declare -n v=d", "local-n": "schreibbar() { local -n v=d; }",
+    "doppelklammer-eq": "[[ $d -eq 1 ]]", "doppelklammer-lt": "[[ d -lt 1 ]]", "doppelklammer-ge": '[[ "$d" -ge 1 ]]',
+    "doppelklammer-v": '[[ -v $d ]]', "test-v": '[ -v "$d" ]', "test-v-feld": "test -v 'ordner[d]'",
+    "read-name": 'read -r "$d"', "read-feld": "read -r 'v[d]'", "printf-v": 'printf -v "$d" %s x',
+    "unset-name": 'unset "$d"', "declare-name": 'declare "$d=1"', "local-name": 'schreibbar() { local "$d"; }',
+    "random": 'RANDOM="$d"', "srandom": 'SRANDOM="$d"', "optind": 'OPTIND="$d"', "histcmd": 'HISTCMD="$d"',
+    "random-vor-befehl": 'RANDOM="$d" echo x', "local-random": 'schreibbar() { local RANDOM="$d"; }',
+}
+#: Orte für einen Befehl: angehängt, nach set -euo pipefail, im if, nach &&.
+BEFEHL_ORTE = {"angehaengt": "{S}", "oben": "@oben@{S}", "im-if": "if true; then\n{S}\nfi", "nach-und": "true && {S}"}
+
+
+def _einsetzen(ort: str, stueck: str) -> str:
+    echt = _echt()
+    zeile = ort.replace("{X}", stueck).replace("{S}", stueck)
+    if zeile.startswith("@oben@"):
+        anker = "set -euo pipefail\n"
+        return echt.replace(anker, anker + zeile[len("@oben@"):] + "\n", 1)
+    return echt + "\n" + zeile + "\n"
+
+
+ARITH_FAELLE = (
+    [pytest.param(_einsetzen(o, x), id=f"{n}@{k}") for n, x in ARITH_AUSDRUECKE.items() for k, o in ARITH_ORTE.items()]
+    + [pytest.param(_einsetzen(o, s), id=f"{n}@{k}") for n, s in ARITH_BEFEHLE.items() for k, o in BEFEHL_ORTE.items()]
+    + [pytest.param(_einsetzen("{S}", KETTE_G_R2), id="kette-g-r2@angehaengt"),
+       pytest.param(_einsetzen("@oben@{S}", KETTE_G_R2), id="kette-g-r2@oben")]
+)
+
+
+def test_das_echte_skript_hat_keinen_arithmetischen_kontext():
+    assert arithmetik_befunde(lies_shell(_echt())) == []
+
+
+@pytest.mark.parametrize("text", ARITH_FAELLE)
+def test_jeder_arithmetische_kontext_ist_rot(text):
+    """Satz 1 und 2 (A1233): die Klasse allein ist rot, und die ganze Probe ist es auch."""
+    assert arithmetik_befunde(lies_shell(text)), "Klasse «arithmetischer Kontext» lässt den Fall grün"
+    assert _probe(text), "Probe lässt den Fall grün"
+
+
+#: Gegenrichtung: Formen, die gemessen nicht rechnen und die das Skript braucht, bleiben in der Klasse grün.
+ARITH_HARMLOS = [
+    pytest.param('[ "$d" -eq 1 ]', id="test-eq"), pytest.param("[ $# -gt 0 ]", id="test-gt-positional"),
+    pytest.param("shift 2", id="shift-literal"), pytest.param('echo "${#ordner[@]}"', id="laenge-fest"),
+    pytest.param('echo "${ordner[0]}"', id="feldindex-literal"), pytest.param('echo "${ordner[@]}"', id="feld-alle"),
+    pytest.param('echo "${daten:-$HOME/x}"', id="vorgabewert"), pytest.param('echo "${v//[[:space:]]/}"', id="ersetzen"),
+    pytest.param('echo "${v%%.*}" "${v#*.}" "${d##*/python}" "${v%x}" "${v/a/b}"', id="abschneiden"),
+    pytest.param('echo "${BASH_SOURCE[0]}"', id="bash-source"), pytest.param("read -r zeile", id="read-fest"),
+    pytest.param('schreibbar() { local ordner=() d; }', id="local-fest"),
+]
+
+
+@pytest.mark.parametrize("zeile", ARITH_HARMLOS)
+def test_harmlose_formen_bleiben_in_der_klasse_gruen(zeile):
+    assert arithmetik_befunde(lies_shell(_echt() + "\n" + zeile + "\n")) == []

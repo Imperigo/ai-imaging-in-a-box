@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pytest
 from test_a1178_linux_paket import ERLAUBNIS, ERLAUBTE_HOSTS_SKRIPT
-from test_a1229_shell_adresse import SATZ1, SATZ2, erlaubnis_befunde
+from test_a1229_shell_adresse import KETTE_G_R2, SATZ1, SATZ2, arithmetik_befunde, erlaubnis_befunde, lies_shell
 
 from aiimaging import bausteine as B
 
@@ -199,6 +199,64 @@ def test_eigene_umwege_sind_rot(zeile):
 def test_erlaubtes_bleibt_gruen(zeile):
     """Gegenrichtung: die Liste macht nicht alles rot."""
     assert _rot(zeile) == []
+
+
+# =========================================================================== 1a · A1233: Rechnen nur mit Zahlen
+
+#: Je Form der Klasse «arithmetischer Kontext» ein eigener Angriff (A1233). Der Wert ``d`` trägt einen
+#: Feldzugriff mit Befehlsersetzung; rechnet bash mit ``d``, führt es ``touch "$HOME/marke"`` aus. Der Befehl
+#: steht in einfacher Anführung, also für jede Textlesung als Datum, nicht als Befehl.
+ANGRIFF_WERT = "d='v[$(touch \"$HOME/marke\")]'; v=x; ordner=(a)"
+ANGRIFFE_A1233 = {
+    "teilwort": 'echo "${v:$d}"',
+    "teilwort-laenge": 'echo "${v:0:d}"',
+    "feldindex": 'echo "${ordner[d]}"',
+    "feld-zuweisung": "ordner[d]=1",
+    "feldliste": "ordner=([d]=1)",
+    "arithmetik": 'echo "$((d))"',
+    "arithmetik-alt": 'echo "$[d]"',
+    "doppelklammer": "((d)) || true",
+    "for-doppelklammer": "for ((i=d;0;)); do :; done",
+    "let": "let d || true",
+    "declare-i": "declare -i v; v=$d",
+    "typeset-i": 'typeset -i v="$d"',
+    "local-i": "schreibbar() { local -i v; v=$d; }; schreibbar",
+    "doppelklammer-eq": "[[ $d -eq 0 ]] || true",
+    "doppelklammer-v": "[[ -v $d ]] || true",
+    "laenge-feldindex": 'echo "${#ordner[d]}"',
+    "test-v": '[ -v "$d" ] || true',
+    "read-name": 'echo x | read -r "$d"',
+    "printf-v": 'printf -v "$d" %s x',
+    "unset-name": 'unset "$d"',
+    "declare-name": 'declare "$d=1"',
+    "declare-n": 'declare -n r="$d"; echo "$r"',
+    "random": "RANDOM=$d",
+    "optind": "OPTIND=$d",
+}
+
+
+@pytest.mark.parametrize("name", sorted(ANGRIFFE_A1233))
+def test_a1233_jeder_angriff_rechnet_in_bash_wirklich(name, tmp_path):
+    """Der Angriff ist echt: bash führt den Befehl im Wert aus (sonst prüfte die Liste nichts)."""
+    subprocess.run(["bash", "-c", ANGRIFF_WERT + "\n" + ANGRIFFE_A1233[name]], env={"HOME": str(tmp_path),
+                   "PATH": os.environ.get("PATH", "/usr/bin:/bin")}, capture_output=True, timeout=30)
+    assert (tmp_path / "marke").exists(), name
+
+
+@pytest.mark.parametrize("name", sorted(ANGRIFFE_A1233))
+def test_a1233_jeder_angriff_ist_rot(name):
+    zeilen = ANGRIFF_WERT + "\n" + ANGRIFFE_A1233[name]
+    assert _rot(zeilen), name
+    assert arithmetik_befunde(lies_shell(_echt() + "\n" + zeilen + "\n")), name
+
+
+def test_a1233_die_kette_der_gegenlesung_r2_ist_rot():
+    assert _rot(KETTE_G_R2)
+    assert any("Teilwort" in b for b in _rot(KETTE_G_R2))
+
+
+def test_a1233_das_echte_skript_bleibt_gruen():
+    assert arithmetik_befunde(lies_shell(_echt())) == []
 
 
 # =========================================================================== 2 · Das Skript ruft nur das Modul
