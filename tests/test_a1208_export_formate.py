@@ -677,3 +677,21 @@ def test_der_arbeitsgang_setzt_y_nicht_fest_wenn_der_einlass_eine_achse_kennt(
 
     einfuhr = projekt.oeffne(wurzel)["projekt"]["import"]
     assert (einfuhr["hochachse"], einfuhr["hochachse_steht_fest"]) == erwartet
+
+
+# ================================================================== Nachtrag · Mangel 2
+
+def test_der_rhino_exportweg_nennt_die_achse_und_was_beim_rechnen_anzugeben_ist() -> None:
+    """G-A1208, Mangel 2: Der Exportweg sagte Einheit Meter, aber nichts zur Achse. Seit der
+    Achsfrage im Arbeitsgang gehört dazu, was Rhino schreibt und was dann anzugeben ist."""
+    satz = einlass.EXPORTWEG_RHINO
+    assert "Achse" in satz, satz
+    assert "Z oben" in satz, "Rhinos Modellraum ist Z oben"
+    assert "up_axis" in satz, "und was beim Rechnen anzugeben ist"
+    # Die Teile von vorher bleiben: Programm, Menü, Format, Einheit.
+    for teil in ("Rhino", "Datei", "glTF", "OBJ", "Meter"):
+        assert teil in satz, teil
+
+
+def test_der_rhino_satz_steht_auch_im_allgemeinen_exportweg() -> None:
+    assert einlass.EXPORTWEG_RHINO in einlass.exportweg_fuer_endung(".xyz")
