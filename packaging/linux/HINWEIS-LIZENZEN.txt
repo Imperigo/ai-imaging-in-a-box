@@ -159,3 +159,67 @@ b) NVIDIA: 18 Pakete, nicht ausgeliefert, vom Paketindex, Lizenz von NVIDIA.
   unter CNRI-Python (Text nicht im Paket, Bezugsort oben); beide sind permissiv
   (Regel 1 von Visbox nennt ISC, PSF-2.0 und CNRI-Python seit dem 17.12.2026
   ausdrücklich).
+
+5 · Bausteine nach dem Skript (A1206)
+-------------------------------------
+Stand 2026-12-19. Auch dieser Abschnitt ist eine technische Aufstellung, keine Rechtsberatung.
+Die Abschnitte 1 bis 4 stehen unverändert.
+
+Mit «./install-linux.sh --bausteine» (später auch «--nur-bausteine») holt das Skript die
+Bausteine unten von der offiziellen Quelle, jeden mit Fassung und SHA-256 aus der Tabelle im
+Abschnitt 7 des Skripts. Ohne diesen Schalter holt es nichts, sondern nennt je Baustein den
+Satz und den Bezugsort; dasselbe sagt «./install-linux.sh --bausteine-zeigen», ohne etwas zu
+ändern. Keiner der Bausteine liegt im Archiv. Sie landen unter
+~/.local/share/visbox/bausteine/, und die Datei umgebung.sh dort nennt die Orte (AIIMAGING_BLENDER,
+AIIMAGING_IFC_PYTHON, AIIMAGING_HIMMEL_ORDNER, AIIMAGING_MATERIAL_ORDNER, AIIMAGING_UMFELD_ORDNER).
+Stimmt eine Prüfsumme nicht, bricht nur dieser Baustein mit einem Satz ab; die Quelle hat dann
+die Datei geändert, und nichts davon wird verwendet.
+
+- Blender · Fassung 5.2.2 · Lizenz GPL-3.0-or-later (Binär-Release), nur als eigener Prozess · geholt vom Skript (mit --bausteine) · Bezugsort https://www.blender.org/download/
+- IFC-Umgebung · Fassung IfcOpenShell 0.8.5 · Lizenz LGPL-3.0-or-later (das Wheel bindet CGAL, GPL-3.0-or-later, ein), nur im eigenen Environment · geholt vom Skript (mit --bausteine) · Bezugsort https://pypi.org/project/ifcopenshell/0.8.5/
+- Himmelsbilder · Fassung 8 Vorgabe-Himmel in 2k (Poly Haven, Stand 19.12.2026) · Lizenz CC0-1.0 · geholt vom Skript (mit --bausteine) · Bezugsort https://polyhaven.com/hdris
+- Texturen · Fassung 11 Materialien in 1K-JPG (ambientCG, Stand 19.12.2026) · Lizenz CC0-1.0 · geholt vom Skript (mit --bausteine) · Bezugsort https://ambientcg.com
+- Umfeld-Modelle · Fassung Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG Grass004 · Lizenz CC0-1.0 · vom Nutzer zu holen · Bezugsort https://polyhaven.com/models
+- Sprachmodell · Fassung qwen3:14b über Ollama · Lizenz Apache-2.0 (qwen3:14b), MIT (Ollama) · vom Nutzer zu holen · Bezugsort https://ollama.com/download
+
+Blender: Die Binär-Releases stehen unter GPL-3.0-or-later. Blender wird nur als eigener Prozess
+aufgerufen («blender --background --python»), nie importiert (kein bpy im Visbox-Environment,
+Regel 2); das Binary kommt auf dem Rechner des Nutzers direkt von download.blender.org (Archiv
+blender-5.2.2-linux-x64.tar.xz, SHA-256 aus blender-5.2.2.sha256 der Quelle) und geht nie in dieses
+Archiv oder in das Visbox-Wheel.
+
+IFC-Umgebung: IfcOpenShell 0.8.5 steht unter LGPL-3.0-or-later; sein Wheel bindet CGAL statisch
+ein (GPL-3.0-or-later-Anteile, NOTICE von Visbox, Abschnitt IfcOpenShell). Beides bleibt hinter
+der Prozessgrenze: eine eigene Umgebung (ifc-venv), Aufruf nur als Subprozess über
+AIIMAGING_IFC_PYTHON, Wheels unverändert, jedes mit Prüfsumme (pip --require-hashes). Weitere
+Pakete der Umgebung, Lizenz laut Paketmetadaten gelesen am 19.12.2026: shapely 2.2.0
+BSD-3-Clause, numpy 2.4.6 BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0, isodate 0.7.2
+BSD (Klassifikator), python-dateutil 4.0.0 BSD-3-Clause, tzdata 2026.6 Apache-2.0, six 1.17.0 MIT,
+lark 1.3.1 MIT, typing-extensions 4.16.0 PSF-2.0, trimesh 5.2.5 MIT. Die Lizenztexte liegen nach
+der Installation in den dist-info-Ordnern der IFC-Umgebung.
+
+Himmelsbilder: acht Bilder (morgen kloppenheim_06_puresky, mittag kloofendal_43d_clear_puresky,
+abend belfast_sunset_puresky, blaue-stunde qwantani_dusk_2_puresky, bedeckt overcast_soil_puresky,
+nebel kloofendal_misty_morning_puresky, winter snow_field, weiss white_studio_06), je in 2k als
+<stimmung>__<asset>_2k.hdr, unverändert, CC0-1.0 (Owner-Entscheid 107, 20.10.2026). Die 4k-Fassungen
+holt das Skript nicht.
+
+Texturen: elf Materialien von ambientCG in 1K-JPG (Concrete037, Concrete002, Wood096, Bricks101,
+Bricks054, Rock004, Ground104, Plaster002, Plaster003, Planks021, Wood090A); aus jedem Zip legt das
+Skript die Karten Color, Roughness, NormalGL, Displacement und AmbientOcclusion unverändert als
+<id>__<asset>_1K-JPG_<Karte>.jpg ab. CC0-1.0, nur Bilddaten.
+
+Umfeld-Modelle: Bäume, Büsche, Autos, Gras und Asphalt (Poly Haven, Kenney Car Kit 3.1 und
+ambientCG Grass004, alle CC0-1.0) lädt Visbox beim ersten Umfeld-Knoten selbst, mit Prüfsumme, in den
+Ordner AIIMAGING_UMFELD_ORDNER (das Skript legt ihn unter bausteine/umfeld an und trägt ihn in
+umgebung.sh ein). Das Skript holt sie nicht: Die feste Adresse des Kenney-Pakets in
+src/aiimaging/umfeld.py liefert seit dem 19.12.2026 kein Zip mehr, sondern leitet auf die Seite des
+Pakets um (die dort hinterlegte Prüfsumme trifft sie nicht mehr), und Poly Haven nennt für Modelle nur
+MD5, keine SHA-256. Der Nutzer holt sie bei Bedarf selbst von der Seite des Bezugsorts oder lässt
+Visbox laden.
+
+Sprachmodell: Ollama (MIT) ist ein eigenes Programm mit eigenem Dienst und eigener Installation; das
+Skript führt sie nicht aus (sie verlangt Administratorrechte, und ein Skript aus dem Netz zu starten
+widerspräche der Prüfsumme je Datei). qwen3:14b (Apache-2.0, rund 9 GB) holt der Nutzer mit «ollama pull
+qwen3:14b»; Ollama prüft die Gewichte selbst. Zugelassen sind nur Modelle unter Apache-2.0
+(qwen3:30b, qwen3:14b, gpt-oss:20b); Llama, Gemma und Qwen2.5-3B/-72B sind ausgeschlossen (NOTICE).
