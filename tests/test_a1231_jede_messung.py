@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import random
 import struct
@@ -655,6 +656,40 @@ def _transform(rng):
     return {"matrix": _trs_spalten(t, q, s)}
 
 
+def _prim_boxen(js, prim):
+    """Die Boxen eines Primitivs, wie A1235 R2 sie verlangt: die Basis, und je Morph-Ziel die
+    Basis plus die Verschiebung des Ziels (min zu min, max zu max). Gewichte zaehlen nicht."""
+    basis = js["accessors"][prim["attributes"]["POSITION"]]
+    boxen = [(list(basis["min"]), list(basis["max"]))]
+    for ziel in prim.get("targets", []):
+        d = js["accessors"][ziel["POSITION"]]
+        boxen.append(([basis["min"][i] + d["min"][i] for i in range(3)],
+                      [basis["max"][i] + d["max"][i] for i in range(3)]))
+    return boxen
+
+
+def _morph_ziele_dazu(js, samen):
+    """Haengt an etwa jedes dritte Mesh ein bis zwei Morph-Ziele (eigener Zufallsstrom).
+
+    Die Verschiebung eines Ziels hat min und max wie jeder POSITION-Accessor; ``weights``
+    steht am Mesh und wird von der Messung nie gelesen. Returns die Zahl der Ziele."""
+    rng = random.Random(f"morph-{samen}")
+    anzahl = 0
+    for mesh in js["meshes"]:
+        if rng.random() >= 0.35:
+            continue
+        prim = rng.choice(mesh["primitives"])
+        prim["targets"] = []
+        for _ in range(rng.randint(1, 2)):
+            lo = [rng.uniform(-8, 2) for _ in range(3)]
+            js["accessors"].append({"componentType": 5126, "count": 3, "type": "VEC3",
+                                    "min": lo, "max": [v + rng.uniform(0, 40) for v in lo]})
+            prim["targets"].append({"POSITION": len(js["accessors"]) - 1})
+            anzahl += 1
+        mesh["weights"] = [rng.choice((0.0, 0.5, 1.0)) for _ in prim["targets"]]
+    return anzahl
+
+
 def _baummodell(rng, tmp, nummer, *, beschaedigt, einzeln=None):
     """Ein Baum aus 2 bis 40 Knoten. Returns ``(pfad, wahr, beschaedigte_knoten, info)``.
 
@@ -713,6 +748,7 @@ def _baummodell(rng, tmp, nummer, *, beschaedigt, einzeln=None):
                                   l[2] if "SCALE" in attribute else [1.0, 1.0, 1.0]) for l in lagen]
     if instanz_acc:
         js["extensionsUsed"] = [glbbox.EXT_INSTANZEN]
+    morph = _morph_ziele_dazu(js, f"{SAMEN_BAUM}-{nummer}")
     js["nodes"] = knoten
     js["scenes"] = [{"nodes": [k for k, e in enumerate(eltern) if e is None]}]
     js["scene"] = 0
@@ -734,12 +770,12 @@ def _baummodell(rng, tmp, nummer, *, beschaedigt, einzeln=None):
         if "mesh" not in n:
             continue
         prims = js["meshes"][n["mesh"]]["primitives"]
-        accs = [js["accessors"][p["attributes"]["POSITION"]] for p in prims]
         for p in prims:
             nutzer.setdefault(("position", p["attributes"]["POSITION"]), set()).add(k)
             nutzer.setdefault(("prim", id(p)), set()).add(k)
-        lo, hi = _einhuellen([e for a in accs for e in _ecken(a["min"], a["max"])])
-        ecken_echt = [e for a in accs for e in _ecken(a["min"], a["max"])]
+        # Seit A1235 R2: je Primitiv die Basis und je Morph-Ziel Basis + Verschiebung des Ziels.
+        ecken_echt = [e for p in prims for mn, mx in _prim_boxen(js, p) for e in _ecken(mn, mx)]
+        lo, hi = _einhuellen(ecken_echt)
         if k in instanzen_echt:
             for a in instanz_acc[k]:
                 nutzer.setdefault(("instanz", a), set()).add(k)
@@ -750,7 +786,7 @@ def _baummodell(rng, tmp, nummer, *, beschaedigt, einzeln=None):
             lo, hi = [lo[i] + tmin[i] for i in range(3)], [hi[i] + tmax[i] for i in range(3)]
         lokal += [_punkt(welt[k], e) for e in _ecken(lo, hi)]
         echt += [_punkt(welt[k], e) for e in ecken_echt]
-    info = {"knoten": n_knoten, "meshes": n_meshes, "instanzen": len(instanz_acc),
+    info = {"knoten": n_knoten, "meshes": n_meshes, "instanzen": len(instanz_acc), "morph": morph,
             "tiefe": _tiefe(eltern),
             "geteilt": n_meshes < sum(1 for n in knoten if "mesh" in n), "defekte": [],
             "teilmenge_im_knoten": False}
@@ -1262,3 +1298,300 @@ def test_b3_der_json_kopf_ist_kein_objekt(tmp_path):
             glbbox.szenenbox(pfad, up_axis="Y")
         ergebnis = _durch_die_kette(pfad, "Y", tmp_path)
         assert ergebnis["status"] == kette.STATUS_ABGELEHNT and ergebnis["bbox"] is None
+
+
+# --------------------------------------------------------------------------------------
+# (b4, A1235 R2) M1 Ueberlauf und M2 Morph-Ziele (G-A1235 R1, funde.py)
+# --------------------------------------------------------------------------------------
+# M1: Ein sehr grosses Mass an einem Mesh mit Instanzen warf OverflowError (``** 2``), und die
+#     Kette stuerzte. Jeder Ueberlauf und jeder nicht endliche Zwischenwert ist GlbError.
+# M2: Ein Morph-Ziel verschiebt die Punkte; die Box umfasst die Basis und je Ziel die Basis
+#     plus die Verschiebung des Ziels. Gewichte zaehlen nicht (eine Animation aendert sie).
+#     Fehlt einem POSITION-Ziel min oder max (glTF verlangt beides), ist das GlbError.
+
+def _vec3(mn, mx):
+    return {"type": "VEC3", "min": list(mn), "max": list(mx), "componentType": 5126, "count": 3}
+
+
+def _vec4(mn, mx):
+    return {**_vec3(mn, mx), "type": "VEC4"}
+
+
+def _modell(nodes, accs, meshes, szene=(0,)):
+    return {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(szene)}],
+            "nodes": nodes, "accessors": accs, "meshes": meshes}
+
+
+def _schreibe_modell(tmp, name, js):
+    pfad = tmp / f"{name}.glb"
+    pfad.write_bytes(_glb_roh(json.dumps(js).encode("utf-8")))
+    return pfad
+
+
+def _wege(pfad):
+    return (("szenenbox Y", lambda: glbbox.szenenbox(pfad, up_axis="Y")),
+            ("szenenbox Z", lambda: glbbox.szenenbox(pfad, up_axis="Z")),
+            ("bauwerksbox Y", lambda: glbbox.bauwerksbox(pfad, up_axis="Y")))
+
+
+def _nur_glberror(pfad, tmp):
+    """Jeder Weg ergibt GlbError (nie eine andere Ausnahme, nie eine Zahl); die Kette lehnt ab."""
+    for _weg, aufruf in _wege(pfad):
+        with pytest.raises(glbbox.GlbError):
+            aufruf()
+    ergebnis = _durch_die_kette(pfad, "Y", tmp)
+    assert ergebnis["status"] == kette.STATUS_ABGELEHNT and ergebnis["bbox"] is None
+
+
+def _instanz_knoten(attribut, **mehr):
+    return {"name": "Stein", "mesh": 0,
+            "extensions": {glbbox.EXT_INSTANZEN: {"attributes": attribut}}, **mehr}
+
+
+_EIN_MESH = [{"primitives": [{"attributes": {"POSITION": 0}}]}]
+
+M1_FAELLE = {
+    # POSITION max 1e200: das Quadrat laeuft ueber (Python wirft OverflowError, kein inf)
+    "rotation_1e200": lambda: _modell(
+        [_instanz_knoten({"ROTATION": 1})],
+        [_vec3([0, 0, 0], [1e200, 1, 1]), _vec4([0, 0, 0, -1], [0, 0, 0, 1])], _EIN_MESH),
+    # SCALE max 2, POSITION 1e160: dasselbe Quadrat, eine andere Eintrittsstelle
+    "scale_1e160": lambda: _modell(
+        [_instanz_knoten({"SCALE": 1})],
+        [_vec3([0, 0, 0], [1e160, 1, 1]), _vec3([1, 1, 1], [2, 2, 2])], _EIN_MESH),
+    # Radius selbst endlich, mal der groessten Skalierung nicht mehr
+    "radius_mal_scale": lambda: _modell(
+        [_instanz_knoten({"SCALE": 1})],
+        [_vec3([0, 0, 0], [1e200, 1, 1]), _vec3([1, 1, 1], [1e200, 1e200, 1e200])], _EIN_MESH),
+    # Summe aus Mass und Verschiebung laeuft ueber (1,7e308 + 1,7e308)
+    "verschiebung_summe": lambda: _modell(
+        [_instanz_knoten({"TRANSLATION": 1})],
+        [_vec3([0, 0, 0], [1.7e308, 1, 1]), _vec3([0, 0, 0], [1.7e308, 1, 1])], _EIN_MESH),
+    # Elternskalierung mal Kindskalierung laeuft ueber, ohne Instanzen
+    "eltern_mal_kind": lambda: _modell(
+        [{"name": "Eltern", "scale": [1e200, 1e200, 1e200], "children": [1]},
+         {"name": "Kind", "mesh": 0, "scale": [1e200, 1e200, 1e200]}],
+        [_vec3([0, 0, 0], [1, 1, 1])], _EIN_MESH),
+    # Drehung mit riesigen Quaternionswerten: x*y laeuft ueber
+    "quaternion_1e200": lambda: _modell(
+        [{"name": "Dreh", "mesh": 0, "rotation": [1e200, 1e200, 0.0, 0.0]}],
+        [_vec3([0, 0, 0], [1, 1, 1])], _EIN_MESH),
+}
+
+
+@pytest.mark.parametrize("fall", sorted(M1_FAELLE))
+def test_b4_m1_ueberlauf_ergibt_glberror_nie_overflowerror(tmp_path, fall):
+    pfad = _schreibe_modell(tmp_path, fall, M1_FAELLE[fall]())
+    _nur_glberror(pfad, tmp_path)
+
+
+def test_b4_m1_gegenprobe_grosse_endliche_werte_bleiben_messbar(tmp_path):
+    """Nicht jedes grosse Mass ist ein Fehler: 1e100 an Drehung und Skalierung ist endlich."""
+    js = _modell([_instanz_knoten({"ROTATION": 1, "SCALE": 2})],
+                 [_vec3([0, 0, 0], [1e100, 1, 1]), _vec4([0, 0, 0, -1], [0, 0, 0, 1]),
+                  _vec3([1, 1, 1], [2, 2, 2])], _EIN_MESH)
+    pfad = _schreibe_modell(tmp_path, "gross_endlich", js)
+    box = glbbox.szenenbox(pfad, up_axis="Z")
+    assert box is not None and box[1][0] >= 1e100
+    assert all(math.isfinite(v) for ecke in box for v in ecke)
+    assert _durch_die_kette(pfad, "Y", tmp_path)["bbox"] is not None
+
+
+def _morph_modell(ziele, *, weights=None, instanz=False, basis_max=(1, 2, 3)):
+    """Ein Mesh, ein Primitiv, Basis [0,0,0] bis ``basis_max``; ``ziele`` ist eine Liste von
+    ``(min, max)`` der Verschiebung oder ein fertiger Eintrag fuer ``targets``."""
+    accs = [_vec3([0, 0, 0], basis_max)]
+    targets = []
+    for z in ziele:
+        if isinstance(z, dict):
+            targets.append(z)
+            continue
+        accs.append(_vec3(*z))
+        targets.append({"POSITION": len(accs) - 1})
+    mesh = {"primitives": [{"attributes": {"POSITION": 0}, "targets": targets}]}
+    if weights is not None:
+        mesh["weights"] = weights
+    knoten = {"name": "Haus", "mesh": 0}
+    if instanz:
+        accs.append(_vec4([0, 0, 0, -1], [0, 0, 0, 1]))
+        knoten = _instanz_knoten({"ROTATION": len(accs) - 1})
+    return _modell([knoten], accs, [mesh])
+
+
+def test_b4_m2_ein_morph_ziel_vergroessert_die_box(tmp_path):
+    pfad = _schreibe_modell(tmp_path, "morph", _morph_modell([([0, 0, 0], [0, 100, 0])], weights=[1.0]))
+    assert glbbox.szenenbox(pfad, up_axis="Z") == [[0.0, 0.0, 0.0], [1.0, 102.0, 3.0]]
+    assert glbbox.szenenbox(pfad, up_axis="Y")[1][2] == 102.0           # Welt-Z ist Datei-Y
+    assert glbbox.bauwerksbox(pfad, up_axis="Y")["bbox_szene"][1][2] == 102.0
+    assert _durch_die_kette(pfad, "Y", tmp_path)["bbox"][1][2] >= 102.0
+
+
+def test_b4_m2_die_gewichte_zaehlen_nicht(tmp_path):
+    boxen = []
+    for i, gew in enumerate(([0.0], [1.0], [-3.0], [50.0], None)):
+        pfad = _schreibe_modell(tmp_path, f"gew{i}",
+                                _morph_modell([([0, 0, 0], [0, 100, 0])], weights=gew))
+        boxen.append(glbbox.szenenbox(pfad, up_axis="Z"))
+    assert all(b == boxen[0] for b in boxen), boxen
+
+
+def test_b4_m2_negative_verschiebung_und_mehrere_ziele(tmp_path):
+    pfad = _schreibe_modell(tmp_path, "mehrere", _morph_modell(
+        [([0, 0, 0], [0, 100, 0]), ([0, -40, -5], [0, 0, 0]), ([0, 0, 0], [7, 0, 0])]))
+    assert glbbox.szenenbox(pfad, up_axis="Z") == [[0.0, -40.0, -5.0], [8.0, 102.0, 3.0]]
+
+
+def test_b4_m2_ein_ziel_ohne_position_aendert_nichts(tmp_path):
+    ohne = _schreibe_modell(tmp_path, "ohne", _morph_modell([]))
+    nur_normal = _schreibe_modell(tmp_path, "normal", _morph_modell([{"NORMAL": 0}]))
+    assert glbbox.szenenbox(nur_normal, up_axis="Z") == glbbox.szenenbox(ohne, up_axis="Z")
+
+
+def test_b4_m2_morph_an_einer_instanz_wird_mitgemessen(tmp_path):
+    pfad = _schreibe_modell(tmp_path, "inst", _morph_modell([([0, 0, 0], [0, 100, 0])], instanz=True))
+    box = glbbox.szenenbox(pfad, up_axis="Z")
+    assert box[1][1] >= 102.0 and box[0][1] <= -102.0            # Kugel um den Ursprung, nie kleiner
+
+
+def _kaputt(aendere):
+    js = _morph_modell([([0, 0, 0], [0, 100, 0])])
+    aendere(js)
+    return js
+
+
+def _prim0(js):
+    return js["meshes"][0]["primitives"][0]
+
+
+M2_KAPUTT = {
+    "ziel_ohne_min": lambda js: js["accessors"][1].pop("min"),
+    "ziel_ohne_max": lambda js: js["accessors"][1].pop("max"),
+    "ziel_ohne_beides": lambda js: (js["accessors"][1].pop("min"), js["accessors"][1].pop("max")),
+    "ziel_max_nan": lambda js: js["accessors"][1].__setitem__("max", [0.0, float("nan"), 0.0]),
+    "ziel_max_text": lambda js: js["accessors"][1].__setitem__("max", [0, "100", 0]),
+    "ziel_typ_liste": lambda js: js["accessors"][1].__setitem__("type", ["VEC3"]),
+    "ziel_typ_vec2": lambda js: js["accessors"][1].__setitem__("type", "VEC2"),
+    "ziel_verweis_ins_leere": lambda js: _prim0(js)["targets"].__setitem__(0, {"POSITION": 99}),
+    "ziel_verweis_true": lambda js: _prim0(js)["targets"].__setitem__(0, {"POSITION": True}),
+    "ziel_kein_objekt": lambda js: _prim0(js)["targets"].__setitem__(0, 5),
+    "targets_keine_liste": lambda js: _prim0(js).__setitem__("targets", {"POSITION": 1}),
+    "targets_null": lambda js: _prim0(js).__setitem__("targets", None),
+}
+
+
+@pytest.mark.parametrize("fall", sorted(M2_KAPUTT))
+def test_b4_m2_ein_kaputtes_morph_ziel_ergibt_glberror(tmp_path, fall):
+    _nur_glberror(_schreibe_modell(tmp_path, fall, _kaputt(M2_KAPUTT[fall])), tmp_path)
+
+
+def test_b4_m2_jeder_defekt_am_ziel_allein_neben_einem_guten_primitiv(tmp_path):
+    """Jede der 20 Defektarten, am Ziel eines Primitivs neben einem zweiten, guten Primitiv."""
+    rng = random.Random(2026121940)
+    fehler = []
+    for defekt in DEFEKTE_R2:
+        for i in range(6):
+            js = _morph_modell([([0, 0, 0], [0, 100, 0])])
+            js["accessors"].append(_vec3([-2, -2, -2], [5, 5, 5]))
+            js["meshes"][0]["primitives"].insert(0, {"attributes": {"POSITION": len(js["accessors"]) - 1}})
+            _zerstoere_r2(rng, js["accessors"][1], defekt)
+            pfad = _schreibe_modell(tmp_path, f"z_{defekt}_{i}", js)
+            fehler += _nie_eine_zahl(pfad, {"Haus"}, {"defekte": [(defekt, "ziel")]},
+                                     f"{defekt} {i}", tmp_path, mit_kette=i == 0)
+    assert not fehler, f"{len(fehler)} Fälle: {fehler[:3]}"
+
+
+def test_b4_der_erzeuger_baut_morph_ziele_und_rechnet_sie_mit(tmp_path):
+    """Der Zufallsbaum traegt Morph-Ziele; seine wahre Box (eigene Rechnung) enthaelt sie, und
+    ``test_b2_baeume_vollstaendig_genau_beschaedigt_nie_eine_zahl`` misst sie exakt nach."""
+    mit, wirkt = 0, 0
+    for _n, (gut, _wahr, _l, info), (_p, _w, _b, info2) in _baeume(tmp_path):
+        mit += (info["morph"] > 0) + (info2["morph"] > 0)
+        if info["morph"]:
+            js, _rest = _json_der_glb(gut.read_bytes())
+            for mesh in js["meshes"]:
+                for p in mesh["primitives"]:
+                    basis = js["accessors"][p["attributes"]["POSITION"]]["max"]
+                    wirkt += any(b[1][i] > basis[i] + 1e-9 for b in _prim_boxen(js, p) for i in range(3))
+    assert mit >= 150, mit
+    assert wirkt >= 100, wirkt
+
+
+# --- sehr grosse Werte im Zufallsbaum ---------------------------------------------------
+
+ANZAHL_GROSS = 160
+SAMEN_GROSS = 2026121951
+
+
+def _gross_machen(rng, js):
+    """Skaliert Masse und Knotenwerte auf 1e50 bis 1e308; manches laeuft dabei ueber."""
+    for acc in js["accessors"]:
+        if "min" in acc and rng.random() < 0.5:
+            f = 10.0 ** rng.randint(50, 308)
+            acc["min"] = [v * f for v in acc["min"]]
+            acc["max"] = [v * f for v in acc["max"]]
+    for n in js["nodes"]:
+        if rng.random() < 0.3:
+            f = 10.0 ** rng.randint(50, 308)
+            if "matrix" in n:
+                n["matrix"] = [v * f for v in n["matrix"]]
+            elif "scale" in n:
+                n["scale"] = [v * f for v in n["scale"]]
+            elif "translation" in n:
+                n["translation"] = [v * f for v in n["translation"]]
+            else:
+                n["scale"] = [f, f, f]
+        if "rotation" in n and rng.random() < 0.1:
+            n["rotation"] = [v * 1e200 for v in n["rotation"]]
+
+
+def _grosse_baeume(tmp):
+    rng = random.Random(SAMEN_GROSS)
+    for nummer in range(ANZAHL_GROSS):
+        pfad, _w, _b, info = _baummodell(rng, tmp, f"gross{nummer}", beschaedigt=False)
+        js, rest = _json_der_glb(pfad.read_bytes())
+        _gross_machen(rng, js)
+        pfad.write_bytes(_glb_aus_json(js, rest))
+        yield nummer, pfad, info
+
+
+def test_b4_sehr_grosse_werte_ergeben_eine_endliche_zahl_oder_glberror(tmp_path):
+    fehler, zahl, meldung = [], 0, 0
+    for nummer, pfad, info in _grosse_baeume(tmp_path):
+        for weg, aufruf in _wege(pfad):
+            try:
+                wert = aufruf()
+            except glbbox.GlbError:
+                meldung += 1
+            except BaseException as e:  # noqa: BLE001 — jede fremde Ausnahme ist der Fund
+                fehler.append((nummer, weg, type(e).__name__, str(e)[:120], info))
+            else:
+                zahl += 1
+                box = wert["bbox_szene"] if isinstance(wert, dict) else wert
+                if box is not None and not all(math.isfinite(v) for ecke in box for v in ecke):
+                    fehler.append((nummer, weg, "Box nicht endlich", box))
+        if nummer % 4 == 0:
+            try:
+                ergebnis = _durch_die_kette(pfad, "Y", tmp_path)
+            except BaseException as e:  # noqa: BLE001
+                fehler.append((nummer, "kette", type(e).__name__, str(e)[:120]))
+            else:
+                if ergebnis["status"] not in (kette.STATUS_OK, kette.STATUS_ABGELEHNT):
+                    fehler.append((nummer, "kette", ergebnis["status"]))
+    assert not fehler, f"{len(fehler)} Fälle: {fehler[:3]}"
+    assert meldung >= 100 and zahl >= 40, (meldung, zahl)      # beide Ausgaenge kommen vor
+
+
+M1_SAETZE = {"radius_mal_scale": "Radius ist nicht endlich",
+             "rotation_1e200": "Radius ist nicht endlich", "scale_1e160": "Radius ist nicht endlich",
+             "verschiebung_summe": "Instanz-Box nicht endlich"}
+
+
+@pytest.mark.parametrize("fall", sorted(M1_SAETZE))
+def test_b4_m1_die_meldung_nennt_die_stelle_der_rechnung(tmp_path, fall):
+    """Die Pruefung sitzt an der Rechnung, nicht erst spaeter: die Meldung nennt sie."""
+    pfad = _schreibe_modell(tmp_path, fall, M1_FAELLE[fall]())
+    for glbbox_weg in (lambda: glbbox.szenenbox(pfad, up_axis="Y"),
+                       lambda: glbbox.bauwerksbox(pfad, up_axis="Y")):
+        with pytest.raises(glbbox.GlbError) as e:
+            glbbox_weg()
+        assert M1_SAETZE[fall] in str(e.value), str(e.value)[:300]

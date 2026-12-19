@@ -335,6 +335,24 @@ def _mesh_befund(js: dict, index):
             for i in range(3):
                 lo[i] = min(lo[i], mn[i])
                 hi[i] = max(hi[i], mx[i])
+            # Seit A1235 R2: Morph-Ziele. Die Box umfasst die Basis und je Ziel die Basis plus
+            # die Verschiebung des Ziels; die Gewichte (am Mesh, von einer Animation aenderbar)
+            # zaehlen nicht. Zu gross messen ist fuer die Visbox sicher, zu klein nicht.
+            if "targets" in prim:
+                if not isinstance(prim["targets"], list):
+                    raise GlbError(f"{was}: 'targets' ist keine Liste, sondern "
+                                   f"{type(prim['targets']).__name__}.")
+                for z, ziel in enumerate(prim["targets"]):
+                    if not isinstance(ziel, dict):
+                        raise GlbError(f"{was}, Morph-Ziel {z}: kein Objekt, sondern "
+                                       f"{type(ziel).__name__}.")
+                    if "POSITION" not in ziel:
+                        continue          # ein Ziel ohne POSITION verschiebt keine Punkte
+                    dmn, dmx = _accessor_mass(js, ziel["POSITION"], "VEC3",
+                                              f"{was}, Morph-Ziel {z}")
+                    for i in range(3):
+                        lo[i] = min(lo[i], mn[i] + dmn[i])
+                        hi[i] = max(hi[i], mx[i] + dmx[i])
     except GlbError as e:
         return None, str(e)
     return (lo, hi), ""
@@ -405,12 +423,23 @@ def _instanz_befund(js: dict, grenzen, ext):
         if "SCALE" in spannen:
             mn, mx = spannen["SCALE"]
             groesste = max(abs(v) for v in mn + mx)
-        radius = math.sqrt(sum(max(abs(lo[i]), abs(hi[i])) ** 2 for i in range(3))) * groesste
+        # Seit A1235 R2: kein ``** 2`` mehr. Ein Quadrat von mehr als etwa 1,3e154 wirft in
+        # Python OverflowError (kein inf) und stuerzte die Kette. ``m * m`` laeuft dagegen zu
+        # inf ueber und wirft nichts; ist die Summe der Quadrate oder der Radius (auch mal
+        # der groessten Skalierung) nicht endlich, ist das Mass nicht rechenbar: GlbError
+        # ueber den Grund, an der Stelle der Rechnung und ohne breites ``except``.
+        fern = [max(abs(lo[i]), abs(hi[i])) for i in range(3)]
+        radius = math.sqrt(sum(m * m for m in fern)) * groesste
+        if not math.isfinite(radius):
+            return None, (f"Instanz mit Drehung oder Skalierung: der Radius ist nicht endlich "
+                          f"(Mass bis {max(fern)}, groesste Skalierung {groesste}).")
         lo, hi = [-radius] * 3, [radius] * 3
     if "TRANSLATION" in spannen:
         tmin, tmax = spannen["TRANSLATION"]
         lo = [lo[i] + tmin[i] for i in range(3)]
         hi = [hi[i] + tmax[i] for i in range(3)]
+    if not all(math.isfinite(v) for v in lo + hi):
+        return None, f"Instanz-Box nicht endlich ({lo}, {hi})."
     return (lo, hi), ""
 
 
@@ -490,15 +519,19 @@ def knotenboxen(js: dict) -> dict:
                 lo, hi = grenzen
                 elo = [math.inf] * 3
                 ehi = [-math.inf] * 3
+                endlich = True
                 for bx in (lo[0], hi[0]):
                     for by in (lo[1], hi[1]):
                         for bz in (lo[2], hi[2]):
                             for i in range(3):
                                 v = (welt[i][0] * bx + welt[i][1] * by
                                      + welt[i][2] * bz + welt[i][3])
+                                # Seit A1235 R2 je Ecke: ein nan (inf mal 0) wuerde von
+                                # min/max still uebergangen und liesse eine zu kleine Box.
+                                endlich = endlich and math.isfinite(v)
                                 elo[i] = min(elo[i], v)
                                 ehi[i] = max(ehi[i], v)
-                if all(math.isfinite(v) for v in elo + ehi):
+                if endlich:
                     gefunden.append((name, elo, ehi))
                 else:
                     # Endliche Werte, aber die Transformation laeuft ueber (1e300 · 1e300).
