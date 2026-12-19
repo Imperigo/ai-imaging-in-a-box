@@ -87,7 +87,8 @@ _ABRUF_SCHALTER = {"--fail", "--silent", "--show-error", "--location", "--remote
                    "--proto==https", "--proto", "=https", "--tlsv1.2", "--https-only"}
 _ABRUF_SCHALTER_KURZ = re.compile(r"^-[fsSLOq#]+$")
 _ABRUF_MIT_DATEI = {"-o", "--output", "--output-document", "-P", "--directory-prefix"}
-_PIP_SCHALTER = {"--disable-pip-version-check", "--require-hashes", "--only-binary=:all:", "--no-deps"}
+_PIP_SCHALTER = {"--disable-pip-version-check", "--require-hashes", "--only-binary=:all:", "--no-deps",
+                 "--isolated"}   # A1229 R2: pip ohne pip.conf und ohne PIP_*-Umgebung
 _PIP_DATEIEN = {"$anf", "$hier/anforderungen-linux.txt"}
 _PIP_PAKETE = {"$whl"}
 _PY_NETZ = re.compile(r"^(urllib|http|socket|ssl|requests|urllib3|httpx|aiohttp|ftplib|smtplib|poplib|"
@@ -896,6 +897,9 @@ def _interpreter_befunde(cmd: Befehl, lesung: Lesung) -> list[str]:
         modul = rest[1].wort if len(rest) > 1 else ""
         if modul == "venv":
             return []
+        if modul == "aiimaging.bausteine" and "-I" in [x.wort for x in args[:i]] \
+                and [x.wort for x in rest[2:]] in ([], ["--zeigen"]):
+            return []   # A1229 R2: die Bausteine holt Visbox selbst, nur aus seiner festen Tabelle
         if modul != "pip":
             return [f"Python startet das Modul {modul or '(keins)'}"]
         pip = rest[2:]
@@ -1071,19 +1075,176 @@ def fremde_woerter(text: str, erlaubt=ERLAUBTE_HOSTS) -> list[str]:
     return aus
 
 
+# =========================================================================== Erlaubnisliste (A1229 Runde 2)
+# G-A1229 R1 zeigte: eine Sperrliste (ABRUFER, NETZBEFEHLE, UMWEGE) findet nur die Umwege, die sie kennt
+# (Interpreter-Variable umbelegt, find -exec, Lader, mapfile -C, .curlrc, pip.conf, Proxy-Name zur
+# Laufzeit). Seit Runde 2 enthält das Skript keinen Netzbefehl mehr, und ``erlaubnis_befunde`` prüft es
+# umgekehrt: grün ist nur, was in den festen Listen der A1178-Probe steht, alles andere ist rot.
+
+#: Ausdrücke in ``${…}``, die etwas setzen, umlenken oder Text als Code lesen.
+_PARAM_SETZT = re.compile(r"^#?[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?:?=")
+_PARAM_INDEX = re.compile(r"^#?[A-Za-z_][A-Za-z0-9_]*\[([^\]]*)\]")
+_ZUWEISUNG = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?=)")
+
+
+@dataclass(frozen=True)
+class Erlaubnis:
+    """Die festen Listen, gegen die ``erlaubnis_befunde`` das Skript liest (genannt in der A1178-Probe)."""
+    befehle: frozenset            # einfache Befehle und Eingebaute, die keinen Text als Code ausführen
+    funktionen: frozenset         # die Funktionen, die das Skript selbst definiert
+    aufrufe: dict                 # Befehlswort (roh) -> Menge der erlaubten Argumentlisten (roh), genau
+    nur_in: dict                  # Befehlswort (roh) -> Funktion, in der es allein stehen darf
+    argumente: dict               # Befehl -> Menge der erlaubten Argumentlisten (roh), genau
+    namen: frozenset              # Variablen, die das Skript setzen darf
+    anker: dict                   # Variable -> die einzigen Zeilen (roh), die sie setzen dürfen
+    umleitungen: frozenset        # (Operator, Ziel roh)
+
+
+def _wort_befunde(t: Wort, lesung: Lesung) -> list[str]:
+    aus = []
+    if t.roh.startswith(("<(", ">(")):
+        aus.append(f"«{t.roh}»: Prozessersetzung")
+    for i in [int(m) for m in re.findall(f"{MARKE_AUF}(\\d+){MARKE_ZU}", t.wort)]:
+        e = lesung.ausdruecke[i]
+        if e.startswith(("$((", "$[")) or e.startswith("((") or e.startswith("$((("):
+            aus.append(f"«{e}»: Arithmetik (wertet Text als Code aus)")
+        elif e.startswith("`"):
+            aus.append(f"«{e}»: Backticks")
+        elif e.startswith("${"):
+            innen = e[2:-1]
+            if innen.startswith("!"):
+                aus.append(f"«{e}»: indirekte Erweiterung")
+            if _PARAM_SETZT.match(innen):
+                aus.append(f"«{e}»: Erweiterung setzt eine Variable")
+            if re.search(r"@[A-Za-z]$", innen):
+                aus.append(f"«{e}»: Umformung mit @ (kann Text als Code lesen)")
+            m = _PARAM_INDEX.match(innen)
+            if m and not re.fullmatch(r"[0-9]+|@|\*", m.group(1)):
+                aus.append(f"«{e}»: Feldindex ist Arithmetik")
+    return aus
+
+
+def _zuweisung_befund(roh: str, e: Erlaubnis, wo: str) -> list[str]:
+    m = _ZUWEISUNG.match(roh)
+    if not m:
+        return [f"«{roh}»: nicht lesbare Zuweisung ({wo})"]
+    name = m.group(1)
+    if name not in e.namen:
+        return [f"«{roh}»: setzt {name}, das nicht in der Liste der Variablen steht ({wo})"]
+    if m.group(2):
+        return [f"«{roh}»: Feldindex in der Zuweisung ({wo})"]
+    if name in e.anker and roh not in e.anker[name]:
+        return [f"«{roh}»: setzt {name} ausserhalb seiner Ankerzeilen ({wo})"]
+    return []
+
+
+def erlaubnis_befunde(text: str, e: Erlaubnis) -> list[str]:
+    """Rote Befunde der Erlaubnisliste. Leer heisst grün; was die Lesung nicht sicher kennt, ist rot."""
+    try:
+        lesung = lies_shell(text)
+    except Unlesbar as ex:
+        return [f"Skript nicht nach Shell-Regeln lesbar: {ex}"]
+    befunde: list[str] = []
+    if lesung.heredocs:
+        befunde.append("Here-Dokument im Skript (das Skript braucht keins)")
+    for name in funktions_namen(text):
+        if name not in e.funktionen:
+            befunde.append(f"Funktion {name} steht nicht in der Liste der Funktionen")
+    toks = lesung.tokens
+    for i, t in enumerate(toks):
+        if isinstance(t, Wort):
+            befunde += _wort_befunde(t, lesung)
+            if t.roh in ("[[", "]]", "function", "select", "coproc", "time"):
+                befunde.append(f"«{t.roh}»: nicht in der Erlaubnisliste")
+            if t.roh in ("for",) and (i == 0 or isinstance(toks[i - 1], Op)
+                                       or (isinstance(toks[i - 1], Wort) and toks[i - 1].roh in
+                                           ("do", "then", "else", "{", "!"))):
+                kopf = []
+                j = i
+                while j < len(toks) and not (isinstance(toks[j], Op) and toks[j].op in ("\n", ";")):
+                    kopf.append(toks[j].roh if isinstance(toks[j], Wort) else toks[j].op)
+                    j += 1
+                var = kopf[1] if len(kopf) > 1 else ""
+                zeile = " ".join(kopf)
+                if var not in e.namen:
+                    befunde.append(f"«{zeile}»: Schleifenvariable {var} steht nicht in der Liste")
+                elif var in e.anker and zeile not in e.anker[var]:
+                    befunde.append(f"«{zeile}»: setzt {var} ausserhalb seiner Ankerzeilen")
+        elif t.op == "(" and not (i > 0 and isinstance(toks[i - 1], Wort) and i + 1 < len(toks)
+                                  and isinstance(toks[i + 1], Op) and toks[i + 1].op == ")"):
+            befunde.append("«(»: Unterschale oder Arithmetik (( )) (nicht in der Erlaubnisliste)")
+        elif t.op in ("|&", "&") or t.op in ("<<", "<<-", "<<<"):
+            befunde.append(f"«{t.op}»: nicht in der Erlaubnisliste")
+    for cmd in befehle(lesung):
+        wo = f"in {cmd.funktion}" if cmd.funktion else "oben"
+        for op, ziel in cmd.umleitungen:
+            if (op, ziel.roh if ziel is not None else None) not in e.umleitungen:
+                befunde.append(f"Umleitung «{op} {ziel.roh if ziel is not None else ''}» nicht erlaubt ({wo})")
+        if not cmd.woerter:
+            for z in cmd.zuweisungen:
+                befunde += _zuweisung_befund(z.roh, e, wo)
+            continue
+        kopf = cmd.woerter[0].roh
+        args = tuple(w.roh for w in cmd.woerter[1:])
+        for z in cmd.zuweisungen:
+            if not (z.roh == "IFS=" and kopf == "read"):
+                befunde.append(f"«{z.roh} {kopf}»: Zuweisung vor einem Befehl geht in dessen Umgebung ({wo})")
+        if kopf in e.nur_in and cmd.funktion != e.nur_in[kopf]:
+            befunde.append(f"«{kopf}» steht ausserhalb von {e.nur_in[kopf]} ({wo})")
+        if kopf in e.aufrufe:
+            if args not in e.aufrufe[kopf]:
+                befunde.append(f"Aufruf «{kopf} {' '.join(args)}» steht nicht in der Liste der Aufrufe ({wo})")
+            continue
+        if kopf in e.funktionen:
+            continue
+        if kopf not in e.befehle:
+            befunde.append(f"Befehl «{kopf}» steht nicht in der Erlaubnisliste ({wo})")
+            continue
+        if kopf in e.argumente and args not in e.argumente[kopf]:
+            befunde.append(f"«{kopf} {' '.join(args)}»: Argumente nicht in der Liste ({wo})")
+        if kopf == "local":
+            for a in args:
+                befunde += _zuweisung_befund(a if "=" in a else a + "=", e, wo) if not a.startswith("-") \
+                    else [f"«local {a}»: Schalter nicht erlaubt ({wo})"]
+                n = _ZUWEISUNG.match(a if "=" in a else a + "=")
+                if n and n.group(1) in e.anker:
+                    befunde.append(f"«local {a}»: verdeckt die Ankervariable {n.group(1)} ({wo})")
+        if kopf == "read":
+            if len(args) != 2 or args[0] != "-r" or args[1] not in e.namen or args[1] in e.anker:
+                befunde.append(f"«read {' '.join(args)}»: nur «read -r <name>» ist erlaubt ({wo})")
+    return befunde
+
+
 # =========================================================================== Proben
 
 def _echt() -> str:
     return SKRIPT.read_text(encoding="utf-8")
 
 
+def _sperrliste(text: str) -> list[str]:
+    """Die Lesung aus Runde 1 am Skript ab Runde 2: ohne die Kette der festen Liste (die steht seit A1229
+    Runde 2 nicht mehr im Skript, sondern in ``src/aiimaging/bausteine.py``). Mit der Kette wäre jedes
+    Skript rot, weil ihre Ankerzeilen fehlen; die Fälle unten prüften dann nichts mehr."""
+    return skript_befunde(text, kette=False)
+
+
+def _probe(text: str) -> list[str]:
+    """Die Probe des Skripts ab Runde 2: Sperrliste (Runde 1) und Erlaubnisliste (Runde 2, die Listen der
+    A1178-Probe). Rot, wenn eine von beiden rot ist. Die Fälle, die in Runde 1 nur die Kette der festen
+    Liste fing (b_hole, adresse, Kettenfunktionen), fängt seit Runde 2 die Erlaubnisliste."""
+    from test_a1178_linux_paket import ERLAUBNIS   # erst hier: test_a1178 liest beim Laden diese Datei
+    return _sperrliste(text) + erlaubnis_befunde(text, ERLAUBNIS)
+
+
 def test_das_echte_skript_ist_gruen():
-    """Satz 3: die sieben erlaubten Adressen des echten Skripts bleiben grün, nichts sonst ist rot."""
-    assert skript_befunde(_echt()) == []
+    """Satz 3: das echte Skript ist nach Shell-Regeln grün (seit Runde 2 ohne jede Adresse)."""
+    assert _probe(_echt()) == []
 
 
 def test_das_echte_skript_nennt_genau_die_sieben_hosts():
-    assert genannte_hosts(_echt()) == ERLAUBTE_HOSTS
+    """Seit A1229 Runde 2 nennt das Skript keinen Host mehr; die sieben stehen in der Tabelle der Bausteine
+    (``test_a1178_linux_paket.test_die_erlaubten_hosts_werden_vom_skript_genau_gebraucht``)."""
+    assert genannte_hosts(_echt()) == set()
 
 
 def test_die_anforderungsliste_lenkt_pip_nicht_um():
@@ -1116,7 +1277,7 @@ SATZ1 = [
 
 @pytest.mark.parametrize("zeile", SATZ1)
 def test_satz1_shell_schreibweisen_sind_rot(zeile):
-    befunde = skript_befunde(_echt() + "\n" + zeile + "\n")
+    befunde = _probe(_echt() + "\n" + zeile + "\n")
     assert befunde, zeile
     assert any("fremd.example" in b or "Schema" in b or "Rechnerteil" in b or "Host" in b for b in befunde), befunde
 
@@ -1215,7 +1376,7 @@ SATZ2 = [
 
 @pytest.mark.parametrize("zeile", SATZ2)
 def test_satz2_laufzeit_argumente_sind_rot(zeile):
-    assert skript_befunde(_echt() + "\n" + zeile + "\n"), zeile
+    assert _probe(_echt() + "\n" + zeile + "\n"), zeile
 
 
 #: Gegenrichtung: Schreibweisen, die bash an einen erlaubten Host schickt, bleiben grün (keine Probe,
@@ -1231,7 +1392,8 @@ GRUEN = [
 
 @pytest.mark.parametrize("zeile", GRUEN)
 def test_feste_erlaubte_abrufe_bleiben_gruen(zeile):
-    assert skript_befunde(_echt() + "\n" + zeile + "\n") == []
+    """Gegenrichtung der Sperrliste (Runde 1). Die Erlaubnisliste (Runde 2) lässt curl gar nicht zu."""
+    assert _sperrliste(_echt() + "\n" + zeile + "\n") == []
 
 
 def test_die_shell_lesung_setzt_woerter_wie_bash_zusammen():
@@ -1255,4 +1417,4 @@ def test_die_shell_lesung_setzt_woerter_wie_bash_zusammen():
 ])
 def test_kaputte_eingaben_sind_rot(zeile):
     """Was die Probe nicht nach Shell-Regeln lesen kann, ist rot (nie still grün)."""
-    assert skript_befunde(_echt() + "\n" + zeile + "\n")
+    assert _sperrliste(_echt() + "\n" + zeile + "\n") and _probe(_echt() + "\n" + zeile + "\n")

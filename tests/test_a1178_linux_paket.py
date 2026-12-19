@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 from test_a1229_shell_adresse import ERLAUBTE_HOSTS as ERLAUBTE_HOSTS_A1229
-from test_a1229_shell_adresse import fremde_woerter, genannte_hosts, skript_befunde
+from test_a1229_shell_adresse import Erlaubnis, erlaubnis_befunde, fremde_woerter, genannte_hosts, skript_befunde
 
 WURZEL = Path(__file__).resolve().parents[1]
 FASSUNG = tomllib.loads((WURZEL / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -482,11 +482,65 @@ def _fremde_adressen(text: str, erlaubt=frozenset()) -> list[str]:
     return roh + [w for w in fremde_woerter(text, erlaubt) if w not in roh]
 
 
+#: A1229 Runde 2 (Entscheid Steuerung 19.12.2026 15:25 UTC, nach G-A1229 R1): Erlaubnisliste statt Sperrliste.
+#: Das Skript enthält keinen Netzbefehl; die Bausteine holt ``aiimaging.bausteine``. Grün ist das Skript nur,
+#: wenn jeder Befehl, jeder Interpreter-Aufruf (genau, mit allen Argumenten), jede Zuweisung (die Variablen,
+#: die einen Interpreter oder seine Argumente tragen, nur an ihren Ankerzeilen), jede Schleifenvariable und
+#: jede Umleitung in diesen Listen steht. Alles andere ist rot, auch was die Probe nicht kennt.
+ERLAUBTE_BEFEHLE = frozenset({
+    "[", "echo", "exit", "return", "shift", "break", "true", "set", "local", "read", "command", "cd", "pwd",
+    "uname", "id", "dirname", "readlink", "cut", "mkdir", "ln", "sed",
+})
+ERLAUBTE_FUNKTIONEN = frozenset({
+    "abweisen", "scheitern", "schreibbar", "fassung_von", "eigener_befehl", "fassung_der_umgebung"})
+_PIP_ANF = ("-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--require-hashes",
+            "--only-binary=:all:", "-r", '"$hier/anforderungen-linux.txt"')
+_PIP_WHL = ("-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-deps", '"$whl"')
+_BAUSTEINE = ("-I", "-m", "aiimaging.bausteine")
+ERLAUBTE_AUFRUFE = {
+    '"$1"': frozenset({("-c", '\'import sys; print("%d.%d" % sys.version_info[:2])\'')}),
+    '"$python"': frozenset({("-m", "venv", '"$ziel"')}),
+    '"$vpy"': frozenset({("-m", "pip", "--version"), _PIP_ANF, _PIP_WHL, _BAUSTEINE, _BAUSTEINE + ("--zeigen",)}),
+    '"$ziel/bin/python"': frozenset({("-m", "pip", "--version"), _BAUSTEINE, _BAUSTEINE + ("--zeigen",)}),
+    '"$ziel/bin/visbox"': frozenset({("--version",)}),
+    "fassung_von": frozenset({('"$kandidat"',), ('"$python"',)}),
+}
+ERLAUBNIS = Erlaubnis(
+    befehle=ERLAUBTE_BEFEHLE,
+    funktionen=ERLAUBTE_FUNKTIONEN,
+    aufrufe=ERLAUBTE_AUFRUFE,
+    nur_in={'"$1"': "fassung_von"},
+    argumente={
+        "command": frozenset({("-v", '"$kandidat"')}),
+        "sed": frozenset({("-n", "'2,25p'", '"$0"')}),
+        "set": frozenset({("-euo", "pipefail")}),
+        "ln": frozenset({("-s", '"$ziel/bin/visbox"', '"$befehl"')}),
+    },
+    namen=frozenset({"python", "vpy", "ziel", "hier", "whl", "w", "kandidat", "befehl", "daten", "modus", "f",
+                     "vf", "libs", "d", "ordner", "zeile", "v", "fassung", "venv_rat"}),
+    anker={
+        "python": frozenset({'python=""', 'python="$2"', 'python="$(command -v "$kandidat")"'}),
+        "vpy": frozenset({'vpy="$ziel/bin/python"'}),
+        "ziel": frozenset({'ziel="$daten/visbox/venv"', 'ziel="$2"', 'ziel="$PWD/$ziel"'}),
+        "hier": frozenset({'hier="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"'}),
+        "whl": frozenset({'whl=""', 'whl="$w"'}),
+        "w": frozenset({'for w in "$hier"/visbox-*-py3-none-any.whl'}),
+        "kandidat": frozenset({"for kandidat in python3.12 python3.11 python3"}),
+        "befehl": frozenset({'befehl="$HOME/.local/bin/visbox"'}),
+        "daten": frozenset({'daten="${XDG_DATA_HOME:-$HOME/.local/share}"', 'daten="$HOME/.local/share"'}),
+    },
+    umleitungen=frozenset({(">", "/dev/null"), (">&", "1"), (">&", "2"), ("<", '"$ziel/pyvenv.cfg"')}),
+)
+
+
 def test_skript_und_anforderungen_nennen_keinen_fremden_rechner():
     text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
     assert _fremde_adressen(text, ERLAUBTE_HOSTS_SKRIPT) == [], "install-linux.sh"
-    # A1229: das ganze Skript nach Shell-Regeln, mit Abrufbefehlen und der Kette der festen Liste
-    assert skript_befunde(text, ERLAUBTE_HOSTS_SKRIPT) == [], "install-linux.sh (Shell-Lesung)"
+    # A1229: das ganze Skript nach Shell-Regeln (Sperrliste aus Runde 1, als zweite Lesung behalten)
+    assert skript_befunde(text, ERLAUBTE_HOSTS_SKRIPT, kette=False) == [], "install-linux.sh (Shell-Lesung)"
+    # A1229 Runde 2: Erlaubnisliste; und das Skript nennt keine Adresse mehr (die Bausteine holt Visbox)
+    assert erlaubnis_befunde(text, ERLAUBNIS) == [], "install-linux.sh (Erlaubnisliste)"
+    assert _adressen(text) == [] and genannte_hosts(text, ERLAUBTE_HOSTS_SKRIPT) == set(), "Adresse im Skript"
     assert _adressen((LINUX / "anforderungen-linux.txt").read_text(encoding="utf-8")) == []
 
 
@@ -521,10 +575,15 @@ def test_erlaubte_adressen_bleiben_gruen(zeile):
 
 
 def test_die_erlaubten_hosts_werden_vom_skript_genau_gebraucht():
-    """Keine tote Erlaubnis: jeder Host der Liste steht im Skript, und das Skript nennt keinen anderen."""
-    text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
-    genannt = {_host(u) for u in _adressen(text)} | genannte_hosts(text, ERLAUBTE_HOSTS_SKRIPT)
+    """Keine tote Erlaubnis: jeder Host der Liste steht in der festen Tabelle der Bausteine, und sie nennt
+    keinen anderen. Seit A1229 Runde 2 steht die Tabelle in ``src/aiimaging/bausteine.py``, nicht mehr im
+    Skript; das Skript nennt keinen Host (``test_skript_und_anforderungen_nennen_keinen_fremden_rechner``)."""
+    from aiimaging import bausteine
+    adressen = [f.adresse for f in bausteine.DATEIEN] + [b.bezug for b in bausteine.BAUSTEINE]
+    genannt = {urllib.parse.urlsplit(u).hostname for u in adressen}
     assert genannt == ERLAUBTE_HOSTS_SKRIPT, (sorted(genannt ^ ERLAUBTE_HOSTS_SKRIPT))
+    assert bausteine.ERLAUBTE_HOSTS == ERLAUBTE_HOSTS_SKRIPT
+    assert {urllib.parse.urlsplit(f.adresse).hostname for f in bausteine.DATEIEN} == bausteine.ABRUF_HOSTS
 
 
 def test_die_host_listen_sind_gleich():

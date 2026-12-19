@@ -32,7 +32,12 @@ Das Skript braucht Python 3.11 oder 3.12 und kein root. Es legt eine eigene Umge
 `~/.local/share/visbox/venv` an, installiert die Rechen-Umgebung mit festen Fassungen und
 Prüfsummen (`anforderungen-linux.txt`, nur fertige Wheels vom Standard-Paketindex) und legt
 den Befehl `visbox` nach `~/.local/bin`. Ein zweiter Lauf ergänzt nur. Die Modellgewichte
-liegen nicht im Paket; `visbox --selbsttest` nennt den Modellordner. Gebaut wird die Datei mit
+liegen nicht im Paket; `visbox --selbsttest` nennt den Modellordner. Blender, die
+IFC-Umgebung, Himmelsbilder und Texturen holt `./install-linux.sh --bausteine` (später
+`--nur-bausteine`): das Skript selbst enthält keinen Netzbefehl, es ruft nur
+`python -I -m aiimaging.bausteine` auf, und Visbox lädt ausschliesslich aus seiner festen Tabelle
+(`src/aiimaging/bausteine.py`, Adresse und SHA-256 je Datei, nur https, ohne Umgebungs-Proxy und
+ohne Weiterleitung auf einen anderen Host). Gebaut wird die Datei mit
 `python3 tools/linux_paket.py` (nach `dist/`, mit `SHA256SUMS`).
 
 **Aus dem Repo:** wie im nächsten Abschnitt.
@@ -179,7 +184,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **15954**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **16198**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---

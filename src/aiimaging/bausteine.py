@@ -1,0 +1,600 @@
+"""Bausteine holen (A1206, A1229 Runde 2): Blender, IFC-Umgebung, Himmelsbilder, Texturen.
+
+Das Installationsskript ``packaging/linux/install-linux.sh`` enthält seit A1229 Runde 2 keinen
+Netzbefehl mehr. ``install-linux.sh --bausteine`` ruft nur noch dieses Modul auf::
+
+    "$ziel/bin/python" -I -m aiimaging.bausteine            # holen
+    "$ziel/bin/python" -I -m aiimaging.bausteine --zeigen   # nur sagen, was fehlt; ohne Netz
+
+Erlaubnisliste statt Sperrliste (Entscheid Steuerung 19.12.2026, nach G-A1229 R1):
+
+* Geladen wird ausschliesslich aus der festen Tabelle ``DATEIEN`` unten (Adresse und SHA-256 je Datei).
+  Es gibt keine Nahtstelle von aussen: keine Umgebungsvariable, keine Datei, kein Schalter ändert
+  eine Adresse. Proben rufen die inneren Funktionen mit eigener Tabelle auf; ``main`` nie.
+* Nur ``https`` und nur die Hosts in ``ABRUF_HOSTS``; geprüft vor dem Abruf und bei jeder Weiterleitung.
+* Ein eigener ``OpenerDirector`` ohne Umgebungs-Proxy (``ProxyHandler({})``), ohne ``file:``, ``ftp:``
+  und ``data:``, mit einer Weiterleitung nur auf denselben Host und dasselbe Schema.
+* Keine Konfigurationsdatei wird gelesen (``.curlrc``, ``.wgetrc``, ``pip.conf``, ``.netrc``):
+  urllib liest keine, und pip läuft für die IFC-Umgebung mit ``--isolated``, ``--require-hashes``,
+  fester ``--index-url`` und einer Umgebung ohne Proxy- und ``PIP_*``-Variablen.
+* Jede Datei wird unter ``<ziel>.teil`` geladen, gegen die Prüfsumme geprüft und erst dann unter
+  ihrem Namen abgelegt; stimmt sie nicht, wird sie gelöscht, und der Baustein endet mit Fehler.
+
+Ausgang: 0 fertig; 2 abgewiesen, bevor etwas angelegt wurde; 3 mindestens ein Baustein abgebrochen
+(Satz je Baustein, ein neuer Lauf setzt fort); 130 Abbruch durch Signal (halbe Dateien entfernt).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import shlex
+import shutil
+import signal
+import ssl
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Baustein:
+    schluessel: str
+    name: str
+    fassung: str
+    lizenz: str
+    zustand: str      # geholt: Visbox holt ihn mit --bausteine; verlangt: der Nutzer holt ihn
+    bezug: str
+    satz: str
+
+
+@dataclass(frozen=True)
+class Datei:
+    schluessel: str
+    datei: str
+    adresse: str
+    sha256: str
+    name: str
+
+
+ORDNUNG = ("blender", "ifc", "himmel", "material", "umfeld", "sprache")
+GEHOLT = ("blender", "ifc", "himmel", "material")
+
+#: Die einzigen Hosts, von denen dieses Modul selbst lädt (``DATEIEN``). pip lädt die IFC-Umgebung vom
+#: Standard-Paketindex (``PIP_INDEX``); dessen Host steht in ``ERLAUBTE_HOSTS``.
+ABRUF_HOSTS = frozenset({"download.blender.org", "dl.polyhaven.org", "ambientcg.com"})
+#: Jeder Host, den Visbox für die Bausteine nennt oder abruft (Abruf, Bezugsort), Entscheid Steuerung
+#: 19.12.2026 13:05 UTC; die Probe ``tests/test_a1178_linux_paket.py`` führt dieselbe Liste.
+ERLAUBTE_HOSTS = frozenset({
+    "download.blender.org", "www.blender.org", "pypi.org", "polyhaven.com", "dl.polyhaven.org",
+    "ambientcg.com", "ollama.com",
+})
+PIP_INDEX = "https://pypi.org/simple"
+FRIST_S = 60.0
+MIN_FREI = 2 * 1024 * 1024 * 1024
+MAX_KARTE = 200 * 1024 * 1024
+KARTEN = ("Color", "Roughness", "NormalGL", "Displacement", "AmbientOcclusion")
+SATZ_NEU = "Nächster Schritt: Netz und freien Platz prüfen und «./install-linux.sh --nur-bausteine» erneut starten (Fertiges bleibt, ein neuer Lauf setzt fort). Stimmt die Prüfsumme auch dann nicht, hat die Quelle die Datei geändert: nichts davon verwenden und es melden."
+
+# Tabelle. Fassung, Prüfsumme, Lizenz und Bezugsort stehen nur hier (und, für die IFC-Umgebung, in ihrer
+# Anforderungsliste); HINWEIS-LIZENZEN.txt führt dieselben Bausteine.
+
+BAUSTEINE = (
+    Baustein('blender', 'Blender', '5.2.2', 'GPL-3.0-or-later (Binär-Release), nur als eigener Prozess', 'geholt', 'https://www.blender.org/download/', 'Blender 5.2.2 (rund 380 MB) von download.blender.org laden und entpacken.'),
+    Baustein('ifc', 'IFC-Umgebung', 'IfcOpenShell 0.8.5', 'LGPL-3.0-or-later (das Wheel bindet CGAL, GPL-3.0-or-later, ein), nur im eigenen Environment', 'geholt', 'https://pypi.org/project/ifcopenshell/0.8.5/', 'IfcOpenShell 0.8.5 mit trimesh in einer eigenen Umgebung anlegen (fertige Wheels vom Paketindex, jedes mit Prüfsumme).'),
+    Baustein('himmel', 'Himmelsbilder', '8 Vorgabe-Himmel in 2k (Poly Haven, Stand 19.12.2026)', 'CC0-1.0', 'geholt', 'https://polyhaven.com/hdris', 'Acht Himmelsbilder (2k) von Poly Haven laden.'),
+    Baustein('material', 'Texturen', '11 Materialien in 1K-JPG (ambientCG, Stand 19.12.2026)', 'CC0-1.0', 'geholt', 'https://ambientcg.com', 'Elf Materialien (1K-JPG) von ambientCG laden und die Karten ablegen.'),
+    Baustein('umfeld', 'Umfeld-Modelle', 'Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG Grass004', 'CC0-1.0', 'verlangt', 'https://polyhaven.com/models', 'Bäume, Büsche, Autos, Gras und Asphalt lädt Visbox beim ersten Umfeld-Knoten selbst, mit Prüfsumme, in den Ordner AIIMAGING_UMFELD_ORDNER; das Skript holt sie nicht, weil die feste Adresse des Kenney-Pakets seit dem 19.12.2026 kein Zip mehr liefert und Poly Haven nur MD5 nennt.'),
+    Baustein('sprache', 'Sprachmodell', 'qwen3:14b über Ollama', 'Apache-2.0 (qwen3:14b), MIT (Ollama)', 'verlangt', 'https://ollama.com/download', 'Das Sprachmodell für «Lot» (rund 9 GB) holt das Skript nicht: Ollama von ollama.com installieren (eigenes Programm, eigener Dienst) und danach «ollama pull qwen3:14b» ausführen.'),
+)
+
+DATEIEN = (
+    Datei('blender', 'blender-5.2.2-linux-x64.tar.xz', 'https://download.blender.org/release/Blender5.2/blender-5.2.2-linux-x64.tar.xz', '84098912789dc450e95697c4184fb8a90acbe5111c2ba4aede3fecb57806a168', 'blender-5.2.2'),
+    Datei('himmel', 'morgen__kloppenheim_06_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloppenheim_06_puresky_2k.hdr', '99451201586489ef3288c97bfac2a2ac232a5491c51a1faf0ec8ea39f3ccd533', 'morgen'),
+    Datei('himmel', 'mittag__kloofendal_43d_clear_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_43d_clear_puresky_2k.hdr', '462a3cc63bfcd9fe0299137a0f33f4ade84e237f4cb6115fe46f5ab400693fe6', 'mittag'),
+    Datei('himmel', 'abend__belfast_sunset_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/belfast_sunset_puresky_2k.hdr', '273003109ca1cfb798ce6b96e09ac8440f763d0ef0c376bbe77492613540b4a3', 'abend'),
+    Datei('himmel', 'blaue-stunde__qwantani_dusk_2_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/qwantani_dusk_2_puresky_2k.hdr', '440d1b5d29c79bea0985a13777642df6829e80399602a9d5f39bc20203ae6d1b', 'blaue-stunde'),
+    Datei('himmel', 'bedeckt__overcast_soil_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/overcast_soil_puresky_2k.hdr', '5414e1ac0c35e451d28595b2a2cba05e2ca301fdeb755b0a469408443093dafc', 'bedeckt'),
+    Datei('himmel', 'nebel__kloofendal_misty_morning_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_misty_morning_puresky_2k.hdr', 'a59683cd08861fb18d69ee8f3938f50ec81c6feda5381e8b8576f340d5a25bb1', 'nebel'),
+    Datei('himmel', 'winter__snow_field_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/snow_field_2k.hdr', 'b805424b9703b826cf86b9b35a3935ee1fcd824af0b15b50654df028fe68780d', 'winter'),
+    Datei('himmel', 'weiss__white_studio_06_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/white_studio_06_2k.hdr', 'bc09cfa14109c988379eda025c99d2fe83552511d8a4dd7a78289ecc0f2a6f30', 'weiss'),
+    Datei('material', 'Concrete037_1K-JPG.zip', 'https://ambientcg.com/get?file=Concrete037_1K-JPG.zip', 'fc852504651b764b586636e1239a03d061fab0796c6dc33639f6bfd6caecc7f7', 'sichtbeton-sandgestrahlt'),
+    Datei('material', 'Concrete002_1K-JPG.zip', 'https://ambientcg.com/get?file=Concrete002_1K-JPG.zip', '625d804cc77136532e4211dd92ac62fc43459bbf2abb5749014d351ecb24b905', 'sichtbeton-schalungsglatt'),
+    Datei('material', 'Wood096_1K-JPG.zip', 'https://ambientcg.com/get?file=Wood096_1K-JPG.zip', '3aa0d5cddd866f5993c03a1a9bb036c1f7e82695cdf40f765cbea9faf91684ef', 'fichte'),
+    Datei('material', 'Bricks101_1K-JPG.zip', 'https://ambientcg.com/get?file=Bricks101_1K-JPG.zip', '0de30f3f5e78086a6b475c38b138ae116945eb61144b51aea1e892deb9233199', 'backstein'),
+    Datei('material', 'Bricks054_1K-JPG.zip', 'https://ambientcg.com/get?file=Bricks054_1K-JPG.zip', '0477cfdf106190768b599ef92f408f585cf8be98c756f331916a29cd1fc29558', 'klinker'),
+    Datei('material', 'Rock004_1K-JPG.zip', 'https://ambientcg.com/get?file=Rock004_1K-JPG.zip', '92b65e63d69eddab1be06de52b9f20e1d907f1b04033f1fa94264a499fd8be7d', 'sandstein'),
+    Datei('material', 'Ground104_1K-JPG.zip', 'https://ambientcg.com/get?file=Ground104_1K-JPG.zip', 'bf8d7c4522963da37d6e8defaa1d0a84dbbe3667c857d56cd70ffb844f640486', 'stampflehm'),
+    Datei('material', 'Plaster002_1K-JPG.zip', 'https://ambientcg.com/get?file=Plaster002_1K-JPG.zip', '99d88bd74b8b764eb376f5bb52b5c4a432ff13b989e72882be517c9b2fa13a03', 'verputz-weiss-glatt'),
+    Datei('material', 'Plaster003_1K-JPG.zip', 'https://ambientcg.com/get?file=Plaster003_1K-JPG.zip', '3a47249643273c82c53d8d31c9caef43aec940a4c926cf0c74858a8e96631bf1', 'verputz-weiss-rau'),
+    Datei('material', 'Planks021_1K-JPG.zip', 'https://ambientcg.com/get?file=Planks021_1K-JPG.zip', '9a593ffe4194132bd8c881558b47107f2c3c739018bbdad12fca5d877c90746a', 'holzlattung-fichte'),
+    Datei('material', 'Wood090A_1K-JPG.zip', 'https://ambientcg.com/get?file=Wood090A_1K-JPG.zip', 'bb01c66af32d6b189aea56d6c4e533555038032c335f784241adca656138e245', 'dreischichtplatte'),
+)
+
+IFC_ANFORDERUNGEN = """\
+ifcopenshell==0.8.5 \
+    --hash=sha256:612e955ab0975bbc4134fe26c4c36d71a12525fd5c4b391573e6df3cd81713ec \
+    --hash=sha256:dd154b121815e25bc4890f030bf2bdd8d99b059448e0d1205ac81388a3d321f4
+shapely==2.2.0 \
+    --hash=sha256:5d61088e2ef71dafad0dd4fae8a521cc1f20da4a89d3096bab5b3260b39b3052 \
+    --hash=sha256:650a5f4d8a8e3c96982079d8c99b6ddbe6602bbd1e34c75c2b95dbc0d28ac997
+numpy==2.4.6 \
+    --hash=sha256:89cd468399cfd2504718f0ba50e410dca55a170b61a02ad92bb18c8a65186e93 \
+    --hash=sha256:90f9849678c75fe7afa2d348ac842c168b0a4d3d61919687216dfc547976d853
+isodate==0.7.2 \
+    --hash=sha256:28009937d8031054830160fce6d409ed342816b543597cece116d966c6d99e15
+python-dateutil==4.0.0 \
+    --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c
+tzdata==2026.6 \
+    --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec
+six==1.17.0 \
+    --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+lark==1.3.1 \
+    --hash=sha256:c629b661023a014c37da873b4ff58a817398d12635d3bbb2c5a03be7fe5d1e12
+typing-extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+trimesh==5.2.5 \
+    --hash=sha256:4e0bc8cfa393a2367d3a08a442f9f41e2de36537cb9f258ce7d7cba2d523f503
+"""
+
+
+class Fehler(Exception):
+    """Ein Baustein ist gescheitert; der Text ist der Satz für den Bericht."""
+
+
+class Abgewiesen(Exception):
+    """Abgewiesen, bevor etwas angelegt wurde (Ausgang 2)."""
+
+
+# --------------------------------------------------------------------------- Abruf
+
+class _NurGleicherHost(urllib.request.HTTPRedirectHandler):
+    """Weiterleitung nur auf dasselbe Schema, denselben Host und denselben Port, höchstens fünfmal."""
+
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        alt = urllib.parse.urlsplit(req.full_url)
+        neu = urllib.parse.urlsplit(urllib.parse.urljoin(req.full_url, newurl))
+        if (neu.scheme, neu.hostname, neu.port) != (alt.scheme, alt.hostname, alt.port) or neu.username \
+                or neu.password:
+            raise urllib.error.HTTPError(req.full_url, code, "Weiterleitung auf einen anderen Host abgelehnt",
+                                         headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def oeffner(*, http_erlaubt: bool = False) -> urllib.request.OpenerDirector:
+    """Der einzige Weg ins Netz: ohne Umgebungs-Proxy, nur https (http nur für lokale Proben)."""
+    o = urllib.request.OpenerDirector()
+    handler = [urllib.request.ProxyHandler({}), urllib.request.UnknownHandler(),
+               urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+               urllib.request.HTTPDefaultErrorHandler(), _NurGleicherHost(),
+               urllib.request.HTTPErrorProcessor()]
+    if http_erlaubt:
+        handler.append(urllib.request.HTTPHandler())
+    for h in handler:
+        o.add_handler(h)
+    return o
+
+
+def adresse_pruefen(url: str, hosts: frozenset, schemata: tuple = ("https",)) -> None:
+    """Rot (``Fehler``), wenn die Adresse nicht genau ein erlaubtes Schema und einen erlaubten Host hat."""
+    try:
+        t = urllib.parse.urlsplit(url)
+        t.port
+    except ValueError as e:
+        raise Fehler(f"die Adresse ist nicht lesbar ({e})") from None
+    if t.scheme not in schemata:
+        raise Fehler(f"die Adresse hat ein nicht erlaubtes Schema «{t.scheme}»")
+    if t.username is not None or t.password is not None or "\\" in t.netloc or not url.isascii():
+        raise Fehler("die Adresse hat einen Benutzerteil oder fremde Zeichen")
+    if (t.hostname or "") not in hosts:
+        raise Fehler(f"der Host «{t.hostname}» ist nicht erlaubt")
+
+
+def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, schemata: tuple = ("https",),
+         frist: float = FRIST_S, op: urllib.request.OpenerDirector | None = None) -> None:
+    """Eine Datei laden: erst ``<ziel>.teil``, Prüfsumme, dann ``ziel``. Bei jedem Fehler bleibt nichts liegen."""
+    adresse_pruefen(url, hosts, schemata)
+    if len(soll) != 64 or any(c not in "0123456789abcdef" for c in soll):
+        raise Fehler("die Prüfsumme in der Tabelle ist keine SHA-256")
+    op = op or oeffner()
+    teil = ziel.with_name(ziel.name + ".teil")
+    try:
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise Fehler(f"der Ordner für {ziel.name} liess sich nicht anlegen") from None
+    h = hashlib.sha256()
+    try:
+        anfrage = urllib.request.Request(url, headers={"User-Agent": "visbox-bausteine/1"})
+        with op.open(anfrage, timeout=frist) as q, open(teil, "wb") as o:
+            adresse_pruefen(q.geturl(), hosts, schemata)   # nach jeder Weiterleitung noch einmal
+            while True:
+                block = q.read(1 << 20)
+                if not block:
+                    break
+                h.update(block)
+                o.write(block)
+    except BaseException as e:
+        _weg(teil)
+        if isinstance(e, Fehler):
+            raise
+        if isinstance(e, urllib.error.HTTPError):
+            raise Fehler(f"die Quelle antwortet mit Zustand {e.code} ({e.msg})") from None
+        if isinstance(e, TimeoutError) or "timed out" in str(e):
+            raise Fehler(f"die Quelle antwortet nicht innerhalb von {frist:.0f} s") from None
+        if isinstance(e, Exception):
+            raise Fehler(f"der Abruf scheiterte ({type(e).__name__})") from None
+        raise
+    if h.hexdigest() != soll:
+        _weg(teil)
+        raise Fehler(f"die Prüfsumme stimmt nicht (erwartet {soll[:12]}…, erhalten {h.hexdigest()[:12]}…)")
+    os.replace(teil, ziel)
+
+
+def _weg(p: Path) -> None:
+    try:
+        p.unlink()
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------- Bausteine
+
+def name_ok(n: str) -> bool:
+    return bool(n) and n.isascii() and (n[0].isalnum()) and all(c.isalnum() or c in "._-" for c in n) \
+        and ".." not in n
+
+
+def datenordner() -> Path:
+    """``$XDG_DATA_HOME`` (nur ein absoluter Pfad), sonst ``~/.local/share``: wie das Skript."""
+    d = os.environ.get("XDG_DATA_HOME", "")
+    return Path(d) if d.startswith("/") else Path.home() / ".local" / "share"
+
+
+@dataclass
+class Lauf:
+    """Was ein Lauf braucht; ``main`` füllt es nur aus den festen Werten dieses Moduls."""
+    ordner: Path
+    bausteine: tuple = BAUSTEINE
+    dateien: tuple = DATEIEN
+    ifc_anforderungen: str = IFC_ANFORDERUNGEN
+    hosts: frozenset = ABRUF_HOSTS
+    schemata: tuple = ("https",)
+    op: urllib.request.OpenerDirector | None = None
+    ausfuehren: object = subprocess.run
+    python: str = sys.executable
+    frist: float = FRIST_S
+
+    def b(self, k: str) -> Baustein:
+        return next(x for x in self.bausteine if x.schluessel == k)
+
+    def d(self, k: str) -> list[Datei]:
+        return [x for x in self.dateien if x.schluessel == k]
+
+    def lade(self, url: str, ziel: Path, soll: str) -> None:
+        lade(url, ziel, soll, hosts=self.hosts, schemata=self.schemata, frist=self.frist, op=self.op)
+
+
+def tabelle_pruefen(lauf: Lauf) -> None:
+    schluessel = [b.schluessel for b in lauf.bausteine]
+    if tuple(schluessel) != ORDNUNG:
+        raise Abgewiesen("die Tabelle der Bausteine ist unvollständig oder ungeordnet")
+    for b in lauf.bausteine:
+        if b.zustand not in ("geholt", "verlangt") or not b.satz:
+            raise Abgewiesen(f"die Tabelle der Bausteine ist fehlerhaft (Baustein «{b.schluessel}»)")
+    for f in lauf.dateien:
+        if f.schluessel not in GEHOLT or not name_ok(f.datei) or not name_ok(f.name):
+            raise Abgewiesen(f"die Tabelle der Bausteine ist fehlerhaft (Datei «{f.datei}»)")
+
+
+def _blender_pfad(lauf: Lauf) -> Path | None:
+    d = lauf.d("blender")
+    if not d or not d[0].datei.endswith(".tar.xz"):
+        return None
+    return lauf.ordner / "blender" / d[0].datei[: -len(".tar.xz")] / "blender"
+
+
+def ort(lauf: Lauf, k: str) -> Path | None:
+    return {"blender": _blender_pfad(lauf), "ifc": lauf.ordner / "ifc-venv" / "bin" / "python",
+            "himmel": lauf.ordner / "himmel", "material": lauf.ordner / "material",
+            "umfeld": lauf.ordner / "umfeld"}.get(k)
+
+
+def _sauber_env() -> dict:
+    """Für Kindprozesse: nur Suchpfad und Heim; kein Proxy, kein PIP_*, kein OLLAMA_HOST, kein PYTHON*."""
+    return {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LANG": "C.UTF-8"}
+
+
+def da(lauf: Lauf, k: str) -> bool:
+    if k == "blender":
+        p = _blender_pfad(lauf)
+        return bool(p) and p.is_file() and os.access(p, os.X_OK)
+    if k == "ifc":
+        py = ort(lauf, "ifc")
+        if not (py.is_file() and os.access(py, os.X_OK)):
+            return False
+        v = lauf.b("ifc").fassung.split()[-1]
+        r = lauf.ausfuehren([str(py), "-I", "-c", "import sys, importlib.metadata as m; "
+                             "sys.exit(0 if m.version('ifcopenshell') == sys.argv[1] else 1)", v],
+                            capture_output=True, env=_sauber_env(), timeout=120)
+        return r.returncode == 0
+    if k == "himmel":
+        d = lauf.d("himmel")
+        return bool(d) and all((lauf.ordner / "himmel" / f.datei).is_file() for f in d)
+    if k == "material":
+        d = lauf.d("material")
+        return bool(d) and all((lauf.ordner / "material" / f"{f.name}__{f.datei[:-4]}_Color.jpg").is_file()
+                               for f in d)
+    if k == "sprache":
+        ollama = shutil.which("ollama", path="/usr/local/bin:/usr/bin:/bin")
+        if not ollama:
+            return False
+        try:
+            r = lauf.ausfuehren([ollama, "list"], capture_output=True, text=True, env=_sauber_env(), timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return r.returncode == 0 and any(z.startswith("qwen3:14b") for z in r.stdout.splitlines())
+    return False   # umfeld: Visbox lädt ihn selbst (verlangt)
+
+
+def _entpacke_tar(archiv: Path, roh: Path) -> None:
+    with tarfile.open(archiv, "r:xz") as t:
+        if hasattr(tarfile, "data_filter"):
+            t.extractall(roh, filter="data")
+            return
+        for m in t.getmembers():   # Python ohne Filter: nur gewöhnliche Dateien und Ordner im Ziel
+            p = (roh / m.name).resolve()
+            if not str(p).startswith(str(roh.resolve()) + os.sep) or not (m.isfile() or m.isdir()):
+                raise tarfile.TarError(f"unsicherer Eintrag {m.name}")
+        t.extractall(roh)
+
+
+def hole_blender(lauf: Lauf) -> None:
+    (f,) = lauf.d("blender")[:1] or (None,)
+    if f is None or not f.datei.endswith(".tar.xz"):
+        raise Fehler("die Datei in der Tabelle ist kein tar.xz")
+    top = f.datei[: -len(".tar.xz")]
+    archiv = lauf.ordner / "blender" / "_geladen" / f.datei
+    lauf.lade(f.adresse, archiv, f.sha256)
+    roh = Path(tempfile.mkdtemp(prefix=".entpackt-", dir=lauf.ordner / "blender"))
+    try:
+        try:
+            _entpacke_tar(archiv, roh)
+        except (tarfile.TarError, OSError, EOFError, ValueError):
+            raise Fehler(f"das Archiv {f.datei} liess sich nicht entpacken") from None
+        binar = roh / top / "blender"
+        if not binar.is_file():
+            raise Fehler(f"im Archiv {f.datei} fehlt {top}/blender")
+        binar.chmod(binar.stat().st_mode | 0o100)
+        endgueltig = lauf.ordner / "blender" / top
+        if endgueltig.exists():
+            shutil.rmtree(endgueltig)
+        os.replace(roh / top, endgueltig)
+    finally:
+        shutil.rmtree(roh, ignore_errors=True)
+
+
+def hole_ifc(lauf: Lauf) -> None:
+    venv = lauf.ordner / "ifc-venv"
+    py = venv / "bin" / "python"
+    v = lauf.b("ifc").fassung.split()[-1]
+    with tempfile.TemporaryDirectory(prefix="visbox-ifc-") as tmp:
+        anf = Path(tmp) / "anforderungen-ifc.txt"
+        anf.write_text(lauf.ifc_anforderungen, encoding="utf-8")
+        if not lauf.ifc_anforderungen.strip():
+            raise Fehler("die Anforderungsliste der IFC-Umgebung ist leer")
+        if "--index-url" in lauf.ifc_anforderungen or "--extra-index-url" in lauf.ifc_anforderungen \
+                or "--find-links" in lauf.ifc_anforderungen or "://" in lauf.ifc_anforderungen:
+            raise Fehler("die Anforderungsliste der IFC-Umgebung nennt eine Adresse")
+        env = _sauber_env()
+        ok = py.is_file() and lauf.ausfuehren([str(py), "-I", "-m", "pip", "--version"], capture_output=True,
+                                              env=env, timeout=120).returncode == 0
+        if not ok:
+            r = lauf.ausfuehren([lauf.python, "-I", "-m", "venv", str(venv)], capture_output=True, text=True,
+                                env=env, timeout=600)
+            if r.returncode != 0:
+                rest = " ".join((r.stderr or "").strip().splitlines()[-2:])
+                raise Fehler(f"die Umgebung ifc-venv liess sich nicht anlegen (Paket python3-venv fehlt?): {rest}")
+        r = lauf.ausfuehren([str(py), "-I", "-m", "pip", "install", "--isolated", "--no-input",
+                             "--disable-pip-version-check", "--require-hashes", "--only-binary=:all:",
+                             "--index-url", PIP_INDEX, "-r", str(anf)],
+                            capture_output=True, text=True, env=env, timeout=3600)
+        if r.returncode != 0:
+            rest = " ".join((r.stderr or r.stdout or "").strip().splitlines()[-3:])
+            raise Fehler(f"pip hat die IFC-Umgebung nicht installiert (Prüfsumme, Netz oder zu wenig Platz): {rest}")
+    if not da(lauf, "ifc"):
+        raise Fehler(f"in der IFC-Umgebung fehlt IfcOpenShell {v} nach der Installation")
+
+
+def hole_himmel(lauf: Lauf) -> None:
+    for f in lauf.d("himmel"):
+        ziel = lauf.ordner / "himmel" / f.datei
+        if ziel.is_file():
+            continue
+        print(f"  lade {f.datei}", flush=True)
+        try:
+            lauf.lade(f.adresse, ziel, f.sha256)
+        except Fehler as e:
+            raise Fehler(f"{f.datei}: {e}") from None
+
+
+def hole_material(lauf: Lauf) -> None:
+    for f in lauf.d("material"):
+        basis = f.datei[:-4] if f.datei.endswith(".zip") else f.datei
+        if (lauf.ordner / "material" / f"{f.name}__{basis}_Color.jpg").is_file():
+            continue
+        print(f"  lade {f.datei}", flush=True)
+        zipp = lauf.ordner / "material" / "_zips" / f.datei
+        try:
+            lauf.lade(f.adresse, zipp, f.sha256)
+        except Fehler as e:
+            raise Fehler(f"{f.datei}: {e}") from None
+        try:
+            z = zipfile.ZipFile(zipp)
+        except (zipfile.BadZipFile, OSError):
+            raise Fehler(f"{f.datei}: das Zip ist beschädigt") from None
+        with z:
+            namen = set(z.namelist())
+            if f"{basis}_Color.jpg" not in namen:
+                raise Fehler(f"{f.datei}: die Farbkarte {basis}_Color.jpg fehlt im Zip")
+            karten = [f"{basis}_{k}.jpg" for k in KARTEN if f"{basis}_{k}.jpg" in namen]
+            for m in karten:   # erst alle prüfen, dann ablegen: kein halber Satz Karten
+                if z.getinfo(m).file_size > MAX_KARTE:
+                    raise Fehler(f"{f.datei}: {m} ist grösser als 200 MB")
+            for m in karten:
+                aus = lauf.ordner / "material" / f"{f.name}__{m}"
+                teil = aus.with_name(aus.name + ".teil")
+                try:
+                    teil.write_bytes(z.read(m))
+                    os.replace(teil, aus)
+                finally:
+                    _weg(teil)
+
+
+HOLER = {"blender": hole_blender, "ifc": hole_ifc, "himmel": hole_himmel, "material": hole_material}
+
+
+def bericht(k: str, zustand: str, text: str) -> None:
+    print(f"  {k:<10s} {zustand:<12s} {text}", flush=True)
+
+
+def zeigen(lauf: Lauf) -> int:
+    tabelle_pruefen(lauf)
+    print("Bausteine nach der Installation (Fassung, Lizenz und Prüfsumme: HINWEIS-LIZENZEN.txt, Abschnitt 5):")
+    for k in ORDNUNG:
+        b = lauf.b(k)
+        if da(lauf, k):
+            bericht(k, "vorhanden", f"{b.name} {b.fassung}")
+        elif b.zustand == "geholt":
+            bericht(k, "verlangt", f"{b.name} fehlt noch. Mit «./install-linux.sh --nur-bausteine» holt Visbox "
+                                   f"es von {b.bezug} ({b.fassung}, {b.lizenz}).")
+        else:
+            bericht(k, "verlangt", f"{b.satz} Bezugsort: {b.bezug} ({b.fassung}, {b.lizenz})")
+    print("Alle auf einmal holen (ausser Umfeld-Modellen und Sprachmodell): ./install-linux.sh --bausteine   "
+          "(rund 1 GB, Netz nur jetzt)")
+    return 0
+
+
+def _schreibbar(p: Path) -> bool:
+    d = p
+    while not d.exists():
+        d = d.parent
+    return d.is_dir() and os.access(d, os.W_OK)
+
+
+def umgebungsdatei(lauf: Lauf) -> None:
+    ziel = lauf.ordner / "umgebung.sh"
+    zeilen = ["# Von Visbox geschrieben (A1206, A1229): die Orte der Bausteine.",
+              f"# Laden mit:  . {shlex.quote(str(ziel))}   (oder die Zeile in ~/.bashrc eintragen), "
+              "danach visbox starten."]
+    namen = {"blender": "AIIMAGING_BLENDER", "ifc": "AIIMAGING_IFC_PYTHON", "himmel": "AIIMAGING_HIMMEL_ORDNER",
+             "material": "AIIMAGING_MATERIAL_ORDNER"}
+    for k in GEHOLT:
+        if da(lauf, k):
+            zeilen.append(f"export {namen[k]}={shlex.quote(str(ort(lauf, k)))}")
+    zeilen.append(f"export AIIMAGING_UMFELD_ORDNER={shlex.quote(str(lauf.ordner / 'umfeld'))}")
+    teil = ziel.with_name(ziel.name + ".teil")
+    teil.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+    os.replace(teil, ziel)
+
+
+def _halbe_weg(ordner: Path) -> None:
+    if not ordner.exists():
+        return
+    for p in ordner.rglob("*"):
+        if p.name.endswith(".teil") and p.is_file():
+            _weg(p)
+        elif p.name.startswith(".entpackt-") and p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def holen(lauf: Lauf) -> int:
+    tabelle_pruefen(lauf)
+    if not _schreibbar(lauf.ordner):
+        raise Abgewiesen(f"in {lauf.ordner} kann nicht geschrieben werden. Nächster Schritt: die Rechte des "
+                         "eigenen Heimordners prüfen.")
+    d = lauf.ordner
+    while not d.exists():
+        d = d.parent
+    if shutil.disk_usage(d).free < MIN_FREI:
+        raise Abgewiesen(f"in {lauf.ordner} ist weniger als 2 GB frei; Blender und die übrigen Bausteine "
+                         "brauchen rund 1,5 GB. Nächster Schritt: Platz schaffen und das Skript mit "
+                         "--nur-bausteine erneut starten.")
+    try:
+        (lauf.ordner / "umfeld").mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise Abgewiesen(f"{lauf.ordner} liess sich nicht anlegen. Nächster Schritt: die Rechte des eigenen "
+                         "Heimordners prüfen.") from None
+    print("Hole die Bausteine (das Netz wird nur jetzt gebraucht; jede Datei wird gegen ihre Prüfsumme geprüft).",
+          flush=True)
+    status: dict[str, tuple[str, str]] = {}
+    fehler = 0
+    for k in GEHOLT:
+        b = lauf.b(k)
+        if da(lauf, k):
+            status[k] = ("vorhanden", f"{b.name} {b.fassung}")
+            continue
+        print(f"{b.name} ...", flush=True)
+        try:
+            HOLER[k](lauf)
+            status[k] = ("geholt", f"{b.name} {b.fassung}, {b.lizenz}")
+        except Fehler as e:
+            fehler += 1
+            status[k] = ("abgebrochen", f"{b.name}: {e}")
+            print(f"Visbox-Bausteine: Baustein {b.name} abgebrochen: {e}. {SATZ_NEU}", file=sys.stderr, flush=True)
+        finally:
+            _halbe_weg(lauf.ordner)
+    try:
+        umgebungsdatei(lauf)
+    except OSError:
+        print(f"Visbox-Bausteine: die Datei {lauf.ordner}/umgebung.sh liess sich nicht schreiben. Nächster "
+              "Schritt: die Rechte prüfen und das Skript erneut starten.", file=sys.stderr)
+    print("Bausteine:")
+    for k in GEHOLT:
+        bericht(k, *status[k])
+    for k in ("umfeld", "sprache"):
+        b = lauf.b(k)
+        bericht(k, "verlangt", f"{b.satz} Bezugsort: {b.bezug} ({b.fassung}, {b.lizenz})")
+    if (lauf.ordner / "umgebung.sh").is_file():
+        print(f"Die Orte für Visbox stehen in {lauf.ordner}/umgebung.sh; laden mit:  "
+              f". {shlex.quote(str(lauf.ordner / 'umgebung.sh'))}")
+    return 3 if fehler else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Der Einstieg für ``install-linux.sh``; nimmt nur die feste Tabelle dieses Moduls."""
+    ap = argparse.ArgumentParser(prog="python -I -m aiimaging.bausteine",
+                                 description="Bausteine von Visbox holen (nur aus der festen Tabelle).")
+    ap.add_argument("--zeigen", action="store_true", help="nur sagen, was fehlt; ohne Netz, ändert nichts")
+    a = ap.parse_args(argv)
+    lauf = Lauf(ordner=datenordner() / "visbox" / "bausteine")
+    alt = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+
+    def abbruch(_s, _f):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, abbruch)
+    try:
+        return zeigen(lauf) if a.zeigen else holen(lauf)
+    except Abgewiesen as e:
+        print(f"Visbox-Bausteine: {e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        _halbe_weg(lauf.ordner)
+        print("Visbox-Bausteine: abgebrochen (Signal). Halbe Dateien dieses Laufs sind entfernt; ein neuer Lauf "
+              "mit --nur-bausteine setzt fort.", file=sys.stderr)
+        return 130
+    finally:
+        for s, h in alt.items():
+            signal.signal(s, h)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
