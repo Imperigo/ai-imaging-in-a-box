@@ -89,8 +89,9 @@ FELDER_DER_FLAECHE = (
 #: ``herkunft`` trägt Prompt, Knoten und Pfade relativ zur Mappe (Regel 3), ``basis`` das
 #: geerbte Urteil (für das Zeichen ohne Belang, und es trüge wieder eine Herkunft),
 #: ``vorhanden`` gilt für den Projektordner und nicht für die Mappe — ob die Datei in der
-#: Mappe liegt, sieht die App dort selbst nach.
-NICHT_IN_DIE_MAPPE = ("herkunft", "basis", "vorhanden")
+#: Mappe liegt, sieht die App dort selbst nach. ``zuletzt_vermerkt`` ist die Vermerkzeit, nach
+#: der die Seite das jüngste Bild wählt (A0851); die App liest sie nicht, die Mappe braucht sie nicht.
+NICHT_IN_DIE_MAPPE = ("herkunft", "basis", "vorhanden", "zuletzt_vermerkt")
 
 #: Ein Dateiname in der Mappe: ein Name, kein Weg.
 DATEINAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png")
