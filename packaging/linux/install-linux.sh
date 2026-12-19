@@ -65,12 +65,13 @@ done
 case "$ziel" in /*) ;; *) ziel="$PWD/$ziel" ;; esac
 if [ "$modus" = "zeigen" ] || [ "$modus" = "nur" ]; then
   [ -x "$ziel/bin/python" ] || abweisen "unter $ziel ist Visbox nicht installiert; die Bausteine holt Visbox selbst. Nächster Schritt: zuerst «./install-linux.sh --bausteine» (oder ohne Schalter) starten, oder mit --ziel die Umgebung angeben."
+  # Der Aufruf ist hier der letzte Schritt: exec ersetzt das Skript durch das Modul. Der Ausgang des
+  # Moduls (0, 2, 3 oder 130) ist dann der Ausgang des Skripts, und ein Signal an das Skript trifft
+  # das Modul selbst (kein verwaister Prozess, keine halbe Datei).
   if [ "$modus" = "zeigen" ]; then
-    "$ziel/bin/python" -I -m aiimaging.bausteine --zeigen
-    exit 0
+    exec "$ziel/bin/python" -I -m aiimaging.bausteine --zeigen
   fi
-  "$ziel/bin/python" -I -m aiimaging.bausteine
-  exit 0
+  exec "$ziel/bin/python" -I -m aiimaging.bausteine
 fi
 
 # 2 · Python 3.11 oder 3.12
@@ -179,8 +180,9 @@ case ":$PATH:" in
 esac
 
 # 7 · Bausteine: Visbox holt sie selbst (siehe 3a); das Skript ruft nur diesen einen Befehl auf.
+# Mit --bausteine ist der Aufruf der letzte Schritt: exec, aus demselben Grund wie in 3a.
 if [ "$modus" = "bausteine" ]; then
-  "$vpy" -I -m aiimaging.bausteine
+  exec "$vpy" -I -m aiimaging.bausteine
 else
   "$vpy" -I -m aiimaging.bausteine --zeigen || echo "Hinweis: die Auskunft über die Bausteine liess sich nicht zeigen; «./install-linux.sh --bausteine-zeigen» sagt es später."
 fi

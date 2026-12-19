@@ -26,6 +26,13 @@ Stellvertreter-Pythons, die den Aufruf mitschreiben.
   «geholt von Visbox» oder «vom Nutzer zu holen»); der Teil aus A1183 steht unverändert. Hinweis und
   Liesmich nennen den Aufruf über das Modul und kein Skript, das selbst lädt.
 * Die Gegenprobe (Skill ``fabrik-bau`` 5b) steht als eigener Abschnitt unten; sie läuft gegen das Modul.
+* A1232 Runde 2 (G-A1232 R1, E1, E2, E4, E6): Das Skript ruft das Modul als letzten Schritt mit ``exec``
+  auf und reicht darum dessen Ausgang (2, 3, 130) unverändert weiter; ein Signal an das Skript trifft das
+  Modul selbst (``test_gp2_ein_signal_an_das_skript_*``: Ausgang 130, «abgebrochen (Signal)», keine halbe
+  Datei, kein lebender Modulprozess nach der Prozessliste). ``test_a1232r2_*`` prüft die vier Aufrufzeilen
+  des Skripts, den Ausgang je Schalter mit Stellvertreter-Pythons (2, 3, 130), die ``exec``-Erlaubnis und die
+  genaue Argumentliste von pip (kein zusätzlicher Index). Das Skript braucht kein ``trap``: kein Aufruf des
+  Moduls ist mehr ein Kind, auf das es warten müsste.
 
 **Was aus der Shell-Fassung wohin ging** (jeder frühere Fall ist umgestellt oder trägt hier den Satz):
 
@@ -388,8 +395,8 @@ exec {shlex.quote(sys.executable)} -I -c 'import sys; sys.path.insert(0, sys.arg
 """
 
 
-def _skript(tmp: Path, *args: str, schein_python: str = _SCHEIN_MODUL, vorab_python: str | None = None):
-    """Das Skript aus dem Repo mit Schein-System; ``vorab_python``: Text eines schon vorhandenen Ziel-Pythons."""
+def _skript_vorbereiten(tmp: Path, *args: str, schein_python: str = _SCHEIN_MODUL, vorab_python: str | None = None):
+    """Das Skript aus dem Repo mit Schein-System, noch nicht gestartet: (Befehl, Umgebung, Ziel, Heim)."""
     paket = tmp / "paket"
     paket.mkdir(exist_ok=True)
     shutil.copy(SKRIPT, paket / "install-linux.sh")
@@ -409,8 +416,14 @@ def _skript(tmp: Path, *args: str, schein_python: str = _SCHEIN_MODUL, vorab_pyt
         (ziel / "bin" / "python").write_text(vorab_python, encoding="utf-8")
         (ziel / "bin" / "python").chmod(0o755)
     env = {"PATH": f"{schein}:/usr/bin:/bin", "HOME": str(heim)}
-    r = subprocess.run(["bash", str(paket / "install-linux.sh"), "--ziel", str(ziel), "--python", str(schein / "python3.11"),
-                        *args], capture_output=True, text=True, env=env, timeout=120)
+    befehl = ["bash", str(paket / "install-linux.sh"), "--ziel", str(ziel), "--python", str(schein / "python3.11"), *args]
+    return befehl, env, ziel, heim
+
+
+def _skript(tmp: Path, *args: str, schein_python: str = _SCHEIN_MODUL, vorab_python: str | None = None):
+    """Das Skript aus dem Repo mit Schein-System; ``vorab_python``: Text eines schon vorhandenen Ziel-Pythons."""
+    befehl, env, ziel, heim = _skript_vorbereiten(tmp, *args, schein_python=schein_python, vorab_python=vorab_python)
+    r = subprocess.run(befehl, capture_output=True, text=True, env=env, timeout=120)
     return r, ziel, heim
 
 
@@ -452,6 +465,75 @@ def test_satz1_nur_bausteine_ruft_ohne_zeigen_nur_das_modul_auf(tmp_path):
     assert "Installiere" not in r.stdout, "--nur-bausteine installiert nichts"
 
 
+#: Die einzigen Zeilen des Skripts, die das Modul aufrufen (A1232 R2). Wo der Aufruf der letzte Schritt ist,
+#: steht ``exec``: das Skript wird dann selbst zum Modulprozess, reicht dessen Ausgang unverändert weiter und
+#: lässt bei einem Signal keinen verwaisten Prozess zurück (G-A1232 R1, E1, E2 und E6). Nur die Auskunft im
+#: Normallauf hat ``|| echo``: sie ist eine Zugabe und darf den Ausgang der Installation nicht ändern.
+MODUL_ZEILEN = (
+    'exec "$ziel/bin/python" -I -m aiimaging.bausteine --zeigen',
+    'exec "$ziel/bin/python" -I -m aiimaging.bausteine',
+    'exec "$vpy" -I -m aiimaging.bausteine',
+    '"$vpy" -I -m aiimaging.bausteine --zeigen || echo "Hinweis: die Auskunft über die Bausteine liess sich nicht zeigen; '
+    '«./install-linux.sh --bausteine-zeigen» sagt es später."',
+)
+
+
+def test_a1232r2_das_skript_ruft_das_modul_nur_in_diesen_vier_zeilen_auf():
+    """Jede Zeile mit dem Aufruf des Moduls steht in der Liste; keine ``|| true``, keine Unterschale, kein
+    Aufruf als Kind ohne ``exec`` (dann ginge ein Signal an das Skript am Modul vorbei, E6)."""
+    zeilen = [z.strip() for z in SKRIPT.read_text(encoding="utf-8").splitlines()
+              if "-m aiimaging.bausteine" in z and not z.lstrip().startswith("#")]
+    assert sorted(zeilen) == sorted(MODUL_ZEILEN), zeilen
+
+
+@pytest.mark.parametrize("zeile", [
+    pytest.param('exec 3<>/dev/tcp/fremd.example/80', id="exec-dev-tcp"),
+    pytest.param('exec "$vpy" -I -m aiimaging.bausteine --anders', id="exec-anderer-schalter"),
+    pytest.param('exec "$vpy" -m aiimaging.bausteine', id="exec-ohne-I"),
+    pytest.param('exec "$python" -m venv "$ziel"', id="exec-anderer-befehl"),
+    pytest.param('exec bash', id="exec-bash"),
+    pytest.param('exec "$vpy" -I -m aiimaging.bausteine </dev/null', id="exec-mit-umleitung"),
+    pytest.param('fassung_von() { exec "$vpy" -I -m aiimaging.bausteine; }', id="exec-in-funktion"),
+    pytest.param('MODUL=x exec "$vpy" -I -m aiimaging.bausteine', id="exec-mit-zuweisung"),
+    pytest.param('( exec "$vpy" -I -m aiimaging.bausteine )', id="exec-in-unterschale"),
+    pytest.param('trap \'kill $$\' TERM', id="trap-mit-text"),
+])
+def test_a1232r2_die_erlaubnis_fuer_exec_gilt_nur_fuer_die_drei_ankerzeilen(zeile):
+    """Die Erlaubnisliste (``ERLAUBNIS``) und die Sperrliste (``UMWEGE``) lassen ``exec`` nur in den drei
+    Zeilen zu, in denen das Skript zum Modulprozess wird; jede andere Form bleibt rot."""
+    import test_a1229_shell_adresse as t1229
+    text = SKRIPT.read_text(encoding="utf-8")
+    assert t1229._probe(text) == [], "das echte Skript muss grün sein"
+    assert t1229._probe(text + "\n" + zeile + "\n"), f"«{zeile}» bleibt grün"
+
+
+def _schein_mit_ausgang(rc: int) -> str:
+    """Schein-Python, dessen Modulaufruf mit ``rc`` endet (und mitschreibt, dass er gerufen wurde)."""
+    return t1178._SCHEIN_PYTHON.replace(
+        'echo "schein: unbekannter Aufruf $*" >&2; exit 9',
+        'if [ "$1 $2 $3" = "-I -m aiimaging.bausteine" ]; then shift 3; echo "$*" >> "$hier/baustein.log"; '
+        f'exit {rc}; fi\n'
+        'echo "schein: unbekannter Aufruf $*" >&2; exit 9')
+
+
+@pytest.mark.parametrize("rc", [2, 3, 130])
+@pytest.mark.parametrize("schalter", ["--bausteine", "--nur-bausteine", "--bausteine-zeigen"])
+def test_a1232r2_das_skript_reicht_den_ausgang_des_moduls_unveraendert_weiter(tmp_path, schalter, rc):
+    """E1 und E2 der Gegenlesung: ein Skript, das den Ausgang des Moduls verschluckt (``|| true``) oder
+    ändert, lässt Visbox «fertig» melden, obwohl ein Baustein fehlt. Das Modul endet mit 2 (abgewiesen),
+    3 (ein Baustein abgebrochen) oder 130 (Signal); das Skript endet genau so."""
+    if schalter == "--bausteine":
+        r, ziel, _ = _skript(tmp_path, schalter, schein_python=_schein_mit_ausgang(rc))
+    else:
+        vorab = f'#!/bin/sh\necho "$*" >> "$(dirname "$0")/baustein.log"\nexit {rc}\n'
+        r, ziel, _ = _skript(tmp_path, schalter, vorab_python=vorab)
+    assert r.returncode == rc, (schalter, rc, r.returncode, r.stdout[-400:], r.stderr[-400:])
+    erwartet = {"--bausteine": "", "--nur-bausteine": "-I -m aiimaging.bausteine",
+                "--bausteine-zeigen": "-I -m aiimaging.bausteine --zeigen"}[schalter]
+    log = (ziel / "bin" / "baustein.log").read_text().splitlines()
+    assert log == [erwartet], f"das Modul wurde nicht wie erwartet gerufen: {log}"
+
+
 # ------------------------------------------------------------------------------ Satz 2
 def test_satz2_eine_falsche_pruefsumme_bricht_nur_diesen_baustein_ab(server, tmp_path, monkeypatch):
     _heim(monkeypatch, tmp_path)
@@ -481,6 +563,29 @@ def test_satz2_ein_fehler_der_ifc_umgebung_bricht_nur_sie_ab(server, tmp_path, m
     assert len(pip) == 1 and "--require-hashes" in pip[0] and "--isolated" in pip[0], pip
 
 
+#: Die Argumente, mit denen das Modul pip für die IFC-Umgebung aufruft (Erlaubnisliste, A1232 R2, E4). Ein
+#: zusätzliches Argument, etwa ``--extra-index-url`` eines fremden Index, ``--find-links`` oder ``--trusted-host``,
+#: macht die Probe rot; auch jede andere Reihenfolge oder ein anderer Wert.
+PIP_ARGUMENTE = ["-I", "-m", "pip", "install", "--isolated", "--no-input", "--disable-pip-version-check",
+                 "--require-hashes", "--only-binary=:all:", "--index-url", "https://pypi.org/simple", "-r"]
+
+
+def test_a1232r2_pip_bekommt_genau_diese_argumente_und_keinen_fremden_index(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    aus = _Ausfuehren()
+    rc, _, fehler = _holen(_lauf(server, ausfuehren=aus))
+    assert rc == 0, fehler[-800:]
+    pip = [a for a in aus.aufrufe if "pip" in a and "--version" not in a]
+    assert len(pip) == 1, pip
+    argv = pip[0]
+    assert argv[1:1 + len(PIP_ARGUMENTE)] == PIP_ARGUMENTE, f"pip-Argumente weichen von der Erlaubnisliste ab: {argv}"
+    assert len(argv) == 1 + len(PIP_ARGUMENTE) + 1, f"zusätzliche Argumente: {argv[1 + len(PIP_ARGUMENTE) + 1:]}"
+    assert Path(argv[-1]).name == "anforderungen-ifc.txt", argv[-1]
+    assert B.PIP_INDEX == "https://pypi.org/simple"
+    for a in aus.aufrufe:   # auch die anderen Aufrufe von pip (Fassung prüfen) tragen keine Adresse
+        assert not any("://" in x for x in a if x != "https://pypi.org/simple"), a
+
+
 def test_satz2_jeder_geholte_baustein_hat_fassung_und_pruefsumme_an_einer_stelle():
     bausteine = {b.schluessel: b for b in B.BAUSTEINE}
     assert set(bausteine) == set(SECHS)
@@ -506,15 +611,25 @@ def test_satz3_der_hinweis_nennt_jeden_baustein_wie_die_tabelle():
     text = HINWEIS.read_text(encoding="utf-8")
     assert "5 · Bausteine nach dem Skript" in text
     teil = text.split("5 · Bausteine nach dem Skript", 1)[1]
+    eintraege: list[str] = []   # ein Eintrag beginnt mit «- »; umbrochene Zeilen setzen mit zwei Leerzeichen fort
+    offen = False
+    for z in teil.splitlines():
+        if z.startswith("- "):
+            eintraege.append(z)
+            offen = True
+        elif z.startswith("  ") and offen:
+            eintraege[-1] += " " + z.strip()
+        else:
+            offen = False
     for b in B.BAUSTEINE:
-        zeilen = [z for z in teil.splitlines() if z.startswith("- ") and b.name in z]
+        zeilen = [z for z in eintraege if b.name in z]
         assert len(zeilen) == 1, (b.schluessel, b.name, zeilen)
         z = zeilen[0]
         assert b.fassung in z and b.lizenz in z, (b.schluessel, z)
         erwartet = "geholt von Visbox" if b.zustand == "geholt" else "vom Nutzer zu holen"
         assert erwartet in z, (b.schluessel, erwartet, z)
         assert b.bezug in teil, (b.schluessel, b.bezug)
-    assert len([z for z in teil.splitlines() if z.startswith("- ")]) == len(SECHS)
+    assert len(eintraege) == len(SECHS), eintraege
 
 
 def test_satz4_der_teil_aus_a1183_steht_unveraendert():
@@ -685,6 +800,67 @@ def test_gp2_ein_signal_mitten_im_abruf_laesst_keine_halbe_datei_und_ein_neuer_l
     server.frei.set()
     rc, aus, fehler = _holen(_lauf(server, dateien=dateien))
     assert rc == 0 and _nur_baustein(aus, "blender") == "geholt", (aus[-800:], fehler[-800:])
+
+
+def _lebende(zeichen: str) -> dict[int, str]:
+    """Prozessnummer und Befehlszeile aller lebenden Prozesse, die ``zeichen`` nennen (Prozessliste /proc)."""
+    aus = {}
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit() or int(p.name) == os.getpid():
+            continue
+        try:
+            zeile = (p / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+            zustand = (p / "stat").read_text().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            continue
+        if zeichen in zeile and zustand != "Z":
+            aus[int(p.name)] = zeile.strip()
+    return aus
+
+
+def test_gp2_ein_signal_an_das_skript_mitten_im_abruf_endet_mit_130_ohne_lebenden_modulprozess(server, tmp_path, monkeypatch):
+    """G-A1232 R1, E6: die Eigenschaft gilt am Skript, nicht nur am Modul. SIGTERM an ``bash install-linux.sh``
+    mitten im Abruf: Ausgang 130, «abgebrochen (Signal)», keine halbe Datei, und danach lebt kein Modulprozess
+    mehr (Prozessliste). Ein Skript, das das Modul als Kind ohne ``exec`` und ohne ``trap`` ruft, endet mit
+    143 und lässt das Modul verwaist weiterladen."""
+    dateien = _dateien(server)
+    server.halb.add(f"/{TOP}.tar.xz")
+    konfig = tmp_path / "konfig.json"
+    konfig.write_text(json.dumps({"dateien": [list(dataclasses.astuple(d)) for d in dateien]}), encoding="utf-8")
+    vorab = ("#!/bin/sh\n"
+             '[ "$1 $2 $3" = "-I -m aiimaging.bausteine" ] || exit 99\n'
+             f"exec {shlex.quote(sys.executable)} -c 'import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]; "
+             f"import test_a1206_bausteine as T; T.fahre(sys.argv[3])' {shlex.quote(str(WURZEL / 'src'))} "
+             f"{shlex.quote(str(Path(__file__).parent))} {shlex.quote(str(konfig))}\n")
+    befehl, env, ziel, heim = _skript_vorbereiten(tmp_path, "--nur-bausteine", vorab_python=vorab)
+    aus, fehler = tmp_path / "aus.txt", tmp_path / "fehler.txt"   # Dateien statt Rohre: ein verwaister Prozess hielte Rohre offen
+    with aus.open("w") as a, fehler.open("w") as f:
+        p = subprocess.Popen(befehl, env=env, stdout=a, stderr=f, cwd=tmp_path)
+        try:
+            assert server.angefragt.wait(60), "der Lauf hat nie angefragt"
+            time.sleep(0.5)
+            assert _lebende(str(konfig)), "der Modulprozess läuft nicht, die Probe misst nichts"
+            p.send_signal(signal.SIGTERM)
+            rc = p.wait(timeout=60)
+            time.sleep(1.0)
+            uebrig = list(_lebende(str(konfig)).values())
+        finally:
+            for pid in _lebende(str(konfig)):   # nie etwas Lebendes zurücklassen, auch wenn die Probe rot ist
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+            if p.poll() is None:
+                p.kill()
+    assert rc == 130, (rc, aus.read_text()[-300:], fehler.read_text()[-300:])
+    assert "abgebrochen (Signal)" in fehler.read_text(), fehler.read_text()[-400:]
+    assert uebrig == [], f"nach dem Signal lebt noch ein Modulprozess: {uebrig}"
+    monkeypatch.setenv("HOME", str(heim))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    _kein_rest(heim)
+    assert not list((heim / ".local/share/visbox/bausteine/blender").glob("blender-5*/*")), "halber Baustein"
+    server.halb.clear()
+    server.frei.set()
+    rc2, aus2, fehler2 = _holen(_lauf(server, dateien=dateien))
+    assert rc2 == 0 and _nur_baustein(aus2, "blender") == "geholt", (aus2[-800:], fehler2[-800:])
 
 
 # 3 · Zeichen-Doppelgänger

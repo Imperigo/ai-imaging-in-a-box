@@ -30,6 +30,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from test_a1229_shell_adresse import ERLAUBTE_EXEC
 from test_a1229_shell_adresse import ERLAUBTE_HOSTS as ERLAUBTE_HOSTS_A1229
 from test_a1229_shell_adresse import Erlaubnis, erlaubnis_befunde, fremde_woerter, genannte_hosts, skript_befunde
 
@@ -504,6 +505,7 @@ ERLAUBTE_AUFRUFE = {
     '"$ziel/bin/python"': frozenset({("-m", "pip", "--version"), _BAUSTEINE, _BAUSTEINE + ("--zeigen",)}),
     '"$ziel/bin/visbox"': frozenset({("--version",)}),
     "fassung_von": frozenset({('"$kandidat"',), ('"$python"',)}),
+    "exec": ERLAUBTE_EXEC,   # A1232 R2: nur die drei Ankerzeilen, in denen das Skript zum Modulprozess wird
 }
 ERLAUBNIS = Erlaubnis(
     befehle=ERLAUBTE_BEFEHLE,

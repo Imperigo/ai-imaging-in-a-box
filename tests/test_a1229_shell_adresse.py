@@ -74,6 +74,14 @@ UMWEGE = {
     "parallel", "watch", "at", "batch", "crontab", "systemd-run", "nsenter", "chroot", "stdbuf", "nice",
     "ionice", "coproc", "shopt", "unset",
 }
+#: A1232 R2: ``exec`` steht nur in den drei Ankerzeilen, in denen das Skript sein letztes Wort dem Modul gibt
+#: (Argumentlisten roh, genau; ausserhalb von Funktionen). Jede andere Form ist ein Umweg und rot: ``exec`` mit
+#: Umleitung (``exec 3<>…``), mit anderem Befehl, mit anderen Argumenten, in einer Funktion.
+ERLAUBTE_EXEC = frozenset({
+    ('"$vpy"', "-I", "-m", "aiimaging.bausteine"),
+    ('"$ziel/bin/python"', "-I", "-m", "aiimaging.bausteine"),
+    ('"$ziel/bin/python"', "-I", "-m", "aiimaging.bausteine", "--zeigen"),
+})
 #: Variable Befehlswörter, die das Skript als Python bzw. als Visbox selbst aufruft.
 INTERPRETER_VARIABLEN = {"$python", "$vpy", "$venv/bin/python", "$ziel/bin/python", "$(b_ifc_python)", "$1"}
 VISBOX_VARIABLEN = {"$ziel/bin/visbox"}
@@ -994,6 +1002,9 @@ def skript_befunde(text: str, erlaubt=ERLAUBTE_HOSTS, *, kette: bool = True) -> 
                 befunde.append(f"ollama {' '.join(args)}: Abruf")
         elif name in NETZBEFEHLE:
             befunde.append(f"Netzbefehl «{name}»")
+        elif name == "exec" and not cmd.funktion and not cmd.umleitungen and not cmd.zuweisungen \
+                and tuple(w.roh for w in cmd.woerter[1:]) in ERLAUBTE_EXEC:
+            pass   # A1232 R2: das Skript wird selbst zum Modulprozess (Ausgang und Signale gehen durch)
         elif name in UMWEGE:
             befunde.append(f"Umweg «{name}» führt Text als Befehl aus")
         elif name == "command" and args[:1] != ["-v"]:
