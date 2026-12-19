@@ -614,8 +614,8 @@ def tafellauf(server, tmp_path_factory):
 def test_die_tafelprobe_kommt_durch_das_laden(tafellauf):
     """Die Probe selbst: Beide Male lief ``laden`` bis zum Ende (sonst stünde dort ein
     Fehlersatz, und «nichts geleert» hiesse nur «nichts versucht»)."""
-    assert re.fullmatch(r"2 Bilder, \d+ Läufe", tafellauf["start"]), tafellauf["start"]
-    assert re.fullmatch(r"2 Bilder, \d+ Läufe", tafellauf["laden"]), tafellauf["laden"]
+    assert re.fullmatch(r"2 Bilder ansehen, \d+ Läufe", tafellauf["start"]), tafellauf["start"]
+    assert re.fullmatch(r"2 Bilder ansehen, \d+ Läufe", tafellauf["laden"]), tafellauf["laden"]
 
 
 def test_ein_tipp_ohne_strich_gibt_keinen_neuen_schluessel(tafellauf):
@@ -763,7 +763,7 @@ def test_der_satz_zur_unterlage_steht_auf_der_seite_genau_einmal(server, mappe, 
 
     aus = json.loads(_seite_fahren(tmp_path, _KARTEN, sicht))
 
-    assert re.fullmatch(r"1 Bilder, \d+ Läufe", aus["stand"]), aus["stand"]
+    assert re.fullmatch(r"1 Bild ansehen, \d+ (Lauf|Läufe)", aus["stand"]), aus["stand"]
     assert aus["saetze"].count(satz) == 1, aus["saetze"]
 
 

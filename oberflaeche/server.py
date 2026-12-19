@@ -1144,6 +1144,10 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         "zeichen": zeichen,
         "satz": satz,
         "erzeugt": eintrag.get("erzeugt"),
+        # WANN ZULETZT VERMERKT (A0851 Runde 2, Mangel 2): ein Neuvermerk laesst den Eintrag an
+        # seiner Stelle und setzt nur diese Zeit neu. Die Seite waehlt danach das juengste Bild;
+        # ohne das Feld bliebe es starr die letzte Karte. `None`: aelterer Eintrag ohne das Feld.
+        "zuletzt_vermerkt": eintrag.get("zuletzt_vermerkt"),
         "herkunft": eintrag.get("herkunft") or {},
         "vorhanden": vorhanden,
         # DAS GEERBTE URTEIL BLEIBT EIN EIGENES FELD (E20). Es in `zeichen` zu mischen
