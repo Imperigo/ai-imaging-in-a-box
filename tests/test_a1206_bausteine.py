@@ -1,28 +1,57 @@
-"""A1206 «Bausteine nach dem Skript»: nach ``install-linux.sh`` fehlt kein Baustein ohne Satz.
+"""A1206 «Bausteine nach dem Skript», umgestellt mit A1232 «Alte Proben, neuer Weg»: Die Proben prüfen
+das Python-Modul ``aiimaging.bausteine``, nicht mehr die Shell-Tabelle des Skripts.
 
 **Der Anlass** (Sichtung 19.12.2026, Entwurf L13, Abnahmepunkt 2): Nach A1178 installierte das Skript
 die Rechen-Umgebung und Visbox, aber Blender, die IFC-Umgebung, die Himmelsbilder, die Texturen, die
-Umfeld-Modelle und das Sprachmodell für «Lot» musste der Nutzer selbst finden. Jetzt holt das Skript
-auf Wunsch (``--bausteine``) fünf davon von der offiziellen Quelle, jeden mit Fassung und Prüfsumme an
-einer Stelle, und das Sprachmodell verlangt es mit einem Satz; ohne den Schalter nennt es für jeden
-Baustein den Satz und den Bezugsort. Der Wunsch-Schalter hat einen Grund: Blender allein sind 380 MB,
-und die Proben der Reihe 1178 fahren das Skript ohne Netz bis zum Ende.
+Umfeld-Modelle und das Sprachmodell für «Lot» musste der Nutzer selbst finden. Jetzt holt Visbox auf
+Wunsch (``--bausteine``) fünf davon von der offiziellen Quelle, jeden mit Fassung und Prüfsumme an einer
+Stelle, und das Sprachmodell verlangt es mit einem Satz; ohne den Schalter nennt es für jeden Baustein
+den Satz und den Bezugsort. Blender allein sind 380 MB; darum der Wunsch-Schalter.
 
-**Was hier bewiesen wird** (alles ohne Netz: Stellvertreter für die Quellen, ``file://`` und 127.0.0.1):
+**Der neue Weg** (A1229 Runde 2): ``install-linux.sh`` enthält keinen Netzbefehl mehr. Es ruft nur
+``"$vpy" -I -m aiimaging.bausteine`` (mit ``--zeigen`` für die Auskunft) auf, und das Modul lädt
+ausschliesslich aus seiner festen Tabelle (``BAUSTEINE``, ``DATEIEN``). Es gibt keine Nahtstelle von
+aussen mehr: keine ``VISBOX_BAUSTEINE_TABELLE``, keine ``file://``-Quelle, keine Umgebungsvariable für die
+Frist. Darum prüft diese Datei das Modul von innen: ``B.holen`` mit einer Stellvertreter-Tabelle (Adressen
+auf einen Server auf 127.0.0.1, dazu ``http`` nur für diese Proben), und das Skript von aussen mit
+Stellvertreter-Pythons, die den Aufruf mitschreiben.
 
-* Satz 1: ein leerer Heimordner, ``--nur-bausteine`` mit Stellvertretern: jeder der sechs Bausteine ist
-  geholt oder mit Satz und Bezugsort verlangt, und die Umgebungsdatei nennt die Orte, an denen Visbox
-  sie findet. Dazu die Auskunft ohne Netz (``--bausteine-zeigen``) und der Lauf ohne Schalter.
-* Satz 2: eine falsche Prüfsumme bricht den einen Baustein mit Satz ab, nicht das ganze Skript.
-* Satz 3: ``HINWEIS-LIZENZEN.txt`` nennt jeden Baustein wie die Tabelle im Skript (Name, Fassung,
-  Lizenz, «geholt vom Skript» oder «vom Nutzer zu holen»); der Teil aus A1183 steht unverändert.
-* Die Gegenprobe (Skill ``fabrik-bau`` 5b) steht als eigener Abschnitt unten.
+**Was hier bewiesen wird** (alles ohne Netz):
+
+* Satz 1: ein leerer Heimordner, ``B.holen``: jeder der sechs Bausteine ist geholt oder mit Satz und
+  Bezugsort verlangt, und die Umgebungsdatei nennt die Orte, an denen Visbox sie findet. Dazu die
+  Auskunft (``--bausteine-zeigen``) und der Aufruf des Skripts mit und ohne Schalter.
+* Satz 2: eine falsche Prüfsumme bricht den einen Baustein mit Satz ab, nicht den ganzen Lauf.
+* Satz 3: ``HINWEIS-LIZENZEN.txt`` nennt jeden Baustein wie die Tabelle im Modul (Name, Fassung, Lizenz,
+  «geholt von Visbox» oder «vom Nutzer zu holen»); der Teil aus A1183 steht unverändert. Hinweis und
+  Liesmich nennen den Aufruf über das Modul und kein Skript, das selbst lädt.
+* Die Gegenprobe (Skill ``fabrik-bau`` 5b) steht als eigener Abschnitt unten; sie läuft gegen das Modul.
+
+**Was aus der Shell-Fassung wohin ging** (jeder frühere Fall ist umgestellt oder trägt hier den Satz):
+
+* gp1c (kaputte Tabelle als Datei, Zeilenform ``B|…``, ``F|…``): die Tabelle als Datei und ihre Textform
+  gibt es nicht mehr (``VISBOX_BAUSTEINE_TABELLE`` ist entfernt, A1229 R2). Die Eigenschaft «eine
+  fehlerhafte Tabelle endet mit einem Satz und ohne Abruf» trägt heute ``tabelle_pruefen``; sie ist hier
+  als ``test_gp1c_*`` gegen die Tabelle als Wert gefahren (falscher Zustand, unbekannter Baustein, fehlende
+  Zeile, fremder Dateiname) und dort in ``tests/test_a1229_bausteine_erlaubnis.py`` für Dateinamen mit Pfad.
+  Die Leerzeile als erlaubter Fall entfällt: eine Textform mit Leerzeilen gibt es nicht mehr.
+* gp1a, gp1b, gp2, gp3a, gp5a, gp5b, gp6a, gp6b, Satz 1 und 2: umgestellt auf ``B.holen`` bzw. ``B.main``.
+* gp3b, gp4, gp5c, gp5d, gp7 waren bisher nicht nachgezogen (die Shell-Tabelle trug sie, das Modul noch
+  nicht) und sind hier gegen das Modul nachgebaut; ``anhang/20261219-A1232/sabotage.py`` zeigt für jeden
+  eine passende Sabotage am Modul, bei der genau dieser Fall rot wird.
+* Nicht mehr prüfbar ohne Netz: das echte ``pip`` der IFC-Umgebung (feste ``--index-url`` auf pypi.org,
+  kein ``PIP_FIND_LINKS``, keine eigene Anforderungsdatei von aussen). Die Proben fahren die echte Prüfung
+  der Fassung (``da``) mit einem Stellvertreter für ``venv`` und ``pip``; das echte pip lief in A1229 R2
+  als bash-Nachweis in ``unshare -n`` (``anhang/20261219-A1229-r2/``) und läuft beim Heim-PC mit Netz.
 """
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import hashlib
 import http.server
 import io
+import json
 import os
 import re
 import shlex
@@ -30,21 +59,28 @@ import shutil
 import signal
 import socketserver
 import subprocess
+import sys
 import tarfile
 import threading
 import time
 import zipfile
+from collections import namedtuple
 from pathlib import Path
 
 import pytest
+import test_a1178_linux_paket as t1178
+
+from aiimaging import bausteine as B
 
 WURZEL = Path(__file__).resolve().parents[1]
 LINUX = WURZEL / "packaging" / "linux"
 SKRIPT = LINUX / "install-linux.sh"
 HINWEIS = LINUX / "HINWEIS-LIZENZEN.txt"
 LIESMICH = LINUX / "LIESMICH-LINUX.txt"
-SECHS = ("blender", "ifc", "himmel", "material", "umfeld", "sprache")
+MODUL = WURZEL / "src" / "aiimaging" / "bausteine.py"
+SECHS = B.ORDNUNG
 KARTEN = ("Color", "Roughness", "NormalGL", "Displacement", "AmbientOcclusion")
+TOP = "blender-5.2.2-linux-x64"
 
 #: Länge und Prüfsumme des Hinweises, wie A1184 ihn eingespielt hat (Kopf d7537b53): der Teil zu den
 #: nachgeladenen Paketen aus A1183 (Abschnitte 1 bis 4) bleibt Byte für Byte, A1206 hängt nur an.
@@ -52,26 +88,12 @@ HINWEIS_BASIS_LAENGE = 9833
 HINWEIS_BASIS_SHA256 = "c520c437bccdca0ede73a73d28367a9619780a2829fabace87f927ccb6a123fc"
 
 
-# ------------------------------------------------------------------------------ die Tabelle lesen
-def _tabelle_text() -> str:
-    text = SKRIPT.read_text(encoding="utf-8")
-    treffer = re.search(r"<<'TABELLE'\n(.*?)\nTABELLE\n", text, re.S)
-    assert treffer, "Die Tabelle der Bausteine (Heredoc TABELLE) steht nicht im Skript."
-    return treffer.group(1)
-
-
-def _zeilen(tabelle: str) -> list[list[str]]:
-    return [z.split("|") for z in tabelle.splitlines() if z.strip() and not z.lstrip().startswith("#")]
-
-
-def _bausteine(tabelle: str | None = None) -> dict[str, list[str]]:
-    """``B``-Zeilen: Schlüssel → [Schlüssel, Name, Fassung, Lizenz, Zustand, Bezugsort, Satz]."""
-    return {z[1]: z[1:] for z in _zeilen(tabelle or _tabelle_text()) if z[0] == "B"}
-
-
-def _dateien(tabelle: str | None = None) -> list[list[str]]:
-    """``F``-Zeilen: [Schlüssel, Datei, Adresse, Prüfsumme, Name]."""
-    return [z[1:] for z in _zeilen(tabelle or _tabelle_text()) if z[0] == "F"]
+def test_der_vorsatz_stimmt_mit_dem_modul_ueberein():
+    """Die Proben bauen ihre Stellvertreter aus der echten Tabelle; sie dürfen nicht an einer leeren hängen."""
+    assert tuple(b.schluessel for b in B.BAUSTEINE) == SECHS
+    assert len([d for d in B.DATEIEN if d.schluessel == "himmel"]) == 8
+    assert len([d for d in B.DATEIEN if d.schluessel == "material"]) == 11
+    assert [d.datei for d in B.DATEIEN if d.schluessel == "blender"] == [f"{TOP}.tar.xz"]
 
 
 # ------------------------------------------------------------------------------ Stellvertreter
@@ -79,120 +101,193 @@ def _sha(daten: bytes) -> str:
     return hashlib.sha256(daten).hexdigest()
 
 
-def _inhalt(schluessel: str, datei: str) -> bytes:
-    """Was der Stellvertreter für eine Datei der Tabelle ausliefert (Form wie die echte Quelle)."""
-    if schluessel == "blender":
-        puffer = io.BytesIO()
-        top = datei.removesuffix(".tar.xz")
-        with tarfile.open(fileobj=puffer, mode="w:xz") as t:
-            daten = b"#!/bin/sh\necho Blender stellvertreter\n"
-            info = tarfile.TarInfo(f"{top}/blender")
-            info.size, info.mode = len(daten), 0o755
+def _tar(top: str = TOP, *, mit_binary: bool = True, boese: bool = False) -> bytes:
+    puffer = io.BytesIO()
+    with tarfile.open(fileobj=puffer, mode="w:xz") as t:
+        def neu(name: str, daten: bytes, mode: int) -> None:
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(daten), mode
             t.addfile(info, io.BytesIO(daten))
-        return puffer.getvalue()
-    if schluessel == "himmel":
-        return b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n" + datei.encode()
-    if datei.endswith(".zip"):
-        puffer = io.BytesIO()
-        basis = datei.removesuffix(".zip")
-        with zipfile.ZipFile(puffer, "w") as z:
-            if schluessel == "material":
-                for karte in KARTEN:
-                    z.writestr(f"{basis}_{karte}.jpg", b"jpg " + karte.encode())
-                z.writestr(f"{basis}.blend", b"nicht gebraucht")
-            else:
-                raise AssertionError(f"kein Stellvertreter für {schluessel}/{datei}")
-        return puffer.getvalue()
-    raise AssertionError(f"kein Stellvertreter für {schluessel}/{datei}")
+        if mit_binary:
+            neu(f"{top}/blender", b"#!/bin/sh\necho Blender stellvertreter\n", 0o755)
+        neu(f"{top}/LIESMICH", b"abc", 0o644)
+        if boese:
+            neu("../ausbruch.txt", b"x", 0o644)
+    return puffer.getvalue()
 
 
-def _quellen(tmp: Path, *, falsch: dict[str, str] | None = None, tabelle: str | None = None) -> tuple[Path, Path]:
-    """Stellvertreter-Quellen und eine Tabelle, die auf sie zeigt (Zeilen B unverändert aus dem Skript).
+def _zip(basis: str, *, farbe: bool = True, gross: bool = False) -> bytes:
+    puffer = io.BytesIO()
+    with zipfile.ZipFile(puffer, "w", zipfile.ZIP_DEFLATED if gross else zipfile.ZIP_STORED) as z:
+        if farbe:
+            z.writestr(f"{basis}_Color.jpg", b"jpg Color")
+        for karte in KARTEN[1:]:
+            if gross and karte == "NormalGL":
+                continue
+            z.writestr(f"{basis}_{karte}.jpg", b"jpg " + karte.encode())
+        if gross:
+            z.writestr(f"{basis}_NormalGL.jpg", b"\0" * (B.MAX_KARTE + 1))
+        z.writestr(f"{basis}.blend", b"nicht gebraucht")
+    return puffer.getvalue()
 
-    ``falsch``: Schlüssel → Datei, deren Prüfsumme in der Tabelle falsch eingetragen wird.
+
+def _inhalt(f: B.Datei) -> bytes:
+    """Was der Stellvertreter für eine Datei der Tabelle ausliefert (Form wie die echte Quelle)."""
+    if f.schluessel == "blender":
+        return _tar(f.datei.removesuffix(".tar.xz"))
+    if f.schluessel == "himmel":
+        return b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n" + f.datei.encode()
+    if f.schluessel == "material":
+        return _zip(f.datei.removesuffix(".zip"))
+    raise AssertionError(f"kein Stellvertreter für {f.schluessel}/{f.datei}")
+
+
+class _Server:
+    """Ein Server auf 127.0.0.1: liefert Dateien, eine halbe Antwort («halb») oder gar keine («stumm»)."""
+
+    def __init__(self):
+        aussen = self
+        self.dateien: dict[str, bytes] = {}
+        self.halb: set[str] = set()
+        self.stumm: set[str] = set()
+        self.log: list[str] = []
+        self.angefragt, self.frei = threading.Event(), threading.Event()
+        self.wartezeit = 20.0
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                aussen.log.append(self.path)
+                aussen.angefragt.set()
+                if self.path in aussen.halb:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "5000000")
+                    self.end_headers()
+                    self.wfile.write(b"x" * 4096)
+                    self.wfile.flush()
+                    aussen.frei.wait(aussen.wartezeit)
+                elif self.path in aussen.stumm:
+                    aussen.frei.wait(aussen.wartezeit)
+                elif self.path in aussen.dateien:
+                    daten = aussen.dateien[self.path]
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(daten)))
+                    self.end_headers()
+                    self.wfile.write(daten)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *a):  # noqa: D401
+                pass
+
+        socketserver.ThreadingTCPServer.allow_reuse_address = True
+        self.srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H)
+        self.srv.daemon_threads = True
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def url(self, pfad: str) -> str:
+        return f"http://127.0.0.1:{self.port}{pfad}"
+
+    def stop(self) -> None:
+        self.frei.set()
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+@pytest.fixture
+def server():
+    s = _Server()
+    yield s
+    s.stop()
+
+
+def _dateien(server: _Server, *, falsch: str | None = None, aendere=None) -> tuple[B.Datei, ...]:
+    """Die echte Tabelle ``B.DATEIEN``, die Adressen auf den Stellvertreter, die Prüfsummen auf dessen Inhalt.
+
+    ``falsch``: Dateiname, dessen Prüfsumme in der Tabelle falsch steht. ``aendere(datei) -> datei|None``
+    verändert oder streicht eine Zeile der Tabelle nach dem Aufbau.
     """
-    quellen = tmp / "quellen"
-    quellen.mkdir(exist_ok=True)
-    original = tabelle or _tabelle_text()
-    ausgabe = []
-    for z in _zeilen(original):
-        if z[0] == "F":
-            _, schluessel, datei, _adresse, _sha_alt, name = z[:6]
-            daten = _inhalt(schluessel, datei)
-            (quellen / datei).write_bytes(daten)
-            soll = "0" * 64 if (falsch or {}).get(schluessel) == datei else _sha(daten)
-            z = ["F", schluessel, datei, (quellen / datei).as_uri(), soll, name]
-        ausgabe.append("|".join(z))
-    ziel = tmp / "tabelle.txt"
-    ziel.write_text("\n".join(ausgabe) + "\n", encoding="utf-8")
-    return quellen, ziel
+    aus = []
+    for f in B.DATEIEN:
+        daten = _inhalt(f)
+        server.dateien["/" + f.datei] = daten
+        neu = B.Datei(f.schluessel, f.datei, server.url("/" + f.datei), "0" * 64 if falsch == f.datei else _sha(daten), f.name)
+        neu = aendere(neu) if aendere else neu
+        if neu is not None:
+            aus.append(neu)
+    return tuple(aus)
 
 
-def _rad(ordner: Path, name: str, fassung: str, code: str) -> Path:
-    """Ein winziges Wheel (nur Python), damit pip die IFC-Umgebung ohne Netz anlegen kann."""
-    ordner.mkdir(parents=True, exist_ok=True)
-    datei = ordner / f"{name}-{fassung}-py3-none-any.whl"
-    info = f"{name}-{fassung}.dist-info"
-    inhalt = {
-        f"{name}/__init__.py": code,
-        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {fassung}\n",
-        f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: probe\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-    }
-    with zipfile.ZipFile(datei, "w") as z:
-        for pfad, text in inhalt.items():
-            z.writestr(pfad, text)
-        z.writestr(f"{info}/RECORD", "".join(f"{p},,\n" for p in inhalt) + f"{info}/RECORD,,\n")
-    return datei
+class _Ausfuehren:
+    """Stellvertreter für ``subprocess.run`` (venv, pip, Fassungsprüfung, ollama).
+
+    Die Fassungsprüfung (``da``, ``-c``) läuft wirklich, in einem echten Interpreter, mit einer
+    nachgestellten ``importlib.metadata.version``: so fängt sie der Sabotage-Lauf, wenn das Modul die
+    Fassung nicht mehr vergleicht.
+    """
+
+    def __init__(self, *, pip_rc: int = 0, installiert: str = "0.8.5"):
+        self.aufrufe: list[list[str]] = []
+        self.pip_rc, self.ziel_fassung, self.fassung = pip_rc, installiert, None
+
+    def __call__(self, argv, **kw):
+        self.aufrufe.append(list(argv))
+        rc, aus = 0, ""
+        if argv[1:4] == ["-I", "-m", "venv"]:
+            py = Path(argv[4]) / "bin" / "python"
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_text("#!/bin/sh\n")
+            py.chmod(0o755)
+        elif "install" in argv:
+            rc = self.pip_rc
+            if rc == 0:
+                self.fassung = self.ziel_fassung
+        elif argv[1:4] == ["-I", "-m", "pip"]:
+            rc = 0
+        elif "-c" in argv:
+            vorspann = "import importlib.metadata as _m\n"
+            if self.fassung:
+                vorspann += f"_m.version = lambda n: {self.fassung!r}\n"
+            else:
+                vorspann += "def _f(n):\n    raise _m.PackageNotFoundError(n)\n_m.version = _f\n"
+            r = subprocess.run([sys.executable, "-I", "-c", vorspann + argv[argv.index("-c") + 1],
+                                *argv[argv.index("-c") + 2:]], capture_output=True, text=True)
+            rc = r.returncode
+        elif argv[1:] == ["list"]:
+            aus = ""
+        return subprocess.CompletedProcess(argv, rc, aus, "pip: fehler" if rc else "")
 
 
-def _ifc(tmp: Path, *, falsch: bool = False) -> tuple[Path, Path]:
-    rad = _rad(tmp / "raeder", "ifcopenshell", "0.8.5", "version = '0.8.5'\n")
-    summe = "0" * 64 if falsch else _sha(rad.read_bytes())
-    anf = tmp / "anforderungen-ifc.txt"
-    anf.write_text(f"ifcopenshell==0.8.5 \\\n    --hash=sha256:{summe}\n", encoding="utf-8")
-    return anf, rad.parent
-
-
-def _python() -> str:
-    for kandidat in ("python3.12", "python3.11"):
-        pfad = shutil.which(kandidat)
-        if pfad:
-            probe = subprocess.run([pfad, "-c", "import venv, ensurepip"], capture_output=True)
-            if probe.returncode == 0:
-                return pfad
-    pytest.skip("kein Python 3.11 oder 3.12 mit venv und ensurepip auf diesem Rechner")
-
-
-def _schein(tmp: Path, **befehle: str) -> Path:
-    """Stellvertreter-Befehle vorne im Suchpfad: ``id`` (kein root), ``df`` und was die Probe verlangt."""
-    ordner = tmp / "schein"
-    ordner.mkdir(exist_ok=True)
-    befehle.setdefault("id", "#!/bin/sh\necho 1000\n")
-    for name, text in befehle.items():
-        (ordner / name).write_text(text, encoding="utf-8")
-        (ordner / name).chmod(0o755)
-    return ordner
-
-
-def _lauf(tmp: Path, *args: str, tabelle: Path | None = None, ifc: tuple[Path, Path] | None = None,
-          heim: Path | None = None, schein: Path | None = None, env: dict[str, str] | None = None,
-          timeout: int = 180, python: str | None = None) -> subprocess.CompletedProcess:
-    heim = heim or tmp / "heim"
+def _heim(monkeypatch, tmp: Path, name: str = "heim") -> Path:
+    """Ein Heimordner für die Probe; ``datenordner()`` findet ihn wie im echten Lauf über ``HOME``."""
+    heim = tmp / name
     heim.mkdir(parents=True, exist_ok=True)
-    umgebung = {"PATH": f"{schein or _schein(tmp)}:/usr/bin:/bin", "HOME": str(heim), "PIP_NO_INDEX": "1",
-                "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
-    if tabelle:
-        umgebung["VISBOX_BAUSTEINE_TABELLE"] = str(tabelle)
-    if ifc:
-        umgebung["VISBOX_IFC_ANFORDERUNGEN"] = str(ifc[0])
-        umgebung["PIP_FIND_LINKS"] = str(ifc[1])
-    umgebung.update(env or {})
-    return subprocess.run(["bash", str(SKRIPT), *args, "--python", python or _python()],
-                          capture_output=True, text=True, env=umgebung, timeout=timeout, cwd=tmp)
+    monkeypatch.setenv("HOME", str(heim))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    return heim
+
+
+def _ordner() -> Path:
+    """Der Ordner, in dem ``main`` die Bausteine ablegt (und Visbox sie findet)."""
+    return B.datenordner() / "visbox" / "bausteine"
+
+
+def _lauf(server: _Server, *, dateien=None, ausfuehren=None, frist: float = B.FRIST_S, ordner: Path | None = None) -> B.Lauf:
+    return B.Lauf(ordner=ordner or _ordner(), dateien=dateien if dateien is not None else _dateien(server),
+                  hosts=frozenset({"127.0.0.1"}), schemata=("http",), op=B.oeffner(http_erlaubt=True),
+                  ausfuehren=ausfuehren or _Ausfuehren(), python="/usr/bin/python3", frist=frist)
+
+
+def _holen(lauf: B.Lauf) -> tuple[int, str, str]:
+    aus, fehler = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(aus), contextlib.redirect_stderr(fehler):
+        rc = B.holen(lauf)
+    return rc, aus.getvalue(), fehler.getvalue()
 
 
 def _bericht(ausgabe: str) -> dict[str, tuple[str, str]]:
-    """Die Berichtszeilen ``  <schluessel>  <zustand>  <rest>`` des Skripts."""
+    """Die Berichtszeilen ``  <schluessel>  <zustand>  <rest>`` des Moduls."""
     zeilen = {}
     for z in ausgabe.splitlines():
         t = re.match(r"^\s{2}(\w+)\s+(geholt|vorhanden|verlangt|abgebrochen)\b\s*(.*)$", z)
@@ -201,25 +296,38 @@ def _bericht(ausgabe: str) -> dict[str, tuple[str, str]]:
     return zeilen
 
 
-def _bausteine_ordner(heim: Path) -> Path:
-    return heim / ".local" / "share" / "visbox" / "bausteine"
+def _kein_rest(wurzel: Path) -> None:
+    rest = [p for p in wurzel.rglob("*") if p.name.endswith(".teil") or ".entpackt-" in p.name]
+    assert not rest, f"halbe Dateien liegen geblieben: {rest}"
+
+
+@pytest.fixture(autouse=True)
+def _platz(monkeypatch):
+    """Die Cloud-Platte ist kein Prüfgegenstand; gp6a stellt die echte Grenze selbst wieder her."""
+    monkeypatch.setattr(B, "MIN_FREI", 0)
 
 
 @pytest.fixture(scope="module")
 def geholt(tmp_path_factory):
-    """Ein Lauf für Satz 1 (die Umgebung der IFC-Umgebung anzulegen dauert einige Sekunden)."""
-    tmp = tmp_path_factory.mktemp("a1206")
-    quellen, tabelle = _quellen(tmp)
-    ifc = _ifc(tmp)
-    r = _lauf(tmp, "--nur-bausteine", tabelle=tabelle, ifc=ifc)
-    return tmp, r, quellen, tabelle, ifc
+    """Ein Lauf für Satz 1: leerer Heimordner, alle vier holbaren Bausteine vom Stellvertreter."""
+    tmp = tmp_path_factory.mktemp("a1232")
+    mp = pytest.MonkeyPatch()
+    s = _Server()
+    try:
+        mp.setattr(B, "MIN_FREI", 0)
+        heim = _heim(mp, tmp)
+        lauf = _lauf(s)
+        rc, aus, fehler = _holen(lauf)
+        yield {"tmp": tmp, "heim": heim, "server": s, "lauf": lauf, "rc": rc, "aus": aus, "fehler": fehler}
+    finally:
+        s.stop()
+        mp.undo()
 
 
 # ------------------------------------------------------------------------------ Satz 1
 def test_satz1_jeder_der_sechs_bausteine_ist_geholt_oder_mit_satz_verlangt(geholt):
-    tmp, r, *_ = geholt
-    assert r.returncode == 0, (r.stdout[-2000:], r.stderr[-2000:])
-    zeilen = _bericht(r.stdout)
+    assert geholt["rc"] == 0, (geholt["aus"][-2000:], geholt["fehler"][-2000:])
+    zeilen = _bericht(geholt["aus"])
     assert set(zeilen) == set(SECHS), zeilen
     for schluessel, (zustand, rest) in zeilen.items():
         assert zustand in ("geholt", "verlangt"), (schluessel, zustand)
@@ -231,9 +339,10 @@ def test_satz1_jeder_der_sechs_bausteine_ist_geholt_oder_mit_satz_verlangt(gehol
 
 
 def test_satz1_die_dateien_liegen_dort_wo_visbox_sie_findet(geholt):
-    tmp, r, *_ = geholt
-    ordner = _bausteine_ordner(tmp / "heim")
-    assert os.access(ordner / "blender" / "blender-5.2.2-linux-x64" / "blender", os.X_OK)
+    heim = geholt["heim"]
+    ordner = geholt["lauf"].ordner
+    assert ordner == heim / ".local" / "share" / "visbox" / "bausteine", "nicht der Ordner, den main benutzt"
+    assert os.access(ordner / "blender" / TOP / "blender", os.X_OK)
     assert (ordner / "ifc-venv" / "bin" / "python").exists()
     himmel = sorted(p.name for p in (ordner / "himmel").glob("*.hdr"))
     assert len(himmel) == 8 and all(re.fullmatch(r"[a-z-]+__[a-z0-9_]+_2k\.hdr", n) for n in himmel), himmel
@@ -248,86 +357,148 @@ def test_satz1_die_dateien_liegen_dort_wo_visbox_sie_findet(geholt):
         assert len(zeile) == 1, (name, env)
         pfad = shlex.split(zeile[0].split("=", 1)[1])[0]
         assert Path(pfad).exists(), (name, pfad)
-    assert "/home/" not in r.stdout + r.stderr or str(tmp) in r.stdout  # nur Pfade aus dem Heim der Probe
+    ausgabe = geholt["aus"] + geholt["fehler"]
+    assert "/home/" not in ausgabe or str(geholt["tmp"]) in ausgabe  # nur Pfade aus dem Heim der Probe
 
 
 def test_satz1_ein_zweiter_lauf_holt_nichts_neu(geholt):
-    tmp, _r, quellen, tabelle, ifc = geholt
-    stillgelegt = quellen.rename(tmp / "quellen-weg")  # ist etwas zu holen, fehlt die Quelle
-    try:
-        r = _lauf(tmp, "--nur-bausteine", tabelle=tabelle, ifc=ifc)
-    finally:
-        stillgelegt.rename(quellen)
-    assert r.returncode == 0, (r.stdout[-1500:], r.stderr[-1500:])
-    zeilen = _bericht(r.stdout)
+    server = geholt["server"]
+    abrufe = len(server.log)
+    server.stop()   # ist etwas zu holen, fehlt die Quelle: der zweite Lauf wäre rot
+    rc, aus, fehler = _holen(geholt["lauf"])
+    assert rc == 0, (aus[-1500:], fehler[-1500:])
+    zeilen = _bericht(aus)
     assert [zeilen[s][0] for s in SECHS[:4]] == ["vorhanden"] * 4, zeilen
+    assert len(server.log) == abrufe
 
 
-def test_satz1_ohne_schalter_nennt_das_skript_je_baustein_satz_und_bezugsort(tmp_path):
-    """Auskunft ohne Netz und ohne etwas anzulegen: sechs Zeilen, je mit Satz und Adresse."""
-    r = _lauf(tmp_path, "--bausteine-zeigen")
+# Das Skript von aussen: ein Stellvertreter-Python schreibt mit, wie das Skript das Modul aufruft.
+_SCHEIN_MODUL = t1178._SCHEIN_PYTHON.replace(
+    'echo "schein: unbekannter Aufruf $*" >&2; exit 9',
+    'if [ "$1 $2 $3" = "-I -m aiimaging.bausteine" ]; then shift 3; echo "$*" >> "$hier/baustein.log"; exit 0; fi\n'
+    'echo "schein: unbekannter Aufruf $*" >&2; exit 9')
+
+#: Das Modul wirklich ausführen (die Auskunft braucht kein Netz), den Aufruf des Skripts mitschreiben.
+_WEITERLEITUNG = f"""#!/bin/sh
+hier="$(cd "$(dirname "$0")" && pwd)"
+echo "$*" >> "$hier/aufruf.log"
+[ "$1 $2 $3" = "-I -m aiimaging.bausteine" ] || exit 99
+shift 3
+exec {shlex.quote(sys.executable)} -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from aiimaging import bausteine as b; sys.exit(b.main(sys.argv[2:]))' {shlex.quote(str(WURZEL / "src"))} "$@"
+"""
+
+
+def _skript(tmp: Path, *args: str, schein_python: str = _SCHEIN_MODUL, vorab_python: str | None = None):
+    """Das Skript aus dem Repo mit Schein-System; ``vorab_python``: Text eines schon vorhandenen Ziel-Pythons."""
+    paket = tmp / "paket"
+    paket.mkdir(exist_ok=True)
+    shutil.copy(SKRIPT, paket / "install-linux.sh")
+    (paket / "visbox-0.3.76-py3-none-any.whl").write_bytes(b"")
+    (paket / "anforderungen-linux.txt").write_text("", encoding="utf-8")
+    schein = tmp / "schein"
+    schein.mkdir(exist_ok=True)
+    for name, text in (("uname", '#!/bin/sh\ncase "$1" in -m) echo x86_64;; *) echo Linux;; esac\n'),
+                       ("id", "#!/bin/sh\necho 1000\n"), ("python3.11", schein_python)):
+        (schein / name).write_text(text, encoding="utf-8")
+        (schein / name).chmod(0o755)
+    (schein / "schein.conf").write_text("ENSUREPIP=1\nPIP_RC=0\nVISBOX_RC=0\n")
+    heim, ziel = tmp / "heim", tmp / "venv"
+    heim.mkdir(exist_ok=True)
+    if vorab_python is not None:
+        (ziel / "bin").mkdir(parents=True)
+        (ziel / "bin" / "python").write_text(vorab_python, encoding="utf-8")
+        (ziel / "bin" / "python").chmod(0o755)
+    env = {"PATH": f"{schein}:/usr/bin:/bin", "HOME": str(heim)}
+    r = subprocess.run(["bash", str(paket / "install-linux.sh"), "--ziel", str(ziel), "--python", str(schein / "python3.11"),
+                        *args], capture_output=True, text=True, env=env, timeout=120)
+    return r, ziel, heim
+
+
+def test_satz1_ohne_schalter_nennt_visbox_je_baustein_satz_und_bezugsort(tmp_path):
+    """Die Auskunft über das Skript und das Modul: ohne Netz, ohne etwas anzulegen, sechs Zeilen mit Satz."""
+    r, ziel, heim = _skript(tmp_path, "--bausteine-zeigen", vorab_python=_WEITERLEITUNG)
     assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (ziel / "bin" / "aufruf.log").read_text().splitlines() == ["-I -m aiimaging.bausteine --zeigen"]
     zeilen = _bericht(r.stdout)
     assert set(zeilen) == set(SECHS), r.stdout
     for schluessel, (zustand, rest) in zeilen.items():
+        if schluessel == "sprache" and zustand == "vorhanden":
+            continue   # ein Rechner, auf dem qwen3:14b schon da ist, sagt «vorhanden»
         assert zustand == "verlangt", (schluessel, zustand)
         assert "https://" in rest and len(rest) > 40, (schluessel, rest)
-    assert "--bausteine" in r.stdout, "der Satz nennt nicht, wie das Skript die Bausteine holt"
-    assert not _bausteine_ordner(tmp_path / "heim").exists(), "Auskunft darf nichts anlegen"
+    assert "--bausteine" in r.stdout, "der Satz nennt nicht, wie Visbox die Bausteine holt"
+    assert not (heim / ".local" / "share").exists(), "Auskunft darf nichts anlegen"
 
 
-def test_satz1_der_lauf_ohne_schalter_holt_nichts_und_nennt_die_bausteine(tmp_path):
+def test_satz1_der_schein_python_schreibt_den_aufruf_des_moduls_mit():
+    """Gegenprobe für die zwei Probe-Pythons: sie ersetzen den echten Aufruf nur, wenn der Wortlaut stimmt."""
+    assert _SCHEIN_MODUL != t1178._SCHEIN_PYTHON and 'aiimaging.bausteine' in _SCHEIN_MODUL
+
+
+@pytest.mark.parametrize("args, erwartet", [((), ["--zeigen"]), (("--bausteine",), [""])], ids=["ohne-schalter", "bausteine"])
+def test_satz1_das_skript_ruft_nur_das_modul_auf_und_ohne_schalter_nur_die_auskunft(tmp_path, args, erwartet):
     """Die Reihe 1178 fährt das Skript ohne Netz bis zum Ende; das bleibt so (kein Abruf ohne Wunsch)."""
-    import test_a1178_linux_paket as t1178
-    r, _ziel, heim = t1178._lauf(tmp_path)
+    r, ziel, heim = _skript(tmp_path, *args)
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert set(_bericht(r.stdout)) == set(SECHS), r.stdout
-    assert not _bausteine_ordner(heim).exists()
+    assert "Fertig: Visbox" in r.stdout
+    assert (ziel / "bin" / "baustein.log").read_text().splitlines() == erwartet
+    assert not (heim / ".local" / "share").exists(), "das Skript legt selbst keinen Baustein an"
+
+
+def test_satz1_nur_bausteine_ruft_ohne_zeigen_nur_das_modul_auf(tmp_path):
+    r, ziel, _ = _skript(tmp_path, "--nur-bausteine", vorab_python=_SCHEIN_MODUL)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (ziel / "bin" / "baustein.log").read_text().splitlines() == [""]
+    assert "Installiere" not in r.stdout, "--nur-bausteine installiert nichts"
 
 
 # ------------------------------------------------------------------------------ Satz 2
-def test_satz2_eine_falsche_pruefsumme_bricht_nur_diesen_baustein_ab(tmp_path):
-    himmel = [d for d in _dateien() if d[0] == "himmel"][3][1]
-    _q, tabelle = _quellen(tmp_path, falsch={"himmel": himmel})
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=tabelle, ifc=_ifc(tmp_path))
-    assert r.returncode == 3, (r.stdout[-1500:], r.stderr[-1500:])
-    zeilen = _bericht(r.stdout)
+def test_satz2_eine_falsche_pruefsumme_bricht_nur_diesen_baustein_ab(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    himmel = [d for d in B.DATEIEN if d.schluessel == "himmel"][3].datei
+    rc, aus, fehler = _holen(_lauf(server, dateien=_dateien(server, falsch=himmel)))
+    assert rc == 3, (aus[-1500:], fehler[-1500:])
+    zeilen = _bericht(aus)
     assert zeilen["himmel"][0] == "abgebrochen"
     assert [zeilen[s][0] for s in ("blender", "ifc", "material")] == ["geholt"] * 3, zeilen
-    assert "Prüfsumme" in r.stderr and himmel in r.stderr and "Nächster Schritt" in r.stderr, r.stderr
-    ordner = _bausteine_ordner(tmp_path / "heim") / "himmel"
+    assert "Prüfsumme" in fehler and himmel in fehler and "Nächster Schritt" in fehler, fehler
+    ordner = _ordner() / "himmel"
     assert not (ordner / himmel).exists(), "die falsche Datei darf nicht liegen bleiben"
     assert not list(ordner.glob("*.teil")), "keine halbe Datei zurücklassen"
 
 
-def test_satz2_eine_falsche_pruefsumme_der_ifc_umgebung_bricht_nur_sie_ab(tmp_path):
-    _q, tabelle = _quellen(tmp_path)
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=tabelle, ifc=_ifc(tmp_path, falsch=True))
-    assert r.returncode == 3, (r.stdout[-1500:], r.stderr[-1500:])
-    zeilen = _bericht(r.stdout)
+def test_satz2_ein_fehler_der_ifc_umgebung_bricht_nur_sie_ab(server, tmp_path, monkeypatch):
+    """pip lehnt die Umgebung ab (zum Beispiel wegen einer falschen Prüfsumme in der Liste)."""
+    _heim(monkeypatch, tmp_path)
+    pip_fehler = _Ausfuehren(pip_rc=1)
+    rc, aus, fehler = _holen(_lauf(server, ausfuehren=pip_fehler))
+    assert rc == 3, (aus[-1500:], fehler[-1500:])
+    zeilen = _bericht(aus)
     assert zeilen["ifc"][0] == "abgebrochen"
     assert [zeilen[s][0] for s in ("blender", "himmel", "material")] == ["geholt"] * 3, zeilen
-    assert "IFC-Umgebung" in r.stderr and "Nächster Schritt" in r.stderr, r.stderr
+    assert "IFC-Umgebung" in fehler and "Nächster Schritt" in fehler, fehler
+    pip = [a for a in pip_fehler.aufrufe if "install" in a]
+    assert len(pip) == 1 and "--require-hashes" in pip[0] and "--isolated" in pip[0], pip
 
 
 def test_satz2_jeder_geholte_baustein_hat_fassung_und_pruefsumme_an_einer_stelle():
-    bausteine = _bausteine()
+    bausteine = {b.schluessel: b for b in B.BAUSTEINE}
     assert set(bausteine) == set(SECHS)
-    for schluessel, b in bausteine.items():
-        assert len(b) == 7 and all(b[1:3]) and b[4] in ("geholt", "verlangt"), (schluessel, b)
-    for schluessel, datei, adresse, summe, name in _dateien():
-        assert bausteine[schluessel][4] == "geholt", (schluessel, "Datei für einen verlangten Baustein")
-        assert adresse.startswith("https://"), (datei, adresse)
-        assert re.fullmatch(r"[0-9a-f]{64}", summe), (datei, summe)
+    for b in bausteine.values():
+        assert b.name and b.fassung and b.lizenz and b.zustand in ("geholt", "verlangt") and b.satz and b.bezug.startswith("https://"), b
+    for f in B.DATEIEN:
+        assert bausteine[f.schluessel].zustand == "geholt", (f.schluessel, "Datei für einen verlangten Baustein")
+        assert f.adresse.startswith("https://"), (f.datei, f.adresse)
+        assert re.fullmatch(r"[0-9a-f]{64}", f.sha256), (f.datei, f.sha256)
     for schluessel in ("blender", "himmel", "material"):
-        assert [d for d in _dateien() if d[0] == schluessel], f"{schluessel}: keine Datei in der Tabelle"
+        assert [d for d in B.DATEIEN if d.schluessel == schluessel], f"{schluessel}: keine Datei in der Tabelle"
+    zeilen = [z for z in B.IFC_ANFORDERUNGEN.splitlines() if re.match(r"^[A-Za-z]", z)]
+    assert any(z.startswith("ifcopenshell==" + bausteine["ifc"].fassung.split()[-1]) for z in zeilen), zeilen
+    assert B.IFC_ANFORDERUNGEN.count("--hash=sha256:") >= len(zeilen)
+    assert "--require-hashes" in MODUL.read_text(encoding="utf-8")
     skript = SKRIPT.read_text(encoding="utf-8")
-    anforderungen = re.search(r"<<'IFCANFORDERUNGEN'\n(.*?)\nIFCANFORDERUNGEN\n", skript, re.S)
-    assert anforderungen, "die Anforderungen der IFC-Umgebung stehen nicht im Skript"
-    zeilen = [z for z in anforderungen.group(1).splitlines() if re.match(r"^[A-Za-z]", z)]
-    assert any(z.startswith("ifcopenshell==" + bausteine["ifc"][2].split()[-1]) for z in zeilen), zeilen
-    assert anforderungen.group(1).count("--hash=sha256:") >= len(zeilen)
-    assert "--require-hashes" in skript
+    assert not re.search(r"https?://", "\n".join(z for z in skript.splitlines() if not z.lstrip().startswith("#"))), \
+        "das Skript trägt keine Adresse mehr: Fassung und Prüfsumme stehen nur im Modul"
 
 
 # ------------------------------------------------------------------------------ Satz 3
@@ -335,14 +506,14 @@ def test_satz3_der_hinweis_nennt_jeden_baustein_wie_die_tabelle():
     text = HINWEIS.read_text(encoding="utf-8")
     assert "5 · Bausteine nach dem Skript" in text
     teil = text.split("5 · Bausteine nach dem Skript", 1)[1]
-    for schluessel, (_k, name, fassung, lizenz, zustand, bezug, _satz) in _bausteine().items():
-        zeilen = [z for z in teil.splitlines() if z.startswith("- ") and name in z]
-        assert len(zeilen) == 1, (schluessel, name, zeilen)
+    for b in B.BAUSTEINE:
+        zeilen = [z for z in teil.splitlines() if z.startswith("- ") and b.name in z]
+        assert len(zeilen) == 1, (b.schluessel, b.name, zeilen)
         z = zeilen[0]
-        assert fassung in z and lizenz in z, (schluessel, z)
-        erwartet = "geholt vom Skript" if zustand == "geholt" else "vom Nutzer zu holen"
-        assert erwartet in z, (schluessel, erwartet, z)
-        assert bezug in teil, (schluessel, bezug)
+        assert b.fassung in z and b.lizenz in z, (b.schluessel, z)
+        erwartet = "geholt von Visbox" if b.zustand == "geholt" else "vom Nutzer zu holen"
+        assert erwartet in z, (b.schluessel, erwartet, z)
+        assert b.bezug in teil, (b.schluessel, b.bezug)
     assert len([z for z in teil.splitlines() if z.startswith("- ")]) == len(SECHS)
 
 
@@ -357,6 +528,20 @@ def test_das_liesmich_nennt_den_schalter_und_nicht_mehr_nur_nicht_im_paket():
     assert "--bausteine" in text and "HINWEIS-LIZENZEN.txt" in text
 
 
+ALTE_SAETZE = ("Abschnitt 7 des Skripts", "Abschnitt 7", "holt das Skript", "holt auf Wunsch das Skript",
+               "geholt vom Skript", "das Skript selbst", "das Skript holt", "das Skript legt", "legt das Skript",
+               "Skript die Karten", "führt das Skript", "Das Skript holt")
+
+
+@pytest.mark.parametrize("datei", [HINWEIS, LIESMICH], ids=["HINWEIS-LIZENZEN", "LIESMICH-LINUX"])
+def test_anleitungen_beschreiben_den_aufruf_ueber_das_modul_und_kein_ladendes_skript(datei):
+    text = " ".join(datei.read_text(encoding="utf-8").split())
+    for satz in ALTE_SAETZE:
+        assert satz not in text, f"{datei.name}: «{satz}» beschreibt den alten Weg (das Skript lädt selbst)"
+    assert "python -I -m aiimaging.bausteine" in text, f"{datei.name} nennt den Aufruf über das Modul nicht"
+    assert "keinen Netzbefehl" in text, f"{datei.name} sagt nicht, dass das Skript nichts selbst lädt"
+
+
 def test_das_skript_ist_gueltiges_bash_und_ohne_sudo():
     assert subprocess.run(["bash", "-n", str(SKRIPT)], capture_output=True).returncode == 0
     text = SKRIPT.read_text(encoding="utf-8")
@@ -367,272 +552,280 @@ def test_das_skript_ist_gueltiges_bash_und_ohne_sudo():
 def test_keine_fremden_programme_im_produkt_und_keine_regel_3_verletzung():
     """Regel 2 und 3: kein ``import bpy``, kein Benutzerpfad; Blender nur als entpacktes Binary."""
     skript = SKRIPT.read_text(encoding="utf-8")
-    assert "import bpy" not in skript
-    for text in (skript, HINWEIS.read_text(encoding="utf-8"), LIESMICH.read_text(encoding="utf-8")):
+    modul = MODUL.read_text(encoding="utf-8")
+    assert "import bpy" not in skript and "import bpy" not in modul
+    for text in (skript, modul, HINWEIS.read_text(encoding="utf-8"), LIESMICH.read_text(encoding="utf-8")):
         assert not re.search(r"/(home|Users)/[A-Za-z]", text), "Benutzerpfad"
 
 
 # ============================================================================ Gegenprobe (5b)
 # Angriffsliste in den sieben Kategorien aus A0970; Eingabe, erwartetes und gemessenes Urteil je Fall
-# stehen in ``anhang/20261219-A1206/gegenprobe.md`` der Zentrale. Jeder Fall hier ist ein Test.
-def _tabelle_mit(tmp: Path, aendere, **kw) -> Path:
-    """Die Stellvertreter-Tabelle, danach Zeile für Zeile durch ``aendere(felder) -> felder|None`` geschickt."""
-    _q, tabelle = _quellen(tmp, **kw)
-    neu = []
-    for z in tabelle.read_text(encoding="utf-8").splitlines():
-        felder = aendere(z.split("|"))
-        if felder is not None:
-            neu.append("|".join(felder))
-    tabelle.write_text("\n".join(neu) + "\n", encoding="utf-8")
-    return tabelle
+# stehen in ``anhang/20261219-A1206/gegenprobe.md`` und für die Umstellung in
+# ``anhang/20261219-A1232/gegenprobe.md`` der Zentrale. Jeder Fall hier ist ein Test.
+def _nur_baustein(aus: str, schluessel: str) -> str:
+    return _bericht(aus)[schluessel][0]
 
 
-def _nur_baustein(r, schluessel: str) -> str:
-    return _bericht(r.stdout)[schluessel][0]
+def _ersetze(schluessel: str, vorn: str, **felder):
+    """``aendere`` für ``_dateien``: die erste Datei des Bausteins, deren Name mit ``vorn`` beginnt, ändern."""
+    erledigt = []
 
-
-def _kein_rest(heim: Path) -> None:
-    rest = [p for p in heim.rglob("*") if p.name.endswith(".teil") or ".entpackt-" in p.name]
-    assert not rest, f"halbe Dateien liegen geblieben: {rest}"
+    def f(d: B.Datei):
+        if d.schluessel == schluessel and d.datei.startswith(vorn) and not erledigt:
+            erledigt.append(d)
+            return B.Datei(d.schluessel, felder.get("datei", d.datei), felder.get("adresse", d.adresse),
+                           felder.get("sha256", d.sha256), felder.get("name", d.name))
+        return d
+    return f
 
 
 # 1 · Kaputte Eingaben
-def test_gp1a_eine_quelle_die_es_nicht_mehr_gibt_bricht_nur_diesen_baustein_ab(tmp_path):
-    def f(z):
-        if z[0] == "F" and z[1] == "himmel" and z[2].startswith("winter"):
-            z[3] = (tmp_path / "gibt-es-nicht.hdr").as_uri()
-        return z
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=_tabelle_mit(tmp_path, f), ifc=_ifc(tmp_path))
-    assert r.returncode == 3 and _nur_baustein(r, "himmel") == "abgebrochen", (r.stdout[-800:], r.stderr[-800:])
-    assert "winter__snow_field_2k.hdr" in r.stderr and "Traceback" not in r.stderr
-    assert _nur_baustein(r, "material") == "geholt"
-    _kein_rest(tmp_path / "heim")
+def test_gp1a_eine_quelle_die_es_nicht_mehr_gibt_bricht_nur_diesen_baustein_ab(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    dateien = _dateien(server, aendere=_ersetze("himmel", "winter", adresse=server.url("/gibt-es-nicht.hdr")))
+    rc, aus, fehler = _holen(_lauf(server, dateien=dateien))
+    assert rc == 3 and _nur_baustein(aus, "himmel") == "abgebrochen", (aus[-800:], fehler[-800:])
+    assert "winter__snow_field_2k.hdr" in fehler and "404" in fehler and "Traceback" not in fehler
+    assert _nur_baustein(aus, "material") == "geholt"
+    _kein_rest(tmp_path)
 
 
-def test_gp1b_eine_fehlerseite_statt_des_zips_wird_nicht_als_textur_genommen(tmp_path):
+def test_gp1b_eine_fehlerseite_statt_des_zips_wird_nicht_als_textur_genommen(server, tmp_path, monkeypatch):
     """Die Quelle liefert HTML und die Tabelle trägt (wie nach einem Quellwechsel) deren Prüfsumme."""
+    _heim(monkeypatch, tmp_path)
     html = b"<!DOCTYPE html><title>Fehler</title>"
-    quelle = tmp_path / "fehler.zip"
-    quelle.write_bytes(html)
-
-    def f(z):
-        if z[0] == "F" and z[1] == "material" and z[2].startswith("Wood096"):
-            z[3], z[4] = quelle.as_uri(), _sha(html)
-        return z
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=_tabelle_mit(tmp_path, f), ifc=_ifc(tmp_path))
-    assert r.returncode == 3 and _nur_baustein(r, "material") == "abgebrochen", (r.stdout[-800:], r.stderr[-800:])
-    assert "Zip" in r.stderr and "Wood096" in r.stderr
-    assert not list((_bausteine_ordner(tmp_path / "heim") / "material").glob("fichte__*")), "Karten aus einem Nicht-Zip"
+    dateien = _dateien(server, aendere=_ersetze("material", "Wood096", sha256=_sha(html)))
+    server.dateien["/Wood096_1K-JPG.zip"] = html
+    rc, aus, fehler = _holen(_lauf(server, dateien=dateien))
+    assert rc == 3 and _nur_baustein(aus, "material") == "abgebrochen", (aus[-800:], fehler[-800:])
+    assert "Zip" in fehler and "Wood096" in fehler
+    assert not list((_ordner() / "material").glob("fichte__*")), "Karten aus einem Nicht-Zip"
 
 
-@pytest.mark.parametrize("zeile", ["B|blender|nur|vier", "F|himmel|datei|adresse", "X|was|ist|das", ""], ids=["B-kurz", "F-kurz", "Art", "leer"])
-def test_gp1c_eine_kaputte_tabelle_endet_mit_satz_und_ohne_abruf(tmp_path, zeile):
-    _q, tabelle = _quellen(tmp_path)
-    tabelle.write_text(tabelle.read_text(encoding="utf-8") + zeile + "\n", encoding="utf-8")
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=tabelle, ifc=_ifc(tmp_path))
-    if zeile == "":
-        assert r.returncode == 0, (r.stdout[-500:], r.stderr[-500:])  # Leerzeilen sind erlaubt
-        return
-    assert r.returncode == 1 and "Tabelle der Bausteine ist fehlerhaft" in r.stderr, (r.stdout, r.stderr)
-    assert "Traceback" not in r.stderr and not _bausteine_ordner(tmp_path / "heim").exists()
+def _tabelle_kaputt(art: str):
+    """Die feste Tabelle als Wert, an einer Stelle verdorben; ``(bausteine, dateien)``."""
+    bausteine, dateien = list(B.BAUSTEINE), list(B.DATEIEN)
+    if art == "zustand":
+        b = bausteine[0]
+        bausteine[0] = B.Baustein(b.schluessel, b.name, b.fassung, b.lizenz, "nur", b.bezug, b.satz)
+    elif art == "ohne-satz":
+        b = bausteine[1]
+        bausteine[1] = B.Baustein(b.schluessel, b.name, b.fassung, b.lizenz, b.zustand, b.bezug, "")
+    elif art == "fehlende-zeile":
+        del bausteine[3]
+    elif art == "umgestellt":
+        bausteine[0], bausteine[1] = bausteine[1], bausteine[0]
+    elif art == "fremder-baustein":
+        dateien.append(B.Datei("umfeld", "x.hdr", "https://dl.polyhaven.org/x", "0" * 64, "x"))
+    elif art == "unbekannter-schluessel":
+        dateien.append(B.Datei("was", "x.hdr", "https://dl.polyhaven.org/x", "0" * 64, "x"))
+    return tuple(bausteine), tuple(dateien)
+
+
+@pytest.mark.parametrize("art", ["zustand", "ohne-satz", "fehlende-zeile", "umgestellt", "fremder-baustein",
+                                 "unbekannter-schluessel"])
+def test_gp1c_eine_fehlerhafte_tabelle_endet_mit_satz_und_ohne_abruf(server, tmp_path, monkeypatch, art):
+    """Ersatz für die Zeilenfälle der Shell-Tabelle (siehe Kopf der Datei): ``tabelle_pruefen`` weist ab."""
+    _heim(monkeypatch, tmp_path)
+    lauf = _lauf(server)
+    lauf.bausteine, lauf.dateien = _tabelle_kaputt(art)
+    with pytest.raises(B.Abgewiesen, match="Tabelle der Bausteine ist"):
+        _holen(lauf)
+    assert server.log == [], "vor der Prüfung der Tabelle wurde abgerufen"
+    assert not _ordner().exists(), "es wurde etwas angelegt"
+
+
+def test_gp1c_die_echte_tabelle_besteht_ihre_eigene_pruefung(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    B.tabelle_pruefen(_lauf(server))
+    B.tabelle_pruefen(B.Lauf(ordner=tmp_path / "x"))
 
 
 # 2 · Abbruch und Signale
-class _Quelle:
-    """Eine Quelle auf 127.0.0.1, die eine halbe Antwort schickt («halb») oder gar nicht antwortet («stumm»)."""
+def fahre(konfig: str) -> None:
+    """Nur für den Kindprozess der Signalprobe: ``B.main`` wirklich fahren, mit der Stellvertreter-Tabelle."""
+    k = json.loads(Path(konfig).read_text(encoding="utf-8"))
+    dateien = tuple(B.Datei(*d) for d in k["dateien"])
+    echt = B.Lauf
+    B.MIN_FREI = 0
 
-    def __init__(self, modus: str):
-        outer = self
-        self.angefragt, self.frei = threading.Event(), threading.Event()
-
-        class H(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802
-                outer.angefragt.set()
-                if modus == "halb":
-                    self.send_response(200)
-                    self.send_header("Content-Length", "5000000")
-                    self.end_headers()
-                    self.wfile.write(b"x" * 4096)
-                    self.wfile.flush()
-                outer.frei.wait(60)
-
-            def log_message(self, *a):  # noqa: D401
-                pass
-
-        socketserver.ThreadingTCPServer.allow_reuse_address = True
-        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H)
-        self.server.daemon_threads = True
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.adresse = f"http://127.0.0.1:{self.server.server_address[1]}/blender.tar.xz"
-
-    def zu(self):
-        self.frei.set()
-        self.server.shutdown()
-        self.server.server_close()
+    def lauf(ordner):
+        return echt(ordner=ordner, dateien=dateien, hosts=frozenset({"127.0.0.1"}), schemata=("http",),
+                    op=B.oeffner(http_erlaubt=True), ausfuehren=_Ausfuehren(), python="/usr/bin/python3")
+    B.Lauf = lauf
+    sys.exit(B.main([]))
 
 
-def _blender_von(tmp: Path, adresse: str) -> Path:
-    def f(z):
-        if z[0] == "F" and z[1] == "blender":
-            z[3] = adresse
-        return z
-    return _tabelle_mit(tmp, f)
-
-
-def test_gp2_ein_signal_mitten_im_abruf_laesst_keine_halbe_datei_und_ein_neuer_lauf_setzt_fort(tmp_path):
-    quelle = _Quelle("halb")
+def test_gp2_ein_signal_mitten_im_abruf_laesst_keine_halbe_datei_und_ein_neuer_lauf_setzt_fort(server, tmp_path, monkeypatch):
+    heim = _heim(monkeypatch, tmp_path)
+    dateien = _dateien(server)
+    server.halb.add(f"/{TOP}.tar.xz")
+    konfig = tmp_path / "konfig.json"
+    konfig.write_text(json.dumps({"dateien": [list(dataclasses.astuple(d)) for d in dateien]}), encoding="utf-8")
+    env = {**os.environ, "HOME": str(heim)}
+    env.pop("XDG_DATA_HOME", None)
+    p = subprocess.Popen([sys.executable, "-c",
+                          "import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]; "
+                          "import test_a1206_bausteine as T; T.fahre(sys.argv[3])",
+                          str(WURZEL / "src"), str(Path(__file__).parent), str(konfig)],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tmp_path)
     try:
-        tabelle = _blender_von(tmp_path, quelle.adresse)
-        ifc = _ifc(tmp_path)
-        heim = tmp_path / "heim"
-        heim.mkdir()
-        umg = {"PATH": f"{_schein(tmp_path)}:/usr/bin:/bin", "HOME": str(heim), "PIP_NO_INDEX": "1",
-               "VISBOX_BAUSTEINE_TABELLE": str(tabelle), "VISBOX_IFC_ANFORDERUNGEN": str(ifc[0]),
-               "PIP_FIND_LINKS": str(ifc[1])}
-        p = subprocess.Popen(["bash", str(SKRIPT), "--nur-bausteine", "--python", _python()], env=umg,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tmp_path)
-        assert quelle.angefragt.wait(30), "das Skript hat nie angefragt"
+        assert server.angefragt.wait(60), "der Lauf hat nie angefragt"
         time.sleep(0.5)
         p.send_signal(signal.SIGTERM)
-        out, err = p.communicate(timeout=30)
-        assert p.returncode == 130, (p.returncode, out, err)
-        assert "abgebrochen (Signal)" in err
-        _kein_rest(heim)
-        assert not list((heim / ".local/share/visbox/bausteine/blender").glob("blender-5*/*")), "halber Baustein"
+        out, err = p.communicate(timeout=60)
     finally:
-        quelle.zu()
-    (tmp_path / "zwei").mkdir()
-    _q, gut = _quellen(tmp_path / "zwei")
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=gut, ifc=ifc, heim=heim)
-    assert r.returncode == 0 and _nur_baustein(r, "blender") == "geholt", (r.stdout[-800:], r.stderr[-800:])
+        if p.poll() is None:
+            p.kill()
+    assert p.returncode == 130, (p.returncode, out, err)
+    assert "abgebrochen (Signal)" in err
+    _kein_rest(heim)
+    assert not list((heim / ".local/share/visbox/bausteine/blender").glob("blender-5*/*")), "halber Baustein"
+    server.halb.clear()
+    server.frei.set()
+    rc, aus, fehler = _holen(_lauf(server, dateien=dateien))
+    assert rc == 0 and _nur_baustein(aus, "blender") == "geholt", (aus[-800:], fehler[-800:])
 
 
 # 3 · Zeichen-Doppelgänger
 @pytest.mark.parametrize("name", ["../draussen.hdr", "ｅvil__x_2k.hdr", ".versteckt.hdr", "a/b.hdr", "a b.hdr", "x..y.hdr"],
                          ids=["Hochpfad", "Vollbreite", "Punkt-vorn", "Schraegstrich", "Leerzeichen", "Doppelpunkt"])
-def test_gp3a_ein_dateiname_mit_pfad_oder_doppelgaenger_wird_abgewiesen(tmp_path, name):
-    def f(z):
-        if z[0] == "F" and z[1] == "himmel" and z[2].startswith("morgen"):
-            z[2] = name
-        return z
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=_tabelle_mit(tmp_path, f), ifc=_ifc(tmp_path))
-    assert r.returncode == 3 and _nur_baustein(r, "himmel") == "abgebrochen", (r.stdout[-600:], r.stderr[-600:])
-    assert "nicht erlaubt" in r.stderr
-    assert not (tmp_path / "heim" / "draussen.hdr").exists() and not (tmp_path / "draussen.hdr").exists()
-    assert not list((tmp_path / "heim").rglob("draussen*"))
+def test_gp3a_ein_dateiname_mit_pfad_oder_doppelgaenger_wird_abgewiesen(server, tmp_path, monkeypatch, name):
+    _heim(monkeypatch, tmp_path)
+    dateien = _dateien(server, aendere=_ersetze("himmel", "morgen", datei=name))
+    with pytest.raises(B.Abgewiesen, match="fehlerhaft"):
+        _holen(_lauf(server, dateien=dateien))
+    assert server.log == [], "der Name wurde abgerufen"
+    assert not list(tmp_path.rglob("draussen*")) and not (tmp_path.parent / "draussen.hdr").exists()
+    assert not _ordner().exists()
 
 
-def test_gp3b_ein_heim_mit_leerzeichen_und_umlaut_geht(tmp_path):
-    heim = tmp_path / "Büro Heim ä"
-    _q, tabelle = _quellen(tmp_path)
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=tabelle, ifc=_ifc(tmp_path), heim=heim)
-    assert r.returncode == 0, (r.stdout[-600:], r.stderr[-600:])
-    assert os.access(_bausteine_ordner(heim) / "blender" / "blender-5.2.2-linux-x64" / "blender", os.X_OK)
+def test_gp3b_ein_heim_mit_leerzeichen_und_umlaut_geht(server, tmp_path, monkeypatch):
+    heim = _heim(monkeypatch, tmp_path, "Büro Heim ä")
+    rc, aus, fehler = _holen(_lauf(server))
+    assert rc == 0, (aus[-600:], fehler[-600:])
+    ordner = heim / ".local" / "share" / "visbox" / "bausteine"
+    assert os.access(ordner / "blender" / TOP / "blender", os.X_OK)
+    # die Datei, mit der Visbox die Orte findet, muss in einer echten Shell mit Leerzeichen und Umlaut laufen
+    namen = ("AIIMAGING_BLENDER", "AIIMAGING_IFC_PYTHON", "AIIMAGING_HIMMEL_ORDNER", "AIIMAGING_MATERIAL_ORDNER",
+             "AIIMAGING_UMFELD_ORDNER")
+    skript = '. "$1" || exit 7; shift; for n in "$@"; do eval "printf \'%s\\n\' \\"\\${$n}\\""; done'
+    r = subprocess.run(["bash", "-c", skript, "bash", str(ordner / "umgebung.sh"), *namen], capture_output=True,
+                       text=True, env={"PATH": "/usr/bin:/bin"}, timeout=30)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    pfade = r.stdout.splitlines()
+    assert len(pfade) == len(namen), (pfade, r.stderr)
+    for n, p in zip(namen, pfade):
+        assert p.startswith(str(ordner)) and Path(p).exists(), (n, p)
+    # und die Zeile «laden mit:» der Ausgabe nennt denselben Pfad, richtig gequotet
+    zeile = [z for z in aus.splitlines() if z.startswith("Die Orte für Visbox stehen in")][0]
+    assert shlex.split(zeile.split("laden mit:", 1)[1])[1] == str(ordner / "umgebung.sh")
 
 
 # 4 · Zeitgrenzen
-def test_gp4_eine_stumme_quelle_haelt_den_lauf_nicht_ewig_auf(tmp_path):
-    quelle = _Quelle("stumm")
-    try:
-        tabelle = _blender_von(tmp_path, quelle.adresse)
-        t0 = time.monotonic()
-        r = _lauf(tmp_path, "--nur-bausteine", tabelle=tabelle, ifc=_ifc(tmp_path), env={"VISBOX_ABRUF_FRIST": "2"})
-        dauer = time.monotonic() - t0
-    finally:
-        quelle.zu()
-    assert r.returncode == 3 and _nur_baustein(r, "blender") == "abgebrochen", (r.stdout[-600:], r.stderr[-600:])
-    assert "antwortet nicht innerhalb von 2 s" in r.stderr and dauer < 90
-    assert _nur_baustein(r, "himmel") == "geholt"
-    _kein_rest(tmp_path / "heim")
+def test_gp4_eine_stumme_quelle_haelt_den_lauf_nicht_ewig_auf(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    server.wartezeit = 8
+    dateien = _dateien(server)
+    server.stumm.add(f"/{TOP}.tar.xz")
+    t0 = time.monotonic()
+    rc, aus, fehler = _holen(_lauf(server, dateien=dateien, frist=1.0))
+    dauer = time.monotonic() - t0
+    assert rc == 3 and _nur_baustein(aus, "blender") == "abgebrochen", (aus[-600:], fehler[-600:])
+    assert "antwortet nicht innerhalb von 1 s" in fehler and dauer < 6, (dauer, fehler)
+    assert _nur_baustein(aus, "himmel") == "geholt"
+    _kein_rest(tmp_path)
+
+
+def test_gp4_die_frist_ist_eine_feste_zahl_und_kommt_nicht_von_aussen(monkeypatch):
+    """Die Shell-Fassung las ``VISBOX_ABRUF_FRIST``; das Modul hat keine Nahtstelle dafür (A1229 R2)."""
+    monkeypatch.setenv("VISBOX_ABRUF_FRIST", "9999")
+    assert B.Lauf(ordner=Path("/x")).frist == B.FRIST_S == 60.0
+    assert "VISBOX_ABRUF_FRIST" not in MODUL.read_text(encoding="utf-8")
 
 
 # 5 · Form-Löcher
-def test_gp5a_ein_blender_archiv_ohne_binary_ist_nicht_geholt(tmp_path):
-    puffer = io.BytesIO()
-    with tarfile.open(fileobj=puffer, mode="w:xz") as t:
-        info = tarfile.TarInfo("blender-5.2.2-linux-x64/LIESMICH")
-        info.size = 3
-        t.addfile(info, io.BytesIO(b"abc"))
-    daten = puffer.getvalue()
-    quelle = tmp_path / "leer.tar.xz"
-    quelle.write_bytes(daten)
-
-    def f(z):
-        if z[0] == "F" and z[1] == "blender":
-            z[3], z[4] = quelle.as_uri(), _sha(daten)
-        return z
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=_tabelle_mit(tmp_path, f), ifc=_ifc(tmp_path))
-    assert r.returncode == 3 and _nur_baustein(r, "blender") == "abgebrochen", (r.stdout[-600:], r.stderr[-600:])
-    assert "fehlt blender-5.2.2-linux-x64/blender" in r.stderr
-    assert not (_bausteine_ordner(tmp_path / "heim") / "blender" / "blender-5.2.2-linux-x64").exists()
-    _kein_rest(tmp_path / "heim")
+def test_gp5a_ein_blender_archiv_ohne_binary_ist_nicht_geholt(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    daten = _tar(mit_binary=False)
+    dateien = _dateien(server, aendere=_ersetze("blender", "blender", sha256=_sha(daten)))
+    server.dateien[f"/{TOP}.tar.xz"] = daten
+    rc, aus, fehler = _holen(_lauf(server, dateien=dateien))
+    assert rc == 3 and _nur_baustein(aus, "blender") == "abgebrochen", (aus[-600:], fehler[-600:])
+    assert f"fehlt {TOP}/blender" in fehler
+    assert not (_ordner() / "blender" / TOP).exists()
+    _kein_rest(tmp_path)
 
 
-def test_gp5b_ein_zip_ohne_farbkarte_ist_keine_textur(tmp_path):
-    puffer = io.BytesIO()
-    with zipfile.ZipFile(puffer, "w") as z:
-        z.writestr("Wood096_1K-JPG_Roughness.jpg", b"nur rauheit")
-    daten = puffer.getvalue()
-    quelle = tmp_path / "ohne-farbe.zip"
-    quelle.write_bytes(daten)
-
-    def f(z):
-        if z[0] == "F" and z[1] == "material" and z[2].startswith("Wood096"):
-            z[3], z[4] = quelle.as_uri(), _sha(daten)
-        return z
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=_tabelle_mit(tmp_path, f), ifc=_ifc(tmp_path))
-    assert r.returncode == 3 and _nur_baustein(r, "material") == "abgebrochen"
-    assert "Farbkarte" in r.stderr
+def test_gp5a_ein_archiv_das_aus_dem_ordner_ausbricht_legt_nichts_ausserhalb_ab(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    daten = _tar(boese=True)
+    dateien = _dateien(server, aendere=_ersetze("blender", "blender", sha256=_sha(daten)))
+    server.dateien[f"/{TOP}.tar.xz"] = daten
+    rc, aus, fehler = _holen(_lauf(server, dateien=dateien))
+    assert rc == 3 and _nur_baustein(aus, "blender") == "abgebrochen", (aus[-600:], fehler[-600:])
+    assert not list(tmp_path.rglob("ausbruch.txt"))
 
 
-def test_gp5c_ein_ifc_rad_in_der_falschen_fassung_ist_nicht_geholt(tmp_path):
-    """Das Rad trägt 0.8.4, die Liste verlangt 0.8.5: pip findet nichts, der Baustein bricht ab."""
-    _rad(tmp_path / "raeder", "ifcopenshell", "0.8.4", "version = '0.8.4'\n")
-    anf = tmp_path / "anf.txt"
-    anf.write_text("ifcopenshell==0.8.5 \\\n    --hash=sha256:" + "0" * 64 + "\n", encoding="utf-8")
-    _q, tabelle = _quellen(tmp_path)
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=tabelle, ifc=(anf, tmp_path / "raeder"))
-    assert r.returncode == 3 and _nur_baustein(r, "ifc") == "abgebrochen", (r.stdout[-600:], r.stderr[-600:])
-    assert _nur_baustein(r, "blender") == "geholt"
+def test_gp5b_ein_zip_ohne_farbkarte_ist_keine_textur(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    daten = _zip("Wood096_1K-JPG", farbe=False)
+    dateien = _dateien(server, aendere=_ersetze("material", "Wood096", sha256=_sha(daten)))
+    server.dateien["/Wood096_1K-JPG.zip"] = daten
+    rc, aus, fehler = _holen(_lauf(server, dateien=dateien))
+    assert rc == 3 and _nur_baustein(aus, "material") == "abgebrochen"
+    assert "Farbkarte" in fehler
 
 
-def test_gp5d_liegt_eine_datei_dort_wo_ein_ordner_hin_soll_gibt_es_einen_satz(tmp_path):
-    heim = tmp_path / "heim"
-    ordner = _bausteine_ordner(heim)
+def test_gp5c_ein_ifc_rad_in_der_falschen_fassung_ist_nicht_geholt(server, tmp_path, monkeypatch):
+    """Die Umgebung trägt IfcOpenShell 0.8.4, die Tabelle verlangt 0.8.5: der Baustein bricht ab."""
+    _heim(monkeypatch, tmp_path)
+    ausfuehren = _Ausfuehren(installiert="0.8.4")
+    rc, aus, fehler = _holen(_lauf(server, ausfuehren=ausfuehren))
+    assert rc == 3 and _nur_baustein(aus, "ifc") == "abgebrochen", (aus[-600:], fehler[-600:])
+    assert "fehlt IfcOpenShell 0.8.5" in fehler and "Traceback" not in fehler
+    assert _nur_baustein(aus, "blender") == "geholt"
+    assert any("install" in a for a in ausfuehren.aufrufe), "pip lief gar nicht: die Probe prüfte nichts"
+    # und umgekehrt: dieselbe Probe mit der richtigen Fassung ist geholt (die Probe kann grün sein)
+    rc2, aus2, _ = _holen(_lauf(server, ausfuehren=_Ausfuehren(installiert="0.8.5"), ordner=tmp_path / "zwei"))
+    assert rc2 == 0 and _nur_baustein(aus2, "ifc") == "geholt"
+
+
+def test_gp5d_liegt_eine_datei_dort_wo_ein_ordner_hin_soll_gibt_es_einen_satz(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    ordner = _ordner()
     ordner.mkdir(parents=True)
     (ordner / "himmel").write_text("ich bin eine Datei, kein Ordner\n")
-    _q, tabelle = _quellen(tmp_path)
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=tabelle, ifc=_ifc(tmp_path))
-    assert r.returncode == 3 and _nur_baustein(r, "himmel") == "abgebrochen", (r.stdout[-600:], r.stderr[-600:])
-    assert "Traceback" not in r.stderr
+    rc, aus, fehler = _holen(_lauf(server))
+    assert rc == 3 and _nur_baustein(aus, "himmel") == "abgebrochen", (aus[-600:], fehler[-600:])
+    assert "liess sich nicht anlegen" in fehler and "Traceback" not in fehler
     assert (ordner / "himmel").read_text().startswith("ich bin eine Datei"), "die fremde Datei blieb unberührt"
+    assert _nur_baustein(aus, "material") == "geholt"
 
 
 # 6 · Last
-def test_gp6a_wenig_platz_wird_vor_dem_abruf_gemeldet(tmp_path):
-    schein = _schein(tmp_path, df="#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nx 1000 900 100 90%% /\\n'\n")
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=_quellen(tmp_path)[1], ifc=_ifc(tmp_path), schein=schein)
-    assert r.returncode == 2 and "weniger als 2 GB frei" in r.stderr and "Nächster Schritt" in r.stderr, (r.stdout, r.stderr)
-    assert not list(_bausteine_ordner(tmp_path / "heim").rglob("*")) if _bausteine_ordner(tmp_path / "heim").exists() else True
+def test_gp6a_wenig_platz_wird_vor_dem_abruf_gemeldet(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    monkeypatch.setattr(B, "MIN_FREI", 2 * 1024 * 1024 * 1024)   # die echte Grenze, nicht die der Cloud
+    Platte = namedtuple("Platte", "total used free")
+    monkeypatch.setattr(B.shutil, "disk_usage", lambda p: Platte(1000 * 1024, 900 * 1024, 100 * 1024))
+    with pytest.raises(B.Abgewiesen, match="weniger als 2 GB frei") as e:
+        _holen(_lauf(server))
+    assert "Nächster Schritt" in str(e.value)
+    assert server.log == [], "vor der Platzprüfung wurde abgerufen"
+    assert not _ordner().exists() or not list(_ordner().rglob("*"))
 
 
-def test_gp6b_eine_riesige_karte_im_zip_wird_nicht_entpackt(tmp_path):
-    puffer = io.BytesIO()
-    with zipfile.ZipFile(puffer, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("Wood096_1K-JPG_Color.jpg", b"\0" * (201 * 1024 * 1024))
-    daten = puffer.getvalue()
+def test_gp6b_eine_riesige_karte_im_zip_wird_nicht_entpackt(server, tmp_path, monkeypatch):
+    _heim(monkeypatch, tmp_path)
+    daten = _zip("Wood096_1K-JPG", gross=True)
     assert len(daten) < 5 * 1024 * 1024
-    quelle = tmp_path / "bombe.zip"
-    quelle.write_bytes(daten)
-
-    def f(z):
-        if z[0] == "F" and z[1] == "material" and z[2].startswith("Wood096"):
-            z[3], z[4] = quelle.as_uri(), _sha(daten)
-        return z
-    r = _lauf(tmp_path, "--nur-bausteine", tabelle=_tabelle_mit(tmp_path, f), ifc=_ifc(tmp_path))
-    assert r.returncode == 3 and _nur_baustein(r, "material") == "abgebrochen", (r.stdout[-600:], r.stderr[-600:])
-    assert "200 MB" in r.stderr
-    assert not list((_bausteine_ordner(tmp_path / "heim") / "material").glob("fichte__*"))
+    dateien = _dateien(server, aendere=_ersetze("material", "Wood096", sha256=_sha(daten)))
+    server.dateien["/Wood096_1K-JPG.zip"] = daten
+    rc, aus, fehler = _holen(_lauf(server, dateien=dateien))
+    assert rc == 3 and _nur_baustein(aus, "material") == "abgebrochen", (aus[-600:], fehler[-600:])
+    assert "200 MB" in fehler
+    assert not list((_ordner() / "material").glob("fichte__*"))
 
 
 # 7 · Rechte als nobody
@@ -640,20 +833,26 @@ def test_gp7_als_nobody_ohne_schreibrecht_im_heim_gibt_es_den_satz_und_nichts_wi
     import tempfile
     if os.geteuid() != 0 or not shutil.which("setpriv"):
         pytest.skip("braucht root und setpriv, um als nobody zu laufen")
-    wurzel = Path(tempfile.mkdtemp(dir="/tmp", prefix="a1206-nobody-"))
+    wurzel = Path(tempfile.mkdtemp(dir="/tmp", prefix="a1232-nobody-"))
     try:
         wurzel.chmod(0o755)
         heim = wurzel / "heim"
         heim.mkdir()
         heim.chmod(0o555)
-        (wurzel / "schein").mkdir()
-        (wurzel / "schein" / "id").write_text("#!/bin/sh\necho 1000\n")
-        (wurzel / "schein" / "id").chmod(0o755)
-        py = _python()
-        r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "bash", str(SKRIPT),
-                            "--nur-bausteine", "--python", py],
+        paket = wurzel / "pkg" / "aiimaging"   # nur das Modul, lesbar für nobody (die Cloud liegt unter root)
+        paket.mkdir(parents=True)
+        (paket / "__init__.py").write_text("")
+        shutil.copy(MODUL, paket / "bausteine.py")
+        for d in (wurzel / "pkg", paket):
+            d.chmod(0o755)
+        for d in paket.iterdir():
+            d.chmod(0o644)
+        python = shutil.which("python3.12") or shutil.which("python3.11") or "/usr/bin/python3"
+        r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", python, "-I", "-c",
+                            "import sys; sys.path.insert(0, sys.argv[1]); from aiimaging import bausteine as b; "
+                            "sys.exit(b.main([]))", str(wurzel / "pkg")],
                            capture_output=True, text=True, timeout=60, cwd="/",
-                           env={"PATH": f"{wurzel}/schein:/usr/bin:/bin", "HOME": str(heim)})
+                           env={"PATH": "/usr/bin:/bin", "HOME": str(heim)})
         assert r.returncode == 2 and "kann nicht geschrieben werden" in r.stderr and "Nächster Schritt" in r.stderr, (r.stdout, r.stderr)
         assert not list(heim.iterdir()), "es wurde etwas angelegt"
     finally:
