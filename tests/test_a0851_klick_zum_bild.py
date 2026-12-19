@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from aiimaging import arbeitsgang
+from aiimaging import arbeitsgang, projekt
 from test_arbeitsgang import Werkbank
 from test_saetze_am_bild import _mappe
 
@@ -412,6 +412,86 @@ def test_bei_drei_bildern_ist_es_die_letzte_karte(browser, server_modul, tmp_pat
         tab.warte_auf(_LAGE + ".fokus", frist=3)
         assert tab.werte(_LAGE)["sichtbar"]
         assert tab.werte("document.querySelectorAll('#bilder .bild[tabindex]').length") == 1
+
+
+# ------------------------------------------------- Runde 2, Mangel 2: Neuvermerk eines Bildes
+
+#: Liegt die Karte Nummer ``i`` im Fenster, und hat sie den Fokus und die Kennung des Ziels?
+_LAGE_NR = """((i) => {
+  const karten = document.querySelectorAll('#bilder .bild');
+  const ziel = karten[i];
+  const r = ziel.getBoundingClientRect();
+  return {fokus: document.activeElement === ziel, kennung: ziel.id,
+          ziele: document.querySelectorAll('#juengstes-bild').length,
+          sichtbar: r.top >= 0 && r.top < window.innerHeight};
+})"""
+
+
+def _neu_vermerkt(wurzel: Path, nummer: int, zeit: str, uebrige: str) -> list[str]:
+    """Setzt ``zuletzt_vermerkt`` wie ``projekt.vermerke_bild`` bei einem Neuvermerk: der Eintrag
+    bleibt an seiner Stelle (``AN DERSELBEN STELLE``), nur die Zeit wird neu gesetzt."""
+    datei = wurzel / projekt.PROJEKTDATEI
+    p = json.loads(datei.read_text(encoding="utf-8"))
+    for i, b in enumerate(p["bilder"]):
+        b["zuletzt_vermerkt"] = zeit if i == nummer else uebrige
+    datei.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
+    return [b["bild"] for b in p["bilder"]]
+
+
+def _sicht_mit_vermerkzeit(monkeypatch, server_modul) -> None:
+    """Die Sicht des Servers trägt ``zuletzt_vermerkt`` je Bild. **Heute tut sie das nicht**
+    (``_bild_fuer_die_flaeche`` in ``oberflaeche/server.py`` reicht nur ``erzeugt`` durch, und das
+    bleibt beim Neuvermerk gleich); ein Feld mehr dort liegt ausserhalb des Dateikreises von
+    A0851. Diese Probe stellt die Sicht mit dem Feld nach und prüft, dass die Seite es liest."""
+    echt = server_modul._bild_fuer_die_flaeche
+
+    def mit(eintrag, ordner=None, *, bilder_der_mappe=None):
+        aus = echt(eintrag, ordner, bilder_der_mappe=bilder_der_mappe)
+        aus["zuletzt_vermerkt"] = eintrag.get("zuletzt_vermerkt")
+        return aus
+
+    monkeypatch.setattr(server_modul, "_bild_fuer_die_flaeche", mit)
+
+
+def test_bei_einem_neuvermerk_zielt_der_klick_auf_das_juengste_bild(
+        browser, server_modul, tmp_path, monkeypatch):
+    """Zwei Bilder; das ERSTE wird neu vermerkt (gleicher Dateiname, neue Messung) und bleibt
+    dabei an seiner Stelle. Das jüngste Bild ist dann die erste Karte, nicht die letzte."""
+    wurzel = _mappe_mit(tmp_path, 2)
+    _neu_vermerkt(wurzel, 0, "2026-12-01T10:05:00Z", "2026-12-01T10:00:00Z")
+    _sicht_mit_vermerkzeit(monkeypatch, server_modul)
+    with _Flaeche(server_modul, wurzel) as adresse, _Offen(browser, adresse) as tab:
+        assert (tab.werte(_LINKTEXT) or "").strip() == "2 Bilder ansehen", tab.werte(_STAND)
+        tab.klicke("#stand a")
+        tab.warte_auf(f"{_LAGE_NR}(0).fokus", frist=3)
+        erste, zweite = tab.werte(f"{_LAGE_NR}(0)"), tab.werte(f"{_LAGE_NR}(1)")
+        assert erste["fokus"] and erste["sichtbar"] and erste["kennung"] == "juengstes-bild", erste
+        assert not zweite["fokus"] and zweite["kennung"] == "", zweite
+        assert erste["ziele"] == 1, "das Ziel gibt es genau einmal"
+
+
+def test_ohne_vermerkzeit_in_der_sicht_bleibt_es_die_letzte_karte(
+        browser, server_modul, tmp_path):
+    """Eine Sicht ohne ``zuletzt_vermerkt`` (so liefert sie der Server heute, und so lieferte sie
+    jede ältere): die Mappe hängt neue Bilder hinten an, also die letzte Karte."""
+    wurzel = _mappe_mit(tmp_path, 2)
+    with _Flaeche(server_modul, wurzel) as adresse, _Offen(browser, adresse) as tab:
+        tab.klicke("#stand a")
+        tab.warte_auf(f"{_LAGE_NR}(1).fokus", frist=3)
+        assert tab.werte(f"{_LAGE_NR}(1)")["kennung"] == "juengstes-bild"
+        assert tab.werte(f"{_LAGE_NR}(0)")["kennung"] == ""
+
+
+def test_gleiche_vermerkzeit_nimmt_die_spaetere_karte(browser, server_modul, tmp_path,
+                                                      monkeypatch):
+    """Gleiche Zeit (eine Sekunde): die spätere Karte der Liste gewinnt, wie ohne Zeit."""
+    wurzel = _mappe_mit(tmp_path, 2)
+    _neu_vermerkt(wurzel, 0, "2026-12-01T10:00:00Z", "2026-12-01T10:00:00Z")
+    _sicht_mit_vermerkzeit(monkeypatch, server_modul)
+    with _Flaeche(server_modul, wurzel) as adresse, _Offen(browser, adresse) as tab:
+        tab.klicke("#stand a")
+        tab.warte_auf(f"{_LAGE_NR}(1).fokus", frist=3)
+        assert tab.werte(f"{_LAGE_NR}(0)")["kennung"] == ""
 
 
 # ---------------------------------------------------------------------------- Satz 2

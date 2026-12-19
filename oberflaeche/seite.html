@@ -861,6 +861,22 @@ function standpunktZeile(b) {
   return zeile;
 }
 
+/** DAS JUENGSTE BILD (A0851 R2). Ein Neuvermerk (gleicher Dateiname, neue Messung) ersetzt den
+ *  Eintrag AN DERSELBEN STELLE (`projekt.vermerke_bild`) und setzt `zuletzt_vermerkt` neu — das
+ *  jüngste Bild ist dann nicht das letzte der Liste. Gilt die jüngste `zuletzt_vermerkt`-Zeit
+ *  (UTC, gleiche Form, darum als Text vergleichbar); bei gleicher Zeit das spätere der Liste.
+ *  GRENZE: Ob die Sicht das Feld trägt, entscheidet der Server (`_bild_fuer_die_flaeche` in
+ *  `oberflaeche/server.py`); trägt sie es nicht (heute: nicht), bleibt es die letzte Karte, wie
+ *  die Mappe neue Bilder hinten anhängt. Bilder ohne das Feld (ältere Mappen) zählen als älteste. */
+function juengstesBild(bilder) {
+  let ziel = bilder[bilder.length - 1], zeit = null;
+  for (const b of bilder) {
+    const z = typeof b.zuletzt_vermerkt === "string" ? b.zuletzt_vermerkt : null;
+    if (z !== null && (zeit === null || z >= zeit)) { ziel = b; zeit = z; }
+  }
+  return ziel;
+}
+
 function zeigeBilder(d) {
   const ziel = $("bilder");
   ziel.replaceChildren();
@@ -869,6 +885,7 @@ function zeigeBilder(d) {
 
   zeigeReihen(d, ziel);
 
+  const juengstes = juengstesBild(d.bilder);
   for (const b of d.bilder) {
     const karte = feld("div", "bild");
     const kopf = feld("div", "kopf");
@@ -936,10 +953,9 @@ function zeigeBilder(d) {
       karte.append(feld("div", "satz", b.unterlage_hinweis));
     }
     karte.append(benennFeld(d, "bild", b));
-    // DIE JUENGSTE KARTE IST DAS ZIEL DES LINKS IM KOPF (A0851). Die Mappe haengt neue
-    // Bilder hinten an, also ist es die letzte. `tabIndex = -1`: fokussierbar fuer den
-    // Sprung, aber kein weiterer Halt beim Durchgehen mit Tab.
-    if (b === d.bilder[d.bilder.length - 1]) {
+    // DIE JUENGSTE KARTE IST DAS ZIEL DES LINKS IM KOPF (A0851). `tabIndex = -1`:
+    // fokussierbar fuer den Sprung, aber kein weiterer Halt beim Durchgehen mit Tab.
+    if (b === juengstes) {
       karte.id = "juengstes-bild";
       karte.tabIndex = -1;
     }
