@@ -217,6 +217,7 @@ let oeffnenImWirt: Omit<GraphOeffnen, 'holen' | 'suche'> | null = null;
 /** Der Wirt (`main.tsx`) meldet an, wie er öffnet: Anfang nur bei bestätigt leerer Mappe, Sichern erst nach dem Lesen. */
 export function registriereGraphOeffnen(wege: Omit<GraphOeffnen, 'holen' | 'suche'> | null): void {
   oeffnenImWirt = wege;
+  lesungGelungen = null;
 }
 
 /**
@@ -234,17 +235,34 @@ export async function ladeGesichertenGraph(holen: typeof fetch = fetch, suche?: 
 /** Wie lange der Satz zum Lesefehler stehen bleibt: solange der Zustand besteht (grösste Frist für `setTimeout`). */
 const BLEIBT_STEHEN_MS = 2 ** 31 - 1;
 
+/**
+ * Die Sätze bleiben kurz (A0832 Runde 2, Mangel 3): die Karte steht, solange der Fehler besteht, und
+ * wächst mit dem Satz nach oben. Bei 1024 x 640 deckte der lange Satz die rechte untere Ecke von
+ * «GRAPH-Insel öffnen» in der leeren Ansicht. Du, Grund, nächster Schritt, in zwei bis drei Zeilen.
+ */
 export const SATZ_GRAPH_NICHT_ERREICHBAR =
-  'Der Heim-PC antwortet gerade nicht, darum ist dein gesicherter Graph nicht geladen. Er bleibt am Heim-PC, wie er ist, und die Seite sichert nichts, bis er geladen ist. Prüfe, ob der Heim-PC läuft, und klick dann «Nochmals laden».';
+  'Der Heim-PC antwortet nicht, dein Graph ist nicht geladen und nichts wird gesichert. Prüfe den Heim-PC, dann «Nochmals laden».';
 
 const SATZ_GRAPH_NICHT_LESBAR =
-  'Dein gesicherter Graph lässt sich gerade nicht lesen. Er bleibt am Heim-PC, wie er ist, und die Seite sichert nichts, bis er geladen ist. Klick «Nochmals laden»; hilft das nicht, zeigt die Visbox-Seite (Palette am Logo), woran es liegt.';
+  'Dein Graph lässt sich nicht lesen, darum wird nichts gesichert. Klick «Nochmals laden»; hilft das nicht, prüfe die Visbox-Seite.';
 
 /** Der Satz zum Lesefehler (Du, Grund, nächster Schritt; der Satz des Heim-PC nur, wenn er einer für Menschen ist). */
 export function satzZurLesung(lesung: GraphLesung): string {
   if (lesung.art === 'nicht_erreichbar') return SATZ_GRAPH_NICHT_ERREICHBAR;
   const grund = lesung.art === 'nicht_lesbar' ? satzFuerMenschen(lesung.satz) : null;
   return grund ? `${SATZ_GRAPH_NICHT_LESBAR} Der Heim-PC sagt: ${grund}` : SATZ_GRAPH_NICHT_LESBAR;
+}
+
+/**
+ * Schliesst den Satz mit «Nochmals laden», falls er noch steht (Wechsel der Mappe, Lesen gelungen). Die
+ * Meldung selbst bietet kein Schliessen von aussen; hier der ✕-Knopf ihrer Karte, über den Knopf
+ * «Nochmals laden» gefunden. Ohne Seite (Proben ohne DOM) ist das nichts.
+ */
+function schliesseLesefehlerSatz(): void {
+  if (typeof document === 'undefined') return;
+  for (const knopf of Array.from(document.querySelectorAll('[data-testid="graph-nochmals-laden"]'))) {
+    knopf.closest('.k-meldung')?.querySelector<HTMLButtonElement>('.k-meldung-schliessen')?.click();
+  }
 }
 
 function zeigeLesefehler(satz: string, nochmals: () => Promise<GraphLesung>): void {
@@ -264,7 +282,16 @@ export interface GraphOeffnen {
   zeigeSatz?: (satz: string, nochmals: () => Promise<GraphLesung>) => void;
   /** Der Speichern-Kreis: «NICHT gesichert», solange der Graph nicht gelesen ist. */
   meldeLage?: (lage: AutosaveLage) => void;
+  /** Schliesst den Satz mit «Nochmals laden», sobald gelesen ist (Vorgabe: die Karte schliessen). */
+  schliesseSatz?: () => void;
 }
+
+/**
+ * Was zu tun ist, wenn ein Lesen gelingt, sei es «Nochmals laden» oder das Lesen der neuen Mappe nach
+ * «Datei laden …» (`graphDerNeuenMappe`): Sichern starten (einmal), den Kreis von «NICHT gesichert» auf
+ * «Gesichert» stellen, den Satz schliessen. `null`: das Öffnen ist nicht angemeldet.
+ */
+let lesungGelungen: (() => void) | null = null;
 
 /**
  * A0832: **das Öffnen der Knotenansicht im Wirt.** Nur eine bestätigt leere Mappe bekommt den fertigen
@@ -275,19 +302,34 @@ export interface GraphOeffnen {
 export async function oeffneGesichertenGraph(wege: GraphOeffnen = {}): Promise<GraphLesung> {
   const sichern = wege.sichern ?? (() => void sichereBeiAenderung());
   const zeigeSatz = wege.zeigeSatz ?? zeigeLesefehler;
+  const schliesseSatz = wege.schliesseSatz ?? schliesseLesefehlerSatz;
   let sichertSchon = false;
-  const versuche = async (): Promise<GraphLesung> => {
-    legeAnfangBeimOeffnen(false);
-    const lesung = await leseGesichertenGraph(wege.holen ?? fetch, wege.suche);
-    if (lesung.art === 'nicht_erreichbar' || lesung.art === 'nicht_lesbar') {
-      wege.meldeLage?.({ stand: 'fehler', iso: null, grund: 'Der gesicherte Graph ist nicht geladen.' });
-      zeigeSatz(satzZurLesung(lesung), versuche);
-      return lesung;
-    }
+  let fehlerSteht = false;
+  const gelungen = (): void => {
     if (!sichertSchon) {
       sichertSchon = true;
       sichern();
     }
+    // Mangel 5 (Gegenlesen 19.12.2026): der Kreis sagt nach dem Fehler wieder «Gesichert», nicht erst nach
+    // dem nächsten Sichern; der Satz mit «Nochmals laden» geht mit dem Fehler.
+    if (fehlerSteht) {
+      fehlerSteht = false;
+      wege.meldeLage?.({ stand: 'gesichert', iso: null });
+      schliesseSatz();
+    }
+  };
+  // Mangel 4: auch das Lesen der neuen Mappe nach «Datei laden …» beendet den Fehlerzustand.
+  lesungGelungen = gelungen;
+  const versuche = async (): Promise<GraphLesung> => {
+    legeAnfangBeimOeffnen(false);
+    const lesung = await leseGesichertenGraph(wege.holen ?? fetch, wege.suche);
+    if (lesung.art === 'nicht_erreichbar' || lesung.art === 'nicht_lesbar') {
+      fehlerSteht = true;
+      wege.meldeLage?.({ stand: 'fehler', iso: null, grund: 'Der gesicherte Graph ist nicht geladen.' });
+      zeigeSatz(satzZurLesung(lesung), versuche);
+      return lesung;
+    }
+    gelungen();
     if (lesung.art === 'leer') {
       legeAnfangBeimOeffnen(true);
       // Die Knotenansicht legt den Anfang bei der nächsten Revision an (`anfangFallsLeer` in VisWorkspace).
@@ -314,6 +356,8 @@ export async function graphDerNeuenMappe(holen: typeof fetch = fetch): Promise<n
   // ist am Heim-PC die zuletzt geöffnete), nie in die alte.
   mappeDesGraphen = null;
   standDesGraphen = null;
+  // A0832 Runde 2: nur ein bestätigtes Lesen (Antwort ok, Liste, kein `satz` bei leerer Liste) beendet den Fehlerzustand.
+  let gelesen = false;
   try {
     const antwort = await holen('./graph');
     if (antwort.ok) {
@@ -321,6 +365,7 @@ export async function graphDerNeuenMappe(holen: typeof fetch = fetch): Promise<n
       // Die neue Mappe ist jetzt die des Graphen — gesichert wird ab hier in sie.
       merkeMappe(sicht);
       neu = Array.isArray(sicht.graphen) ? sicht.graphen : [];
+      gelesen = Array.isArray(sicht.graphen) && !(neu.length === 0 && text((sicht as { satz?: unknown }).satz));
     }
   } catch {
     neu = []; // Ohne Antwort: der fertige Anfang, wie beim Öffnen ohne Heim-PC.
@@ -331,8 +376,12 @@ export async function graphDerNeuenMappe(holen: typeof fetch = fetch): Promise<n
   if (neu.length > 0) {
     legeGraphen(neu);
     useVisRuntime.getState().setAktiverGraphId(neu[0]!.id);
+    // Gelegt, dann erst sichern lassen: der gelesene Stand ist schon gesichert (kein Sichern ohne Änderung).
+    if (gelesen) lesungGelungen?.();
     return neu.length;
   }
+  // Bestätigt leer: das Sichern läuft vor dem Anfang an, damit der Anfang gesichert wird (Entscheid 91).
+  if (gelesen) lesungGelungen?.();
   useProject.setState((s) => ({ revision: s.revision + 1 }));
   return startGraphAnlegen() ? 1 : 0;
 }
