@@ -356,6 +356,9 @@ def test_die_tabelle_ist_fest_https_und_mit_pruefsumme():
         assert len(f.sha256) == 64 and int(f.sha256, 16) >= 0
         assert B.name_ok(f.datei) and B.name_ok(f.name)
     assert B.ERLAUBTE_HOSTS == ERLAUBTE_HOSTS_SKRIPT
+    # A1238: der Download-Host von ambientCG ist nur das Ziel genau eines festen Paars, in keiner Host-Liste
+    assert [(u.von, u.nach) for u in B.UMWEGE] == [("ambientcg.com", "acg-download.struffelproductions.com")]
+    assert not {u.nach for u in B.UMWEGE} & (B.ERLAUBTE_HOSTS | B.ABRUF_HOSTS)
     assert B.PIP_INDEX == "https://pypi.org/simple"
     assert "://" not in B.IFC_ANFORDERUNGEN and "--index-url" not in B.IFC_ANFORDERUNGEN
 

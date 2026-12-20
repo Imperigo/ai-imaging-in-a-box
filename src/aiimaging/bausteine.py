@@ -14,6 +14,11 @@ Erlaubnisliste statt Sperrliste (Entscheid Steuerung 19.12.2026, nach G-A1229 R1
 * Nur ``https`` und nur die Hosts in ``ABRUF_HOSTS``; geprüft vor dem Abruf und bei jeder Weiterleitung.
 * Ein eigener ``OpenerDirector`` ohne Umgebungs-Proxy (``ProxyHandler({})``), ohne ``file:``, ``ftp:``
   und ``data:``, mit einer Weiterleitung nur auf denselben Host und dasselbe Schema.
+* Einzige Ausnahme (A1238, Entscheid Steuerung): ein festes Paar, ``UMWEGE``. ambientCG leitet jede Textur
+  von ``ambientcg.com`` einmal auf ``acg-download.struffelproductions.com`` weiter. Erlaubt ist genau diese eine
+  Weiterleitung (https, Port 443, Pfad ``/file/ambientCG-Web/download/…`` und am Ende der Dateiname aus der
+  Tabelle); danach folgt keine mehr. Keine allgemeine Erlaubnis, keine Wildcard; der Ziel-Host steht in
+  keiner Host-Liste. Die Prüfsumme bleibt die einzige Vertrauensgrundlage und gilt unverändert.
 * Keine Konfigurationsdatei wird gelesen (``.curlrc``, ``.wgetrc``, ``pip.conf``, ``.netrc``):
   urllib liest keine, und pip läuft für die IFC-Umgebung mit ``--isolated``, ``--require-hashes``,
   fester ``--index-url`` und einer Umgebung ohne Proxy- und ``PIP_*``-Variablen.
@@ -76,6 +81,23 @@ ERLAUBTE_HOSTS = frozenset({
     "download.blender.org", "www.blender.org", "pypi.org", "polyhaven.com", "dl.polyhaven.org",
     "ambientcg.com", "ollama.com",
 })
+
+
+@dataclass(frozen=True)
+class Umweg:
+    """Ein erlaubtes Paar: von genau diesem Host und Port genau einmal auf genau diesen Host und Port weiter."""
+    von: str
+    von_port: int
+    nach: str
+    nach_port: int
+    pfad: str                 #: Anfang des Pfads am Ziel, mit Schrägstrich am Ende
+    schema: str = "https"
+
+
+#: Die einzige erlaubte Weiterleitung auf einen anderen Host (A1238). Proben reichen eine eigene Tabelle
+#: (``http``, lokale Ports) an ``oeffner`` und ``lade`` durch; ``main`` kennt nur diese.
+UMWEGE = (Umweg(von="ambientcg.com", von_port=443, nach="acg-download.struffelproductions.com", nach_port=443,
+                pfad="/file/ambientCG-Web/download/"),)
 PIP_INDEX = "https://pypi.org/simple"
 FRIST_S = 60.0
 MIN_FREI = 2 * 1024 * 1024 * 1024
@@ -155,27 +177,93 @@ class Abgewiesen(Exception):
 
 # --------------------------------------------------------------------------- Abruf
 
+_STANDARDPORT = {"https": 443, "http": 80}
+
+
+def _port(t: urllib.parse.SplitResult) -> int | None:
+    """Der Port der Adresse; ohne Angabe der Standardport des Schemas. ``ValueError`` bei unlesbarem Port."""
+    return t.port or _STANDARDPORT.get(t.scheme)
+
+
+def _pfad_ok(pfad: str, anfang: str, datei: str) -> bool:
+    """Der Pfad beginnt mit ``anfang`` und endet mit ``datei``; dazwischen nur einfache Ordnernamen (kein ``..``,
+    keine Kodierung, kein leerer Teil, kein Strichpunkt)."""
+    if not pfad.startswith(anfang):
+        return False
+    teile = pfad[len(anfang):].split("/")
+    return all(t not in ("", ".", "..") and all(c.isascii() and (c.isalnum() or c in "._-") for c in t)
+               for t in teile) and teile[-1] == datei
+
+
+def umweg_erlaubt(start: str, ziel: str, umwege: tuple = UMWEGE) -> bool:
+    """Ob die Weiterleitung von ``start`` auf ``ziel`` genau ein Paar aus ``umwege`` ist (A1238).
+
+    Quelle und Ziel stimmen in Schema, Host und Port mit dem Paar überein (Host genau, nicht als Anfang oder
+    Endung), ohne Benutzerteil; die Quelle nennt genau einen Dateinamen (``?file=``); das Ziel hat keine Abfrage
+    und kein Fragment, und sein Pfad beginnt mit dem Pfadanfang des Paars und endet mit diesem Dateinamen.
+    Jede andere Adresse, auch eine nicht lesbare, ist abgelehnt; die Funktion wirft nie."""
+    try:
+        s, z = urllib.parse.urlsplit(start), urllib.parse.urlsplit(ziel)
+        s_port, z_port = _port(s), _port(z)
+    except ValueError:
+        return False
+    if not (start.isascii() and ziel.isascii()) or any(ord(c) <= 32 or ord(c) in (92, 127) for c in start + ziel):
+        return False   # fremde Zeichen, Leerraum, Steuerzeichen, Rückwärts-Schrägstrich
+    if any(t.username is not None or t.password is not None for t in (s, z)) or z.query or z.fragment:
+        return False
+    dateien = urllib.parse.parse_qs(s.query, keep_blank_values=True).get("file", [])
+    if len(dateien) != 1 or not name_ok(dateien[0]):
+        return False
+    datei = dateien[0]
+    for u in umwege:
+        if (s.scheme, s.hostname, s_port) != (u.schema, u.von, u.von_port):
+            continue
+        if (z.scheme, z.hostname, z_port) != (u.schema, u.nach, u.nach_port):
+            continue
+        if not _pfad_ok(z.path, u.pfad, datei):
+            continue
+        return True
+    return False
+
+
 class _NurGleicherHost(urllib.request.HTTPRedirectHandler):
-    """Weiterleitung nur auf dasselbe Schema, denselben Host und denselben Port, höchstens fünfmal."""
+    """Weiterleitung nur auf dasselbe Schema, denselben Host und denselben Port, höchstens fünfmal.
+
+    Einzige Ausnahme: als allererste Weiterleitung eines Abrufs ein Paar aus ``umwege`` (A1238). Nach diesem Umweg
+    folgt keine Weiterleitung mehr, auch keine auf denselben Host."""
 
     max_redirections = 5
 
+    def __init__(self, umwege: tuple = UMWEGE):
+        self.umwege = tuple(umwege)
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         alt = urllib.parse.urlsplit(req.full_url)
-        neu = urllib.parse.urlsplit(urllib.parse.urljoin(req.full_url, newurl))
-        if (neu.scheme, neu.hostname, neu.port) != (alt.scheme, alt.hostname, alt.port) or neu.username \
-                or neu.password:
+        neu_url = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            neu = urllib.parse.urlsplit(neu_url)
+            gleich = (neu.scheme, neu.hostname, neu.port) == (alt.scheme, alt.hostname, alt.port) \
+                and not (neu.username or neu.password)
+        except ValueError:
+            gleich = False
+        erste = not getattr(req, "_weitergeleitet", False)
+        nach_umweg = getattr(req, "_nach_umweg", False)
+        if nach_umweg or not (gleich or (erste and umweg_erlaubt(req.full_url, neu_url, self.umwege))):
             raise urllib.error.HTTPError(req.full_url, code, "Weiterleitung auf einen anderen Host abgelehnt",
                                          headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        neu_anfrage = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if neu_anfrage is not None:
+            neu_anfrage._weitergeleitet = True
+            neu_anfrage._nach_umweg = not gleich
+        return neu_anfrage
 
 
-def oeffner(*, http_erlaubt: bool = False) -> urllib.request.OpenerDirector:
+def oeffner(*, http_erlaubt: bool = False, umwege: tuple = UMWEGE) -> urllib.request.OpenerDirector:
     """Der einzige Weg ins Netz: ohne Umgebungs-Proxy, nur https (http nur für lokale Proben)."""
     o = urllib.request.OpenerDirector()
     handler = [urllib.request.ProxyHandler({}), urllib.request.UnknownHandler(),
                urllib.request.HTTPSHandler(context=ssl.create_default_context()),
-               urllib.request.HTTPDefaultErrorHandler(), _NurGleicherHost(),
+               urllib.request.HTTPDefaultErrorHandler(), _NurGleicherHost(umwege),
                urllib.request.HTTPErrorProcessor()]
     if http_erlaubt:
         handler.append(urllib.request.HTTPHandler())
@@ -199,13 +287,22 @@ def adresse_pruefen(url: str, hosts: frozenset, schemata: tuple = ("https",)) ->
         raise Fehler(f"der Host «{t.hostname}» ist nicht erlaubt")
 
 
+def _endadresse_pruefen(start: str, ende: str, hosts: frozenset, schemata: tuple, umwege: tuple) -> None:
+    """Zweite Schicht nach dem Abruf: die Endadresse ist entweder das Ziel eines erlaubten Paars oder erlaubt wie
+    jede Adresse (Schema und Host der Listen). Die erste Schicht, der Umleiter, verhindert schon den Kontakt."""
+    if ende != start and umweg_erlaubt(start, ende, umwege):
+        return
+    adresse_pruefen(ende, hosts, schemata)
+
+
 def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, schemata: tuple = ("https",),
-         frist: float = FRIST_S, op: urllib.request.OpenerDirector | None = None) -> None:
+         frist: float = FRIST_S, op: urllib.request.OpenerDirector | None = None,
+         umwege: tuple = UMWEGE) -> None:
     """Eine Datei laden: erst ``<ziel>.teil``, Prüfsumme, dann ``ziel``. Bei jedem Fehler bleibt nichts liegen."""
     adresse_pruefen(url, hosts, schemata)
     if len(soll) != 64 or any(c not in "0123456789abcdef" for c in soll):
         raise Fehler("die Prüfsumme in der Tabelle ist keine SHA-256")
-    op = op or oeffner()
+    op = op or oeffner(umwege=umwege)
     teil = ziel.with_name(ziel.name + ".teil")
     try:
         ziel.parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +312,7 @@ def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, sch
     try:
         anfrage = urllib.request.Request(url, headers={"User-Agent": "visbox-bausteine/1"})
         with op.open(anfrage, timeout=frist) as q, open(teil, "wb") as o:
-            adresse_pruefen(q.geturl(), hosts, schemata)   # nach jeder Weiterleitung noch einmal
+            _endadresse_pruefen(url, q.geturl(), hosts, schemata, umwege)   # nach jeder Weiterleitung noch einmal
             while True:
                 block = q.read(1 << 20)
                 if not block:
@@ -269,6 +366,7 @@ class Lauf:
     hosts: frozenset = ABRUF_HOSTS
     schemata: tuple = ("https",)
     op: urllib.request.OpenerDirector | None = None
+    umwege: tuple = UMWEGE
     ausfuehren: object = subprocess.run
     python: str = sys.executable
     frist: float = FRIST_S
@@ -280,7 +378,8 @@ class Lauf:
         return [x for x in self.dateien if x.schluessel == k]
 
     def lade(self, url: str, ziel: Path, soll: str) -> None:
-        lade(url, ziel, soll, hosts=self.hosts, schemata=self.schemata, frist=self.frist, op=self.op)
+        lade(url, ziel, soll, hosts=self.hosts, schemata=self.schemata, frist=self.frist, op=self.op,
+             umwege=self.umwege)
 
 
 def tabelle_pruefen(lauf: Lauf) -> None:
