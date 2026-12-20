@@ -47,7 +47,10 @@ Fassung; Änderung braucht Sicherheits-Gegenlesung und neuen Eintrag»). Wer das
 Konstante im selben Commit und nennt das in der Meldung mit `sicherheitspruefung: true`; die
 Sicherheits-Gegenlesung liest dann den Diff des Skripts selbst, ohne sich auf den Lexer der Probe
 `tests/test_a1229_shell_adresse.py` zu verlassen (der bleibt als Frühwarnung und ist fail-closed: jede
-Anführung innerhalb von `${…}` ist rot).
+Anführung innerhalb von `${…}` ist rot). Die Probe prüft zusätzlich die Dateiart (ein Symlink an Stelle des
+Skripts ist rot) und den Modus 100755 im Git-Index. **Windows-Klone:** `core.autocrlf=true` würde das Skript mit
+CRLF auschecken; die `.gitattributes` legt für diese eine Datei `text eol=lf` fest, die Bytes des Blobs bleiben
+unverändert. Ist die Probe doch wegen CRLF rot (von Hand umgestellt), nennt ihr Satz «Zeilenenden CRLF».
 
 **Aus dem Repo:** wie im nächsten Abschnitt.
 
@@ -193,7 +196,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **17511**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **17561**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---

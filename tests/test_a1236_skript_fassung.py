@@ -10,6 +10,11 @@ Probe durch, G-A1233 R2). Ein Nachbau ist als letzter Schutz nicht zu halten. Er
 ``GEPRUEFTE_FASSUNG``. Jede Abweichung ist rot, gleich wie klein (ein Leerzeichen am Zeilenende) und gleich wie
 geschickt versteckt. Kein Parser ist beteiligt: die Bytes werden nicht gelesen, nur gezählt.
 
+**Ebene 1b (A1241, Dateiart, Modus, Zeilenenden).** Die Prüfsumme gilt für eine gewöhnliche Datei: ein Symlink mit
+gleichen Bytes ist rot («Symlink»), und im Git-Index muss das Skript mit Modus 100755 stehen. Unter Windows
+liefert ``core.autocrlf=true`` CRLF; die ``.gitattributes`` legt für das Skript ``text eol=lf`` fest, und ist die
+Probe doch wegen CRLF rot, nennt ihr Satz «Zeilenenden CRLF». Die Bytes des Blobs ändert das nicht.
+
 **Ebene 2 (Regel für Änderungen).** Wer das Skript ändert, ändert zwingend die Konstante ``GEPRUEFTE_FASSUNG``.
 Das geht nie still:
 
@@ -62,16 +67,85 @@ def fassung_befunde(daten: bytes) -> list[str]:
     return []
 
 
+SATZ_SYMLINK = ("install-linux.sh ist ein Symlink (Verknüpfung) statt einer gewöhnlichen Datei; "
+                "die Prüfsumme der Bytes dahinter gilt nicht für die Datei, die ein Klon ausführt")
+SATZ_KEINE_DATEI = "install-linux.sh ist keine gewöhnliche Datei (fehlt, Verzeichnis oder Sonderdatei)"
+SATZ_MODUS = "install-linux.sh ist im Git-Index mit Modus {modus} eingetragen, verlangt ist Modus 100755 (ausführbar)"
+SATZ_NICHT_IM_INDEX = "install-linux.sh ist nicht im Git-Index eingetragen, verlangt ist Modus 100755 (ausführbar)"
+URSACHE_CRLF = ("Ursache: Zeilenenden CRLF (ein Windows-Klon mit core.autocrlf; die .gitattributes legt für diese "
+                "Datei eol=lf fest, ein Klon ohne sie oder von Hand umgestellte Zeilenenden brechen die Prüfsumme)")
+
+
+def art_befunde(pfad: Path) -> list[str]:
+    """A1241: die Fassung gilt nur für eine gewöhnliche Datei. Ein Symlink mit gleichen Bytes liest sich gleich,
+    ist aber eine andere Datei (der Klon führt aus, worauf er zeigt)."""
+    pfad = Path(pfad)
+    if pfad.is_symlink():
+        return [SATZ_SYMLINK]
+    if not pfad.is_file():
+        return [SATZ_KEINE_DATEI]
+    return []
+
+
 def pruefe_datei(pfad: Path) -> list[str]:
-    """Die Datei als rohe Bytes lesen (kein Text, keine Zeilenenden-Umformung, kein Dekodieren)."""
+    """Dateiart prüfen, dann die Datei als rohe Bytes lesen (kein Text, keine Zeilenenden-Umformung, kein Dekodieren)."""
+    art = art_befunde(pfad)
+    if art:
+        return art
     return fassung_befunde(Path(pfad).read_bytes())
+
+
+def modus_befunde(modus: str | None) -> list[str]:
+    """A1241: im Git-Index muss das Skript mit Modus 100755 stehen (``None`` und leer: nicht eingetragen)."""
+    if modus != "100755":
+        if not modus:
+            return [SATZ_NICHT_IM_INDEX]
+        return [SATZ_MODUS.format(modus=modus)]
+    return []
+
+
+def index_modus(pfad: Path, wurzel: Path) -> str | None:
+    """Der Modus, mit dem ``pfad`` im Git-Index von ``wurzel`` steht: ``"100755"`` und Verwandte; ``""``, wenn die
+    Datei nicht eingetragen ist; ``None``, wenn es keinen Index gibt (entpacktes Archiv ohne ``.git``)."""
+    import os
+    import subprocess
+    wurzel = Path(wurzel)
+    if not (wurzel / ".git").exists():
+        return None
+    rel = os.path.relpath(os.path.abspath(pfad), os.path.abspath(wurzel))
+    try:
+        r = subprocess.run(["git", "ls-files", "-s", "--", rel], cwd=wurzel, capture_output=True, text=True, check=True)
+    except (subprocess.CalledProcessError, OSError) as ex:   # nie still grün: ein Satz, der git und den Grund nennt
+        grund = (getattr(ex, "stderr", "") or str(ex)).strip().replace("\n", " ")
+        raise RuntimeError(f"git ls-files schlug fehl, der Modus von install-linux.sh im Index ist nicht lesbar: {grund}") from ex
+    zeilen = [z for z in r.stdout.splitlines() if z.strip()]
+    return zeilen[0].split()[0] if zeilen else ""
+
+
+def satz_mit_ursache(daten: bytes) -> str:
+    """Der Satz der Probe; er nennt «Zeilenenden CRLF», wenn LF statt CRLF genau die geprüften Bytes ergäbe."""
+    if b"\r\n" in daten and pruefsumme(daten.replace(b"\r\n", b"\n")) == GEPRUEFTE_FASSUNG:
+        return f"{SATZ}; {URSACHE_CRLF}"
+    return SATZ
+
+
+def urteil(pfad: Path, wurzel: Path) -> list[str]:
+    """Das ganze Urteil über das Skript: Dateiart, Bytes (mit der Ursache CRLF) und Modus im Git-Index."""
+    pfad = Path(pfad)
+    befunde = pruefe_datei(pfad)
+    if befunde == [SATZ]:
+        befunde = [satz_mit_ursache(pfad.read_bytes())]
+    modus = index_modus(pfad, wurzel)
+    if modus is None:
+        return befunde
+    return befunde + modus_befunde(modus)
 
 
 # --------------------------------------------------------------------------- Ebene 1
 
 def test_das_skript_ist_die_gepruefte_fassung():
-    befunde = pruefe_datei(SKRIPT)
-    assert befunde == [], f"{SATZ} (SHA-256 jetzt {pruefsumme(SKRIPT.read_bytes())})"
+    befunde = urteil(SKRIPT, WURZEL)
+    assert befunde == [], f"{' | '.join(befunde)} (SHA-256 jetzt {pruefsumme(SKRIPT.read_bytes())})"
 
 
 def test_die_konstante_ist_ein_sha256():
@@ -197,6 +271,26 @@ def _selbstprobe(quelle: str, ns: dict) -> list[str]:
             datei.write_bytes(echt.replace(b"\n", b"\r\n"))
             if not ns["pruefe_datei"](datei):
                 fehler.append("pruefe_datei: CRLF bleibt grün (Text statt Bytes gelesen)")
+        # A1241: Dateiart und Modus gehören zur Fassung; die Prüfungen sind je einzeln gegen Sabotage gesichert.
+        with tempfile.TemporaryDirectory() as t:
+            kopie = Path(t) / "kopie.sh"
+            kopie.write_bytes(echt)
+            verweis = Path(t) / "install-linux.sh"
+            verweis.symlink_to(kopie)
+            if not any("Symlink" in b for b in ns["pruefe_datei"](verweis)):
+                fehler.append("ein Symlink auf die geprüften Bytes bleibt grün (Symlink-Prüfung fehlt)")
+        if ns["modus_befunde"]("100755") != []:
+            fehler.append("modus_befunde: 100755 ist rot")
+        if not ns["modus_befunde"]("100644"):
+            fehler.append("modus_befunde: 100644 bleibt grün (Modus-Prüfung fehlt)")
+        with tempfile.TemporaryDirectory() as t:
+            datei = _skript_im_git(Path(t), modus="100644")
+            if not any("100755" in b for b in ns["urteil"](datei, Path(t))):
+                fehler.append("urteil: Modus 100644 im Index bleibt grün (Modus-Prüfung nicht aufgerufen)")
+        with tempfile.TemporaryDirectory() as t:
+            datei = _skript_im_git(Path(t), modus="100755")
+            if ns["urteil"](datei, Path(t)) != []:
+                fehler.append("urteil: das echte Skript mit Modus 100755 ist rot")
     except Exception as ex:  # eine kaputte Probe ist rot, nie grün
         fehler.append(f"Probe nicht lauffähig: {type(ex).__name__}: {ex}")
     return fehler
@@ -229,6 +323,11 @@ SABOTAGEN_DIESE_DATEI = {
                                "if pruefsumme(daten) " + "!= pruefsumme(daten):"),
     "bytes-als-text-gelesen": ("return fassung_befunde(Path(pfad)." + "read_bytes())",
                                "return fassung_befunde(Path(pfad).read_text(newline=None).encode())"),
+    # A1241 (Satz 5): je einzeln rot
+    "symlink-pruefung-entfernt": ("if pfad." + "is_symlink():", "if False:"),
+    "symlink-pruefung-nicht-aufgerufen": ("art = art_befunde(" + "pfad)", "art = []"),
+    "modus-pruefung-entfernt": ('if modus != "' + '100755":', "if False:"),
+    "modus-pruefung-nicht-aufgerufen": ("return befunde + modus_befunde(" + "modus)", "return befunde"),
 }
 
 
@@ -251,6 +350,14 @@ LEXER_ZEILEN_ROT = ["echo ${v:-'x'}", 'echo ${v:-"x"}', "echo ${v:-$'x'}", 'echo
                     'echo "${v:-"x"}"', "echo $(echo ${v:-'}'})"]
 
 
+_EXEC_A = '"$vpy" -I -m aiimaging.bausteine'
+#: Die vier Formen aus N1 und zwei Formen, die je nur eine Teilregel (Vorgänger, Nachfolger) fängt.
+EXEC_ZEILEN_ROT = [f"exec {_EXEC_A}", f"exec {_EXEC_A} || true", f"if true; then exec {_EXEC_A}; fi",
+                   f"{{ exec {_EXEC_A}; }}",
+                   f"if true; then exec {_EXEC_A}\nfi",          # nur der Vorgänger «then» ist falsch
+                   f"if true; then\n  exec {_EXEC_A} || true\nfi"]   # nur der Nachfolger «||» ist falsch
+
+
 def _lexer_selbstprobe(ns: dict) -> list[str]:
     """Die Fail-closed-Regel der Ebene 3: jeder Angriff ist am Lexer rot, wegen der Anführung in ``${…}``."""
     fehler = []
@@ -261,6 +368,9 @@ def _lexer_selbstprobe(ns: dict) -> list[str]:
     for zeile in LEXER_ZEILEN_ROT:   # jede Art der Anführung, nicht nur die der Gegenlesung
         if not any("Anführung in ${" in b for b in ns["_probe"](ns["_einsetzen"]("{S}", zeile))):
             fehler.append(f"{zeile}: am Lexer nicht rot")
+    for zeile in EXEC_ZEILEN_ROT:   # A1241, N1 aus G-A1234: ``exec`` in Formen, die das Skript nicht braucht
+        if not any("exec" in b for b in ns["_probe"](ns["_einsetzen"]("{S}", zeile))):
+            fehler.append(f"{zeile!r}: am Lexer nicht rot (exec-Regel fehlt)")
     if ns["_probe"](ns["_echt"]()) != []:   # eine zu weite Regel macht auch das echte Skript rot
         fehler.append("das echte Skript ist am Lexer rot (Regel zu weit)")
     return fehler
@@ -273,6 +383,11 @@ SABOTAGEN_LEXER = {
         ('if auf == "{" and c ' + 'in "\'\\"":', 'if auf == "(" and c ' + 'in "\'\\"":'),
     "regel-nur-fuer-einfache-anfuehrung":
         ('if auf == "{" and c ' + 'in "\'\\"":', 'if auf == "{" and c ' + '== "\'":'),
+    # A1241 (Satz 5): die exec-Regel entfernt, und je eine ihrer drei Teilregeln entfernt
+    "exec-regel-entfernt": ("ort = _exec_ort_" + "befund(lesung, kopf)", 'ort = ""'),
+    "exec-regel-ohne-einrueckungstiefe": ("if tiefe < " + "1:", "if False:"),
+    "exec-regel-ohne-vorgaenger": ("if not (vor is None or " + "_ist_zeilenumbruch(vor)):", "if False:"),
+    "exec-regel-ohne-nachfolger": ("if not (nach is None or " + "_ist_zeilenumbruch(nach)):", "if False:"),
 }
 
 
@@ -289,3 +404,195 @@ def test_sabotage_an_der_fail_closed_regel_ist_rot(name):
     kaputt = _sabotiere(quelle, alt, neu)
     befunde = _lexer_selbstprobe(_lade(kaputt, LEXER_DATEI))
     assert befunde, f"Sabotage «{name}» bleibt unbemerkt"
+
+
+# --------------------------------------------------------------------------- A1241 · Dateiart, Modus, Zeilenenden
+
+def _skript_im_git(t: Path, *, modus: str = "100755", eigene_bytes: bytes | None = None) -> Path:
+    """Ein kleines Git-Verzeichnis mit dem echten Skript (oder anderen Bytes) im Index unter dem Modus ``modus``."""
+    import subprocess
+    ziel = t / "packaging" / "linux" / "install-linux.sh"
+    ziel.parent.mkdir(parents=True)
+    ziel.write_bytes(_echt_bytes() if eigene_bytes is None else eigene_bytes)
+    ziel.chmod(0o755)
+    git = ["git", "-c", "core.fileMode=true"]
+    subprocess.run(git + ["init", "-q"], cwd=t, check=True)
+    subprocess.run(git + ["add", "packaging/linux/install-linux.sh"], cwd=t, check=True)
+    if modus == "100644":
+        subprocess.run(git + ["update-index", "--chmod=-x", "packaging/linux/install-linux.sh"], cwd=t, check=True)
+    return ziel
+
+
+def test_ein_symlink_mit_gleichen_bytes_ist_rot_und_nennt_symlink():
+    """Satz 1 (Angriff 9 aus G-A1236): an Stelle des Skripts liegt eine Verknüpfung auf eine Datei mit gleichen
+    Bytes. Die Bytes sind die geprüften, die Dateiart ist es nicht."""
+    with tempfile.TemporaryDirectory() as t:
+        kopie = Path(t) / "kopie.sh"
+        kopie.write_bytes(_echt_bytes())
+        link = Path(t) / "install-linux.sh"
+        link.symlink_to(kopie)
+        assert link.read_bytes() == _echt_bytes()
+        befunde = pruefe_datei(link)
+        assert befunde and any("Symlink" in b for b in befunde), befunde
+
+
+def test_eine_gewoehnliche_datei_ist_kein_symlink_befund():
+    with tempfile.TemporaryDirectory() as t:
+        datei = Path(t) / "install-linux.sh"
+        datei.write_bytes(_echt_bytes())
+        assert pruefe_datei(datei) == []
+
+
+def test_eine_fehlende_datei_ist_rot_und_wirft_nicht():
+    with tempfile.TemporaryDirectory() as t:
+        befunde = pruefe_datei(Path(t) / "install-linux.sh")
+        assert befunde and any("keine gewöhnliche Datei" in b for b in befunde), befunde
+
+
+def test_ein_verzeichnis_an_stelle_des_skripts_ist_rot():
+    with tempfile.TemporaryDirectory() as t:
+        befunde = pruefe_datei(Path(t))
+        assert befunde and any("keine gewöhnliche Datei" in b for b in befunde), befunde
+
+
+def test_der_modus_im_index_muss_100755_sein():
+    assert modus_befunde("100755") == []
+    for falsch in ("100644", "120000", "100664", "160000", "", None):
+        assert modus_befunde(falsch), falsch
+        assert any("100755" in b for b in modus_befunde(falsch)), falsch
+
+
+def test_index_modus_liest_den_eintrag_des_git_index():
+    with tempfile.TemporaryDirectory() as t:
+        datei = _skript_im_git(Path(t), modus="100755")
+        assert index_modus(datei, Path(t)) == "100755"
+    with tempfile.TemporaryDirectory() as t:
+        datei = _skript_im_git(Path(t), modus="100644")
+        assert index_modus(datei, Path(t)) == "100644"
+
+
+def test_ein_skript_mit_modus_100644_im_index_ist_rot():
+    """Satz 2: gleiche Bytes, aber nicht ausführbar eingetragen: die Probe ist rot und nennt den Modus."""
+    with tempfile.TemporaryDirectory() as t:
+        datei = _skript_im_git(Path(t), modus="100644")
+        befunde = urteil(datei, Path(t))
+        assert befunde and any("100755" in b and "100644" in b for b in befunde), befunde
+    with tempfile.TemporaryDirectory() as t:
+        datei = _skript_im_git(Path(t), modus="100755")
+        assert urteil(datei, Path(t)) == []
+
+
+def test_ein_skript_das_nicht_im_index_steht_ist_rot():
+    import subprocess
+    with tempfile.TemporaryDirectory() as t:
+        datei = _skript_im_git(Path(t))
+        subprocess.run(["git", "rm", "-q", "--cached", "packaging/linux/install-linux.sh"], cwd=t, check=True)
+        befunde = urteil(datei, Path(t))
+        assert befunde and any("nicht im Git-Index" in b for b in befunde), befunde
+
+
+def test_ohne_git_verzeichnis_gibt_es_keinen_modus_befund():
+    """Ein Quellbaum ohne ``.git`` (entpacktes Archiv) kennt keinen Index; dort prüft nur die Fassung."""
+    with tempfile.TemporaryDirectory() as t:
+        datei = Path(t) / "packaging" / "linux" / "install-linux.sh"
+        datei.parent.mkdir(parents=True)
+        datei.write_bytes(_echt_bytes())
+        assert index_modus(datei, Path(t)) is None
+        assert urteil(datei, Path(t)) == []
+
+
+def test_das_echte_skript_hat_im_index_modus_100755_und_ist_gruen():
+    """Der unveränderte Stand: gewöhnliche Datei, Modus 100755, geprüfte Bytes."""
+    assert urteil(SKRIPT, WURZEL) == []
+    assert pruefsumme(SKRIPT.read_bytes()) == GEPRUEFTE_FASSUNG == "01ec51f2fdb57ce62e0526cb960c86e50fc2cb296da0840cd01bea65e9df3303"
+
+
+def test_crlf_ist_rot_und_der_satz_nennt_zeilenenden_crlf():
+    """Satz 3, zweiter Teil: von Hand auf CRLF umgestellt bleibt rot; der Satz sagt die Ursache."""
+    with tempfile.TemporaryDirectory() as t:
+        datei = Path(t) / "install-linux.sh"
+        datei.write_bytes(_echt_bytes().replace(b"\n", b"\r\n"))
+        befunde = pruefe_datei(datei)
+        assert befunde == [SATZ]   # die alte Probe urteilt unverändert
+        voll = urteil(datei, Path(t))
+        assert voll and all(SATZ in b for b in voll) and any("Zeilenenden CRLF" in b for b in voll), voll
+
+
+def test_crlf_ist_nur_die_ursache_wenn_lf_die_geprueften_bytes_ergibt():
+    """Ist ausser den Zeilenenden noch etwas anderes verändert, nennt der Satz CRLF nicht als Ursache."""
+    with tempfile.TemporaryDirectory() as t:
+        datei = Path(t) / "install-linux.sh"
+        datei.write_bytes(_echt_bytes().replace(b"\n", b"\r\n") + b"# fremd\r\n")
+        voll = urteil(datei, Path(t))
+        assert voll and not any("Zeilenenden CRLF" in b for b in voll), voll
+    with tempfile.TemporaryDirectory() as t:
+        datei = Path(t) / "install-linux.sh"
+        datei.write_bytes(_echt_bytes() + b" ")
+        voll = urteil(datei, Path(t))
+        assert voll and not any("Zeilenenden CRLF" in b for b in voll), voll
+
+
+def test_gitattributes_legt_lf_fuer_das_skript_fest():
+    """Satz 3, erster Teil, Vertrag: ``text eol=lf`` für genau diese Datei, gelesen von git selbst."""
+    import subprocess
+    r = subprocess.run(["git", "check-attr", "text", "eol", "--", "packaging/linux/install-linux.sh"],
+                       cwd=WURZEL, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    zeilen = {z.split(":")[1].strip(): z.split(":")[2].strip() for z in r.stdout.splitlines()}
+    assert zeilen == {"text": "set", "eol": "lf"}, r.stdout
+
+
+def _klon_mit_autocrlf(t: Path, *, mit_attributen: bool) -> bytes:
+    """Das Skript in einem kleinen Git-Verzeichnis einchecken und mit ``core.autocrlf=true`` frisch klonen
+    (so checkt ein Windows-Git aus); gibt die ausgecheckten Bytes zurück."""
+    import subprocess
+    quelle = t / "quelle"
+    ziel = quelle / "packaging" / "linux" / "install-linux.sh"
+    ziel.parent.mkdir(parents=True)
+    ziel.write_bytes(_echt_bytes())
+    if mit_attributen:
+        (quelle / ".gitattributes").write_bytes((WURZEL / ".gitattributes").read_bytes())
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+           "PATH": __import__("os").environ["PATH"], "HOME": str(t)}
+    kennung = ["-c", "user.name=probe", "-c", "user.email=probe@example.invalid"]
+    for befehl in (["init", "-q", "-b", "main"], ["add", "-A"], kennung + ["commit", "-q", "-m", "x"]):
+        subprocess.run(["git", *befehl], cwd=quelle, check=True, env=env)
+    klon = t / "klon"
+    subprocess.run(["git", "-c", "core.autocrlf=true", "clone", "-q", str(quelle), str(klon)], check=True, env=env)
+    return (klon / "packaging" / "linux" / "install-linux.sh").read_bytes()
+
+
+def test_ein_klon_mit_autocrlf_true_liefert_das_skript_mit_lf():
+    """Satz 3: mit der ``.gitattributes`` kommen die geprüften Bytes an; die Fassungsprobe ist grün."""
+    with tempfile.TemporaryDirectory() as t:
+        daten = _klon_mit_autocrlf(Path(t), mit_attributen=True)
+        assert b"\r" not in daten
+        assert fassung_befunde(daten) == []
+
+
+def test_ohne_gitattributes_waere_derselbe_klon_rot_mit_crlf():
+    """Die Gegenprobe zur vorigen: ohne die Regel kommt unter ``core.autocrlf=true`` CRLF an, die Probe wäre rot."""
+    with tempfile.TemporaryDirectory() as t:
+        daten = _klon_mit_autocrlf(Path(t), mit_attributen=False)
+        assert b"\r\n" in daten
+        assert fassung_befunde(daten) == [SATZ]
+
+
+def test_das_readme_nennt_windows_klone_und_die_gitattributes():
+    text = README.read_text(encoding="utf-8")
+    assert ".gitattributes" in text and "Zeilenenden CRLF" in text and "Windows" in text
+
+
+def test_ein_unlesbarer_git_index_ist_ein_klarer_fehler_und_nie_still_gruen():
+    """Gegenprobe A1241 (Rechte): scheitert git (zum Beispiel «dubious ownership» als anderer Benutzer, ein
+    beschädigter Index), ist die Probe rot mit einem Satz, der git nennt; sie fällt nie auf «grün» zurück."""
+    with tempfile.TemporaryDirectory() as t:
+        wurzel = Path(t)
+        (wurzel / ".git").mkdir()          # sieht wie ein Git-Verzeichnis aus, ist aber keines
+        datei = wurzel / "packaging" / "linux" / "install-linux.sh"
+        datei.parent.mkdir(parents=True)
+        datei.write_bytes(_echt_bytes())
+        with pytest.raises(RuntimeError, match="git ls-files"):
+            index_modus(datei, wurzel)
+        with pytest.raises(RuntimeError, match="git ls-files"):
+            urteil(datei, wurzel)

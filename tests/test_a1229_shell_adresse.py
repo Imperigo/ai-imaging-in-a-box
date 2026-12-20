@@ -688,6 +688,54 @@ def befehle(lesung: Lesung) -> list[Befehl]:
 
 # --------------------------------------------------------------------------- Prüfung
 
+def _ist_zeilenumbruch(t) -> bool:
+    return isinstance(t, Op) and t.op == "\n"
+
+
+def _kommandostart(toks: list, k: int) -> bool:
+    """Steht an Stelle ``k`` ein Wort, das einen Befehl beginnt (Zeilenanfang, nach einem Operator oder nach
+    ``then``, ``else``, ``do``)? Nur dort ist ``if`` oder ``fi`` ein Schlüsselwort und kein Argument."""
+    if k == 0:
+        return True
+    v = toks[k - 1]
+    return isinstance(v, Op) or (isinstance(v, Wort) and v.roh in ("then", "else", "do"))
+
+
+def _exec_ort_befund(lesung: Lesung, kopf: Wort) -> str:
+    """A1241 (N1 aus G-A1234): ``exec`` mit erlaubter Argumentliste ist nur an den Stellen grün, an denen das
+    echte Skript es braucht: allein auf seiner Zeile (Vorgänger ein Zeilenumbruch, Nachfolger ein Zeilenumbruch)
+    und innerhalb eines ``if … fi``. Alles andere (``exec … || true``, ``if true; then exec …; fi``,
+    ``{ exec …; }``, ``exec …`` ausserhalb jedes ``if``) ist rot. Leer heisst: die erlaubte Stelle.
+
+    Der Lexer bleibt Frühwarnung (A1236, Ebene 3); tragend ist die Prüfsumme des Skripts."""
+    toks = lesung.tokens
+    i = next((k for k, t in enumerate(toks) if t is kopf), None)
+    if i is None:
+        return "Stelle im Skript nicht auffindbar"
+    j = i + 1
+    while j < len(toks) and isinstance(toks[j], Wort):
+        j += 1
+    vor = toks[i - 1] if i else None
+    nach = toks[j] if j < len(toks) else None
+    if not (vor is None or _ist_zeilenumbruch(vor)):
+        return f"hinter «{getattr(vor, 'roh', None) or getattr(vor, 'op', '')}» statt auf einer eigenen Zeile"
+    if not (nach is None or _ist_zeilenumbruch(nach)):
+        return f"vor «{getattr(nach, 'roh', None) or getattr(nach, 'op', '')}» statt vor dem Zeilenende"
+    tiefe = 0
+    for k in range(i):
+        t = toks[k]
+        folgt = toks[k + 1] if k + 1 < len(toks) else None
+        if isinstance(folgt, Op) and folgt.op in (")", "|"):
+            continue   # ``if)`` oder ``fi|x)`` links in einer case-Zeile ist ein Muster, kein Schlüsselwort
+        if isinstance(t, Wort) and t.roh == "if" and _kommandostart(toks, k):
+            tiefe += 1
+        elif isinstance(t, Wort) and t.roh == "fi" and _kommandostart(toks, k):
+            tiefe -= 1
+    if tiefe < 1:
+        return "ausserhalb jedes if-Blocks"
+    return ""
+
+
 def _py_befunde(code: str, netz_erlaubt: bool, wo: str) -> list[str]:
     try:
         baum = ast.parse(code)
@@ -1044,7 +1092,10 @@ def skript_befunde(text: str, erlaubt=ERLAUBTE_HOSTS, *, kette: bool = True) -> 
             befunde.append(f"Netzbefehl «{name}»")
         elif name == "exec" and not cmd.funktion and not cmd.umleitungen and not cmd.zuweisungen \
                 and tuple(w.roh for w in cmd.woerter[1:]) in ERLAUBTE_EXEC:
-            pass   # A1232 R2: das Skript wird selbst zum Modulprozess (Ausgang und Signale gehen durch)
+            # A1232 R2: das Skript wird selbst zum Modulprozess (Ausgang und Signale gehen durch)
+            ort = _exec_ort_befund(lesung, kopf)
+            if ort:
+                befunde.append(f"Umweg «exec» an einer Stelle, die das Skript nicht braucht: {ort}")
         elif name in UMWEGE:
             befunde.append(f"Umweg «{name}» führt Text als Befehl aus")
         elif name == "command" and args[:1] != ["-v"]:
@@ -2198,3 +2249,68 @@ def test_a1236_jede_anfuehrung_in_einer_erweiterung_ist_rot(zeile):
 ], ids=lambda z: z[:30])
 def test_a1236_anfuehrung_ausserhalb_der_erweiterung_loest_den_neuen_befund_nicht_aus(zeile):
     assert not any("Anführung in ${" in b for b in _probe(_einsetzen("{S}", zeile))), zeile
+
+
+# --------------------------------------------------------------------------- A1241 · N1 aus G-A1234: ``exec`` in vier weiteren Formen
+
+#: Die drei erlaubten Argumentlisten als Text (so, wie das Skript sie schreibt).
+_EXEC_ARGUMENTE = {
+    "vpy": '"$vpy" -I -m aiimaging.bausteine',
+    "ziel": '"$ziel/bin/python" -I -m aiimaging.bausteine',
+    "ziel-zeigen": '"$ziel/bin/python" -I -m aiimaging.bausteine --zeigen',
+}
+#: Die vier Formen aus N1 (G-A1234): das Skript braucht keine von ihnen für seine vier Modulaufrufe. Das echte Skript
+#: ruft ``exec`` je allein auf einer Zeile auf, hinter einer Zeile (nie hinter ``then``, ``{`` oder ``;``), vor einem
+#: Zeilenumbruch (nie vor ``||``, ``&&``, ``|``, ``;``), und stets innerhalb eines ``if … fi``.
+EXEC_FORMEN = {
+    "nackt": "exec {A}",
+    "oder-true": "exec {A} || true",
+    "if-true-then": "if true; then exec {A}; fi",
+    "klammer": "{{ exec {A}; }}",
+}
+EXEC_FORMEN_FAELLE = [pytest.param(f, a, id=f"{fn}@{an}") for fn, f in EXEC_FORMEN.items()
+                      for an, a in _EXEC_ARGUMENTE.items()]
+
+
+@pytest.mark.parametrize("form,argumente", EXEC_FORMEN_FAELLE)
+def test_die_vier_formen_aus_n1_sind_je_einzeln_rot(form, argumente):
+    zeile = form.format(A=argumente)
+    for ort in ("angehaengt", "oben"):
+        text = _einsetzen(BEFEHL_ORTE[ort], zeile)
+        befunde = _probe(text)
+        assert befunde, f"{zeile!r} @ {ort}: kein Fund"
+        assert any("exec" in b for b in befunde), (zeile, ort, befunde)
+
+
+def test_die_vier_echten_modulaufrufe_bleiben_ohne_fund():
+    """Zeilen 72, 74, 185, 187 laut G-A1236 (skript-gelesen.md): das echte Skript ist 0 Funde."""
+    echt = _echt()
+    assert _probe(echt) == []
+    assert len(re.findall(r"^\s*exec ", echt, flags=re.M)) == 3   # die drei exec-Zeilen: 72, 74, 185
+    assert len(re.findall(r"-m aiimaging\.bausteine", echt)) == 4  # dazu die vierte Zeile (187) ohne exec
+
+
+def test_ein_exec_in_einem_if_block_ueber_mehrere_zeilen_bleibt_gruen():
+    """So schreibt das echte Skript es: ``exec`` allein auf seiner Zeile, im Block, vor einem Zeilenumbruch."""
+    text = _einsetzen("{S}", 'if [ "$modus" = "x" ]; then\n  exec "$vpy" -I -m aiimaging.bausteine\nfi')
+    assert [b for b in _probe(text) if "exec" in b] == []
+
+
+@pytest.mark.parametrize("zeile", [
+    'exec "$vpy" -I -m aiimaging.bausteine >/dev/null',
+    'exec "$vpy" -I -m aiimaging.bausteine | cat',
+    'exec "$vpy" -I -m aiimaging.bausteine && true',
+    'exec "$vpy" -I -m aiimaging.bausteine &',
+    'if exec "$vpy" -I -m aiimaging.bausteine; then true; fi',
+    'x=$(exec "$vpy" -I -m aiimaging.bausteine)',
+])
+def test_weitere_exec_umwege_ausserhalb_des_blocks_sind_rot(zeile):
+    assert [b for b in _probe(_einsetzen("{S}", zeile)) if "exec" in b or "Befehl" in b]
+
+
+@pytest.mark.parametrize("muster", ["if)", "if|x)", "x|if)", "fi)", "fi|x)"])
+def test_ein_if_oder_fi_als_case_muster_taeuscht_die_tiefe_nicht_vor(muster):
+    """Gegenprobe A1241, Fall 32: ``if)`` links einer ``case``-Zeile ist ein Muster und kein ``if``-Block; ein
+    nacktes ``exec`` dahinter bleibt rot (ausserhalb jedes if-Blocks)."""
+    text = _einsetzen("{S}", f'case x in\n  {muster} echo x ;;\nesac\nexec "$vpy" -I -m aiimaging.bausteine')
+    assert any("ausserhalb jedes if-Blocks" in b for b in _probe(text)), (muster, _probe(text))
