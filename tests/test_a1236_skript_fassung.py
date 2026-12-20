@@ -104,6 +104,17 @@ def modus_befunde(modus: str | None) -> list[str]:
     return []
 
 
+def index_pfad(pfad: str | Path, wurzel: str | Path, art: type = Path) -> str:
+    """A1248: der Pfad des Skripts, wie der Git-Index ihn schreibt: relativ zur Wurzel, immer mit Schrägstrich.
+    Unter Windows ist ``art`` ``WindowsPath`` und ``os.path.relpath`` liefert Backslashes; ``as_posix()`` macht daraus
+    den Index-Pfad. Die Probe simuliert das mit ``PureWindowsPath``."""
+    try:
+        return art(pfad).relative_to(art(wurzel)).as_posix()
+    except ValueError:   # ausserhalb der Wurzel: wie vorher ein ``..``-Pfad, den git dann laut ablehnt
+        import os
+        return art(os.path.relpath(pfad, wurzel)).as_posix()
+
+
 def index_modus(pfad: Path, wurzel: Path) -> str | None:
     """Der Modus, mit dem ``pfad`` im Git-Index von ``wurzel`` steht: ``"100755"`` und Verwandte; ``""``, wenn die
     Datei nicht eingetragen ist; ``None``, wenn es keinen Index gibt (entpacktes Archiv ohne ``.git``)."""
@@ -112,7 +123,7 @@ def index_modus(pfad: Path, wurzel: Path) -> str | None:
     wurzel = Path(wurzel)
     if not (wurzel / ".git").exists():
         return None
-    rel = os.path.relpath(os.path.abspath(pfad), os.path.abspath(wurzel))
+    rel = index_pfad(os.path.abspath(pfad), os.path.abspath(wurzel))
     try:
         r = subprocess.run(["git", "ls-files", "-s", "--", rel], cwd=wurzel, capture_output=True, text=True, check=True)
     except (subprocess.CalledProcessError, OSError) as ex:   # nie still grün: ein Satz, der git und den Grund nennt
@@ -153,6 +164,9 @@ def urteil(pfad: Path, wurzel: Path) -> list[str]:
 # --------------------------------------------------------------------------- Ebene 1
 
 def test_das_skript_ist_die_gepruefte_fassung():
+    befunde = pruefe_datei(SKRIPT)
+    assert befunde == [], f"{SATZ} (SHA-256 jetzt {pruefsumme(SKRIPT.read_bytes())})"
+    # A1241 (strenger, zusätzlich zur Zeile aus A1236): das ganze Urteil mit Dateiart und Modus im Git-Index
     befunde = urteil(SKRIPT, WURZEL)
     assert befunde == [], f"{' | '.join(befunde)} (SHA-256 jetzt {pruefsumme(SKRIPT.read_bytes())})"
 
@@ -687,3 +701,36 @@ def test_ein_unlesbarer_git_index_ist_ein_klarer_fehler_und_nie_still_gruen():
             index_modus(datei, wurzel)
         with pytest.raises(RuntimeError, match="git ls-files"):
             urteil(datei, wurzel)
+
+
+# --------------------------------------------------------------------------- A1248 · Index-Pfad mit Schrägstrich
+
+def test_der_index_pfad_ist_unter_windows_derselbe_wie_unter_linux():
+    """Satz 1 (A1248): Windows schreibt ``packaging\\linux\\install-linux.sh``, der Git-Index kennt nur den Schrägstrich.
+    Der simulierte Windows-Pfad (``PureWindowsPath``) muss denselben Index-Pfad ergeben wie der Linux-Pfad."""
+    from pathlib import PurePosixPath, PureWindowsPath
+    linux = index_pfad("/w/packaging/linux/install-linux.sh", "/w", PurePosixPath)
+    windows = index_pfad("C:\\w\\packaging\\linux\\install-linux.sh", "C:\\w", PureWindowsPath)
+    assert linux == "packaging/linux/install-linux.sh"
+    assert windows == linux
+    assert "\\" not in windows
+
+
+def test_unter_windows_gerechneter_relpfad_macht_den_index_modus_nicht_falsch_rot(monkeypatch):
+    """Satz 1 (A1248), am Verhalten: liefert ``os.path.relpath`` wie unter Windows Backslashes, findet ``index_modus``
+    das Skript im Index trotzdem (Hauptprobe nicht «nicht im Git-Index»)."""
+    import os
+    echt = os.path.relpath
+    monkeypatch.setattr(os.path, "relpath", lambda p, s=None: echt(p, s).replace("/", "\\"))
+    with tempfile.TemporaryDirectory() as t:
+        datei = _skript_im_git(Path(t))
+        assert index_modus(datei, Path(t)) == "100755"
+        assert urteil(datei, Path(t)) == []
+
+
+def test_der_index_pfad_unter_linux_bleibt_wie_vorher():
+    """Satz 1 (A1248): unter Linux ändert sich das Urteil nicht; der Pfad ist wie ``os.path.relpath`` gerechnet."""
+    import os
+    assert index_pfad(SKRIPT, WURZEL) == os.path.relpath(os.path.abspath(SKRIPT), os.path.abspath(WURZEL)).replace(os.sep, "/")
+    assert index_pfad(SKRIPT, WURZEL) == "packaging/linux/install-linux.sh"
+    assert index_modus(SKRIPT, WURZEL) in ("100755", None)
