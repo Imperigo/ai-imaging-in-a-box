@@ -33,14 +33,24 @@ eine Marke (das erste Signal gewinnt) und wecken, was gerade wartet (eine lesend
 Kindprozess). Geprüft wird die Marke an sicheren Stellen (``_pruefe``): zwischen zwei Blöcken beim Laden, vor
 und nach dem Umbenennen, zwischen zwei Einträgen beim Entpacken, vor und nach jedem Kindprozess, zwischen zwei
 Bausteinen. Umbenennen und Aufräumen laufen in ``try/finally``; erst danach folgen Satz und Ausgang 130.
+
+Abbruch sofort (A1249, Entscheid Steuerung nach G-A1239 R2 M4 und M5): jeder Netzaufruf (Namensauflösung,
+Verbinden, TLS-Handschlag, Senden, Lesen) läuft in kurzen Versuchen von höchstens ``VERSUCH_S`` und prüft nach
+jedem Versuch die Marke; die Frist eines Aufrufs (``FRIST_S``) bleibt dieselbe. Ab dem ersten Signal sind HUP,
+INT und TERM ignoriert, bis aufgeräumt ist; danach endet ein weiteres Signal den Prozess ausdrücklich mit 130
+(``_spaet``), nie über den Standard-Handler. Der Weckfaden hält nur noch Kindprozesse an.
 """
 from __future__ import annotations
 
 import argparse
+import atexit
 import contextlib
 import dataclasses
+import errno
 import hashlib
+import http.client
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -51,6 +61,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -110,6 +121,10 @@ UMWEGE = (Umweg(von="ambientcg.com", von_port=443, nach="acg-download.struffelpr
                 pfad="/file/ambientCG-Web/download/"),)
 PIP_INDEX = "https://pypi.org/simple"
 FRIST_S = 60.0
+#: Längste Dauer eines einzelnen Versuchs eines Netzaufrufs (A1249). Danach prüft die Schleife die Abbruchmarke und
+#: versucht es weiter, bis die Frist des Aufrufs (``FRIST_S``) abgelaufen ist: Strg+C wirkt so auch im
+#: Verbindungsaufbau und bei einem tröpfelnden Server innert einer Sekunde.
+VERSUCH_S = 0.25
 MIN_FREI = 2 * 1024 * 1024 * 1024
 MAX_KARTE = 200 * 1024 * 1024
 KARTEN = ("Color", "Roughness", "NormalGL", "Displacement", "AmbientOcclusion")
@@ -268,15 +283,183 @@ class _NurGleicherHost(urllib.request.HTTPRedirectHandler):
         return neu_anfrage
 
 
+def _versuche(tun, frist: float):
+    """Einen Netzaufruf in kurzen Versuchen wiederholen (A1249): der Socket wartet je Versuch höchstens
+    ``VERSUCH_S``; nach jedem Versuch wird die Marke geprüft (``_pruefe``). Erst wenn die ganze Frist ohne
+    Ergebnis verstrichen ist, gilt der Aufruf als abgelaufen (``TimeoutError`` wie bisher)."""
+    ende = time.monotonic() + frist
+    while True:
+        _pruefe()
+        try:
+            return tun()
+        except TimeoutError:
+            if time.monotonic() >= ende:
+                raise TimeoutError("timed out") from None
+
+
+class _KurzSocket(socket.socket):
+    """Ein Socket, dessen Lesen und Senden in kurzen Versuchen läuft (A1249)."""
+
+    _frist = FRIST_S
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        return _versuche(lambda: socket.socket.recv_into(self, buffer, nbytes, flags), self._frist)
+
+    def recv(self, bufsize, flags=0):
+        return _versuche(lambda: socket.socket.recv(self, bufsize, flags), self._frist)
+
+    def send(self, data, flags=0):
+        return _versuche(lambda: socket.socket.send(self, data, flags), self._frist)
+
+    def sendall(self, data, flags=0):
+        with memoryview(data) as m, m.cast("B") as b:
+            n = 0
+            while n < len(b):
+                n += self.send(b[n:], flags)
+
+
+class _KurzSSLSocket(ssl.SSLSocket):
+    """Dasselbe für TLS (A1249): Handschlag, Lesen und Senden in kurzen Versuchen. Den abgelaufenen Versuch
+    wiederholt OpenSSL mit denselben Daten; das ist dort der gewöhnliche Weg eines Sockets mit Frist."""
+
+    _frist = FRIST_S
+
+    def do_handshake(self, block=False):
+        return _versuche(lambda: ssl.SSLSocket.do_handshake(self, block), self._frist)
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        return _versuche(lambda: ssl.SSLSocket.recv_into(self, buffer, nbytes, flags), self._frist)
+
+    def recv(self, buflen=1024, flags=0):
+        return _versuche(lambda: ssl.SSLSocket.recv(self, buflen, flags), self._frist)
+
+    def send(self, data, flags=0):
+        return _versuche(lambda: ssl.SSLSocket.send(self, data, flags), self._frist)
+
+
+def _aufloesen(host: str, port: int, frist: float) -> list:
+    """Namensauflösung (A1249): ``getaddrinfo`` kehrt bei einem Signal nicht zurück. Sie läuft darum in einem
+    eigenen Faden, auf den der Hauptfaden in kurzen Versuchen wartet. Der Faden sperrt die Abbruchsignale (wie der
+    Weckfaden): nur der Hauptfaden empfängt sie."""
+    erg: dict = {}
+
+    def tun():
+        try:
+            erg["a"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except BaseException as e:  # noqa: BLE001 - wird im Hauptfaden weitergegeben
+            erg["e"] = e
+    maske = signal.pthread_sigmask(signal.SIG_BLOCK, ABBRUCHSIGNALE)
+    try:
+        t = threading.Thread(target=tun, name="visbox-aufloesen", daemon=True)
+        t.start()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, maske)
+    ende = time.monotonic() + frist
+    while True:
+        _pruefe()
+        t.join(VERSUCH_S)
+        if not t.is_alive():
+            break
+        if time.monotonic() >= ende:
+            raise TimeoutError("timed out")
+    _pruefe()
+    if "e" in erg:
+        raise erg["e"]
+    return erg["a"]
+
+
+def _verbinde(adresse, frist=FRIST_S, quelle=None) -> _KurzSocket:
+    """Verbinden in kurzen Versuchen (A1249): nicht blockierend, gewartet wird mit ``poll`` je höchstens
+    ``VERSUCH_S``, dazwischen die Marke. Die Frist gilt wie bei ``socket.create_connection`` je Adresse."""
+    host, port = adresse
+    if not isinstance(frist, (int, float)):
+        frist = FRIST_S   # ohne eigene Frist (socket._GLOBAL_DEFAULT_TIMEOUT) gilt die des Moduls
+    fehler = None
+    for familie, art, proto, _name, ziel in _aufloesen(host, port, frist):
+        s = _KurzSocket(familie, art, proto)
+        try:
+            s._frist = frist
+            if quelle:
+                s.bind(quelle)
+            s.setblocking(False)
+            err = s.connect_ex(ziel)
+            if err not in (0, errno.EINPROGRESS):
+                raise OSError(err, os.strerror(err))
+            ende = time.monotonic() + frist
+            warten = select.poll()
+            warten.register(s, select.POLLOUT)
+            while err:
+                _pruefe()
+                rest = ende - time.monotonic()
+                if rest <= 0:
+                    raise TimeoutError("timed out")
+                if warten.poll(min(VERSUCH_S, rest) * 1000):
+                    err = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    if err:
+                        raise OSError(err, os.strerror(err))
+                    break
+            _pruefe()
+            s.settimeout(VERSUCH_S)
+            return s
+        except OSError as e:
+            s.close()
+            fehler = e
+        except BaseException:
+            s.close()
+            raise
+    raise fehler or OSError("keine Adresse für den Host")
+
+
+class _KurzHTTP(http.client.HTTPConnection):
+    """Eine HTTP-Verbindung, deren Netzaufrufe in kurzen Versuchen laufen (A1249)."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = _verbinde
+
+
+class _KurzHTTPS(http.client.HTTPSConnection):
+    """Dasselbe für https: Verbinden wie ``_KurzHTTP``, der TLS-Handschlag ebenfalls in kurzen Versuchen."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = _verbinde
+
+    def connect(self):
+        http.client.HTTPConnection.connect(self)
+        name = self._tunnel_host or self.host
+        s = self._context.wrap_socket(self.sock, server_hostname=name, do_handshake_on_connect=False)
+        self.sock = s
+        s._frist = self.timeout if isinstance(self.timeout, (int, float)) else FRIST_S
+        s.do_handshake()
+
+
+class _KurzHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_KurzHTTP, req)
+
+
+class _KurzHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_KurzHTTPS, req, context=self._context)
+
+
+def _kontext() -> ssl.SSLContext:
+    k = ssl.create_default_context()
+    k.sslsocket_class = _KurzSSLSocket
+    return k
+
+
 def oeffner(*, http_erlaubt: bool = False, umwege: tuple = UMWEGE) -> urllib.request.OpenerDirector:
-    """Der einzige Weg ins Netz: ohne Umgebungs-Proxy, nur https (http nur für lokale Proben)."""
+    """Der einzige Weg ins Netz: ohne Umgebungs-Proxy, nur https (http nur für lokale Proben). Jeder Netzaufruf
+    läuft in kurzen Versuchen (A1249)."""
     o = urllib.request.OpenerDirector()
     handler = [urllib.request.ProxyHandler({}), urllib.request.UnknownHandler(),
-               urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+               _KurzHTTPSHandler(context=_kontext()),
                urllib.request.HTTPDefaultErrorHandler(), _NurGleicherHost(umwege),
                urllib.request.HTTPErrorProcessor()]
     if http_erlaubt:
-        handler.append(urllib.request.HTTPHandler())
+        handler.append(_KurzHTTPHandler())
     for h in handler:
         o.add_handler(h)
     return o
@@ -323,17 +506,16 @@ def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, sch
         anfrage = urllib.request.Request(url, headers={"User-Agent": "visbox-bausteine/1"})
         with op.open(anfrage, timeout=frist) as q, open(teil, "wb") as o:
             _endadresse_pruefen(url, q.geturl(), hosts, schemata, umwege)   # nach jeder Weiterleitung noch einmal
-            with _weckbar(q):
-                while True:
-                    _pruefe()                   # sichere Stelle: zwischen zwei Blöcken (A1239 R2)
-                    block = q.read(1 << 20)
-                    if not block:
-                        break
-                    h.update(block)
-                    o.write(block)
+            while True:
+                _pruefe()                       # sichere Stelle: zwischen zwei Blöcken (A1239 R2)
+                block = q.read(1 << 20)         # liest in kurzen Versuchen (A1249)
+                if not block:
+                    break
+                h.update(block)
+                o.write(block)
     except BaseException as e:
         _weg(teil)
-        if _MARKE:   # ein Signal hat den Abruf geweckt (A1239 R2): Abbruch, kein Fehler des Bausteins
+        if _MARKE:   # ein Signal kam während des Abrufs (A1239 R2, A1249): Abbruch, kein Fehler des Bausteins
             raise Abgebrochen from None
         if isinstance(e, Fehler):
             raise
@@ -364,36 +546,12 @@ class Abgebrochen(KeyboardInterrupt):
 
 #: Die Abbruchmarke eines Laufs: das erste Signal gewinnt, weitere ändern nichts (A1239 R2).
 _MARKE: list = []
-#: Lesende Verbindungen (eine eigene Kopie des Sockets): der Wecker schliesst sie, damit das Lesen zurückkehrt.
-_OFFEN: list = []
 
 
 def _pruefe() -> None:
     """Sichere Stelle: steht die Marke, endet der Lauf hier als Abbruch (A1239 R2)."""
     if _MARKE:
         raise Abgebrochen
-
-
-@contextlib.contextmanager
-def _weckbar(q):
-    """Solange gelesen wird, kann der Wecker die Verbindung schliessen; das Lesen kehrt dann sofort zurück."""
-    s = None
-    try:
-        fd = os.dup(q.fileno())
-        try:
-            s = socket.socket(fileno=fd)
-        except OSError:
-            os.close(fd)
-    except (OSError, AttributeError, ValueError):
-        s = None   # keine Verbindung mit Socket (Stellvertreter): es bleiben die sicheren Stellen
-    if s is not None:
-        _OFFEN.append(s)
-    try:
-        yield
-    finally:
-        if s is not None:
-            _OFFEN.remove(s)
-            s.close()
 
 
 def _eltern(pid: int) -> int | None:
@@ -447,12 +605,8 @@ def _kinder() -> list[int]:
 
 
 def _wecken() -> None:
-    """Was gerade wartet, kehrt zurück: lesende Verbindungen werden geschlossen, Kindprozesse angehalten."""
-    for s in list(_OFFEN):
-        try:
-            s.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
+    """Was gerade wartet, kehrt zurück: eigene Kindprozesse werden angehalten. Netzaufrufe brauchen den Wecker seit
+    A1249 nicht mehr; sie laufen in kurzen Versuchen und prüfen die Marke selbst."""
     eigen = os.getpid()
     for pid in _kinder():
         _anhalten(pid, eigen)
@@ -874,8 +1028,11 @@ def main(argv: list[str] | None = None) -> int:
     def abbruch(s, _f):
         # A1239 R2: der Behandler wirft nie (ein Wurf mitten im Aufräumen liess die .teil-Datei liegen). Er setzt
         # nur die Marke, das erste Signal gewinnt, und gibt dem Wecker das Zeichen; weitere Signale ändern nichts.
+        # A1249: ab dem ersten Signal sind HUP, INT und TERM ignoriert, bis aufgeräumt ist.
         if not _MARKE:
             _MARKE.append(s)
+            for t in ABBRUCHSIGNALE:
+                signal.signal(t, signal.SIG_IGN)
             los.set()
     for s in ABBRUCHSIGNALE:
         if s == signal.SIGHUP and alt[s] == signal.SIG_IGN:
@@ -896,9 +1053,44 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     finally:
         ende.set()
+        abgebrochen = bool(_MARKE)
         for s, h in alt.items():
-            signal.signal(s, h)
+            # A1249 (G-A1239 R2 M5): nach einem Abbruch durch ein Signal endet ein weiteres Signal den Prozess
+            # ausdrücklich mit 130 (``_spaet``), nie über den Standard-Handler. Ein eigener Behandler des Aufrufers
+            # und ein geerbtes SIG_IGN kommen zurück wie vorher; ohne Abbruch alles wie vorher.
+            signal.signal(s, _spaet if abgebrochen and h in _STANDARD else h)
+        if abgebrochen and not _ENDE_IGNORIERT:
+            _ENDE_IGNORIERT.append(True)
+            atexit.register(_am_ende_ignorieren)
         _MARKE.clear()
+
+
+def _spaet(_s, _f) -> None:
+    """Ein Abbruchsignal nach dem Aufräumen eines abgebrochenen Laufs (A1249): der Lauf ist schon mit 130 zu Ende,
+    nur der Prozess noch nicht. Er endet jetzt ausdrücklich mit 130, nie mit dem Standard-Handler (-1, -2, -15)."""
+    for strom in (sys.stdout, sys.stderr):
+        try:
+            strom.flush()
+        except Exception:  # noqa: BLE001 - das Terminal kann zu sein; der Ausgang bleibt 130
+            pass
+    os._exit(130)
+
+
+#: Die Standard-Behandler, an deren Stelle nach einem Abbruch ``_spaet`` tritt (A1249).
+_STANDARD = (signal.SIG_DFL, signal.default_int_handler, _spaet)
+#: Nach einem Abbruch einmal gesetzt: der Schritt beim Ende des Interpreters ist angemeldet (A1249).
+_ENDE_IGNORIERT: list = []
+
+
+def _am_ende_ignorieren() -> None:
+    """Beim Ende des Interpreters (``atexit``): wo nach einem Abbruch ``_spaet`` steht, gilt jetzt SIG_IGN (A1249).
+
+    Python setzt beim Ende jeden eigenen Behandler auf SIG_DFL zurück (``_PySignal_Fini``), nur SIG_IGN bleibt.
+    Ohne diesen Schritt träfe ein Signal in den letzten Augenblicken des Prozesses den Standard-Handler (Ausgang
+    -1, -2, -15 statt 130; G-A1239 R2 M5, gestreckter Sturm). Ein eigener Behandler bleibt unberührt."""
+    for s in ABBRUCHSIGNALE:
+        if signal.getsignal(s) is _spaet:
+            signal.signal(s, signal.SIG_IGN)
 
 
 def _satz_abbruch() -> None:
