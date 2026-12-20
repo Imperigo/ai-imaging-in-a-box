@@ -27,21 +27,30 @@ Erlaubnisliste statt Sperrliste (Entscheid Steuerung 19.12.2026, nach G-A1229 R1
 
 Ausgang: 0 fertig; 2 abgewiesen, bevor etwas angelegt wurde; 3 mindestens ein Baustein abgebrochen
 (Satz je Baustein, ein neuer Lauf setzt fort); 130 Abbruch durch Signal (halbe Dateien entfernt).
+
+Abbruch (A1239 Runde 2, Entscheid Steuerung nach G-A1239 M1): die Signalbehandler werfen nie. Sie setzen nur
+eine Marke (das erste Signal gewinnt) und wecken, was gerade wartet (eine lesende Verbindung, einen
+Kindprozess). Geprüft wird die Marke an sicheren Stellen (``_pruefe``): zwischen zwei Blöcken beim Laden, vor
+und nach dem Umbenennen, zwischen zwei Einträgen beim Entpacken, vor und nach jedem Kindprozess, zwischen zwei
+Bausteinen. Umbenennen und Aufräumen laufen in ``try/finally``; erst danach folgen Satz und Ausgang 130.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import hashlib
 import os
 import shlex
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -314,14 +323,18 @@ def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, sch
         anfrage = urllib.request.Request(url, headers={"User-Agent": "visbox-bausteine/1"})
         with op.open(anfrage, timeout=frist) as q, open(teil, "wb") as o:
             _endadresse_pruefen(url, q.geturl(), hosts, schemata, umwege)   # nach jeder Weiterleitung noch einmal
-            while True:
-                block = q.read(1 << 20)
-                if not block:
-                    break
-                h.update(block)
-                o.write(block)
+            with _weckbar(q):
+                while True:
+                    _pruefe()                   # sichere Stelle: zwischen zwei Blöcken (A1239 R2)
+                    block = q.read(1 << 20)
+                    if not block:
+                        break
+                    h.update(block)
+                    o.write(block)
     except BaseException as e:
         _weg(teil)
+        if _MARKE:   # ein Signal hat den Abruf geweckt (A1239 R2): Abbruch, kein Fehler des Bausteins
+            raise Abgebrochen from None
         if isinstance(e, Fehler):
             raise
         if isinstance(e, urllib.error.HTTPError):
@@ -331,14 +344,141 @@ def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, sch
         if isinstance(e, Exception):
             raise Fehler(f"der Abruf scheiterte ({type(e).__name__})") from None
         raise
-    if h.hexdigest() != soll:
+    try:   # Umbenennen und Aufräumen (A1239 R2): die .teil-Datei ist danach in jedem Fall weg
+        _pruefe()                               # sichere Stelle: vor dem Umbenennen
+        if h.hexdigest() != soll:
+            raise Fehler(f"die Prüfsumme stimmt nicht (erwartet {soll[:12]}…, erhalten {h.hexdigest()[:12]}…)")
+        os.replace(teil, ziel)
+    finally:
         _weg(teil)
-        raise Fehler(f"die Prüfsumme stimmt nicht (erwartet {soll[:12]}…, erhalten {h.hexdigest()[:12]}…)")
-    os.replace(teil, ziel)
+    _pruefe()                                   # sichere Stelle: nach dem Umbenennen
 
 
 #: Die Signale, die das Laden abbrechen (Terminal zu, Strg+C, Beenden).
 ABBRUCHSIGNALE = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
+
+class Abgebrochen(KeyboardInterrupt):
+    """Ein Abbruchsignal kam (A1239 R2). Ausgelöst nur an einer sicheren Stelle (``_pruefe``), nie im Behandler."""
+
+
+#: Die Abbruchmarke eines Laufs: das erste Signal gewinnt, weitere ändern nichts (A1239 R2).
+_MARKE: list = []
+#: Lesende Verbindungen (eine eigene Kopie des Sockets): der Wecker schliesst sie, damit das Lesen zurückkehrt.
+_OFFEN: list = []
+
+
+def _pruefe() -> None:
+    """Sichere Stelle: steht die Marke, endet der Lauf hier als Abbruch (A1239 R2)."""
+    if _MARKE:
+        raise Abgebrochen
+
+
+@contextlib.contextmanager
+def _weckbar(q):
+    """Solange gelesen wird, kann der Wecker die Verbindung schliessen; das Lesen kehrt dann sofort zurück."""
+    s = None
+    try:
+        fd = os.dup(q.fileno())
+        try:
+            s = socket.socket(fileno=fd)
+        except OSError:
+            os.close(fd)
+    except (OSError, AttributeError, ValueError):
+        s = None   # keine Verbindung mit Socket (Stellvertreter): es bleiben die sicheren Stellen
+    if s is not None:
+        _OFFEN.append(s)
+    try:
+        yield
+    finally:
+        if s is not None:
+            _OFFEN.remove(s)
+            s.close()
+
+
+def _eltern(pid: int) -> int | None:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _anhalten(pid: int, eigen: int) -> None:
+    """Einen eigenen Kindprozess anhalten. Mit ``pidfd`` gilt das Signal sicher dem Prozess, dessen Eltern noch
+    geprüft wurden, nie einem anderen, der die Nummer inzwischen bekommen hätte."""
+    try:
+        fd = os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        fd = None
+    try:
+        if fd is None:
+            if _eltern(pid) == eigen:
+                os.kill(pid, signal.SIGKILL)
+        elif _eltern(pid) == eigen:
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+    except OSError:
+        pass
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _kinder() -> list[int]:
+    """Die eigenen Kindprozesse (Prozessliste des Kerns)."""
+    eigen = os.getpid()
+    try:
+        pids = set()
+        for t in os.listdir(f"/proc/{eigen}/task"):
+            with open(f"/proc/{eigen}/task/{t}/children", encoding="ascii") as f:
+                pids.update(int(x) for x in f.read().split())
+        return sorted(pids)
+    except (OSError, ValueError):
+        pass
+    pids = []
+    try:
+        eintraege = os.listdir("/proc")
+    except OSError:
+        return []
+    for n in eintraege:
+        if n.isdigit() and _eltern(int(n)) == eigen:
+            pids.append(int(n))
+    return pids
+
+
+def _wecken() -> None:
+    """Was gerade wartet, kehrt zurück: lesende Verbindungen werden geschlossen, Kindprozesse angehalten."""
+    for s in list(_OFFEN):
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    eigen = os.getpid()
+    for pid in _kinder():
+        _anhalten(pid, eigen)
+
+
+def _weckfaden(los: threading.Event, ende: threading.Event) -> None:
+    """Wartet auf das erste Signal (``los``); weckt dann immer wieder, bis der Lauf endet (``ende``): auch was
+    erst nach dem Signal zu warten beginnt (ein Kindprozess, der eben noch startete)."""
+    while not los.wait(0.1):
+        if ende.is_set():
+            return
+    while True:
+        _wecken()
+        if ende.wait(0.05):
+            return
+
+
+def _wachsam(ausfuehren):
+    """Jeder Kindprozess liegt zwischen zwei sicheren Stellen (A1239 R2)."""
+    def aufruf(*a, **kw):
+        _pruefe()
+        try:
+            return ausfuehren(*a, **kw)
+        finally:
+            _pruefe()
+    return aufruf
 
 
 @contextlib.contextmanager
@@ -478,7 +618,10 @@ def da(lauf: Lauf, k: str) -> bool:
 def _entpacke_tar(archiv: Path, roh: Path) -> None:
     with tarfile.open(archiv, "r:xz") as t:
         if hasattr(tarfile, "data_filter"):
-            t.extractall(roh, filter="data")
+            def filt(m, pfad):
+                _pruefe()   # sichere Stelle: zwischen zwei Einträgen (A1239 R2)
+                return tarfile.data_filter(m, pfad)
+            t.extractall(roh, filter=filt)
             return
         for m in t.getmembers():   # Python ohne Filter: nur gewöhnliche Dateien und Ordner im Ziel
             p = (roh / m.name).resolve()
@@ -581,6 +724,7 @@ def hole_material(lauf: Lauf) -> None:
                 if z.getinfo(m).file_size > MAX_KARTE:
                     raise Fehler(f"{f.datei}: {m} ist grösser als 200 MB")
             for m in karten:
+                _pruefe()   # sichere Stelle: zwischen zwei Karten (A1239 R2)
                 aus = lauf.ordner / "material" / f"{f.name}__{m}"
                 teil = aus.with_name(aus.name + ".teil")
                 try:
@@ -649,6 +793,7 @@ def _halbe_weg(ordner: Path) -> None:
 
 
 def holen(lauf: Lauf) -> int:
+    lauf = dataclasses.replace(lauf, ausfuehren=_wachsam(lauf.ausfuehren))
     tabelle_pruefen(lauf)
     if not _schreibbar(lauf.ordner):
         raise Abgewiesen(f"in {lauf.ordner} kann nicht geschrieben werden. Nächster Schritt: die Rechte des "
@@ -670,6 +815,7 @@ def holen(lauf: Lauf) -> int:
     status: dict[str, tuple[str, str]] = {}
     fehler = 0
     for k in GEHOLT:
+        _pruefe()   # sichere Stelle: zwischen zwei Bausteinen (A1239 R2)
         b = lauf.b(k)
         if da(lauf, k):
             status[k] = ("vorhanden", f"{b.name} {b.fassung}")
@@ -679,6 +825,7 @@ def holen(lauf: Lauf) -> int:
             HOLER[k](lauf)
             status[k] = ("geholt", f"{b.name} {b.fassung}, {b.lizenz}")
         except Fehler as e:
+            _pruefe()   # ein vom Wecker angehaltener Kindprozess ist ein Abbruch, kein Fehler des Bausteins
             fehler += 1
             status[k] = ("abgebrochen", f"{b.name}: {e}")
             print(f"Visbox-Bausteine: Baustein {b.name} abgebrochen: {e}. {SATZ_NEU}", file=sys.stderr, flush=True)
@@ -710,28 +857,48 @@ def main(argv: list[str] | None = None) -> int:
     lauf = Lauf(ordner=datenordner() / "visbox" / "bausteine")
     # HUP (Terminal geschlossen), INT und TERM gleich: aufräumen, Satz, Ausgang 130 (A1234, G-A1232 R2 Rest R1)
     alt = {s: signal.getsignal(s) for s in ABBRUCHSIGNALE}
+    _MARKE.clear()
+    los, ende = threading.Event(), threading.Event()
+    # Der Wecker steht bereit, bevor ein Signal kommen kann; der Behandler startet nichts. Der Faden erbt eine
+    # Maske mit gesperrten Abbruchsignalen: der Kern stellt sie dann nur dem Hauptfaden zu. Träfe eines den
+    # Weckfaden, kehrte der Hauptfaden aus einem wartenden ``select`` nicht zurück und der Behandler liefe erst,
+    # wenn das Warten von selbst endet (Fund A1239 R2: pip lief 60 s weiter).
+    maske = signal.pthread_sigmask(signal.SIG_BLOCK, ABBRUCHSIGNALE)
+    try:
+        threading.Thread(target=_weckfaden, args=(los, ende), name="visbox-wecker", daemon=True).start()
+    except RuntimeError:
+        pass   # kein Faden möglich: es bleiben die sicheren Stellen
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, maske)
 
-    def abbruch(_s, _f):
-        # Ab dem ersten Signal sind alle drei gesperrt, bis das Programm endet (A1239 B1): weitere Signale
-        # (Sturm, Doppel-Strg+C) können das Aufräumen nicht mehr anhalten.
-        signal.pthread_sigmask(signal.SIG_BLOCK, ABBRUCHSIGNALE)
-        raise KeyboardInterrupt
+    def abbruch(s, _f):
+        # A1239 R2: der Behandler wirft nie (ein Wurf mitten im Aufräumen liess die .teil-Datei liegen). Er setzt
+        # nur die Marke, das erste Signal gewinnt, und gibt dem Wecker das Zeichen; weitere Signale ändern nichts.
+        if not _MARKE:
+            _MARKE.append(s)
+            los.set()
     for s in ABBRUCHSIGNALE:
         if s == signal.SIGHUP and alt[s] == signal.SIG_IGN:
             continue   # unter nohup geerbt: bewusst ignoriert, wird nicht überschrieben (A1239 B5)
         signal.signal(s, abbruch)
     try:
-        return zeigen(lauf) if a.zeigen else holen(lauf)
-    except Abgewiesen as e:
-        print(f"Visbox-Bausteine: {e}", file=sys.stderr)
-        return 2
+        try:
+            rc = zeigen(lauf) if a.zeigen else holen(lauf)
+        except Abgewiesen as e:
+            _pruefe()
+            print(f"Visbox-Bausteine: {e}", file=sys.stderr)
+            return 2
+        _pruefe()   # sichere Stelle: am Ende des Laufs
+        return rc
     except KeyboardInterrupt:
         _halbe_weg(lauf.ordner)
         _satz_abbruch()
         return 130
     finally:
+        ende.set()
         for s, h in alt.items():
             signal.signal(s, h)
+        _MARKE.clear()
 
 
 def _satz_abbruch() -> None:

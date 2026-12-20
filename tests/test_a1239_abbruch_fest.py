@@ -8,6 +8,11 @@ danach gilt der Ausgang 130 mit dem Abbruchssatz.
 **B5** Ein geerbtes ``SIG_IGN`` für HUP (``nohup``) wird nicht überschrieben; INT und TERM brechen weiter ab.
 **B3** ``pip_umgebung`` setzt zusätzlich ``NETRC`` auf ``os.devnull``: pip liest keine ``~/.netrc``.
 (**B4** steht in ``test_a1234_abbruch_pip.py``: die echte pip-Probe trägt die Site-Datei des venv selbst.)
+**Runde 2** (G-A1239 M1): kamen HUP, INT und TERM je einmal beim Umbenennen, blieb die ``.teil``-Datei liegen.
+Die Behandler werfen jetzt nie; sie setzen eine Marke (das erste Signal gewinnt), ein Weckfaden schliesst die
+lesende Verbindung und hält Kindprozesse an; geprüft wird an sicheren Stellen. Dazu M2 (Maske von vorher), B6
+(keine Sperre nach dem Lauf), M3 (nur HUP-SIG_IGN wird geachtet) und der eigene Fund «Weckfaden empfängt
+Signale».
 
 Die Stellvertreter (Server, Heimordner, Tabelle) kommen aus ``test_a1206_bausteine``. Die Kindprozesse laufen
 echt (``python -I``), mit Haken an den Stellen, an denen das Signal kommen soll.
@@ -46,13 +51,21 @@ STURM_WDH = int(os.environ.get("VISBOX_STURM_WIEDERHOLUNGEN", "3"))   # die Bau-
 
 # Der Kindprozess: faehrt ``B.main`` wirklich (über ``T.fahre``), mit einer Haken-Stelle je Phase.
 KIND = r'''
-import os, subprocess, sys, time
+import os, signal, subprocess, sys, time
 from pathlib import Path
 src, tests, phase, marker, konfig = sys.argv[1:6]
 sys.path[:0] = [src, tests]
 import test_a1206_bausteine as T
 from aiimaging import bausteine as B
 m = Path(marker)
+
+
+def schlafe(sek):
+    """Ein Augenblick an der Haken-Stelle; endet früher, sobald die Abbruchmarke steht (A1239 R2): die echte
+    Stelle (Umbenennen, Tabelle) dauert Mikrosekunden, der Haken hält sie nur offen, bis ein Signal kam."""
+    ende = time.time() + sek
+    while time.time() < ende and not getattr(B, "_MARKE", None):
+        time.sleep(0.02)
 
 
 def melde(t):
@@ -65,10 +78,10 @@ echt_tp = B.tabelle_pruefen
 
 def tp(lauf):
     echt_tp(lauf)
-    B.GEHOLT = ("ifc",) if phase == "pip" else ("blender",)
+    B.GEHOLT = ("ifc",) if phase in ("pip", "pip_vorher") else ("blender",)
     if phase == "vor":
         melde("bereit")
-        time.sleep(30)
+        schlafe(30)
 
 
 B.tabelle_pruefen = tp
@@ -76,13 +89,24 @@ echt_replace = os.replace
 
 
 def replace(a, b):
-    if phase in ("umbenennen", "aufraeumen", "umbenennen_kurz") and str(a).endswith(".teil"):
+    if phase == "dreifach" and str(a).endswith(".teil"):
+        # A1239 R2 (G-A1239 M1): HUP, INT und TERM kommen im selben Augenblick an (erst gesperrt, dann frei)
         melde("bereit")
-        time.sleep(1.5 if phase == "umbenennen_kurz" else 30)
+        signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGHUP, signal.SIGINT, signal.SIGTERM))
+        for s_ in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            os.kill(os.getpid(), s_)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGHUP, signal.SIGINT, signal.SIGTERM))
+        schlafe(30)
+    if phase in ("umbenennen", "aufraeumen") and str(a).endswith(".teil"):
+        melde("bereit")
+        schlafe(30)
+    if phase == "umbenennen_kurz" and str(a).endswith(".teil"):
+        melde("bereit")
+        time.sleep(1.5)
     echt_replace(a, b)
     if phase == "nach_umbenennen" and str(a).endswith(".teil"):
         melde("bereit")
-        time.sleep(30)
+        schlafe(30)
 
 
 os.replace = replace
@@ -103,6 +127,10 @@ class Schlafend(T._Ausfuehren):
     def __call__(self, argv, **kw):
         if "install" in argv and "pip" in argv:
             kw.pop("env", None)
+            if phase == "pip_vorher":
+                # A1239 R2: das Signal kommt, bevor pip als Kindprozess läuft (nach der letzten sicheren Stelle)
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(0.3)   # der Wecker hat schon einmal geweckt, als noch kein Kind lief
             return subprocess.run(["sh", "-c", f"echo $$ > {marker}.pid; echo bereit > {marker}; exec sleep 60"], **kw)
         return super().__call__(argv, **kw)
 
@@ -182,6 +210,8 @@ def _urteil(p, err, tmp_path, marker, *, rc=130):
     assert p.returncode == rc, (p.returncode, err[-500:])
     if rc == 130:
         assert "abgebrochen (Signal)" in err, err[-500:]
+        # A1239 R2: ein Abbruch ist kein Fehler eines Bausteins (kein irreführender Satz «Baustein … abgebrochen: …»)
+        assert "Visbox-Bausteine: Baustein " not in err, err[-500:]
     assert _reste(tmp_path) == [], f"liegen gebliebene Reste: {_reste(tmp_path)}"
     assert _waise(marker) == "", "verwaister Kindprozess"
 
@@ -480,3 +510,395 @@ def test_satz4_der_echte_pip_im_venv_liest_die_netrc_im_heim_des_laufs_nicht(pip
         assert index.anmeldungen == [], f"pip hat die .netrc gelesen und Anmeldedaten gesendet: {index.anmeldungen}"
     finally:
         index.stop()
+
+
+# ------------------------------------------------------------------------------ Runde 2: G-A1239 M1 bis M3, B6
+# Befund G-A1239 M1: kamen HUP, INT und TERM je einmal beim Umbenennen, blieb die .teil-Datei liegen und der Satz
+# fehlte (8 von 8). Python hatte die Signale schon empfangen; die Sperre im Kern hielt die übrigen Behandler nicht
+# auf, und jeder warf im Aufräumen erneut. Entscheid der Steuerung (Runde 2): die Behandler werfen nie, sie setzen
+# nur eine Marke (die erste gewinnt); geprüft wird sie an sicheren Stellen; Umbenennen und Aufräumen laufen in
+# try/finally; erst danach Satz und Ausgang 130.
+R2_WDH = int(os.environ.get("VISBOX_R2_WIEDERHOLUNGEN", "20"))
+GEMISCHT = [signal.SIGHUP, signal.SIGINT, signal.SIGTERM] * 67   # 201 Signale, drei Arten im Wechsel
+
+
+def _sende(p, signale) -> None:
+    for s in signale:
+        try:
+            p.send_signal(s)
+        except ProcessLookupError:
+            break
+
+
+@pytest.mark.parametrize("wdh", range(R2_WDH))
+def test_r2_je_ein_hup_int_und_term_beim_umbenennen_lassen_nichts_liegen(wdh, server, tmp_path):
+    p, marker, _ = _fahre(tmp_path, server, "umbenennen")
+    try:
+        _sende(p, SIGNALE)
+        _out, err = _beende(p)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    _urteil(p, err, tmp_path, marker)
+
+
+@pytest.mark.parametrize("wdh", range(R2_WDH))
+def test_r2_der_gemischte_sturm_beim_umbenennen_laesst_nichts_liegen(wdh, server, tmp_path):
+    p, marker, _ = _fahre(tmp_path, server, "umbenennen")
+    try:
+        _sende(p, GEMISCHT)
+        _out, err = _beende(p)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    _urteil(p, err, tmp_path, marker)
+
+
+@pytest.mark.parametrize("wdh", range(R2_WDH))
+def test_r2_drei_signale_im_selben_augenblick_beim_umbenennen_lassen_nichts_liegen(wdh, server, tmp_path):
+    p, marker, _ = _fahre(tmp_path, server, "dreifach")
+    try:
+        _out, err = _beende(p)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    _urteil(p, err, tmp_path, marker)
+
+
+@pytest.mark.parametrize("phase", ["abruf", "aufraeumen", "nach_umbenennen", "pip"])
+def test_r2_der_gemischte_sturm_zu_den_uebrigen_zeitpunkten_laesst_nichts_liegen(phase, server, tmp_path):
+    p, marker, _ = _fahre(tmp_path, server, phase)
+    try:
+        _sende(p, GEMISCHT)
+        _out, err = _beende(p)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    _urteil(p, err, tmp_path, marker)
+
+
+def test_r2_ein_signal_kurz_vor_dem_start_von_pip_haelt_pip_trotzdem_an(server, tmp_path):
+    """Das Signal kommt nach der letzten sicheren Stelle, bevor pip läuft: der Wecker hält den Kindprozess an,
+    der Lauf endet bald mit 130 (sonst liefe pip zu Ende, hier 60 s)."""
+    argv, env, _heim, marker = _vorbereiten(tmp_path, server, "pip_vorher")
+    start = time.time()
+    p = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tmp_path)
+    try:
+        _out, err = _beende(p)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    dauer = time.time() - start
+    _urteil(p, err, tmp_path, marker)
+    assert dauer < 20, f"der Lauf wartete {dauer:.0f} s auf pip, statt es anzuhalten"
+
+
+def _behandler_im_lauf(monkeypatch, tmp_path, tun):
+    """``B.main`` in diesem Prozess; ``tun(behandler)`` läuft an Stelle von ``holen`` mit den eingesetzten Behandlern."""
+    T._heim(monkeypatch, tmp_path)
+    gesehen = {}
+
+    def holen(_lauf):
+        gesehen.update({s: signal.getsignal(s) for s in ABBRUCH})
+        return tun(gesehen)
+    monkeypatch.setattr(B, "holen", holen)
+    return gesehen
+
+
+def test_r2_die_signalbehandler_werfen_nie_und_der_lauf_endet_trotzdem_mit_130(monkeypatch, tmp_path, capsys):
+    geworfen = []
+
+    def tun(h):
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            try:
+                h[s](s, None)
+            except BaseException as e:  # noqa: BLE001 - genau das wird gemessen
+                geworfen.append((s, type(e).__name__))
+        return 0
+    _behandler_im_lauf(monkeypatch, tmp_path, tun)
+    assert B.main([]) == 130
+    assert geworfen == [], f"ein Signalbehandler hat geworfen: {geworfen}"
+    assert "abgebrochen (Signal)" in capsys.readouterr().err
+
+
+def test_r2_die_erste_marke_gewinnt(monkeypatch, tmp_path):
+    marken = []
+
+    def tun(h):
+        h[signal.SIGTERM](signal.SIGTERM, None)
+        h[signal.SIGINT](signal.SIGINT, None)
+        h[signal.SIGHUP](signal.SIGHUP, None)
+        marken.extend(B._MARKE)
+        return 0
+    _behandler_im_lauf(monkeypatch, tmp_path, tun)
+    assert B.main([]) == 130
+    assert marken == [signal.SIGTERM], marken
+    assert B._MARKE == [], "die Marke gilt nur für einen Lauf"
+
+
+def test_r2_ein_echtes_signal_im_lauf_laesst_keine_sperre_zurueck(monkeypatch, tmp_path):
+    """G-A1239 B6: nach ``main`` waren HUP, INT und TERM im Prozess gesperrt (Maske [1, 2, 15])."""
+    vorher = _gesperrt()
+
+    def tun(_h):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.05)
+        return 0
+    _behandler_im_lauf(monkeypatch, tmp_path, tun)
+    try:
+        assert B.main([]) == 130
+        nachher = _gesperrt()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, vorher)
+    assert nachher == vorher, f"nach dem Lauf gesperrt: {sorted(int(x) for x in nachher - vorher)}"
+
+
+def test_r2_eine_vorher_bestehende_sperre_bleibt_nach_dem_aufraeumen_bestehen(tmp_path):
+    """G-A1239 M2: das Aufräumen stellt die Maske von vorher wieder her, es hebt keine fremde Sperre auf."""
+    (tmp_path / "a.teil").write_bytes(b"x")
+    vorher = signal.pthread_sigmask(signal.SIG_SETMASK, [signal.SIGHUP, signal.SIGUSR1])   # genau diese Maske
+    try:
+        B._halbe_weg(tmp_path)
+        danach = _gesperrt()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, vorher)
+    assert not (tmp_path / "a.teil").exists()
+    assert danach == {signal.SIGHUP, signal.SIGUSR1}, f"die Maske nach dem Aufräumen ist nicht die von vorher: {danach}"
+
+
+def test_r2_ein_geerbtes_sig_ign_fuer_int_und_term_wird_nicht_geachtet(monkeypatch, tmp_path):
+    """G-A1239 B7 (M3): der Entscheid der Steuerung achtet nur ein geerbtes SIG_IGN für HUP (nohup);
+    INT und TERM brechen weiter ab, auch wenn sie geerbt ignoriert waren."""
+    gesehen = _behandler_im_lauf(monkeypatch, tmp_path, lambda _h: 0)
+    alt = {s: signal.getsignal(s) for s in ABBRUCH}
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        assert B.main([]) == 0
+        assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN, "nach dem Lauf wie vorher"
+    finally:
+        for s, h in alt.items():
+            signal.signal(s, h)
+    assert callable(gesehen[signal.SIGINT]) and callable(gesehen[signal.SIGTERM])
+
+
+@pytest.mark.parametrize("wurf", [OSError, KeyboardInterrupt], ids=["Fehler", "Unterbruch"])
+def test_r2_umbenennen_und_aufraeumen_entfernen_die_teil_datei_auch_bei_einer_ausnahme_im_abschnitt(
+        wurf, monkeypatch, server, tmp_path):
+    """Der Abschnitt «Umbenennen und Aufräumen» läuft in try/finally: was immer dort geworfen wird, die .teil-Datei
+    ist danach weg."""
+    T._heim(monkeypatch, tmp_path)
+    dateien = T._dateien(server)
+    (f,) = [d for d in dateien if d.schluessel == "blender"]
+
+    def replace(_a, _b):
+        raise wurf("mitten im Umbenennen")
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(BaseException):
+        B.lade(f.adresse, tmp_path / "ziel" / "x.tar.xz", f.sha256, hosts=frozenset({"127.0.0.1"}),
+               schemata=("http",), op=B.oeffner(http_erlaubt=True))
+    assert _reste(tmp_path) == [], _reste(tmp_path)
+
+
+def _gesperrt_im_faden(tid: int) -> set:
+    """Die gesperrten Signale eines Fadens dieses Prozesses (Zeile «SigBlk» in /proc/self/task/<tid>/status)."""
+    for zeile in Path(f"/proc/self/task/{tid}/status").read_text().splitlines():
+        if zeile.startswith("SigBlk:"):
+            maske = int(zeile.split()[1], 16)
+            return {s for s in signal.Signals if maske >> (int(s) - 1) & 1}
+    raise AssertionError("keine Zeile SigBlk")
+
+
+def test_r2_der_weckfaden_empfaengt_keine_abbruchsignale(monkeypatch, tmp_path):
+    """Eigener Fund der Bau-Sitzung R2: der Kern stellt ein Signal an den Prozess einem beliebigen Faden zu, der es
+    nicht sperrt. Traf es den Weckfaden, kehrte der Hauptfaden aus ``select`` (pip als Kindprozess) nicht zurück und
+    der Behandler lief erst, als pip von selbst endete (gemessen: 1 von 12 Läufen, 60 s). Der Weckfaden sperrt
+    HUP, INT und TERM; nur der Hauptfaden empfängt sie."""
+    gesperrt = {}
+
+    def tun(_h):
+        for t in threading.enumerate():
+            if t.name == "visbox-wecker":
+                gesperrt[t.name] = _gesperrt_im_faden(t.native_id)
+        return 0
+    _behandler_im_lauf(monkeypatch, tmp_path, tun)
+    assert B.main([]) == 0
+    assert "visbox-wecker" in gesperrt, "kein Weckfaden im Lauf"
+    assert set(ABBRUCH) <= gesperrt["visbox-wecker"], gesperrt
+
+
+@pytest.mark.parametrize("wdh", range(R2_WDH))
+def test_r2_je_ein_hup_int_und_term_waehrend_pip_halten_pip_sofort_an(wdh, server, tmp_path):
+    p, marker, _ = _fahre(tmp_path, server, "pip")
+    start = time.time()
+    try:
+        _sende(p, SIGNALE)
+        _out, err = _beende(p)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    dauer = time.time() - start
+    _urteil(p, err, tmp_path, marker)
+    assert dauer < 20, f"pip lief nach dem Signal noch {dauer:.0f} s"
+
+
+def test_r2_der_wecker_haelt_nur_eigene_kindprozesse_an(tmp_path):
+    """Der Wecker hält eigene Kindprozesse an, nie einen fremden Prozess (Elternprüfung vor dem Signal)."""
+    kind = subprocess.Popen(["sleep", "30"])
+    pidf = tmp_path / "enkel.pid"
+    subprocess.run(["sh", "-c", f"sleep 30 & echo $! > {pidf}"], check=True)   # Enkel: nicht unser Kind
+    fremd = int(pidf.read_text())
+    try:
+        B._anhalten(fremd, os.getpid())
+        B._anhalten(kind.pid, os.getpid())
+        assert kind.wait(timeout=10) == -signal.SIGKILL
+        time.sleep(0.2)
+        zustand = Path(f"/proc/{fremd}/stat").read_text().rsplit(")", 1)[1].split()[0]   # fehlt: angehalten
+        assert zustand != "Z", "der fremde Prozess wurde angehalten"
+    finally:
+        for p_ in (fremd, kind.pid):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(p_, signal.SIGKILL)
+        kind.wait()
+
+
+def _lade_mit(monkeypatch, server, tmp_path, *, marke_beim_ende=False, marke_im_umbenennen=False):
+    T._heim(monkeypatch, tmp_path)
+    (f,) = [d for d in T._dateien(server) if d.schluessel == "blender"]
+    ziel = tmp_path / "ziel" / "x.tar.xz"
+    op = B.oeffner(http_erlaubt=True)
+    if marke_beim_ende:   # die Marke steht, sobald der letzte Block gelesen ist: vor dem Umbenennen
+        echt_open = op.open
+
+        def open_(*a, **kw):
+            q = echt_open(*a, **kw)
+            echt_read = q.read
+
+            def read(n=-1):
+                b = echt_read(n)
+                if not b:
+                    B._MARKE.append(signal.SIGTERM)
+                return b
+            q.read = read
+            return q
+        op.open = open_
+    if marke_im_umbenennen:   # die Marke kommt während des Umbenennens
+        echt_replace = os.replace
+
+        def replace(a, b):
+            echt_replace(a, b)
+            B._MARKE.append(signal.SIGTERM)
+        monkeypatch.setattr(os, "replace", replace)
+    try:
+        with pytest.raises(B.Abgebrochen):
+            B.lade(f.adresse, ziel, f.sha256, hosts=frozenset({"127.0.0.1"}), schemata=("http",), op=op)
+    finally:
+        B._MARKE.clear()
+    return ziel
+
+
+def test_r2_steht_die_marke_vor_dem_umbenennen_wird_nichts_abgelegt(monkeypatch, server, tmp_path):
+    ziel = _lade_mit(monkeypatch, server, tmp_path, marke_beim_ende=True)
+    assert not ziel.exists(), "trotz Abbruch vor dem Umbenennen abgelegt"
+    assert _reste(tmp_path) == []
+
+
+def test_r2_kommt_die_marke_im_umbenennen_endet_lade_als_abbruch(monkeypatch, server, tmp_path):
+    ziel = _lade_mit(monkeypatch, server, tmp_path, marke_im_umbenennen=True)
+    assert ziel.exists() and _reste(tmp_path) == []
+
+
+def test_r2_nach_der_marke_wird_kein_weiterer_block_gelesen(tmp_path):
+    """Sichere Stelle zwischen zwei Blöcken: auch ohne Socket (der Wecker greift dann nicht) liest ``lade`` nach der
+    Marke keinen Block mehr."""
+    gelesen = []
+
+    class Antwort:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def geturl(self):
+            return "http://127.0.0.1/x.tar.xz"
+
+        def fileno(self):
+            raise OSError("kein Socket")
+
+        def read(self, _n=-1):
+            gelesen.append(1)
+            if len(gelesen) == 1:
+                B._MARKE.append(signal.SIGINT)   # das Signal kommt mitten im Laden
+            return b"x" * 10 if len(gelesen) < 50 else b""
+
+    class Oeffner:
+        def open(self, *_a, **_kw):
+            return Antwort()
+    try:
+        with pytest.raises(B.Abgebrochen):
+            B.lade("http://127.0.0.1/x.tar.xz", tmp_path / "x.tar.xz", "0" * 64, hosts=frozenset({"127.0.0.1"}),
+                   schemata=("http",), op=Oeffner())
+    finally:
+        B._MARKE.clear()
+    assert len(gelesen) == 1, f"nach der Marke weitergelesen: {len(gelesen)} Blöcke"
+    assert _reste(tmp_path) == [] and not (tmp_path / "x.tar.xz").exists()
+
+
+def test_r2_nach_der_marke_startet_kein_weiterer_kindprozess(monkeypatch, tmp_path):
+    """Jeder Kindprozess liegt zwischen zwei sicheren Stellen: kommt die Marke während eines Kindprozesses, startet
+    danach keiner mehr (nicht noch venv, pip oder die Fassungsprüfung)."""
+    T._heim(monkeypatch, tmp_path)
+    aufrufe = []
+
+    def ausfuehren(argv, **_kw):
+        aufrufe.append(list(argv))
+        B._MARKE.append(signal.SIGTERM)   # das Signal kommt, während der erste Kindprozess läuft; er gelingt
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    monkeypatch.setattr(B, "tabelle_pruefen", lambda _l: None)   # nur die IFC-Umgebung, ohne Netz
+    monkeypatch.setattr(B, "GEHOLT", ("ifc",))
+    monkeypatch.setattr(B, "MIN_FREI", 0)
+    lauf = B.Lauf(ordner=tmp_path / "bausteine", ausfuehren=ausfuehren, python=sys.executable)
+    try:
+        with pytest.raises(B.Abgebrochen):
+            B.holen(lauf)
+    finally:
+        B._MARKE.clear()
+    assert len(aufrufe) == 1, f"nach der Marke weitere Kindprozesse: {aufrufe[1:]}"
+
+
+def test_r2_wirft_das_geweckte_lesen_ist_es_ein_abbruch_und_kein_fehler_des_bausteins(tmp_path):
+    """Bei https endet das vom Wecker geschlossene Lesen mit einem Fehler (TLS-Abbruch), nicht mit einem leeren
+    Block: ``lade`` meldet dann den Abbruch, nicht «der Abruf scheiterte»."""
+    class Antwort:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def geturl(self):
+            return "http://127.0.0.1/x.tar.xz"
+
+        def fileno(self):
+            raise OSError("kein Socket")
+
+        def read(self, _n=-1):
+            if not B._MARKE:
+                B._MARKE.append(signal.SIGHUP)
+                return b"x" * 10
+            raise ConnectionResetError("vom Wecker geschlossen")
+
+    class Oeffner:
+        def open(self, *_a, **_kw):
+            return Antwort()
+    echt = B._pruefe
+    try:
+        B._pruefe = lambda: None   # nur der Zweig «Lesen wirft» zählt hier, nicht die Stelle zwischen den Blöcken
+        with pytest.raises(B.Abgebrochen):
+            B.lade("http://127.0.0.1/x.tar.xz", tmp_path / "x.tar.xz", "0" * 64, hosts=frozenset({"127.0.0.1"}),
+                   schemata=("http",), op=Oeffner())
+    finally:
+        B._pruefe = echt
+        B._MARKE.clear()
+    assert _reste(tmp_path) == []
