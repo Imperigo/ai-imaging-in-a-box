@@ -328,8 +328,8 @@ def test_satz2_jede_abweichung_ist_abgelehnt_ausgang_3_keine_teil_datei(aufbau, 
         aufbau.lade(tmp_path)
     assert _nichts_liegt(tmp_path), name
     assert aufbau.fremd.log == [], "der fremde Server wurde erreicht"
-    if name != "abfrage-am-ziel":
-        assert aufbau.ziel.log == [], "der Ziel-Server wurde trotz Ablehnung erreicht: " + name
+    # A1240 (G-A1238 B3): die Bedingung für «abfrage-am-ziel» ist weg, der Fall prüft «Ziel nicht erreicht» wie alle
+    assert aufbau.ziel.log == [], "der Ziel-Server wurde trotz Ablehnung erreicht: " + name
 
 
 def test_satz2_eine_zweite_weiterleitung_ist_abgelehnt(aufbau, tmp_path):

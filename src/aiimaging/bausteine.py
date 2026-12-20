@@ -88,6 +88,7 @@ class Datei:
     adresse: str
     sha256: str
     name: str
+    groesse: int = 0   # erwartete Grösse in Bytes (A1240); 0 heisst: keine Angabe, es gilt MAX_DATEI
 
 
 ORDNUNG = ("blender", "ifc", "himmel", "material", "umfeld", "sprache")
@@ -127,6 +128,10 @@ FRIST_S = 60.0
 VERSUCH_S = 0.25
 MIN_FREI = 2 * 1024 * 1024 * 1024
 MAX_KARTE = 200 * 1024 * 1024
+#: Harte Obergrenze für jede geladene Datei, wenn ein Aufruf keine Grösse nennt (A1240); die echte Tabelle nennt
+#: für jede Zeile die gemessene Grösse. Blender 5.2.2 ist mit 383 MB die grösste Datei.
+MAX_DATEI = 1024 * 1024 * 1024
+LESEPUFFER = 1 << 20
 KARTEN = ("Color", "Roughness", "NormalGL", "Displacement", "AmbientOcclusion")
 SATZ_NEU = "Nächster Schritt: Netz und freien Platz prüfen und «./install-linux.sh --nur-bausteine» erneut starten (Fertiges bleibt, ein neuer Lauf setzt fort). Stimmt die Prüfsumme auch dann nicht, hat die Quelle die Datei geändert: nichts davon verwenden und es melden."
 
@@ -143,26 +148,26 @@ BAUSTEINE = (
 )
 
 DATEIEN = (
-    Datei('blender', 'blender-5.2.2-linux-x64.tar.xz', 'https://download.blender.org/release/Blender5.2/blender-5.2.2-linux-x64.tar.xz', '84098912789dc450e95697c4184fb8a90acbe5111c2ba4aede3fecb57806a168', 'blender-5.2.2'),
-    Datei('himmel', 'morgen__kloppenheim_06_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloppenheim_06_puresky_2k.hdr', '99451201586489ef3288c97bfac2a2ac232a5491c51a1faf0ec8ea39f3ccd533', 'morgen'),
-    Datei('himmel', 'mittag__kloofendal_43d_clear_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_43d_clear_puresky_2k.hdr', '462a3cc63bfcd9fe0299137a0f33f4ade84e237f4cb6115fe46f5ab400693fe6', 'mittag'),
-    Datei('himmel', 'abend__belfast_sunset_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/belfast_sunset_puresky_2k.hdr', '273003109ca1cfb798ce6b96e09ac8440f763d0ef0c376bbe77492613540b4a3', 'abend'),
-    Datei('himmel', 'blaue-stunde__qwantani_dusk_2_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/qwantani_dusk_2_puresky_2k.hdr', '440d1b5d29c79bea0985a13777642df6829e80399602a9d5f39bc20203ae6d1b', 'blaue-stunde'),
-    Datei('himmel', 'bedeckt__overcast_soil_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/overcast_soil_puresky_2k.hdr', '5414e1ac0c35e451d28595b2a2cba05e2ca301fdeb755b0a469408443093dafc', 'bedeckt'),
-    Datei('himmel', 'nebel__kloofendal_misty_morning_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_misty_morning_puresky_2k.hdr', 'a59683cd08861fb18d69ee8f3938f50ec81c6feda5381e8b8576f340d5a25bb1', 'nebel'),
-    Datei('himmel', 'winter__snow_field_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/snow_field_2k.hdr', 'b805424b9703b826cf86b9b35a3935ee1fcd824af0b15b50654df028fe68780d', 'winter'),
-    Datei('himmel', 'weiss__white_studio_06_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/white_studio_06_2k.hdr', 'bc09cfa14109c988379eda025c99d2fe83552511d8a4dd7a78289ecc0f2a6f30', 'weiss'),
-    Datei('material', 'Concrete037_1K-JPG.zip', 'https://ambientcg.com/get?file=Concrete037_1K-JPG.zip', 'fc852504651b764b586636e1239a03d061fab0796c6dc33639f6bfd6caecc7f7', 'sichtbeton-sandgestrahlt'),
-    Datei('material', 'Concrete002_1K-JPG.zip', 'https://ambientcg.com/get?file=Concrete002_1K-JPG.zip', '625d804cc77136532e4211dd92ac62fc43459bbf2abb5749014d351ecb24b905', 'sichtbeton-schalungsglatt'),
-    Datei('material', 'Wood096_1K-JPG.zip', 'https://ambientcg.com/get?file=Wood096_1K-JPG.zip', '3aa0d5cddd866f5993c03a1a9bb036c1f7e82695cdf40f765cbea9faf91684ef', 'fichte'),
-    Datei('material', 'Bricks101_1K-JPG.zip', 'https://ambientcg.com/get?file=Bricks101_1K-JPG.zip', '0de30f3f5e78086a6b475c38b138ae116945eb61144b51aea1e892deb9233199', 'backstein'),
-    Datei('material', 'Bricks054_1K-JPG.zip', 'https://ambientcg.com/get?file=Bricks054_1K-JPG.zip', '0477cfdf106190768b599ef92f408f585cf8be98c756f331916a29cd1fc29558', 'klinker'),
-    Datei('material', 'Rock004_1K-JPG.zip', 'https://ambientcg.com/get?file=Rock004_1K-JPG.zip', '92b65e63d69eddab1be06de52b9f20e1d907f1b04033f1fa94264a499fd8be7d', 'sandstein'),
-    Datei('material', 'Ground104_1K-JPG.zip', 'https://ambientcg.com/get?file=Ground104_1K-JPG.zip', 'bf8d7c4522963da37d6e8defaa1d0a84dbbe3667c857d56cd70ffb844f640486', 'stampflehm'),
-    Datei('material', 'Plaster002_1K-JPG.zip', 'https://ambientcg.com/get?file=Plaster002_1K-JPG.zip', '99d88bd74b8b764eb376f5bb52b5c4a432ff13b989e72882be517c9b2fa13a03', 'verputz-weiss-glatt'),
-    Datei('material', 'Plaster003_1K-JPG.zip', 'https://ambientcg.com/get?file=Plaster003_1K-JPG.zip', '3a47249643273c82c53d8d31c9caef43aec940a4c926cf0c74858a8e96631bf1', 'verputz-weiss-rau'),
-    Datei('material', 'Planks021_1K-JPG.zip', 'https://ambientcg.com/get?file=Planks021_1K-JPG.zip', '9a593ffe4194132bd8c881558b47107f2c3c739018bbdad12fca5d877c90746a', 'holzlattung-fichte'),
-    Datei('material', 'Wood090A_1K-JPG.zip', 'https://ambientcg.com/get?file=Wood090A_1K-JPG.zip', 'bb01c66af32d6b189aea56d6c4e533555038032c335f784241adca656138e245', 'dreischichtplatte'),
+    Datei('blender', 'blender-5.2.2-linux-x64.tar.xz', 'https://download.blender.org/release/Blender5.2/blender-5.2.2-linux-x64.tar.xz', '84098912789dc450e95697c4184fb8a90acbe5111c2ba4aede3fecb57806a168', 'blender-5.2.2', 383295504),
+    Datei('himmel', 'morgen__kloppenheim_06_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloppenheim_06_puresky_2k.hdr', '99451201586489ef3288c97bfac2a2ac232a5491c51a1faf0ec8ea39f3ccd533', 'morgen', 4434394),
+    Datei('himmel', 'mittag__kloofendal_43d_clear_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_43d_clear_puresky_2k.hdr', '462a3cc63bfcd9fe0299137a0f33f4ade84e237f4cb6115fe46f5ab400693fe6', 'mittag', 4624289),
+    Datei('himmel', 'abend__belfast_sunset_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/belfast_sunset_puresky_2k.hdr', '273003109ca1cfb798ce6b96e09ac8440f763d0ef0c376bbe77492613540b4a3', 'abend', 4563204),
+    Datei('himmel', 'blaue-stunde__qwantani_dusk_2_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/qwantani_dusk_2_puresky_2k.hdr', '440d1b5d29c79bea0985a13777642df6829e80399602a9d5f39bc20203ae6d1b', 'blaue-stunde', 4612798),
+    Datei('himmel', 'bedeckt__overcast_soil_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/overcast_soil_puresky_2k.hdr', '5414e1ac0c35e451d28595b2a2cba05e2ca301fdeb755b0a469408443093dafc', 'bedeckt', 4568000),
+    Datei('himmel', 'nebel__kloofendal_misty_morning_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_misty_morning_puresky_2k.hdr', 'a59683cd08861fb18d69ee8f3938f50ec81c6feda5381e8b8576f340d5a25bb1', 'nebel', 2958072),
+    Datei('himmel', 'winter__snow_field_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/snow_field_2k.hdr', 'b805424b9703b826cf86b9b35a3935ee1fcd824af0b15b50654df028fe68780d', 'winter', 5428008),
+    Datei('himmel', 'weiss__white_studio_06_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/white_studio_06_2k.hdr', 'bc09cfa14109c988379eda025c99d2fe83552511d8a4dd7a78289ecc0f2a6f30', 'weiss', 5567699),
+    Datei('material', 'Concrete037_1K-JPG.zip', 'https://ambientcg.com/get?file=Concrete037_1K-JPG.zip', 'fc852504651b764b586636e1239a03d061fab0796c6dc33639f6bfd6caecc7f7', 'sichtbeton-sandgestrahlt', 10341837),
+    Datei('material', 'Concrete002_1K-JPG.zip', 'https://ambientcg.com/get?file=Concrete002_1K-JPG.zip', '625d804cc77136532e4211dd92ac62fc43459bbf2abb5749014d351ecb24b905', 'sichtbeton-schalungsglatt', 4165925),
+    Datei('material', 'Wood096_1K-JPG.zip', 'https://ambientcg.com/get?file=Wood096_1K-JPG.zip', '3aa0d5cddd866f5993c03a1a9bb036c1f7e82695cdf40f765cbea9faf91684ef', 'fichte', 5358165),
+    Datei('material', 'Bricks101_1K-JPG.zip', 'https://ambientcg.com/get?file=Bricks101_1K-JPG.zip', '0de30f3f5e78086a6b475c38b138ae116945eb61144b51aea1e892deb9233199', 'backstein', 7820813),
+    Datei('material', 'Bricks054_1K-JPG.zip', 'https://ambientcg.com/get?file=Bricks054_1K-JPG.zip', '0477cfdf106190768b599ef92f408f585cf8be98c756f331916a29cd1fc29558', 'klinker', 8173230),
+    Datei('material', 'Rock004_1K-JPG.zip', 'https://ambientcg.com/get?file=Rock004_1K-JPG.zip', '92b65e63d69eddab1be06de52b9f20e1d907f1b04033f1fa94264a499fd8be7d', 'sandstein', 9152146),
+    Datei('material', 'Ground104_1K-JPG.zip', 'https://ambientcg.com/get?file=Ground104_1K-JPG.zip', 'bf8d7c4522963da37d6e8defaa1d0a84dbbe3667c857d56cd70ffb844f640486', 'stampflehm', 9758643),
+    Datei('material', 'Plaster002_1K-JPG.zip', 'https://ambientcg.com/get?file=Plaster002_1K-JPG.zip', '99d88bd74b8b764eb376f5bb52b5c4a432ff13b989e72882be517c9b2fa13a03', 'verputz-weiss-glatt', 7519098),
+    Datei('material', 'Plaster003_1K-JPG.zip', 'https://ambientcg.com/get?file=Plaster003_1K-JPG.zip', '3a47249643273c82c53d8d31c9caef43aec940a4c926cf0c74858a8e96631bf1', 'verputz-weiss-rau', 7879772),
+    Datei('material', 'Planks021_1K-JPG.zip', 'https://ambientcg.com/get?file=Planks021_1K-JPG.zip', '9a593ffe4194132bd8c881558b47107f2c3c739018bbdad12fca5d877c90746a', 'holzlattung-fichte', 7052612),
+    Datei('material', 'Wood090A_1K-JPG.zip', 'https://ambientcg.com/get?file=Wood090A_1K-JPG.zip', 'bb01c66af32d6b189aea56d6c4e533555038032c335f784241adca656138e245', 'dreischichtplatte', 4606245),
 )
 
 IFC_ANFORDERUNGEN = """\
@@ -480,21 +485,64 @@ def adresse_pruefen(url: str, hosts: frozenset, schemata: tuple = ("https",)) ->
         raise Fehler(f"der Host «{t.hostname}» ist nicht erlaubt")
 
 
-def _endadresse_pruefen(start: str, ende: str, hosts: frozenset, schemata: tuple, umwege: tuple) -> None:
+def _endadresse_pruefen(start: str, ende: str, hosts: frozenset, schemata: tuple, umwege: tuple,
+                        schritte: int | None = None) -> None:
     """Zweite Schicht nach dem Abruf: die Endadresse ist entweder das Ziel eines erlaubten Paars oder erlaubt wie
-    jede Adresse (Schema und Host der Listen). Die erste Schicht, der Umleiter, verhindert schon den Kontakt."""
+    jede Adresse (Schema und Host der Listen). Die erste Schicht, der Umleiter, verhindert schon den Kontakt.
+
+    ``schritte`` ist die Zahl der Weiterleitungen, die der Öffner bis zur Endadresse gefolgt ist (A1240, G-A1238 B1;
+    ``lade`` zählt sie mit). Ein Umweg ist nur der **eine** Schritt Ursprung → Ziel: Ursprung → fremder Host → Ziel
+    endet auch mit einem freizügigen Öffner (der jeder Weiterleitung folgt) abgelehnt, obwohl die Endadresse das
+    Ziel des Paars ist. Ohne Angabe (``None``) prüft die Funktion nur die Endadresse."""
     if ende != start and umweg_erlaubt(start, ende, umwege):
+        if schritte is not None and schritte != 1:
+            raise Fehler(f"die Weiterleitung führte über {schritte} Schritte zum Ziel des Umwegs: mehr als ein "
+                         "Umweg ist nicht erlaubt")
         return
     adresse_pruefen(ende, hosts, schemata)
 
 
+@contextlib.contextmanager
+def _zaehle_oeffnen(op: urllib.request.OpenerDirector):
+    """Zählt die Aufrufe von ``op.open`` (der erste ist der Abruf, jeder weitere eine Weiterleitung, denn jeder
+    ``HTTPRedirectHandler`` folgt über ``parent.open``). Gibt eine Liste mit dem Zähler (Index 0) zurück, oder
+    ``None``, wenn sich der Öffner nicht zählen lässt. Der Öffner ist danach wieder genau wie vorher."""
+    echt = op.open
+    vorher = getattr(op, "__dict__", {}).get("open")
+    zaehler = [0]
+
+    def zaehlend(*a, **k):
+        zaehler[0] += 1
+        return echt(*a, **k)
+    try:
+        op.open = zaehlend
+    except (AttributeError, TypeError):
+        yield None
+        return
+    try:
+        yield zaehler
+    finally:
+        if vorher is None:
+            op.__dict__.pop("open", None)
+        else:
+            op.open = vorher
+
+
 def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, schemata: tuple = ("https",),
          frist: float = FRIST_S, op: urllib.request.OpenerDirector | None = None,
-         umwege: tuple = UMWEGE) -> None:
-    """Eine Datei laden: erst ``<ziel>.teil``, Prüfsumme, dann ``ziel``. Bei jedem Fehler bleibt nichts liegen."""
+         umwege: tuple = UMWEGE, groesse: int | None = None) -> None:
+    """Eine Datei laden: erst ``<ziel>.teil``, Prüfsumme, dann ``ziel``. Bei jedem Fehler bleibt nichts liegen.
+
+    ``groesse`` ist die erwartete Grösse in Bytes aus der Tabelle (A1240, G-A1238 B2), nie aus ``Content-Length``.
+    Kommt mehr, bricht das Laden ab, bevor das überzählige Stück geschrieben ist (auf der Platte liegt nie mehr als
+    ``groesse``); kommt weniger, ist die Datei zu kurz. Der Satz nennt Soll und Stand. Ohne Angabe gilt als
+    harte Obergrenze ``MAX_DATEI``. Die Prüfsumme bleibt die tragende Prüfung."""
     adresse_pruefen(url, hosts, schemata)
     if len(soll) != 64 or any(c not in "0123456789abcdef" for c in soll):
         raise Fehler("die Prüfsumme in der Tabelle ist keine SHA-256")
+    if groesse is not None and (not isinstance(groesse, int) or isinstance(groesse, bool) or groesse < 1):
+        raise Fehler("die Grösse in der Tabelle ist keine positive ganze Zahl")
+    grenze = MAX_DATEI if groesse is None else groesse
     op = op or oeffner(umwege=umwege)
     teil = ziel.with_name(ziel.name + ".teil")
     try:
@@ -504,15 +552,25 @@ def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, sch
     h = hashlib.sha256()
     try:
         anfrage = urllib.request.Request(url, headers={"User-Agent": "visbox-bausteine/1"})
-        with op.open(anfrage, timeout=frist) as q, open(teil, "wb") as o:
-            _endadresse_pruefen(url, q.geturl(), hosts, schemata, umwege)   # nach jeder Weiterleitung noch einmal
+        with _zaehle_oeffnen(op) as zaehler, op.open(anfrage, timeout=frist) as q, open(teil, "wb") as o:
+            schritte = None if zaehler is None else zaehler[0] - 1   # Aufrufe von open minus dem Abruf selbst
+            _endadresse_pruefen(url, q.geturl(), hosts, schemata, umwege, schritte)   # nach jeder Weiterleitung
+            gelesen = 0
             while True:
                 _pruefe()                       # sichere Stelle: zwischen zwei Blöcken (A1239 R2)
-                block = q.read(1 << 20)         # liest in kurzen Versuchen (A1249)
+                # nie mehr lesen als ein Byte über die Grenze (A1240); das überzählige Stück wird nicht geschrieben;
+                # liest in kurzen Versuchen (A1249)
+                block = q.read(min(LESEPUFFER, grenze - gelesen + 1))
                 if not block:
                     break
+                gelesen += len(block)
+                if gelesen > grenze:
+                    raise Fehler(f"die Antwort ist grösser als erwartet (Soll {grenze} Bytes, Stand {gelesen} "
+                                 "Bytes); das Laden ist abgebrochen")
                 h.update(block)
                 o.write(block)
+            if groesse is not None and gelesen < groesse:
+                raise Fehler(f"die Antwort ist kürzer als erwartet (Soll {groesse} Bytes, Stand {gelesen} Bytes)")
     except BaseException as e:
         _weg(teil)
         if _MARKE:   # ein Signal kam während des Abrufs (A1239 R2, A1249): Abbruch, kein Fehler des Bausteins
@@ -690,9 +748,9 @@ class Lauf:
     def d(self, k: str) -> list[Datei]:
         return [x for x in self.dateien if x.schluessel == k]
 
-    def lade(self, url: str, ziel: Path, soll: str) -> None:
+    def lade(self, url: str, ziel: Path, soll: str, groesse: int | None = None) -> None:
         lade(url, ziel, soll, hosts=self.hosts, schemata=self.schemata, frist=self.frist, op=self.op,
-             umwege=self.umwege)
+             umwege=self.umwege, groesse=groesse)
 
 
 def tabelle_pruefen(lauf: Lauf) -> None:
@@ -705,6 +763,8 @@ def tabelle_pruefen(lauf: Lauf) -> None:
     for f in lauf.dateien:
         if f.schluessel not in GEHOLT or not name_ok(f.datei) or not name_ok(f.name):
             raise Abgewiesen(f"die Tabelle der Bausteine ist fehlerhaft (Datei «{f.datei}»)")
+        if not isinstance(f.groesse, int) or isinstance(f.groesse, bool) or f.groesse < 0:
+            raise Abgewiesen(f"die Tabelle der Bausteine ist fehlerhaft (Grösse der Datei «{f.datei}»)")
 
 
 def _blender_pfad(lauf: Lauf) -> Path | None:
@@ -790,7 +850,7 @@ def hole_blender(lauf: Lauf) -> None:
         raise Fehler("die Datei in der Tabelle ist kein tar.xz")
     top = f.datei[: -len(".tar.xz")]
     archiv = lauf.ordner / "blender" / "_geladen" / f.datei
-    lauf.lade(f.adresse, archiv, f.sha256)
+    lauf.lade(f.adresse, archiv, f.sha256, f.groesse or None)
     roh = Path(tempfile.mkdtemp(prefix=".entpackt-", dir=lauf.ordner / "blender"))
     try:
         try:
@@ -849,7 +909,7 @@ def hole_himmel(lauf: Lauf) -> None:
             continue
         print(f"  lade {f.datei}", flush=True)
         try:
-            lauf.lade(f.adresse, ziel, f.sha256)
+            lauf.lade(f.adresse, ziel, f.sha256, f.groesse or None)
         except Fehler as e:
             raise Fehler(f"{f.datei}: {e}") from None
 
@@ -862,7 +922,7 @@ def hole_material(lauf: Lauf) -> None:
         print(f"  lade {f.datei}", flush=True)
         zipp = lauf.ordner / "material" / "_zips" / f.datei
         try:
-            lauf.lade(f.adresse, zipp, f.sha256)
+            lauf.lade(f.adresse, zipp, f.sha256, f.groesse or None)
         except Fehler as e:
             raise Fehler(f"{f.datei}: {e}") from None
         try:
