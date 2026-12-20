@@ -118,8 +118,17 @@ def index_modus(pfad: Path, wurzel: Path) -> str | None:
     except (subprocess.CalledProcessError, OSError) as ex:   # nie still grün: ein Satz, der git und den Grund nennt
         grund = (getattr(ex, "stderr", "") or str(ex)).strip().replace("\n", " ")
         raise RuntimeError(f"git ls-files schlug fehl, der Modus von install-linux.sh im Index ist nicht lesbar: {grund}") from ex
-    zeilen = [z for z in r.stdout.splitlines() if z.strip()]
-    return zeilen[0].split()[0] if zeilen else ""
+    # A1241 R2 (F9, F13): das Pfadspec trifft auch Einträge *unter* dem Pfad; nur das Pfadfeld ganz und die Stufe 0
+    # (aufgelöst) sind der Eintrag des Skripts. Ein Konflikt (Stufen 1 bis 3) oder ein Unterpfad ist «nicht im Index».
+    for zeile in r.stdout.splitlines():
+        kopf, _, pfadfeld = zeile.partition("\t")
+        felder = kopf.split()
+        if pfadfeld != rel or len(felder) != 3:
+            continue
+        if felder[2] != "0":
+            continue
+        return felder[0]
+    return ""
 
 
 def satz_mit_ursache(daten: bytes) -> str:
@@ -291,6 +300,15 @@ def _selbstprobe(quelle: str, ns: dict) -> list[str]:
             datei = _skript_im_git(Path(t), modus="100755")
             if ns["urteil"](datei, Path(t)) != []:
                 fehler.append("urteil: das echte Skript mit Modus 100755 ist rot")
+        # A1241 R2: der Eintrag im Index wird als ganzer Pfad auf Stufe 0 gelesen (F9, F13)
+        with tempfile.TemporaryDirectory() as t:
+            datei = _index_nur_unterpfad(Path(t))
+            if ns["urteil"](datei, Path(t)) == []:
+                fehler.append("urteil: ein Eintrag nur unter dem Pfad bleibt grün (Pfad nur als Präfix gelesen)")
+        with tempfile.TemporaryDirectory() as t:
+            datei = _index_konflikt(Path(t))
+            if ns["urteil"](datei, Path(t)) == []:
+                fehler.append("urteil: ein unaufgelöster Konflikt bleibt grün (Stufe nicht geprüft)")
     except Exception as ex:  # eine kaputte Probe ist rot, nie grün
         fehler.append(f"Probe nicht lauffähig: {type(ex).__name__}: {ex}")
     return fehler
@@ -328,6 +346,9 @@ SABOTAGEN_DIESE_DATEI = {
     "symlink-pruefung-nicht-aufgerufen": ("art = art_befunde(" + "pfad)", "art = []"),
     "modus-pruefung-entfernt": ('if modus != "' + '100755":', "if False:"),
     "modus-pruefung-nicht-aufgerufen": ("return befunde + modus_befunde(" + "modus)", "return befunde"),
+    # A1241 R2: der Eintrag im Index wird ganz und auf Stufe 0 gelesen
+    "index-pfad-nur-als-praefix": ("if pfadfeld " + "!= rel or len(felder) != 3:", "if not pfadfeld.startswith(rel):"),
+    "index-stufe-nicht-geprueft": ('if felder[2] ' + '!= "0":', "if False:"),
 }
 
 
@@ -355,7 +376,9 @@ _EXEC_A = '"$vpy" -I -m aiimaging.bausteine'
 EXEC_ZEILEN_ROT = [f"exec {_EXEC_A}", f"exec {_EXEC_A} || true", f"if true; then exec {_EXEC_A}; fi",
                    f"{{ exec {_EXEC_A}; }}",
                    f"if true; then exec {_EXEC_A}\nfi",          # nur der Vorgänger «then» ist falsch
-                   f"if true; then\n  exec {_EXEC_A} || true\nfi"]   # nur der Nachfolger «||» ist falsch
+                   f"if true; then\n  exec {_EXEC_A} || true\nfi",   # nur der Nachfolger «||» ist falsch
+                   # A1241 R2, M1 aus G-A1241: ein ``fi`` vor ``|`` ausserhalb von case schliesst den Block
+                   f'if [ -n "$ziel" ]; then echo x; fi | cut -d. -f1\nexec {_EXEC_A}']
 
 
 def _lexer_selbstprobe(ns: dict) -> list[str]:
@@ -371,6 +394,10 @@ def _lexer_selbstprobe(ns: dict) -> list[str]:
     for zeile in EXEC_ZEILEN_ROT:   # A1241, N1 aus G-A1234: ``exec`` in Formen, die das Skript nicht braucht
         if not any("exec" in b for b in ns["_probe"](ns["_einsetzen"]("{S}", zeile))):
             fehler.append(f"{zeile!r}: am Lexer nicht rot (exec-Regel fehlt)")
+    # A1241 R2: ein Muster ``fi)`` in einem case im if-Block zählt nicht als Ende des Blocks (grün)
+    gruen = 'if true; then\n  case x in\n    fi) echo a ;;\n  esac\n  exec ' + _EXEC_A + '\nfi'
+    if any("exec" in b for b in ns["_probe"](ns["_einsetzen"]("{S}", gruen))):
+        fehler.append("ein case-Muster fi) wird als Ende des if-Blocks gelesen (Ausnahme fehlt)")
     if ns["_probe"](ns["_echt"]()) != []:   # eine zu weite Regel macht auch das echte Skript rot
         fehler.append("das echte Skript ist am Lexer rot (Regel zu weit)")
     return fehler
@@ -387,6 +414,12 @@ SABOTAGEN_LEXER = {
     "exec-regel-entfernt": ("ort = _exec_ort_" + "befund(lesung, kopf)", 'ort = ""'),
     "exec-regel-ohne-einrueckungstiefe": ("if tiefe < " + "1:", "if False:"),
     "exec-regel-ohne-vorgaenger": ("if not (vor is None or " + "_ist_zeilenumbruch(vor)):", "if False:"),
+    # A1241 R2 (Mangel 2): die Ausnahme für case-Muster nur in case; «wieder überall» und «gar nicht» sind je rot
+    "exec-regel-ausnahme-wieder-ueberall": (
+        'elif t.roh == "fi":\n' + '                tiefe -= 1',
+        'elif t.roh == "fi" and not (k + 1 < len(toks) and isinstance(toks[k + 1], Op) and toks[k + 1].op in (")", "|")):\n'
+        '                tiefe -= 1'),
+    "exec-regel-ausnahme-entfernt": ('case_stapel.append("muster")\n' + '                k += 3', "k += 3"),
     "exec-regel-ohne-nachfolger": ("if not (nach is None or " + "_ist_zeilenumbruch(nach)):", "if False:"),
 }
 
@@ -421,6 +454,34 @@ def _skript_im_git(t: Path, *, modus: str = "100755", eigene_bytes: bytes | None
     if modus == "100644":
         subprocess.run(git + ["update-index", "--chmod=-x", "packaging/linux/install-linux.sh"], cwd=t, check=True)
     return ziel
+
+
+def _git(t: Path, *args: str, eingabe: str | None = None) -> str:
+    import subprocess
+    return subprocess.run(["git", *args], cwd=t, check=True, capture_output=True, text=True, input=eingabe).stdout
+
+
+def _index_nur_unterpfad(t: Path) -> Path:
+    """A1241 R2, F9 aus G-A1241: im Index steht nur ``<skript>/boese`` mit 100755, das Skript selbst nicht."""
+    datei = _skript_im_git(t)
+    rel = "packaging/linux/install-linux.sh"
+    import subprocess
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=t, input=b"x\n", capture_output=True,
+                          check=True).stdout.decode().strip()
+    _git(t, "rm", "-q", "--cached", rel)
+    _git(t, "update-index", "--add", "--cacheinfo", f"100755,{blob},{rel}/boese")
+    return datei
+
+
+def _index_konflikt(t: Path) -> Path:
+    """A1241 R2, F13 aus G-A1241: unaufgelöster Konflikt, Stufe 1 = 100755, Stufen 2 und 3 = 100644."""
+    datei = _skript_im_git(t)
+    rel = "packaging/linux/install-linux.sh"
+    blob = _git(t, "ls-files", "-s").split()[1]
+    _git(t, "rm", "-q", "--cached", rel)
+    _git(t, "update-index", "--index-info",
+         eingabe=f"100755 {blob} 1\t{rel}\n100644 {blob} 2\t{rel}\n100644 {blob} 3\t{rel}\n")
+    return datei
 
 
 def test_ein_symlink_mit_gleichen_bytes_ist_rot_und_nennt_symlink():
@@ -489,6 +550,36 @@ def test_ein_skript_das_nicht_im_index_steht_ist_rot():
         subprocess.run(["git", "rm", "-q", "--cached", "packaging/linux/install-linux.sh"], cwd=t, check=True)
         befunde = urteil(datei, Path(t))
         assert befunde and any("nicht im Git-Index" in b for b in befunde), befunde
+
+
+def test_ein_eintrag_unter_dem_pfad_ist_nicht_das_skript_im_index():
+    """A1241 R2, Mangel 1 (F9): ein Eintrag *unter* dem Pfad trifft das Pfadspec, ist aber nicht das Skript."""
+    with tempfile.TemporaryDirectory() as t:
+        datei = _index_nur_unterpfad(Path(t))
+        assert index_modus(datei, Path(t)) == ""
+        befunde = urteil(datei, Path(t))
+        assert befunde and any("nicht im Git-Index" in b for b in befunde), befunde
+
+
+def test_ein_unaufgeloester_konflikt_ist_nicht_das_skript_im_index():
+    """A1241 R2, Mangel 1 (F13): nur Stufe 0 ist ein Eintrag; Stufen 1 bis 3 sind ein Konflikt, also rot."""
+    with tempfile.TemporaryDirectory() as t:
+        datei = _index_konflikt(Path(t))
+        assert index_modus(datei, Path(t)) == ""
+        befunde = urteil(datei, Path(t))
+        assert befunde and any("nicht im Git-Index" in b for b in befunde), befunde
+
+
+def test_ein_geschwisterpfad_mit_gleichem_praefix_zaehlt_nicht():
+    """Der Pfad wird ganz verglichen: ``install-linux.sh2`` neben dem Skript ist ein anderer Pfad."""
+    import subprocess
+    with tempfile.TemporaryDirectory() as t:
+        datei = _skript_im_git(Path(t))
+        rel = "packaging/linux/install-linux.sh"
+        blob = _git(Path(t), "ls-files", "-s").split()[1]
+        _git(Path(t), "rm", "-q", "--cached", rel)
+        _git(Path(t), "update-index", "--add", "--cacheinfo", f"100755,{blob},{rel}2")
+        assert index_modus(datei, Path(t)) == ""
 
 
 def test_ohne_git_verzeichnis_gibt_es_keinen_modus_befund():

@@ -722,15 +722,37 @@ def _exec_ort_befund(lesung: Lesung, kopf: Wort) -> str:
     if not (nach is None or _ist_zeilenumbruch(nach)):
         return f"vor «{getattr(nach, 'roh', None) or getattr(nach, 'op', '')}» statt vor dem Zeilenende"
     tiefe = 0
-    for k in range(i):
+    case_stapel: list[str] = []   # je offenem ``case``: "muster" (vor dem ``)``) oder "befehl"
+    k = 0
+    while k < i:
         t = toks[k]
-        folgt = toks[k + 1] if k + 1 < len(toks) else None
-        if isinstance(folgt, Op) and folgt.op in (")", "|"):
-            continue   # ``if)`` oder ``fi|x)`` links in einer case-Zeile ist ein Muster, kein Schlüsselwort
-        if isinstance(t, Wort) and t.roh == "if" and _kommandostart(toks, k):
-            tiefe += 1
-        elif isinstance(t, Wort) and t.roh == "fi" and _kommandostart(toks, k):
-            tiefe -= 1
+        if case_stapel and case_stapel[-1] == "muster":
+            # A1241 R2 (M1): ``if)`` und ``fi|x)`` sind nur hier, in einer Musterliste innerhalb ``case … esac``,
+            # ein Muster; ausserhalb von case schliesst jedes ``fi`` seinen Block, auch vor ``|`` oder ``)``.
+            folgt = toks[k + 1] if k + 1 < len(toks) else None
+            nach_in = k > 0 and isinstance(toks[k - 1], Wort) and toks[k - 1].roh == "in"   # ``case x in esac``
+            if isinstance(t, Wort) and t.roh == "esac" and (_kommandostart(toks, k) or nach_in) \
+                    and not (isinstance(folgt, Op) and folgt.op in (")", "|")):
+                case_stapel.pop()
+            elif isinstance(t, Op) and t.op == ")":
+                case_stapel[-1] = "befehl"
+            k += 1
+            continue
+        if isinstance(t, Op):
+            if t.op in (";;", ";&", ";;&") and case_stapel:
+                case_stapel[-1] = "muster"
+        elif isinstance(t, Wort) and _kommandostart(toks, k):
+            if t.roh == "case":
+                case_stapel.append("muster")
+                k += 3   # case WORT in
+                continue
+            if t.roh == "esac" and case_stapel:
+                case_stapel.pop()
+            elif t.roh == "if":
+                tiefe += 1
+            elif t.roh == "fi":
+                tiefe -= 1
+        k += 1
     if tiefe < 1:
         return "ausserhalb jedes if-Blocks"
     return ""
@@ -2314,3 +2336,42 @@ def test_ein_if_oder_fi_als_case_muster_taeuscht_die_tiefe_nicht_vor(muster):
     nacktes ``exec`` dahinter bleibt rot (ausserhalb jedes if-Blocks)."""
     text = _einsetzen("{S}", f'case x in\n  {muster} echo x ;;\nesac\nexec "$vpy" -I -m aiimaging.bausteine')
     assert any("ausserhalb jedes if-Blocks" in b for b in _probe(text)), (muster, _probe(text))
+
+
+@pytest.mark.parametrize("vorher", [
+    'if [ -n "$ziel" ]; then echo x; fi | cut -d. -f1',   # M1 aus G-A1241: ``fi`` vor ``|`` ausserhalb von case
+    'if [ -n "$ziel" ]; then echo x; fi | cat | cat',
+    'if true; then echo x; fi | if true; then cat; fi',
+    'if true; then echo x; fi ) | true',
+    'f() { if true; then echo x; fi | cut -d. -f1; }',
+])
+def test_ein_fi_vor_pipe_ausserhalb_von_case_schliesst_den_block_a1241_r2(vorher):
+    """A1241 R2, Mangel 2: die Ausnahme für Muster gilt nur innerhalb ``case … esac`` an Musterposition; sonst
+    schliesst jedes ``fi`` den Block, und ein nacktes ``exec`` dahinter ist ausserhalb jedes if-Blocks."""
+    text = _einsetzen("{S}", f'{vorher}\nexec "$ziel/bin/python" -I -m aiimaging.bausteine')
+    assert any("ausserhalb jedes if-Blocks" in b for b in _probe(text)), (vorher, _probe(text))
+
+
+@pytest.mark.parametrize("ort", ["angehaengt", "oben", "im-if", "nach-und"])
+def test_m1_ist_an_jedem_befehlsort_rot_oder_der_ort_ist_ein_if(ort):
+    zeile = 'if [ -n "$ziel" ]; then echo x; fi | cut -d. -f1\nexec "$ziel/bin/python" -I -m aiimaging.bausteine'
+    befunde = [b for b in _probe(_einsetzen(BEFEHL_ORTE[ort], zeile)) if "exec" in b]
+    if ort == "im-if":
+        assert befunde == []   # dort steht das ``exec`` wirklich in einem äusseren if-Block
+    else:
+        assert befunde, ort
+
+
+def test_ein_case_in_einem_if_block_behaelt_das_exec_im_block():
+    """Gegenprobe zu Mangel 2: Muster ``fi)`` und ``if|x)`` in einem case in einem if-Block ändern die Tiefe nicht."""
+    text = _einsetzen("{S}", 'if true; then\n  case x in\n    fi) echo a ;;\n    if|x) echo b ;;\n  esac\n'
+                              '  exec "$vpy" -I -m aiimaging.bausteine\nfi')
+    assert [b for b in _probe(text) if "exec" in b] == []
+
+
+def test_ein_case_ohne_letztes_doppelsemikolon_schliesst_vor_dem_exec():
+    text = _einsetzen("{S}", 'if true; then\n  case x in\n    a) echo a\n  esac\n'
+                              '  exec "$vpy" -I -m aiimaging.bausteine\nfi')
+    assert [b for b in _probe(text) if "exec" in b] == []
+    text = _einsetzen("{S}", 'case x in\n  a) echo a\nesac\nexec "$vpy" -I -m aiimaging.bausteine')
+    assert any("ausserhalb jedes if-Blocks" in b for b in _probe(text))
