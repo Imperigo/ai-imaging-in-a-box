@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import venv
 import zipfile
 from pathlib import Path
 
@@ -229,38 +230,63 @@ def _modul_umgebung() -> dict:
     return getattr(B, "pip_umgebung", B._sauber_env)()
 
 
-def _pip_trocken(env: dict, index: str) -> subprocess.CompletedProcess:
+@pytest.fixture(scope="module")
+def pip_venv(tmp_path_factory):
+    """Ein echtes venv mit pip (A1239 B4): ``sys.prefix`` dieses Interpreters ist der Ort der Site-``pip.conf``."""
+    ordner = tmp_path_factory.mktemp("venv") / "v"
+    venv.create(ordner, with_pip=True)
+    return ordner / "bin" / "python"
+
+
+def _pip_trocken(env: dict, index: str, python=None) -> subprocess.CompletedProcess:
     """Ein echter pip-Lauf mit ``--dry-run`` gegen den lokalen Index, in der übergebenen Umgebung.
 
     Ohne ``--isolated``: so liest pip die Dateien, die das Modul abstellen muss (Benutzer-pip.conf)."""
-    return subprocess.run([sys.executable, "-I", "-m", "pip", "install", "--dry-run", "--no-deps", "--no-input",
+    return subprocess.run([str(python or sys.executable), "-I", "-m", "pip", "install", "--dry-run", "--no-deps", "--no-input",
                            "--disable-pip-version-check", "--index-url", index, "visboxprobe"],
                           capture_output=True, text=True, env=env, timeout=180)
 
 
-def test_satz2_echter_pip_lauf_mit_dry_run_liest_die_konfigurationsdatei_nicht(tmp_path, monkeypatch):
+def test_satz2_echter_pip_lauf_mit_dry_run_liest_die_konfigurationsdatei_nicht(pip_venv, tmp_path, monkeypatch):
     heim = T._heim(monkeypatch, tmp_path)
     gut = _Index(_rad(tmp_path))
-    fremd = _Index(_rad(tmp_path))      # der «fremde» Index aus der Konfigurationsdatei: darf nie angefragt werden
+    fremd = _Index(_rad(tmp_path))      # der «fremde» Index aus der Benutzerdatei: darf nie angefragt werden
+    fremd_site = _Index(_rad(tmp_path))  # der «fremde» Index aus der Site-Datei des venv (A1239 B4)
+    site = Path(subprocess.run([str(pip_venv), "-I", "-c", "import sys; print(sys.prefix)"], capture_output=True,
+                               text=True, check=True).stdout.strip()) / "pip.conf"
+    assert not site.exists(), f"{site} besteht schon, nicht überschreiben"
     try:
         conf = heim / ".config" / "pip"
         conf.mkdir(parents=True)
-        (conf / "pip.conf").write_text(f"[global]\nextra-index-url = {fremd.url('/simple')}\n"
-                                       f"trusted-host = 127.0.0.1\n", encoding="utf-8")
-        # Kontrolle: ohne die Einstellung des Moduls liest pip die Datei und fragt den fremden Index an
+        benutzer = conf / "pip.conf"
+        benutzer_text = f"[global]\nextra-index-url = {fremd.url('/simple')}\ntrusted-host = 127.0.0.1\n"
+        site_text = f"[global]\nextra-index-url = {fremd_site.url('/simple')}\ntrusted-host = 127.0.0.1\n"
+        # Kontrolle je Ort (die Site-Datei übertrumpft die Benutzerdatei beim selben Schlüssel, darum einzeln):
+        # ohne die Einstellung des Moduls liest pip jede der beiden Dateien und fragt den fremden Index an
         kontrolle = {k: v for k, v in _modul_umgebung().items() if k != "PIP_CONFIG_FILE"}
-        r0 = _pip_trocken(kontrolle, gut.url("/simple"))
-        assert fremd.log, ("die Kontrolle misst nichts: pip hat die Datei nicht gelesen", r0.stderr[-400:])
+        benutzer.write_text(benutzer_text, encoding="utf-8")
+        r0 = _pip_trocken(kontrolle, gut.url("/simple"), pip_venv)
+        assert fremd.log, ("die Kontrolle misst nichts: pip hat die Benutzerdatei nicht gelesen", r0.stderr[-400:])
+        benutzer.unlink()
+        site.write_text(site_text, encoding="utf-8")
+        r1 = _pip_trocken(kontrolle, gut.url("/simple"), pip_venv)
+        assert fremd_site.log, ("die Kontrolle misst nichts: pip hat die Site-Datei des venv nicht gelesen",
+                                r1.stderr[-400:])
+        benutzer.write_text(benutzer_text, encoding="utf-8")   # jetzt liegen beide Dateien
         fremd.log.clear()
+        fremd_site.log.clear()
         # die Umgebung des Moduls
-        r = _pip_trocken(_modul_umgebung(), gut.url("/simple"))
+        r = _pip_trocken(_modul_umgebung(), gut.url("/simple"), pip_venv)
         assert r.returncode == 0, (r.stdout[-300:], r.stderr[-600:])
         assert "visboxprobe" in (r.stdout + r.stderr)
         assert any("/simple/visboxprobe" in x for x in gut.log), gut.log
         assert fremd.log == [], f"pip hat die Konfigurationsdatei gelesen und den fremden Index angefragt: {fremd.log}"
+        assert fremd_site.log == [], f"pip hat die Site-Datei des venv gelesen: {fremd_site.log}"
     finally:
+        site.unlink(missing_ok=True)
         gut.stop()
         fremd.stop()
+        fremd_site.stop()
 
 
 def test_satz2_die_umgebung_des_moduls_entsteht_im_modul_und_nicht_aus_der_aussenwelt(monkeypatch, tmp_path):

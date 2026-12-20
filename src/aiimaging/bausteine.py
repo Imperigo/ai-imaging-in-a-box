@@ -31,6 +31,7 @@ Ausgang: 0 fertig; 2 abgewiesen, bevor etwas angelegt wurde; 3 mindestens ein Ba
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import shlex
@@ -336,11 +337,29 @@ def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, sch
     os.replace(teil, ziel)
 
 
-def _weg(p: Path) -> None:
+#: Die Signale, die das Laden abbrechen (Terminal zu, Strg+C, Beenden).
+ABBRUCHSIGNALE = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
+
+@contextlib.contextmanager
+def _gesperrt():
+    """HUP, INT und TERM sperren (``signal.pthread_sigmask``), solange aufgeräumt wird (A1239, G-A1234 B1).
+
+    Ein weiteres Signal im Aufräumen hielt das Aufräumen an und liess die ``.teil``-Datei liegen. Gesperrte
+    Signale bleiben anstehend und kommen erst nach dem Aufräumen an; vorher gesperrte bleiben gesperrt."""
+    alt = signal.pthread_sigmask(signal.SIG_BLOCK, ABBRUCHSIGNALE)
     try:
-        p.unlink()
-    except OSError:
-        pass
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, alt)
+
+
+def _weg(p: Path) -> None:
+    with _gesperrt():
+        try:
+            p.unlink()
+        except OSError:
+            pass
 
 
 # --------------------------------------------------------------------------- Bausteine
@@ -417,8 +436,11 @@ def pip_umgebung() -> dict:
 
     ``PIP_CONFIG_FILE=os.devnull`` ist der dokumentierte Weg von pip, keine Konfigurationsdatei zu lesen: auch
     ``--isolated`` liess die Site- und die globale ``pip.conf`` gelten (G-A1232 R2, Rest R2, A1234). Sonst
-    nur das, was ``_sauber_env`` gibt; kein anderes ``PIP_*``."""
-    return {**_sauber_env(), "PIP_CONFIG_FILE": os.devnull}
+    nur das, was ``_sauber_env`` gibt; kein anderes ``PIP_*``.
+
+    ``NETRC=os.devnull`` (A1239, G-A1234 B3): pip liest sonst die ``~/.netrc`` des Nutzers und sendet die
+    gespeicherten Anmeldedaten an den Paketserver."""
+    return {**_sauber_env(), "PIP_CONFIG_FILE": os.devnull, "NETRC": os.devnull}
 
 
 def da(lauf: Lauf, k: str) -> bool:
@@ -616,13 +638,14 @@ def umgebungsdatei(lauf: Lauf) -> None:
 
 
 def _halbe_weg(ordner: Path) -> None:
-    if not ordner.exists():
-        return
-    for p in ordner.rglob("*"):
-        if p.name.endswith(".teil") and p.is_file():
-            _weg(p)
-        elif p.name.startswith(".entpackt-") and p.is_dir():
-            shutil.rmtree(p, ignore_errors=True)
+    with _gesperrt():   # A1239: kein Signal hält das Aufräumen an, bis die .teil-Dateien weg sind
+        if not ordner.exists():
+            return
+        for p in ordner.rglob("*"):
+            if p.name.endswith(".teil") and p.is_file():
+                _weg(p)
+            elif p.name.startswith(".entpackt-") and p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
 
 
 def holen(lauf: Lauf) -> int:
@@ -686,12 +709,16 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     lauf = Lauf(ordner=datenordner() / "visbox" / "bausteine")
     # HUP (Terminal geschlossen), INT und TERM gleich: aufräumen, Satz, Ausgang 130 (A1234, G-A1232 R2 Rest R1)
-    abbruchsignale = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
-    alt = {s: signal.getsignal(s) for s in abbruchsignale}
+    alt = {s: signal.getsignal(s) for s in ABBRUCHSIGNALE}
 
     def abbruch(_s, _f):
+        # Ab dem ersten Signal sind alle drei gesperrt, bis das Programm endet (A1239 B1): weitere Signale
+        # (Sturm, Doppel-Strg+C) können das Aufräumen nicht mehr anhalten.
+        signal.pthread_sigmask(signal.SIG_BLOCK, ABBRUCHSIGNALE)
         raise KeyboardInterrupt
-    for s in abbruchsignale:
+    for s in ABBRUCHSIGNALE:
+        if s == signal.SIGHUP and alt[s] == signal.SIG_IGN:
+            continue   # unter nohup geerbt: bewusst ignoriert, wird nicht überschrieben (A1239 B5)
         signal.signal(s, abbruch)
     try:
         return zeigen(lauf) if a.zeigen else holen(lauf)
@@ -700,12 +727,28 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except KeyboardInterrupt:
         _halbe_weg(lauf.ordner)
-        print("Visbox-Bausteine: abgebrochen (Signal). Halbe Dateien dieses Laufs sind entfernt; ein neuer Lauf "
-              "mit --nur-bausteine setzt fort.", file=sys.stderr)
+        _satz_abbruch()
         return 130
     finally:
         for s, h in alt.items():
             signal.signal(s, h)
+
+
+def _satz_abbruch() -> None:
+    """Den Abbruchssatz sagen; ist das Terminal schon zu, scheitert das Schreiben still (A1239 B2).
+
+    Der Ausgang bleibt 130: die Ströme, die nicht mehr schreiben können, werden durch ``os.devnull`` ersetzt,
+    sonst scheitert ihr Leeren beim Ende des Interpreters und macht daraus 120."""
+    try:
+        print("Visbox-Bausteine: abgebrochen (Signal). Halbe Dateien dieses Laufs sind entfernt; ein neuer Lauf "
+              "mit --nur-bausteine setzt fort.", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+    for name in ("stdout", "stderr"):
+        try:
+            getattr(sys, name).flush()
+        except (OSError, ValueError):
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
 
 
 if __name__ == "__main__":

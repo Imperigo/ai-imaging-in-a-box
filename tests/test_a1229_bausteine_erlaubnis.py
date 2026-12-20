@@ -688,8 +688,9 @@ def test_pip_laeuft_ohne_konfiguration_proxy_und_mit_festem_index(server, tmp_pa
         assert teil in pip[0], teil
     assert pip[0][pip[0].index("--index-url") + 1] == "https://pypi.org/simple"
     for a, env in aus.aufrufe:
-        if "pip" in a:   # A1234: jeder pip-Aufruf trägt genau PIP_CONFIG_FILE=os.devnull dazu (keine Konfigurationsdatei)
-            assert set(env) == {"PATH", "HOME", "LANG", "PIP_CONFIG_FILE"} and env["PIP_CONFIG_FILE"] == os.devnull, env
+        if "pip" in a:   # A1234/A1239: jeder pip-Aufruf trägt genau PIP_CONFIG_FILE und NETRC dazu (beide os.devnull)
+            assert set(env) == {"PATH", "HOME", "LANG", "PIP_CONFIG_FILE", "NETRC"}, env
+            assert env["PIP_CONFIG_FILE"] == os.devnull and env["NETRC"] == os.devnull, env
         else:
             assert set(env) == {"PATH", "HOME", "LANG"}, env
 
