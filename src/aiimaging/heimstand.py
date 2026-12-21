@@ -28,13 +28,16 @@ heimstand.heimstand()``.
 """
 from __future__ import annotations
 
+import importlib.util
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from aiimaging import assistent, seams, stimmung
 
-__all__ = ["blender", "grafikkarte", "heimstand", "FRIST_NVIDIA_SMI_S"]
+__all__ = ["blender", "grafikkarte", "heimstand", "ifc_umgebung", "torch_umgebung",
+           "FRIST_NVIDIA_SMI_S"]
 
 #: Wie lange ``nvidia-smi`` antworten darf — **gesetzt**: Es antwortet gewöhnlich in
 #: Bruchteilen einer Sekunde; hängt der Treiber, soll die Startzeile nicht mithängen.
@@ -94,6 +97,55 @@ def grafikkarte() -> dict:
     frei = round(mib / 1024, 1)
     zusatz = f" (erste von {len(zeilen)} Karten)" if len(zeilen) > 1 else ""
     return {"frei_gb": frei, "satz": f"{frei:.1f} GB Grafikspeicher frei{zusatz}."}
+
+
+def ifc_umgebung() -> dict:
+    """``{"da", "satz"}`` — liegt das Python der IFC-Umgebung (``.venv-ifc``) da? (A1203)
+
+    Nur nachgesehen: ob ``seams.finde_ifc_python`` eine ausführbare Datei findet. Das
+    Programm wird nicht gestartet, ``ifcopenshell`` nicht geladen (LGPL, hinter der
+    Prozessgrenze, Regel 1). **Ohne Pfad im Satz** (Regel 3), auch dann nicht, wenn
+    ``AIIMAGING_IFC_PYTHON`` auf eine Datei zeigt, die es nicht gibt.
+    """
+    try:
+        eingestellt = seams.finde_ifc_python()
+    except seams.SeamError:
+        return {"da": False,
+                "satz": "Die IFC-Umgebung (.venv-ifc) ist nicht angelegt — ohne sie bleibt "
+                        "der Import von IFC-Modellen aus."}
+    gefunden = shutil.which(eingestellt)
+    if gefunden is not None and Path(gefunden).is_file():
+        return {"da": True, "satz": "Die IFC-Umgebung ist da."}
+    return {"da": False,
+            "satz": "Die IFC-Umgebung ist eingestellt, aber ihr Python fehlt oder ist nicht "
+                    "ausführbar."}
+
+
+def torch_umgebung() -> dict:
+    """``{"da", "satz"}`` — kennt die Rechen-Umgebung dieses Prozesses ``torch``? (A1203)
+
+    **Nachgesehen, nicht geladen**: ``importlib.util.find_spec`` fragt den Suchpfad, ohne
+    das Paket auszuführen (``import torch`` kostet Sekunden und holt den GPU-Stack in den
+    Kern, der ihn bewusst erst beim Rechnen lädt, ``render.py``). Ist ``torch`` schon
+    geladen, gilt das als «da».
+    """
+    geladen = sys.modules.get("torch")
+    if geladen is not None:
+        return {"da": True, "satz": "torch ist da."}
+    # ``sys.modules["torch"] = None`` sperrt den Import («import torch» wirft ImportError):
+    # das ist «fehlt», nicht «da». Ein leerer Ordner «torch» im Suchpfad ist ein Namensraum-
+    # Paket ohne Herkunftsdatei und kein torch.
+    spec = None
+    if "torch" not in sys.modules:
+        try:
+            spec = importlib.util.find_spec("torch")
+        except (ImportError, ValueError):
+            spec = None
+    if spec is not None and spec.origin not in (None, "namespace"):
+        return {"da": True, "satz": "torch ist da."}
+    return {"da": False,
+            "satz": "torch ist in dieser Rechen-Umgebung nicht installiert — ohne torch "
+                    "entstehen keine Bilder."}
 
 
 _ASSISTENT_WORT = {

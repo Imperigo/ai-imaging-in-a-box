@@ -293,26 +293,105 @@ def _anschluss_satz(anschluss: int) -> str | None:
     return None
 
 
+#: «Nächster Schritt» je Baustein (A1203). Jede Lücke im Selbsttest endet mit einem Satz, der
+#: sagt, was der Nutzer als Nächstes tut: ein Befehl oder der Abschnitt der Installationsanleitung
+#: (``LIESMICH-LINUX.txt`` im Paket). **Ohne Plattenpfad des Nutzers** (Regel 3).
+NAECHSTER_SCHRITT = {
+    "Blender": "Blender installieren und die Umgebungsvariable AIIMAGING_BLENDER auf das "
+               "Programm setzen oder «blender» in den Suchpfad legen (Installationsanleitung, "
+               "Abschnitt «Nicht im Paket»).",
+    # Das installierte Paket sucht kein «.venv-ifc» im Paketordner (Gegenlesung A1203 R1, Mangel 1):
+    # der Ort der Umgebung ist frei, entscheidend ist die Variable AIIMAGING_IFC_PYTHON.
+    "IFC-Umgebung": "die Umgebung anlegen mit «python3 -m venv $HOME/visbox-ifc && "
+                    "$HOME/visbox-ifc/bin/pip install ifcopenshell trimesh numpy», dann "
+                    "«export AIIMAGING_IFC_PYTHON=$HOME/visbox-ifc/bin/python» ins Shell-Profil "
+                    "(zum Beispiel ~/.profile) schreiben und ein neues Terminal öffnen; ein "
+                    ".venv-ifc im Paketordner findet das installierte Visbox nicht.",
+    "torch": "das Installationsskript «./install-linux.sh» aus dem entpackten Paket erneut "
+             "starten, es legt die Rechen-Umgebung samt torch an (Installationsanleitung, "
+             "«In drei Schritten»).",
+    "Grafikkarte": "den aktuellen NVIDIA-Treiber installieren und danach «nvidia-smi» im "
+                   "Terminal prüfen; ohne Karte laufen nur Fläche und Selbsttest.",
+    "Gewichte": "die Gewichte des Bildmodells an den genannten Ort legen "
+                "(Installationsanleitung, Abschnitt «Nicht im Paket»).",
+    "Assistent": "Ollama starten («ollama serve») und das Sprachmodell laden («ollama pull "
+                 "<Modell>», den Namen nennt der Satz); Bilder gehen auch ohne Assistent.",
+    "Himmelsbilder": "die acht Himmelsbilder in den Ordner legen, den die Umgebungsvariable "
+                     "AIIMAGING_HIMMEL_ORDNER nennt, und sie setzen, wenn sie fehlt.",
+}
+
+
+def _baustein_zeile(name: str, da: bool, satz: str) -> None:
+    """Eine Zeile «<Baustein>: da|fehlt. <Satz>»; bei «fehlt» mit nächstem Schritt."""
+    zeile = f"  {name}: {'da' if da else 'fehlt'}. {satz}"
+    if not da:
+        zeile += f" Nächster Schritt: {NAECHSTER_SCHRITT[name]}"
+    print(zeile)
+
+
+def _geprueft(name: str, frage) -> None:
+    """Einen Baustein für sich abfragen: ein Fehler hier nimmt die anderen Zeilen nicht mit.
+
+    Gegenprobe «Rechte als nobody» (A1203): ein unlesbarer Ordner liess ``heimstand()`` im
+    Ganzen scheitern, und mit ihm fehlten vier Zeilen. Jetzt steht für den einen Baustein
+    «nicht geprüft» mit dem nächsten Schritt, und die übrigen antworten.
+    """
+    try:
+        da, satz = frage()
+    except Exception as fehler:  # noqa: BLE001 — der Selbsttest endet mit 0, was auch fehlt
+        print(f"  {name}: nicht geprüft ({type(fehler).__name__}). Nächster Schritt: "
+              f"die Rechte am Ordner oder Programm dieses Bausteins prüfen, der Benutzer muss "
+              f"es lesen können; danach «visbox --selbsttest» erneut starten.")
+        return
+    _baustein_zeile(name, da, satz)
+
+
 def _selbsttest() -> int:
-    """Eine Zeile je Baustein aus ``heimstand``, dazu der Modellordner. Endet immer mit 0."""
+    """Eine Zeile je Baustein, dazu der Modellordner. Endet immer mit 0.
+
+    Sieben Bausteine (A1203): Blender, IFC-Umgebung, torch, Grafikkarte, Gewichte, Assistent,
+    Himmelsbilder. Jede Lücke nennt den nächsten Schritt. Es wird nur nachgesehen: nichts
+    gestartet, nichts geladen, nichts geholt. Jeder Baustein wird einzeln abgefragt.
+    """
     import aiimaging
     from aiimaging import render
     print(f"Visbox {aiimaging.__version__}: Selbsttest, es wird nichts gestartet.")
     try:
-        from aiimaging import heimstand
-        h = heimstand.heimstand()
-        bausteine = (
-            ("Blender", bool(h["blender"]["da"]), h["blender"]["satz"]),
-            ("Grafikkarte", h["grafikkarte"]["frei_gb"] is not None, h["grafikkarte"]["satz"]),
-            ("Assistent", h["assistent"]["stand"] in ("bereit", "laedt"), h["assistent"]["satz"]),
-            ("Himmelsbilder", h["himmelsbilder"]["da"] == h["himmelsbilder"]["von"],
-             h["himmelsbilder"]["satz"]),
-        )
-        for name, da, satz in bausteine:
-            print(f"  {name}: {'da' if da else 'fehlt'}. {satz}")
-    except Exception as fehler:  # noqa: BLE001 — der Selbsttest endet mit 0, was auch fehlt
+        from aiimaging import assistent, heimstand, stimmung
+    except Exception as fehler:  # noqa: BLE001
         print(f"  Der Selbsttest konnte die Bausteine nicht prüfen ({type(fehler).__name__}). "
               f"Das ist ein Befund, kein Abbruch; die Fläche startet mit «visbox» trotzdem.")
+    else:
+        def blender():
+            b = heimstand.blender()
+            return bool(b["da"]), b["satz"]
+
+        def ifc():
+            i = heimstand.ifc_umgebung()
+            return bool(i["da"]), i["satz"]
+
+        def torch():
+            t = heimstand.torch_umgebung()
+            return bool(t["da"]), t["satz"]
+
+        def karte():
+            g = heimstand.grafikkarte()
+            return g["frei_gb"] is not None, g["satz"]
+
+        def assistent_():
+            a = assistent.stand()
+            return a["stand"] in ("bereit", "laedt"), a["satz"]
+
+        def himmel():
+            h = stimmung.himmelsbilder_stand()
+            return h["da"] == h["von"], h["satz"]
+
+        _geprueft("Blender", blender)
+        _geprueft("IFC-Umgebung", ifc)
+        _geprueft("torch", torch)
+        _geprueft("Grafikkarte", karte)
+        _geprueft("Assistent", assistent_)
+        _geprueft("Himmelsbilder", himmel)
     try:
         wurzel, herkunft = render.modellwurzel()
         print(f"  Modellordner: {wurzel} (Herkunft: {herkunft})")
@@ -327,20 +406,23 @@ def _gewichte_zeile(render) -> None:
 
     Nur nachgesehen, nichts geladen: eine Gewichtsdatei (``*.safetensors``) im Ordner des
     Vorgabe-Bildmodells heisst «da». Das Linux-Paket bringt keine Gewichte mit; nach der
-    Installation steht hier darum «fehlen», mit dem Ort, an den sie gehören.
+    Installation steht hier darum «fehlen», mit dem Ort, an den sie gehören. Der Satz aus
+    A1178 steht im Wortlaut da; A1203 hängt nur den nächsten Schritt hinten an.
     """
     name = render.VORGABE_BACKBONE
     try:
         ordner = render.wurzel_fuer(name)
-        da = ordner.is_dir() and next(ordner.rglob("*.safetensors"), None) is not None
+        da = ordner.is_dir() and any(f.is_file() for f in ordner.rglob("*.safetensors"))
     except Exception as fehler:  # noqa: BLE001 — der Selbsttest endet mit 0
-        print(f"  Gewichte: nicht geprüft ({type(fehler).__name__}).")
+        print(f"  Gewichte: nicht geprüft ({type(fehler).__name__}). Nächster Schritt: die Rechte "
+              f"am Modellordner prüfen, der Benutzer muss ihn lesen können.")
         return
     if da:
         print(f"  Gewichte: da. Das Bildmodell {name} liegt in {ordner}.")
     else:
         print(f"  Gewichte: fehlen. Das Bildmodell {name} gehört nach {ordner}; die Gewichte "
-              f"sind nicht im Paket. Ohne sie laufen Fläche und Selbsttest, Bilder noch nicht.")
+              f"sind nicht im Paket. Ohne sie laufen Fläche und Selbsttest, Bilder noch nicht. "
+              f"Nächster Schritt: {NAECHSTER_SCHRITT['Gewichte']}")
 
 
 def _positiv(text: str) -> float:
@@ -385,7 +467,13 @@ def main(argv=None) -> int:
         print(f"Visbox {aiimaging.__version__}")
         return 0
     if a.selbsttest:
-        return _selbsttest()
+        try:
+            return _selbsttest()
+        except KeyboardInterrupt:
+            # Strg+C mitten im Nachsehen: ein Satz statt Traceback (Gegenprobe A1203);
+            # 130 ist der Ausgang für «vom Benutzer abgebrochen», nicht «Baustein fehlt».
+            print("Selbsttest abgebrochen.")
+            return 130
 
     server = finde_flaeche()
     if server is None:
