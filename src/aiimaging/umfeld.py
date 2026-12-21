@@ -2606,11 +2606,15 @@ def _plan_saetze(plan, kameras) -> list[str]:
 # ============================================================ aus einer glb
 
 def _glb_teile(pfad):
+    """``(js, binaer)`` einer glb oder gltf. Den JSON-Kopf liest ``glbbox.lies_gltf_json``, derselbe Leser wie
+    die Box (A1242): eine unlesbare Datei oder Zahl ist ein ``GlbError``, nie ein rohes ``ValueError`` von
+    Python. Nur der Binärblock kommt von hier, denn ``glbbox`` gibt ihn nur für Morph-Animationen heraus."""
+    from . import glbbox
+    js = glbbox.lies_gltf_json(pfad)
     daten = Path(pfad).read_bytes()
     if len(daten) < 20 or struct.unpack_from("<I", daten, 0)[0] != 0x46546C67:
-        return json.loads(daten.decode("utf-8")), None
+        return js, None
     laenge = struct.unpack_from("<I", daten, 12)[0]
-    js = json.loads(daten[20:20 + laenge].decode("utf-8"))
     bin_start = 20 + laenge
     binaer = None
     if len(daten) >= bin_start + 8:

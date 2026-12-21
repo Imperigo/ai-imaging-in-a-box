@@ -1236,7 +1236,9 @@ def _bbox_aus_glb(glb_path, up_axis: str):
     erfundene Ausdehnung wuerde die Massstabspruefung stillschweigend bestehen lassen.
     """
     try:
-        return glbbox.bauwerksbox(glb_path, up_axis=up_axis)["bbox_szene"]
+        # A1197: ``szenenbox`` kennt Y und Z. Die Bauwerksbox (Kamera) verweigert Z
+        # weiter; sie hing hier mit dran und machte aus jeder gueltigen Z-glb ein None.
+        return glbbox.szenenbox(glb_path, up_axis=up_axis)
     except (glbbox.GlbError, OSError, KeyError):
         return None
 
