@@ -25,10 +25,14 @@ import sys
 import tarfile
 import time
 import tomllib
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import pytest
+from test_a1229_shell_adresse import ERLAUBTE_EXEC
+from test_a1229_shell_adresse import ERLAUBTE_HOSTS as ERLAUBTE_HOSTS_A1229
+from test_a1229_shell_adresse import Erlaubnis, erlaubnis_befunde, fremde_woerter, genannte_hosts, skript_befunde
 
 WURZEL = Path(__file__).resolve().parents[1]
 FASSUNG = tomllib.loads((WURZEL / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -432,10 +436,161 @@ def test_jede_anforderung_traegt_fassung_und_pruefsumme():
     assert fehlend == []
 
 
+#: Nachtrag A1206 (Entscheid Steuerung 19.12.2026): ``install-linux.sh --bausteine`` ruft genau diese Hosts
+#: ab (Vision Antwort 26: Abruf), jeden Abruf mit Prüfsumme. Die Liste ist fest; jede andere Adresse im
+#: Skript bleibt rot, in ``anforderungen-linux.txt`` sind es weiter alle (nur der Standard-Paketindex).
+ERLAUBTE_HOSTS_SKRIPT = frozenset({
+    "download.blender.org", "www.blender.org",   # Blender
+    "pypi.org",                                  # IFC-Umgebung (Bezugsort; pip holt vom Paketindex)
+    "polyhaven.com", "dl.polyhaven.org",         # Himmelsbilder (CC0)
+    "ambientcg.com",                             # Texturen (CC0)
+    "ollama.com",                                # Sprachmodell (nur genannt, nie abgerufen)
+})
+
+
+def _adressen(text: str) -> list[str]:
+    """Jede Adresse ``http(s)://…`` im Text, ohne Rücksicht auf die Schreibweise des Schemas."""
+    return re.findall(r"(?i)https?://\S+", text)
+
+
+def _host(url: str) -> str:
+    """Der Rechner, an den die Adresse geht, gelesen wie ein Abrufer es tut (``urlsplit``), nie per Regex.
+
+    Leer, wenn die Adresse nicht eindeutig lesbar ist: Benutzerteil (``@``), Rückwärtsstrich im Rechnerteil,
+    ungültiger Port oder ``urlsplit`` meldet einen Fehler. Leer ist nie erlaubt, die Adresse bleibt rot.
+    """
+    rest = re.sub(r"(?i)^https?://", "", url, count=1)
+    ziel = re.split(r"[/?#\s\"'|]", rest, maxsplit=1)[0]
+    if "@" in ziel or "\\" in ziel:
+        return ""
+    try:
+        teile = urllib.parse.urlsplit("https://" + ziel)
+        teile.port  # ein ungültiger Port löst hier ValueError aus
+        return teile.hostname or ""
+    except ValueError:
+        return ""
+
+
+def _fremde_adressen(text: str, erlaubt=frozenset()) -> list[str]:
+    """Jede Adresse im Text, deren Host nicht erlaubt ist, auf zwei Wegen gelesen; rot, wenn einer rot ist.
+
+    1. Rohtext (A1206): jede ``http(s)://…`` bis zum Leerraum, Host mit ``_host``.
+    2. Nach Shell-Regeln (A1229, ``test_a1229_shell_adresse``): bash setzt ``"https://a"@b/x`` zu einem
+       Wort mit dem Host b zusammen; die Rohtext-Lesung schnitt am Anführungszeichen ab (G-A1206 R2).
+       Geliefert wird dann der Rohtext des Shell-Worts.
+    """
+    roh = [u for u in _adressen(text) if _host(u) not in erlaubt]
+    return roh + [w for w in fremde_woerter(text, erlaubt) if w not in roh]
+
+
+#: A1229 Runde 2 (Entscheid Steuerung 19.12.2026 15:25 UTC, nach G-A1229 R1): Erlaubnisliste statt Sperrliste.
+#: Das Skript enthält keinen Netzbefehl; die Bausteine holt ``aiimaging.bausteine``. Grün ist das Skript nur,
+#: wenn jeder Befehl, jeder Interpreter-Aufruf (genau, mit allen Argumenten), jede Zuweisung (die Variablen,
+#: die einen Interpreter oder seine Argumente tragen, nur an ihren Ankerzeilen), jede Schleifenvariable und
+#: jede Umleitung in diesen Listen steht. Alles andere ist rot, auch was die Probe nicht kennt.
+ERLAUBTE_BEFEHLE = frozenset({
+    "[", "echo", "exit", "return", "shift", "break", "true", "set", "local", "read", "command", "cd", "pwd",
+    "uname", "id", "dirname", "readlink", "cut", "mkdir", "ln", "sed",
+})
+ERLAUBTE_FUNKTIONEN = frozenset({
+    "abweisen", "scheitern", "schreibbar", "fassung_von", "eigener_befehl", "fassung_der_umgebung"})
+_PIP_ANF = ("-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--require-hashes",
+            "--only-binary=:all:", "-r", '"$hier/anforderungen-linux.txt"')
+_PIP_WHL = ("-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-deps", '"$whl"')
+_BAUSTEINE = ("-I", "-m", "aiimaging.bausteine")
+ERLAUBTE_AUFRUFE = {
+    '"$1"': frozenset({("-c", '\'import sys; print("%d.%d" % sys.version_info[:2])\'')}),
+    '"$python"': frozenset({("-m", "venv", '"$ziel"')}),
+    '"$vpy"': frozenset({("-m", "pip", "--version"), _PIP_ANF, _PIP_WHL, _BAUSTEINE, _BAUSTEINE + ("--zeigen",)}),
+    '"$ziel/bin/python"': frozenset({("-m", "pip", "--version"), _BAUSTEINE, _BAUSTEINE + ("--zeigen",)}),
+    '"$ziel/bin/visbox"': frozenset({("--version",)}),
+    "fassung_von": frozenset({('"$kandidat"',), ('"$python"',)}),
+    "exec": ERLAUBTE_EXEC,   # A1232 R2: nur die drei Ankerzeilen, in denen das Skript zum Modulprozess wird
+}
+ERLAUBNIS = Erlaubnis(
+    befehle=ERLAUBTE_BEFEHLE,
+    funktionen=ERLAUBTE_FUNKTIONEN,
+    aufrufe=ERLAUBTE_AUFRUFE,
+    nur_in={'"$1"': "fassung_von"},
+    argumente={
+        "command": frozenset({("-v", '"$kandidat"')}),
+        "sed": frozenset({("-n", "'2,25p'", '"$0"')}),
+        "set": frozenset({("-euo", "pipefail")}),
+        "ln": frozenset({("-s", '"$ziel/bin/visbox"', '"$befehl"')}),
+    },
+    namen=frozenset({"python", "vpy", "ziel", "hier", "whl", "w", "kandidat", "befehl", "daten", "modus", "f",
+                     "vf", "libs", "d", "ordner", "zeile", "v", "fassung", "venv_rat"}),
+    anker={
+        "python": frozenset({'python=""', 'python="$2"', 'python="$(command -v "$kandidat")"'}),
+        "vpy": frozenset({'vpy="$ziel/bin/python"'}),
+        "ziel": frozenset({'ziel="$daten/visbox/venv"', 'ziel="$2"', 'ziel="$PWD/$ziel"'}),
+        "hier": frozenset({'hier="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"'}),
+        "whl": frozenset({'whl=""', 'whl="$w"'}),
+        "w": frozenset({'for w in "$hier"/visbox-*-py3-none-any.whl'}),
+        "kandidat": frozenset({"for kandidat in python3.12 python3.11 python3"}),
+        "befehl": frozenset({'befehl="$HOME/.local/bin/visbox"'}),
+        "daten": frozenset({'daten="${XDG_DATA_HOME:-$HOME/.local/share}"', 'daten="$HOME/.local/share"'}),
+    },
+    umleitungen=frozenset({(">", "/dev/null"), (">&", "1"), (">&", "2"), ("<", '"$ziel/pyvenv.cfg"')}),
+)
+
+
 def test_skript_und_anforderungen_nennen_keinen_fremden_rechner():
-    for datei in ("install-linux.sh", "anforderungen-linux.txt"):
-        text = (LINUX / datei).read_text(encoding="utf-8")
-        assert re.findall(r"https?://\S+", text) == [], datei
+    text = (LINUX / "install-linux.sh").read_text(encoding="utf-8")
+    assert _fremde_adressen(text, ERLAUBTE_HOSTS_SKRIPT) == [], "install-linux.sh"
+    # A1229: das ganze Skript nach Shell-Regeln (Sperrliste aus Runde 1, als zweite Lesung behalten)
+    assert skript_befunde(text, ERLAUBTE_HOSTS_SKRIPT, kette=False) == [], "install-linux.sh (Shell-Lesung)"
+    # A1229 Runde 2: Erlaubnisliste; und das Skript nennt keine Adresse mehr (die Bausteine holt Visbox)
+    assert erlaubnis_befunde(text, ERLAUBNIS) == [], "install-linux.sh (Erlaubnisliste)"
+    assert _adressen(text) == [] and genannte_hosts(text, ERLAUBTE_HOSTS_SKRIPT) == set(), "Adresse im Skript"
+    assert _adressen((LINUX / "anforderungen-linux.txt").read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("zeile", [
+    "https://fremd.example/datei.tar.xz", "http://download.blender.org.fremd.example/x",
+    "https://download.blender.org@fremd.example/x", "https://127.0.0.1/x", "https://pypi.org.evil/x",
+    # Nachtrag 2 (G-A1206 Mangel 1): Täuschungen mit Benutzerteil, Port, Schreibweise, IDN
+    "https://download.blender.org:x@fremd.example/a", "https://download.blender.org:443@fremd.example/a",
+    "https://download.blender.org:x@fremd.example", "https://ambientcg.com:pw@fremd.example/a",
+    "https://user:pw@download.blender.org/a", "https://download.blender.org\\@fremd.example/a",
+    "https://download.blender.org:abc/a", "https://download.blender.org:99999/a",
+    "HTTPS://fremd.example/x", "Https://FREMD.EXAMPLE/x", "http://Download.Blender.Org.Fremd.Example/x",
+    "https://d\u043ewnload.blender.org/x", "https://download.blender.org\uff0efremd.example/x",
+    "https://xn--dwnload-d9a.blender.org/x",
+    # A1229 (G-A1206 R2 Mangel 1): bash setzt die Teile zu einer Adresse mit Host fremd.example zusammen
+    '"https://download.blender.org"@fremd.example/x', "'https://download.blender.org'@fremd.example/x",
+    '"https://download.blender.org":x@fremd.example/x', 'https://download.blender.org""@fremd.example/x',
+    '"https://download.blender.org"\\@fremd.example/x', "$'https://download.blender.org'@fremd.example/x",
+    "\"https://download.blender.org\"'@fremd.example/x'", '"https://download.blender.org"$X/a'])
+def test_jede_andere_adresse_im_skript_bleibt_rot(zeile):
+    """Die feste Liste lässt keine fremde Adresse durch, auch keine, die wie eine erlaubte beginnt."""
+    assert _fremde_adressen("curl " + zeile, ERLAUBTE_HOSTS_SKRIPT) == ["" + zeile]
+
+
+@pytest.mark.parametrize("zeile", [
+    "https://download.blender.org/a", "HTTPS://DOWNLOAD.BLENDER.ORG/a", "https://download.blender.org:443/a",
+    "https://Ambientcg.com", 'echo "https://ambientcg.com"', "x='https://dl.polyhaven.org/a?b=c@d'",
+    "https://pypi.org/p#a@b", "curl https://ollama.com | sh"])
+def test_erlaubte_adressen_bleiben_gruen(zeile):
+    """Die Härtung der Host-Lesung trifft keine echte Adresse der Liste (Schreibweise, Port, Anführungszeichen)."""
+    assert _fremde_adressen(zeile, ERLAUBTE_HOSTS_SKRIPT) == []
+
+
+def test_die_erlaubten_hosts_werden_vom_skript_genau_gebraucht():
+    """Keine tote Erlaubnis: jeder Host der Liste steht in der festen Tabelle der Bausteine, und sie nennt
+    keinen anderen. Seit A1229 Runde 2 steht die Tabelle in ``src/aiimaging/bausteine.py``, nicht mehr im
+    Skript; das Skript nennt keinen Host (``test_skript_und_anforderungen_nennen_keinen_fremden_rechner``)."""
+    from aiimaging import bausteine
+    adressen = [f.adresse for f in bausteine.DATEIEN] + [b.bezug for b in bausteine.BAUSTEINE]
+    genannt = {urllib.parse.urlsplit(u).hostname for u in adressen}
+    assert genannt == ERLAUBTE_HOSTS_SKRIPT, (sorted(genannt ^ ERLAUBTE_HOSTS_SKRIPT))
+    assert bausteine.ERLAUBTE_HOSTS == ERLAUBTE_HOSTS_SKRIPT
+    assert {urllib.parse.urlsplit(f.adresse).hostname for f in bausteine.DATEIEN} == bausteine.ABRUF_HOSTS
+
+
+def test_die_host_listen_sind_gleich():
+    """A1229 führt die Liste doppelt (keine Datei braucht die andere zum Sammeln); beide bleiben gleich."""
+    assert ERLAUBTE_HOSTS_A1229 == ERLAUBTE_HOSTS_SKRIPT
 
 
 def test_die_kernfassungen_sind_die_gepruefen():

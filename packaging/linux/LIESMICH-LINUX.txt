@@ -27,7 +27,16 @@ Nicht im Paket
 --------------
 - Die Modellgewichte (rund 10 GB). Sie gehören in den Modellordner, den
   «visbox --selbsttest» nennt; ein Abruf beim ersten Start folgt in einer späteren Fassung.
-- Blender und die IFC-Umgebung für den Import von Modellen.
+- Blender, die IFC-Umgebung, die Himmelsbilder und die Texturen holt auf Wunsch Visbox selbst:
+  ./install-linux.sh --bausteine   (das Skript ruft dafür nur «python -I -m aiimaging.bausteine»
+  auf und enthält keinen Netzbefehl; rund 1 GB, das Netz wird nur dabei gebraucht, jede Datei wird
+  gegen ihre Prüfsumme geprüft; Fassung und Lizenz je Baustein: Abschnitt 5 in
+  HINWEIS-LIZENZEN.txt). Später nachholen: ./install-linux.sh --nur-bausteine. Was noch fehlt und
+  woher es kommt, sagt ./install-linux.sh --bausteine-zeigen. Die Orte für Visbox stehen danach in
+  ~/.local/share/visbox/bausteine/umgebung.sh (mit «. <Datei>» laden, bevor visbox startet).
+- Die Umfeld-Modelle (Bäume, Autos, Gras) lädt Visbox beim ersten Umfeld-Knoten selbst; das
+  Sprachmodell für «Lot» holt Visbox nicht: Ollama von ollama.com installieren und
+  «ollama pull qwen3:14b» ausführen (rund 9 GB).
 
 Lizenz: Visbox steht unter Apache-2.0 (siehe NOTICE im Paket). Die Rechen-Umgebung bringt
 eigene Lizenzen mit; die NVIDIA-Bibliotheken, die PyTorch unter Linux nachzieht, sind

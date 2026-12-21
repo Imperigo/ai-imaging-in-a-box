@@ -4,14 +4,22 @@
 #   ./install-linux.sh                 legt die Umgebung unter ~/.local/share/visbox/venv an
 #   ./install-linux.sh --ziel <ordner> eigener Ort für die Umgebung
 #   ./install-linux.sh --python <pfad> eigenes Python 3.11 oder 3.12
+#   ./install-linux.sh --bausteine     holt danach Blender, die IFC-Umgebung, Himmelsbilder und
+#                                      Texturen (A1206; rund 1 GB, Netz nur jetzt)
+#   ./install-linux.sh --nur-bausteine holt nur die Bausteine (Visbox ist schon installiert)
+#   ./install-linux.sh --bausteine-zeigen  sagt, was fehlt und wie es geholt wird; ändert nichts
 #
 # Was das Skript tut: prüft System und Python, legt eine eigene Python-Umgebung an,
 # installiert darin die Rechen-Umgebung aus anforderungen-linux.txt (feste Fassungen,
 # jede Datei mit Prüfsumme, nur fertige Wheels) und danach Visbox selbst, und legt den
-# Befehl «visbox» nach ~/.local/bin. Ausserhalb von Ziel und Verknüpfung ändert es nichts.
-# Netz braucht es nur für pip gegen den Standard-Paketindex. Die Modellgewichte liegen
-# nicht im Paket. Ausgang 0: fertig; 2: abgewiesen, bevor etwas angelegt wurde; 1: ein
-# Schritt der Installation ist gescheitert (Satz mit nächstem Schritt, ein neuer Lauf setzt fort).
+# Befehl «visbox» nach ~/.local/bin. Ausserhalb von Ziel und Verknüpfung ändert es nichts; es
+# entfernt nichts. Netz braucht es nur für pip gegen den Standard-Paketindex (mit --isolated: ohne
+# pip.conf und ohne PIP_*-Umgebung). Die Bausteine holt mit --bausteine Visbox selbst (Abschnitt 3a;
+# Fassung, Prüfsumme und Lizenz je Baustein stehen in src/aiimaging/bausteine.py und im
+# HINWEIS-LIZENZEN.txt). Die Modellgewichte liegen nicht im Paket.
+# Ausgang 0: fertig; 2: abgewiesen, bevor etwas angelegt wurde; 1: ein Schritt der Installation
+# ist gescheitert (Satz mit nächstem Schritt, ein neuer Lauf setzt fort); 3: Visbox ist fertig,
+# aber mindestens ein Baustein ist abgebrochen (Satz je Baustein, ein neuer Lauf setzt fort).
 set -euo pipefail
 
 hier="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,16 +27,25 @@ daten="${XDG_DATA_HOME:-$HOME/.local/share}"
 case "$daten" in /*) ;; *) daten="$HOME/.local/share" ;; esac
 ziel="$daten/visbox/venv"
 python=""
+modus="normal"     # normal | bausteine | nur | zeigen
 
 abweisen() { echo "Visbox-Installation: $1" >&2; exit 2; }
 scheitern() { echo "Visbox-Installation: $1" >&2; exit 1; }
+schreibbar() {  # der nächste vorhandene Ordner auf dem Weg zu $1 muss beschreibbar sein
+  local d="$1"
+  while [ ! -e "$d" ]; do d="$(dirname "$d")"; done
+  [ -d "$d" ] && [ -w "$d" ]
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --ziel) [ $# -ge 2 ] || abweisen "--ziel braucht einen Ordner."; ziel="$2"; shift 2 ;;
     --python) [ $# -ge 2 ] || abweisen "--python braucht einen Pfad."; python="$2"; shift 2 ;;
-    -h|--hilfe|--help) sed -n '2,14p' "$0"; exit 0 ;;
-    *) abweisen "unbekannter Schalter «$1». Erlaubt sind --ziel, --python und --hilfe." ;;
+    --bausteine) [ "$modus" = "normal" ] && modus="bausteine"; shift ;;
+    --nur-bausteine) modus="nur"; shift ;;
+    --bausteine-zeigen) modus="zeigen"; shift ;;
+    -h|--hilfe|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    *) abweisen "unbekannter Schalter «$1». Erlaubt sind --ziel, --python, --bausteine, --nur-bausteine, --bausteine-zeigen und --hilfe." ;;
   esac
 done
 
@@ -36,6 +53,26 @@ done
 [ "$(uname -s)" = "Linux" ] || abweisen "dieses Paket ist für Linux. Für andere Systeme gibt es eigene Pakete."
 [ "$(uname -m)" = "x86_64" ] || abweisen "dieses Paket ist für x86_64 (64-Bit-Intel/AMD), gefunden wurde $(uname -m)."
 [ "$(id -u)" != "0" ] || abweisen "bitte nicht als root ausführen. Visbox installiert sich ins eigene Benutzerkonto; das Skript als normaler Benutzer starten."
+
+# 3a · Nur die Bausteine (A1206, A1229 Runde 2). Das Skript lädt selbst nichts: es enthält keinen
+# Netzbefehl. Blender, die IFC-Umgebung, die Himmelsbilder und die Texturen holt Visbox selbst
+# (src/aiimaging/bausteine.py), ausschliesslich aus seiner festen Tabelle (Adresse und SHA-256 je
+# Datei), nur über https von festen Hosts, ohne Umgebungs-Proxy und ohne Weiterleitung auf einen
+# anderen Host. Aufgerufen wird es mit -I (ohne PYTHON*-Umgebung, ohne Benutzer-site und ohne den
+# aktuellen Ordner im Suchpfad). Die Probe tests/test_a1178_linux_paket.py prüft das Skript mit einer
+# Erlaubnisliste: jeder Befehl, jeder Aufruf eines Interpreters, jede Zuweisung und jede Umleitung
+# muss in ihrer festen Liste stehen, sonst ist sie rot.
+case "$ziel" in /*) ;; *) ziel="$PWD/$ziel" ;; esac
+if [ "$modus" = "zeigen" ] || [ "$modus" = "nur" ]; then
+  [ -x "$ziel/bin/python" ] || abweisen "unter $ziel ist Visbox nicht installiert; die Bausteine holt Visbox selbst. Nächster Schritt: zuerst «./install-linux.sh --bausteine» (oder ohne Schalter) starten, oder mit --ziel die Umgebung angeben."
+  # Der Aufruf ist hier der letzte Schritt: exec ersetzt das Skript durch das Modul. Der Ausgang des
+  # Moduls (0, 2, 3 oder 130) ist dann der Ausgang des Skripts, und ein Signal an das Skript trifft
+  # das Modul selbst (kein verwaister Prozess, keine halbe Datei).
+  if [ "$modus" = "zeigen" ]; then
+    exec "$ziel/bin/python" -I -m aiimaging.bausteine --zeigen
+  fi
+  exec "$ziel/bin/python" -I -m aiimaging.bausteine
+fi
 
 # 2 · Python 3.11 oder 3.12
 fassung_von() { "$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true; }
@@ -56,15 +93,9 @@ for w in "$hier"/visbox-*-py3-none-any.whl; do [ -f "$w" ] && { whl="$w"; break;
 [ -f "$hier/anforderungen-linux.txt" ] || abweisen "anforderungen-linux.txt fehlt neben dem Skript. Nächster Schritt: das Archiv vollständig neu entpacken."
 
 # 3 · Ziel und Rechte, bevor etwas angelegt wird
-case "$ziel" in /*) ;; *) ziel="$PWD/$ziel" ;; esac
 case "$ziel" in
   *[\"\'\\]*|*$'\n'*) abweisen "der Zielordner enthält Anführungszeichen, einen Rückstrich oder einen Zeilenumbruch. pip kann solche Pfade nicht in den Befehl visbox schreiben. Nächster Schritt: mit --ziel einen Ordner ohne diese Zeichen wählen (Leerzeichen und Umlaute gehen)." ;;
 esac
-schreibbar() {  # der nächste vorhandene Ordner auf dem Weg zu $1 muss beschreibbar sein
-  local d="$1"
-  while [ ! -e "$d" ]; do d="$(dirname "$d")"; done
-  [ -d "$d" ] && [ -w "$d" ]
-}
 [ -x "$ziel/bin/python" ] || schreibbar "$ziel" || abweisen "in den Zielordner $ziel kann nicht geschrieben werden. Nächster Schritt: mit --ziel einen Ordner im eigenen Benutzerkonto wählen."
 schreibbar "$HOME/.local/bin" || abweisen "in $HOME/.local/bin kann nicht geschrieben werden; dort entsteht der Befehl visbox. Nächster Schritt: die Rechte des eigenen Heimordners prüfen."
 if [ -e "$ziel/bin/python" ] && [ ! -f "$ziel/pyvenv.cfg" ]; then
@@ -127,11 +158,11 @@ vpy="$ziel/bin/python"
 
 # 5 · Rechen-Umgebung (feste Fassungen mit Prüfsumme), dann Visbox selbst
 echo "Installiere die Rechen-Umgebung (beim ersten Mal mehrere GB, das dauert)."
-"$vpy" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
+"$vpy" -m pip install --isolated --disable-pip-version-check --require-hashes --only-binary=:all: \
   -r "$hier/anforderungen-linux.txt" \
   || scheitern "die Rechen-Umgebung liess sich nicht installieren (Meldung von pip oben). Häufige Gründe: kein Netz zum Paketindex, zu wenig Platz (rund 8 GB frei nötig) oder eine beschädigte Datei (Prüfsumme). Nächster Schritt: Netz und freien Platz prüfen und das Skript erneut starten; schon Geladenes bleibt."
 echo "Installiere Visbox."
-"$vpy" -m pip install --disable-pip-version-check --no-deps "$whl" \
+"$vpy" -m pip install --isolated --disable-pip-version-check --no-deps "$whl" \
   || scheitern "Visbox selbst liess sich nicht installieren (Meldung von pip oben). Nächster Schritt: das Archiv vollständig neu entpacken und das Skript erneut starten."
 
 # 6 · Befehl
@@ -147,3 +178,11 @@ case ":$PATH:" in
      echo '  export PATH="$HOME/.local/bin:$PATH"'
      echo "in ~/.bashrc eintragen und ein neues Terminal öffnen." ;;
 esac
+
+# 7 · Bausteine: Visbox holt sie selbst (siehe 3a); das Skript ruft nur diesen einen Befehl auf.
+# Mit --bausteine ist der Aufruf der letzte Schritt: exec, aus demselben Grund wie in 3a.
+if [ "$modus" = "bausteine" ]; then
+  exec "$vpy" -I -m aiimaging.bausteine
+else
+  "$vpy" -I -m aiimaging.bausteine --zeigen || echo "Hinweis: die Auskunft über die Bausteine liess sich nicht zeigen; «./install-linux.sh --bausteine-zeigen» sagt es später."
+fi
