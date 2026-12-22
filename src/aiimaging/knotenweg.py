@@ -1336,8 +1336,10 @@ def mappe_fuer_knoten(ordner) -> dict:
     if glb is None or not Path(glb).is_file():
         antwort["glb"] = None
         # SEIT ENTSCHEID 90 sagt der Satz, wo es weitergeht: am Modell-Knoten selbst.
-        antwort["grund"] = (f"Die Mappe «{Path(ordner).name}» hat noch kein Modell — "
-                            "«Datei laden …» holt eines herein.")
+        # Hatte sie eines, das im Ordner einer anderen Person lag, sagt er, welche Datei fehlt (A1388).
+        antwort["grund"] = antwort["glb_stand"]["satz"] or (
+            f"Die Mappe «{Path(ordner).name}» hat noch kein Modell — "
+            "«Datei laden …» holt eines herein.")
         return antwort
     achse = einfuhr.get("hochachse") if einfuhr.get("hochachse_steht_fest") else "Y"
     antwort["glb_bytes"] = Path(glb).stat().st_size

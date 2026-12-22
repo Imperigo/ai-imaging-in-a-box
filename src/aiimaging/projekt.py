@@ -201,7 +201,8 @@ def glb_stand(p: dict, wurzel) -> dict:
     Returns:
         ``{stand, satz, alt, neu}``. ``stand`` ist :data:`GLB_UNVERAENDERT`,
         :data:`GLB_GEAENDERT`, :data:`GLB_KEIN_ABDRUCK` oder :data:`GLB_FEHLT`. ``satz`` ist
-        nur bei ``geaendert`` gefüllt: der Hinweis am Modell-Knoten. Bei ``geaendert`` sind
+        der Hinweis am Modell-Knoten: bei ``geaendert``, und wenn die glb im Ordner einer
+        anderen Person lag und nicht mehr zu finden ist (A1388). Bei ``geaendert`` sind
         ``alt`` und ``neu`` die beiden Abdrücke, sonst ``None``.
 
     Es wird nichts geschrieben und nichts verworfen — wie :func:`oeffne` urteilt das nicht,
@@ -213,6 +214,10 @@ def glb_stand(p: dict, wurzel) -> dict:
     glb = _glb_der_mappe(p, wurzel)
     if glb is None:
         return leer
+    if NUTZER_ERSATZ in str(einfuhr["glb"]) and not glb.is_file():
+        leer["satz"] = (
+            f"Die Datei «{glb.name}» im Ordner eines anderen Benutzers ist nicht zu finden: Bitte "
+            "das Modell neu wählen («Datei laden …»). Alles andere in der Mappe bleibt gültig.")
     if not isinstance(alt, dict) or not alt.get("summe"):
         return leer
     try:
@@ -1161,6 +1166,19 @@ def _saeubere_modellpfad(text, wurzel: Path, schon_dort=frozenset(), verborgen=N
     return ("/".join(teile), anzahl) if anzahl else (text, 0)
 
 
+def _selber_ort(a, b) -> bool:
+    """Nennen zwei Angaben der Mappe denselben Ort? Verglichen wird der Text, ohne «./»."""
+    return (isinstance(a, str) and isinstance(b, str)
+            and os.path.normpath(a) == os.path.normpath(b))
+
+
+def _selbe_datei(a, b) -> bool:
+    """Gehören zwei Abdrücke zur selben Datei? Ohne Summe: nein, denn das ist kein Beleg."""
+    felder = ("art", "groesse_byte", "summe")
+    return (isinstance(a, dict) and isinstance(b, dict) and bool(a.get("summe"))
+            and all(a.get(k) == b.get(k) for k in felder))
+
+
 def _modellpfade(projekt: dict):
     """Die Stellen der Mappe, an denen ein Modellpfad steht: ``(Wörterbuch, Schlüssel)``.
 
@@ -1189,8 +1207,13 @@ def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]
     projekt = {k: v for k, v in projekt.items() if k != VERBORGENE_WEGE}
     verborgen: set[Path] = set()
     wege: dict[str, dict | None] = {}      # Text → Abdruck der Datei dahinter, soweit bekannt
+    modell = projekt["modell"] if isinstance(projekt.get("modell"), dict) else {}
 
     def weg(text, dort=frozenset(), bekannt=None):
+        # DERSELBE TEXT WIE DER WEG DES MODELLS IST DASSELBE MODELL (A1388): Freie Wege tragen
+        # keinen eigenen Abdruck. Ohne den des Modells galten sie als zweite Datei.
+        if bekannt is None and text == modell.get("pfad"):
+            bekannt = modell.get("abdruck")
         neu, n = _saeubere_modellpfad(text, wurzel, dort, verborgen)
         if isinstance(neu, str) and _verborgene_stelle(_teile(neu)) is not None:
             # LIEGT DIE DATEI GERADE NICHT DA, bleibt der alte Abdruck: Sie kann wiederkommen.
@@ -1206,10 +1229,31 @@ def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]
                 neu = "/".join(teile)
         return neu, n
 
-    modelle = [weg(d[k], schon_dort, d.get("abdruck")) for d, k in _modellpfade(projekt)]
+    def modellweg(text, bekannt, ist_glb):
+        # DIE GLB AUCH MIT «./»: So liess A1358 sie zurück, wenn sie beim ersten Speichern fehlte.
+        # Aber nur mit Beleg: «./» steht auch für die gleichnamige Datei einer dritten Person.
+        if ist_glb and _selber_ort(text, modell.get("pfad")) and _selbe_datei(
+                projekt["import"].get("glb_abdruck"), modell.get("abdruck")):
+            bekannt = modell.get("abdruck")
+        neu, n = weg(text, schon_dort, bekannt)
+        if n and isinstance(text, str) and os.path.isabs(text):
+            # MAPPE UND MODELL IM SELBEN HEIM (A1388): Der volle Weg nennt die Person, der
+            # relative zum selben Ort nicht. Führt auch er durch einen Namen, bleibt es ersetzt.
+            try:
+                kurz = pfad_fuer_die_mappe(text, wurzel)
+            except (OSError, RuntimeError, ValueError):
+                return neu, n                  # ein Verweis im Kreis: wie bisher ersetzt
+            if not os.path.isabs(kurz) and _saeubere_modellpfad(kurz, wurzel)[1] == 0:
+                return kurz, n
+        return neu, n
+
+    modelle = [modellweg(d[k], d.get("abdruck"), k == "glb") for d, k in _modellpfade(projekt)]
     _je_text(projekt, lambda t: weg(t) if t.startswith("..") else (t, 0))
     ordner = sorted(map(str, verborgen), key=len, reverse=True)
-    ordner += [o for o in (os.path.relpath(o, wurzel.resolve()) for o in ordner) if o.startswith("..")]
+    # NUR AUS «..» BESTEHT DER WEG, wenn die Mappe selbst in diesem Ordner liegt. Er nennt
+    # niemanden; ihn zu ersetzen, traf jeden anderen relativen Weg der Mappe (A1388).
+    ordner += [o for o in (os.path.relpath(o, wurzel.resolve()) for o in ordner)
+               if o.startswith("..") and set(_teile(o)) != {".."}]
 
     def text(t: str) -> tuple[str, int]:
         n = 0
