@@ -1261,9 +1261,10 @@ def _in_den_kontext(system: str, frueher: list[dict], nachricht: str, liste: lis
                     getan=()) -> tuple[str, list[dict], list[dict]]:
     """Was in :data:`KONTEXT_TOKEN` passt: ``(Anweisung, Verlauf, Schritte)`` (A1287).
 
-    Zuerst fallen die ältesten Beiträge des Verlaufs weg, dann ältere Ergebnisse dieser Frage: das
-    Gelesene vor dem Getanen, das letzte nie. Beides erfährt das Modell. Anweisung, Werkzeugliste und
-    Frage bleiben immer ganz; Ollama liesse von sich aus auch die Frage weg.
+    Zuerst fallen die ältesten Beiträge des Verlaufs weg, dann ältere Ergebnisse dieser Frage (das
+    Gelesene vor dem Getanen, das letzte nie), zuletzt der vorige Wortwechsel: Auf «Ja, mach das.»
+    steht dort der Auftrag. Alles erfährt das Modell. Anweisung, Werkzeugliste und Frage bleiben
+    immer ganz; Ollama liesse von sich aus auch die Frage weg.
     """
     def token(*teile) -> int:
         return sum(_token_geschaetzt(t if isinstance(t, str) else json.dumps(t, ensure_ascii=False)) + 8
@@ -1271,8 +1272,18 @@ def _in_den_kontext(system: str, frueher: list[dict], nachricht: str, liste: lis
 
     getan = list(getan)
     platz = KONTEXT_TOKEN - ANTWORT_TOKEN - token(system, nachricht, liste) - sum(
-        token(sch["argumente"], sch["ergebnis"]) for sch in getan)
+        token(sch["argumente"], sch["ergebnis"]) for sch in getan) - sum(
+        token(b["content"]) for b in frueher[-2:])
+    for i in sorted(range(len(getan) - 1),
+                    key=lambda i: (getan[i]["werkzeug"] not in _NUR_LESEN, i)):
+        if platz >= 0:
+            break
+        platz += token(getan[i]["ergebnis"]) - token(_AELTERES_WEG)
+        lesung = getan[i]["lesung"]
+        getan[i] = {**getan[i], "ergebnis": _AELTERES_WEG, "lesung": lesung and {
+            g: (alle, frozenset()) for g, (alle, _) in lesung.items()}}
     bleibt = len(frueher)
+    platz += sum(token(b["content"]) for b in frueher[-2:])
     for beitrag in reversed(frueher):
         if (platz := platz - token(beitrag["content"])) < 0:
             break
@@ -1280,16 +1291,6 @@ def _in_den_kontext(system: str, frueher: list[dict], nachricht: str, liste: lis
     if bleibt:
         system += (f"\n\nVom bisherigen Gespräch fehlen hier die ältesten {bleibt} Beiträge, weil "
                    f"der Platz nicht reicht. Fragt jemand danach, sag das.")
-    if bleibt == len(frueher):
-        platz += token(frueher[-1]["content"]) if frueher else 0
-        for i in sorted(range(len(getan) - 1),
-                        key=lambda i: (getan[i]["werkzeug"] not in _NUR_LESEN, i)):
-            if platz >= 0:
-                break
-            platz += token(getan[i]["ergebnis"]) - token(_AELTERES_WEG)
-            lesung = getan[i]["lesung"]
-            getan[i] = {**getan[i], "ergebnis": _AELTERES_WEG, "lesung": lesung and {
-                g: (alle, frozenset()) for g, (alle, _) in lesung.items()}}
     return system, frueher[bleibt:], getan
 
 
