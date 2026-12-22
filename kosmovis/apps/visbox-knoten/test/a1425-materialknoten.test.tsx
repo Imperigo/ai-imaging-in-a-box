@@ -350,4 +350,49 @@ describe('der Knoten und sein Fenster', () => {
     expect(graph().nodes[0]).toMatchObject({ x: 40, y: 40 });
     expect(q('modell-materialien')).not.toBeNull();
   });
+
+  it('«Rückgängig» nimmt nur Schritte dieses Fensters, auch nach Strg+Z', () => {
+    setzeModellGlb(proxys(['Beton', 'Holz', 'Dach']));
+    useProject.getState().runCommand('vis.nodeParametrieren', { graphId: gid, nodeId: ob, params: { [JE_MATERIAL_PARAM]: '{"Dach":{"id":"fichte"}}' } });
+    zeige();
+    klick(q('modell-materialien-knopf'));
+    const knopf = () => q('mm-zurueck') as HTMLButtonElement;
+    for (const name of ['Beton', 'Holz']) {
+      klick(haken(name));
+      klick(q('mm-belegen'));
+    }
+    act(() => void useProject.getState().undo()); // Strg+Z
+    klick(knopf());
+    expect(Object.keys(wahl())).toEqual(['Dach']);
+    expect(knopf().disabled).toBe(true);
+    klick(knopf());
+    expect(Object.keys(wahl())).toEqual(['Dach']);
+  });
+
+  it('ein Name nur aus Leerzeichen steht da und ist nicht wählbar', () => {
+    setzeModellGlb(proxys(['Beton', '  ']));
+    zeige();
+    klick(q('modell-materialien-knopf'));
+    expect((haken('(nur Leerzeichen)') as HTMLInputElement).disabled).toBe(true);
+    klick(q('mm-alle'));
+    klick(q('mm-belegen'));
+    expect(Object.keys(wahl())).toEqual(['Beton']);
+  });
+
+  it('liegt ein belegtes Material nur noch am Gelände, zählt es am Knoten nicht als belegt', () => {
+    const wiese = FAELLE.liste.find((m: { name: string }) => m.name === 'Wiese');
+    expect(wiese.gelaende).toBe(wiese.bauteile);
+    setzeModellGlb(glb(FAELLE.gltf));
+    useProject.getState().runCommand('vis.nodeParametrieren', { graphId: gid, nodeId: ob, params: { [JE_MATERIAL_PARAM]: '{"Wiese":{"id":"fichte"}}' } });
+    zeige();
+    expect(q('modell-materialien-knopf')?.textContent).toBe(`0 von ${FAELLE.liste.length} belegt, 1 nur am Gelände …`);
+    klick(q('modell-materialien-knopf'));
+    expect(gilt('Wiese')).toBe('Nur noch am Gelände, die Wahl Fichte gilt dort nicht');
+  });
+
+  it('Teile mit derselben Kennung (glb aus KosmoOrbit) sind ein Bauteil', () => {
+    const teil = (entityId: string) => ({ name: 'Tür', mesh: 0, extras: { entityId, kind: 'opening' } });
+    const l = modellMaterialien(glb({ nodes: [teil('t1:rahmen'), teil('t1:blatt'), teil('t2')], meshes: [{ primitives: [{ material: 0 }] }], materials: [{ name: 'Holz' }] }));
+    expect(l).toEqual([{ name: 'Holz', bauteile: 2, gelaende: 0, jeArt: { fenster: 2 }, fest: 0, farbe: true }]);
+  });
 });

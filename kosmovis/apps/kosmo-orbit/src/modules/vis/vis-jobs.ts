@@ -672,6 +672,22 @@ export function interiorFaehrt(doc: KosmoDoc): boolean {
   return doc.byKind('zone').length > 0;
 }
 
+/** Was an einer Bestellung entscheidet, in welcher Datei das Modell hinausgeht. */
+type DateiWahl = { skizze?: unknown; kamerasAuto?: unknown; kameras?: readonly unknown[] };
+
+/** F2: mit `cameras_auto` rechnet die Bildseite ihre Standpunkte selbst. */
+const mitKamerasAutoBestellt = (p: DateiWahl): boolean => p.kamerasAuto !== undefined && p.skizze === undefined && !(p.kameras && p.kameras.length > 0);
+
+/**
+ * Geht das Modell dieser Bestellung als IFC hinaus (sonst als glb)? Entscheid 96: eine Skizze ist EIN
+ * Bild, mit ihr geht keine Innenansicht (Vertrag, superRefine); zur automatischen Kamera auch nicht.
+ * A1425 Runde 2: `postRenderJob` und das Fenster «Materialien des Modells» fragen dieselbe Stelle, denn
+ * in der IFC heissen und zählen Bauteile anders als in der glb.
+ */
+export function modellGehtAlsIfc(doc: KosmoDoc, bestellung: DateiWahl): boolean {
+  return interiorFaehrt(doc) && bestellung.skizze === undefined && !mitKamerasAutoBestellt(bestellung);
+}
+
 /**
  * Ist ein abgeleiteter Auto-Kamera-Standpunkt ueber DIESEN Render-Weg
  * bestellbar? — die EINE Wahrheit fuer Auftrag und Anzeige.
@@ -1486,11 +1502,8 @@ export async function postRenderJob(params: {
   // B117 SCHRITT 2 (Owner-Entscheid E57): die EINE Bedingung, ob dieser
   // Auftrag als IFC/`interior` geht oder byte-identisch zum Stand vor
   // Schritt 2 bleibt (glb, kein `interior`, «Innenraum» gefiltert).
-  // Entscheid 96: eine Skizze ist EIN Bild — mit ihr geht keine Innenansicht (Vertrag, superRefine).
-  // F2: mit `cameras_auto` rechnet die Bildseite ihre Standpunkte selbst — eine Innenansicht geht
-  // dazu nicht (Vertrag); ohne Auto-Kamera-Einstellungen bleibt es wie bisher.
-  const mitKamerasAuto = params.kamerasAuto !== undefined && params.skizze === undefined && !(params.kameras && params.kameras.length > 0);
-  const interiorMoeglich = interiorFaehrt(doc) && params.skizze === undefined && !mitKamerasAuto;
+  const mitKamerasAuto = mitKamerasAutoBestellt(params);
+  const interiorMoeglich = modellGehtAlsIfc(doc, params);
   // P-GLASNAHT: DER LETZTE PUNKT IN DIESER LANE, an dem die Datei noch in
   // der Hand ist — danach ist sie ein Auftrag an die Bridge und kostet
   // GPU-Zeit. Gemessen an der ausgeführten glb des Demolaufs vom
