@@ -569,10 +569,14 @@ function eingabe(f) {
   e.dataset.name = f.name;
   e.value = f.gesetzt ? alsText(f.wert) : "";
   e.dataset.geladen = e.value;   // woran `uebernehmen` erkennt, was DU geaendert hast (A1338)
+  e.dataset.merk = "einstellung:" + f.name;
   e.placeholder = f.vorgabe === null || f.vorgabe === undefined
     ? "nicht gesetzt" : alsText(f.vorgabe);
   if (f.gesetzt) e.classList.add("gesetzt");
-  e.addEventListener("input", () => e.classList.toggle("gesetzt", e.value.trim() !== ""));
+  e.addEventListener("input", () => {
+    e.classList.toggle("gesetzt", e.value.trim() !== "");
+    zeigeOffeneEingaben();
+  });
   return e;
 }
 
@@ -612,6 +616,7 @@ function zeigeBaum(d) {
     return;
   }
 
+  feldgruppen = [];
   const felderJeKnoten = new Map();
   const ohneKnoten = [];
   for (const f of (d.bedienfelder || [])) {
@@ -631,14 +636,15 @@ function zeigeBaum(d) {
       k.eingaenge.length ? "aus " + k.eingaenge.join(", ") : "Anfang"));
     const eigene = felderJeKnoten.get(k.id) || [];
     zeile.append(feld("span", "von", eigene.length ? eigene.length + " Einstellungen" : ""));
+    const marke = feld("span", "von");
+    zeile.append(marke);
     block.append(zeile);
 
     const felder = feld("div", "felder");
     felder.hidden = true;
-    for (const f of eigene) {
-      felder.append(feld("label", null, f.name));
-      felder.append(eingabe(f));
-    }
+    const eingaben = eigene.map((f) => [feld("label", null, f.name), eingabe(f)]);
+    felder.append(...eingaben.flat());
+    feldgruppen.push({marke, eingaben: eingaben.map(([, e]) => e)});
     if (eigene.length) {
       zeile.addEventListener("click", () => { felder.hidden = !felder.hidden; });
       block.append(felder);
@@ -659,7 +665,9 @@ function zeigeBaum(d) {
     for (const f of ohneKnoten) {
       felder.append(feld("label", null,
         f.wirkt_auf === "unbekannt" ? f.name + " ?" : f.name));
-      felder.append(eingabe(f));
+      const e = eingabe(f);
+      felder.append(e);
+      feldgruppen.push({marke: null, eingaben: [e]});
     }
     block.append(felder);
     ziel.append(block);
@@ -669,6 +677,10 @@ function zeigeBaum(d) {
   const knopf = feld("button", null, "Einstellungen übernehmen");
   knopf.addEventListener("click", uebernehmen);
   zeile.append(knopf);
+  verwerfknopf = feld("button", null, "Eingaben verwerfen");
+  verwerfknopf.hidden = true;
+  verwerfknopf.addEventListener("click", eingabenVerwerfen);
+  zeile.append(verwerfknopf);
   zeile.append(feld("span", "satz",
     "Leer lassen heisst: es gilt die Vorgabe des Programms."));
   ziel.append(zeile);
@@ -685,8 +697,79 @@ let geseheneEinstellungen = {};
 
 /** Die Eingabefelder, die sich seit dem Laden geaendert haben. */
 function geaenderteFelder() {
-  return [...document.querySelectorAll(".felder [data-name]")]
-    .filter((e) => e.value.trim() !== e.dataset.geladen.trim());
+  return [...document.querySelectorAll(".felder [data-name]")].filter(istGeaendert);
+}
+
+// ══════════════════════════════════════════════════════════════════════════════════
+// Was getippt ist, bleibt (A1353)
+//
+// `laden` baut die Anzeige neu: nach jedem Lauf, jedem Standpunkt, jedem Namen. Jedes Feld,
+// das dabei neu entsteht, traegt in `data-merk`, wofuer es steht, und in `data-geladen`, was
+// der Server dazu gesagt hat. Was davon abweicht, hat jemand hier eingegeben.
+// ══════════════════════════════════════════════════════════════════════════════════
+
+function istGeaendert(e) {
+  return e.type === "checkbox" ? e.checked : e.value.trim() !== (e.dataset.geladen || "").trim();
+}
+
+// Je Knoten im Baum seine Felder und die Stelle, an der steht, dass darin etwas offen ist.
+let feldgruppen = [];
+let verwerfknopf = null;
+
+/** Was getippt und noch nicht gespeichert ist, gilt beim naechsten Rechnen. Das muss man auch
+ *  sehen, wenn die Felder zugeklappt sind, und zuruecknehmen koennen. */
+function zeigeOffeneEingaben() {
+  let offen = 0;
+  for (const g of feldgruppen) {
+    const n = g.eingaben.filter(istGeaendert).length;
+    offen += n;
+    if (g.marke) g.marke.textContent = n ? (n === 1 ? "1 Eingabe" : n + " Eingaben") +
+      " noch nicht übernommen, gilt beim Rechnen" : "";
+  }
+  if (verwerfknopf) verwerfknopf.hidden = !offen;
+}
+
+/** Zurueck auf das, was in der Mappe gilt; auch auf den Wert aus einem anderen Fenster. */
+function eingabenVerwerfen() {
+  for (const e of geaenderteFelder()) {
+    e.value = e.dataset.geladen || "";
+    e.classList.toggle("gesetzt", e.value.trim() !== "");
+  }
+  zeigeOffeneEingaben();
+  sageUebernahme("Verworfen. In den Feldern steht, was in der Mappe gespeichert ist.");
+}
+
+/** Die Eingaben unter `ort`, bevor sie neu gebaut wird; auch, wo gerade getippt wird. */
+function eingabenMerken(ort = "") {
+  return [...document.querySelectorAll(ort + "[data-merk]")]
+    .filter((e) => istGeaendert(e) || e === document.activeElement)
+    .map((e) => ({
+      merk: e.dataset.merk, name: e.dataset.name, geaendert: istGeaendert(e),
+      wert: e.value, an: e.checked, geladen: e.dataset.geladen,
+      cursor: e === document.activeElement ? [e.selectionStart, e.selectionEnd] : null,
+    }));
+}
+
+function eingabenZurueck(gemerkt) {
+  for (const m of gemerkt) {
+    if (m.merk.startsWith("name:")) {
+      const zeile = [...document.querySelectorAll("[data-benennt]")]
+        .find((z) => z.dataset.benennt === m.merk);
+      if (zeile) zeile.oeffnen(m.geladen);
+    }
+    const e = [...document.querySelectorAll("[data-merk]")].find((x) => x.dataset.merk === m.merk);
+    if (!e) continue;
+    if (m.geaendert && e.type === "checkbox") e.checked = m.an;
+    else if (m.geaendert) e.value = m.wert;
+    if (m.name) {
+      e.classList.toggle("gesetzt", e.value.trim() !== "");
+      e.closest(".felder").hidden = false;
+    }
+    if (m.cursor) {
+      e.focus({preventScroll: true});
+      if (e.type !== "checkbox") e.setSelectionRange(...m.cursor);
+    }
+  }
 }
 
 /** Was mit der Eingabe geschah: im Kopf und beim Knopf, denn der Kopf ist dort oft nicht zu sehen. */
@@ -696,18 +779,29 @@ function sageUebernahme(satz, nichtUebernommen = false) {
   if (unten) { unten.textContent = satz; unten.className = nichtUebernommen ? "meldung" : "satz"; }
 }
 
-/** Den neuen Stand zeigen, ohne die Eingabe in diesem Fenster zu verlieren (A1338). */
-async function ladenMitEingaben() {
-  const getippt = new Map(geaenderteFelder().map((e) => [e.dataset.name, e.value]));
-  const auge = riss.auge, ziel = riss.ziel;
-  await laden();
-  for (const e of document.querySelectorAll(".felder [data-name]")) {
-    if (!getippt.has(e.dataset.name)) continue;
-    e.value = getippt.get(e.dataset.name);
-    e.classList.toggle("gesetzt", e.value.trim() !== "");
-    e.closest(".felder").hidden = false;
+function getippteWerte() {
+  const werte = {};
+  for (const e of geaenderteFelder()) werte[e.dataset.name] = ausText(e.value);
+  return werte;
+}
+
+/** Vor jedem Lauf: Was in den Feldern steht, gilt (A1353). Bis dahin rechnete «Rechnen» mit dem
+ *  gespeicherten alten Prompt, und der getippte war danach weg. Laesst es sich nicht speichern,
+ *  startet kein Lauf: Ein Bild zum falschen Text waere ein falsches Ergebnis. */
+async function getipptesUebernehmen(knopf) {
+  const werte = getippteWerte(), mappe = zielMappe();
+  if (!Object.keys(werte).length) return true;
+  const ausgang = await einstellungenSchicken(werte,
+    "Sie steht noch im Feld. Soll sie gelten, drücke noch einmal «" + knopf + "», sonst «Eingaben verwerfen».");
+  // DIE MAPPE VOM KLICK (Gegenlesung): Wer waehrend des Speicherns eine andere oeffnet, bekaeme
+  // sonst den Lauf dort.
+  if (zielMappe() !== mappe) {
+    sageUebernahme("Nicht gerechnet. Inzwischen ist eine andere Mappe offen.", true);
+    return false;
   }
-  if (auge && riss.bbox) { riss.auge = auge; riss.ziel = ziel; zeichneRiss(); zeigeRisssatz(); }
+  if (ausgang === "gut") return true;
+  sageUebernahme("Nicht gerechnet. " + $("stand").textContent, true);
+  return false;
 }
 
 /** Die geaenderten Felder einsammeln und der Bibliothek vorlegen.
@@ -720,15 +814,14 @@ async function ladenMitEingaben() {
  *  Flaeche mit eigenen Regeln ueber zulaessige Werte haette dieselbe Regel zweimal.
  */
 async function uebernehmen() {
-  const werte = {};
-  for (const e of geaenderteFelder()) werte[e.dataset.name] = ausText(e.value);
+  const werte = getippteWerte();
   if (!Object.keys(werte).length) {
-    await laden();
+    if (!await laden()) return;        // dann steht im Kopf, warum nichts zu sehen ist
     sageUebernahme("Du hast hier nichts geändert. Zu sehen ist der heutige Stand der Mappe.");
     return;
   }
   await einstellungenSchicken(werte,
-    "Sie steht noch im Feld. Soll sie gelten, drücke noch einmal «Einstellungen übernehmen».");
+    "Sie steht noch im Feld. Soll sie gelten, drücke noch einmal «Einstellungen übernehmen» oder «Rechnen», sonst «Eingaben verwerfen».");
 }
 
 /** Einstellungen an die Bibliothek geben. Getrennt von `uebernehmen`, damit auch der
@@ -736,6 +829,8 @@ async function uebernehmen() {
  *  veraltet.* */
 async function einstellungenSchicken(werte, nachKonflikt) {
   sageUebernahme("übernimmt …");
+  const gesendet = geaenderteFelder().filter((e) => e.dataset.name in werte)
+    .map((e) => [e, e.value]);
   const gesehen = {};
   for (const name of [...Object.keys(werte), "auge", "blick_auf"]) {
     const wert = geseheneEinstellungen[name];
@@ -748,16 +843,27 @@ async function einstellungenSchicken(werte, nachKonflikt) {
     });
     const d = await antwort.json();
     if (d.geaendert) {
-      await ladenMitEingaben();
+      await laden(undefined, d.geaendert);
       sageUebernahme(d.fehler + " " + nachKonflikt, true);
       return "geaendert";
     }
     if (d.fehler) { sageUebernahme(d.fehler, true); return "fehler"; }
+    // GESPEICHERT IST, WAS ABGESCHICKT WURDE. Wer waehrend der Antwort weitertippt, hat ab
+    // hier eine neue, noch nicht uebernommene Eingabe, und `laden` laesst sie stehen.
+    for (const [e, text] of gesendet) e.dataset.geladen = text;
+    zeigeOffeneEingaben();
+    geseheneEinstellungen = {...geseheneEinstellungen, ...werte};
     await laden();
     sageUebernahme("Einstellungen übernommen.");
     return "gut";
   } catch (f) {
-    sageUebernahme("Die Änderung liess sich nicht speichern: " + f, true);
+    // KEINE ANTWORT IST KEIN GRUND, und «Failed to fetch» liest niemand (A1353). Die Seite weiss
+    // nur, was sie geschickt hat, also nennt sie das.
+    const angaben = Object.entries(werte).map(([name, wert]) =>
+      "«" + name + "» " + (wert === null ? "(leer)" : "(" + alsText(wert).slice(0, 40) + ")"));
+    sageUebernahme("Die Änderung liess sich nicht speichern, die Visbox hat nicht geantwortet. " +
+      "Entweder läuft sie nicht mehr, oder eine dieser Angaben passt nicht: " +
+      angaben.join(", ") + ".", true);
     return "fehler";
   }
 }
@@ -955,16 +1061,23 @@ function benennFeld(d, art, eintrag) {
   const knopf = feld("button", null, eintrag.titel ? "Umbenennen" : "Benennen");
   knopf.type = "button";
   zeile.append(knopf);
-  knopf.addEventListener("click", () => {
+  zeile.dataset.benennt = "name:" + art + ":" + eintrag[art];
+  /** `vorher`: der Name, der dastand, als hier zu tippen begonnen wurde (A1353). */
+  zeile.oeffnen = (vorher = eintrag.titel || "") => {
     zeile.replaceChildren();
     const eingabeFeld = feld("input");
     eingabeFeld.value = eintrag.titel || "";
+    eingabeFeld.dataset.geladen = eingabeFeld.value;
+    eingabeFeld.dataset.merk = zeile.dataset.benennt;
     eingabeFeld.placeholder = "eigener Name — leer lassen heisst: Name nach der Zeit";
     eingabeFeld.maxLength = 120;
     const speichern = feld("button", null, "Speichern");
     speichern.type = "button";
-    const satz = feld("span", "satz");
+    const satz = feld("span", "satz", vorher === eingabeFeld.value ? null
+      : "Inzwischen an anderer Stelle " + (eintrag.titel ? "in «" + eintrag.titel + "» umbenannt"
+        : "auf den Namen nach der Zeit gesetzt") + ". «Speichern» setzt deinen Namen.");
     speichern.addEventListener("click", async () => {
+      const gesendet = eingabeFeld.value;
       const koerper = {ordner: zielMappe(), titel: eingabeFeld.value.trim() || null,
                        von_stand: d.stand_nr};
       koerper[art] = eintrag[art];
@@ -975,14 +1088,17 @@ function benennFeld(d, art, eintrag) {
         });
         const r = await a.json();
         if (r.fehler) { satz.textContent = r.fehler; return; }
+        eingabeFeld.dataset.geladen = gesendet;
+        eingabeFeld.blur();
         await laden();
       } catch (f) {
         satz.textContent = "Der Name liess sich nicht speichern: " + f;
       }
     });
     zeile.append(eingabeFeld, speichern, satz);
-    eingabeFeld.focus();
-  });
+    return eingabeFeld;
+  };
+  knopf.addEventListener("click", () => zeile.oeffnen().focus());
   return zeile;
 }
 
@@ -1273,7 +1389,8 @@ function oeffnen() {
 
 /** Die Mappe laden und zeigen. Ohne Angabe die offene (neu laden nach einer Aenderung),
  *  mit Angabe die verlangte — scheitert sie, bleibt die bisherige mit ihrem Kopf stehen. */
-async function laden(verlangt) {
+/** `gezeigt`: Felder, deren neuen Wert der Satz dazu gerade nennt (A1338). */
+async function laden(verlangt, gezeigt = []) {
   const ordner = typeof verlangt === "string" ? verlangt : zielMappe();
   $("stand").textContent = "lädt …";
   try {
@@ -1289,9 +1406,21 @@ async function laden(verlangt) {
       $("stand").textContent = leererStart ? "" : d.fehler;
       zeigeOrdnerhinweis(); zeigeRechnen(); return;
     }
+    // DIESELBE MAPPE: Was hier getippt und geklickt ist, bleibt (A1353). In einer anderen
+    // haette es nichts zu suchen.
+    const dieselbe = offenerOrdner !== null && offenerOrdner === d.ordner;
+    const eingaben = dieselbe ? eingabenMerken() : [];
+    const punkte = dieselbe && riss.auge
+      ? {auge: riss.auge, ziel: riss.ziel, bbox: JSON.stringify(riss.bbox)} : null;
     offeneMappe = ordner || d.ordner || "";
     offenerOrdner = d.ordner || null;
-    geseheneEinstellungen = d.einstellungen || {};
+    // UND ZU EINER EINGABE, DIE STEHEN BLEIBT, GEHOERT, WAS BEIM TIPPEN DASTAND: Hat inzwischen
+    // ein anderes Fenster das Feld gesetzt, soll das Uebernehmen es sagen und nicht ersetzen.
+    const offen = eingaben.filter((m) => m.name && m.geaendert).map((m) => m.name)
+      .concat(punkte ? ["auge", "blick_auf"] : []).filter((name) => !gezeigt.includes(name));
+    const damals = geseheneEinstellungen;
+    geseheneEinstellungen = {...d.einstellungen};
+    for (const name of offen) geseheneEinstellungen[name] = damals[name];
     heutigeFassung = d.modell.fassung || null;
     // Der Satz zum letzten Lauf nennt seine Mappe, sobald eine andere offen ist (A1291).
     if (letzterStand && !letzterStand.laeuft) zeigeLauf(letzterStand);
@@ -1305,7 +1434,12 @@ async function laden(verlangt) {
     zeigeOrdnerhinweis();
     zeigeModell(d); zeigeBaum(d); zeigeBilder(d); zeigeBericht(d); zeigeSkizzenteil(d); zeigeGrundriss(d);
     zeigeWarteschlange(d);
+    eingabenZurueck(eingaben);
+    zeigeOffeneEingaben();
+    // Die Punkte gelten fuer diesen Grundriss; mit einem anderen Modell zeigten sie anderswohin.
+    if (punkte && punkte.bbox === JSON.stringify(riss.bbox)) setzePunkte(punkte.auge, punkte.ziel);
     zeigeStand(d);
+    return true;
   } catch (f) {
     $("stand").textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + f;
   }
@@ -1481,6 +1615,7 @@ async function fortschrittHolen() {
 
 async function rechnen() {
   if (offeneMappe === null) return;                // gesperrt, siehe `zeigeRechnen`
+  if (!await getipptesUebernehmen("Rechnen")) return;
   $("stand").textContent = "startet …";
   try {
     const varianten = Number($("varianten").value);
@@ -1648,6 +1783,10 @@ function zeigeGrundriss(d) {
   zeigeRisssatz();
 }
 
+function setzePunkte(auge, ziel) {
+  riss.auge = auge; riss.ziel = ziel; zeichneRiss(); zeigeRisssatz();
+}
+
 async function rissUebernehmen() {
   // Der Knopf ist bis dahin gesperrt; die Pruefung bleibt, falls ihn etwas anderes ausloest.
   if (!riss.auge || !riss.ziel) {
@@ -1655,6 +1794,7 @@ async function rissUebernehmen() {
       "Noch nicht übernommen: Es fehlt ein Punkt. Klicke erst, wo du stehst, dann, wohin du siehst.";
     return;
   }
+  const {auge, ziel} = riss;
   const hoehe = Number($("augenhoeheRiss").value) || 1.6;
   const unterkante = riss.bbox[0][2];
   // DIE HOEHE DES ZIELS ist die halbe Bauwerkshoehe — nicht der Boden. Wer auf den Boden
@@ -1670,6 +1810,8 @@ async function rissUebernehmen() {
   // DIE ANTWORT STEHT AUCH AN DER AKTION. `einstellungenSchicken` schreibt sie wie bisher in
   // den Kopf (gemeinsamer Weg mit «Einstellungen übernehmen»); hier wird sie nur gelesen.
   const antwort = $("stand").textContent;
+  // Uebernommene Punkte verschwinden wie bisher; inzwischen neu geklickte bleiben (A1353).
+  if (ausgang === "gut" && riss.auge === auge && riss.ziel === ziel) setzePunkte(null, null);
   if (ausgang === "geaendert") { $("rissstatus").textContent = antwort; return; }
   $("rissstatus").textContent = antwort === "Einstellungen übernommen."
     ? "Standpunkt übernommen: Standort und Blickziel stehen in den Einstellungen."
@@ -1703,6 +1845,9 @@ function strichbreite(grund, druck, art) {
 
 const tafel = {
   stift: null, letzte: null, gezeichnet: false, radiert: false,
+  /** Was seit dem letzten Leeren gezogen wurde, Stueck um Stueck, und ab wo davon noch nichts
+   *  in der Mappe liegt. So bleibt, was waehrend des Ablegens dazukommt (A1353). */
+  zuege: {liste: [], ab: 0},
   /** Ob der Stift seit dem Aufsetzen schon eine Linie gezogen hat — erst dann ist es ein
    *  Strich und die Zeichnung eine neue (siehe `zeichenZug`). */
   neuerStrich: false,
@@ -1773,29 +1918,36 @@ function zeichenZug(e) {
     tafel.neuerStrich = false;
     tafel.schluessel = null;                       // ein neuer Strich: neue Zeichnung
   }
-  const c = $("tafel").getContext("2d");
   const jetzt = aufTafel(e);
   const breite = strichbreite(Number($("stift").value), e.pressure, e.pointerType);
 
   if (e.pointerType === "pen") tafel.druckMax = Math.max(tafel.druckMax, e.pressure || 0);
 
-  // RADIEREN IST KEIN WEISSER STRICH, sondern Wegnehmen. Ein weisser Strich auf einer
-  // durchsichtigen Tafel waere weisse Farbe — und wuerde das Bild darunter verdecken
-  // statt die eigene Linie zu entfernen.
-  c.globalCompositeOperation = tafel.radiert ? "destination-out" : "source-over";
-  c.strokeStyle = "#ff3b30";
-  c.lineWidth = tafel.radiert ? breite * 2.5 : breite;
-  c.lineCap = "round";
-  c.lineJoin = "round";
-  c.beginPath();
-  c.moveTo(tafel.letzte.x, tafel.letzte.y);
-  c.lineTo(jetzt.x, jetzt.y);
-  c.stroke();
+  const zug = {von: tafel.letzte, bis: jetzt, radiert: tafel.radiert,
+               breite: tafel.radiert ? breite * 2.5 : breite};
+  tafel.zuege.liste.push(zug);
+  zeichneZug(zug);
 
   tafel.letzte = jetzt;
   tafel.gezeichnet = true;
   zeigeStiftlage();
   e.preventDefault();
+}
+
+function zeichneZug(zug) {
+  const c = $("tafel").getContext("2d");
+  // RADIEREN IST KEIN WEISSER STRICH, sondern Wegnehmen. Ein weisser Strich auf einer
+  // durchsichtigen Tafel waere weisse Farbe — und wuerde das Bild darunter verdecken
+  // statt die eigene Linie zu entfernen.
+  c.globalCompositeOperation = zug.radiert ? "destination-out" : "source-over";
+  c.strokeStyle = "#ff3b30";
+  c.lineWidth = zug.breite;
+  c.lineCap = "round";
+  c.lineJoin = "round";
+  c.beginPath();
+  c.moveTo(zug.von.x, zug.von.y);
+  c.lineTo(zug.bis.x, zug.bis.y);
+  c.stroke();
 }
 
 function zeichenEnde(e) {
@@ -1819,16 +1971,32 @@ function zeigeStiftlage() {
     : `Eingabe: ${arten} · KEIN Druck gemeldet — der Strich hat überall dieselbe Breite.`;
 }
 
+function tafelWischen() {
+  $("tafel").getContext("2d").clearRect(0, 0, $("tafel").width, $("tafel").height);
+}
+
 function tafelLeeren() {
-  const c = $("tafel").getContext("2d");
-  c.clearRect(0, 0, $("tafel").width, $("tafel").height);
+  tafelWischen();
   tafelVergessen();
+}
+
+/** Von der Tafel nehmen, was in der Mappe liegt: die ersten `bis` Stuecke von `zuege`, wie sie
+ *  beim Abschicken dastanden. Was seither dazukam, wird neu gezogen und bleibt (A1353). */
+function tafelAbgelegt(zuege, bis, schluessel) {
+  if (tafel.zuege !== zuege) return;               // inzwischen geleert: alles darauf ist neu
+  zuege.ab = Math.max(zuege.ab, bis);
+  const rest = zuege.liste.slice(zuege.ab);
+  if (!rest.some((zug) => !zug.radiert)) { tafelLeeren(); return; }
+  tafelWischen();
+  rest.forEach(zeichneZug);
+  if (tafel.schluessel === schluessel) tafel.schluessel = null;
 }
 
 /** Die Tafel ist leer — und die Seite vergisst, was darauf war. Gerufen, wo die Leinwand
  *  geleert wird: von Hand (`tafelLeeren`) und durch eine neue Groesse (`tafelGroesse`). */
 function tafelVergessen() {
   tafel.gezeichnet = false;
+  tafel.zuege = {liste: [], ab: 0};
   // EINE NEUE ZEICHNUNG BEKOMMT EINEN NEUEN SCHLUESSEL — siehe `skizzeAblegen`.
   tafel.schluessel = null;
   zeigeStiftlage();
@@ -1898,6 +2066,8 @@ function zeigeWarteschlange(d) {
   const ziel = $("schlange");
   const skizzen = (d.skizzen || []).filter((s) => s && s.skizze);
   schlangenStand = skizzenStand(d);
+  // Auch `nachsehen` zeichnet hier neu, waehrend jemand eine Anweisung tippt (A1353).
+  const eingaben = ersteSichtOrdner === d.ordner ? eingabenMerken("#schlange ") : [];
   if (ersteSicht === null || ersteSichtOrdner !== d.ordner) {
     ersteSicht = new Set(skizzen.map((s) => s.skizze));
     ersteSichtOrdner = d.ordner;
@@ -1922,6 +2092,7 @@ function zeigeWarteschlange(d) {
     const wahl = feld("input");
     wahl.type = "checkbox";
     wahl.dataset.skizze = s.skizze;
+    wahl.dataset.merk = "ebene:" + s.skizze;
     wahl.className = "ebenenwahl";
     wahl.title = "für eine Ebenen-Reihe wählen";
     kopf.append(wahl, document.createTextNode(" "));
@@ -1933,16 +2104,19 @@ function zeigeWarteschlange(d) {
       (s.erzeugt ? " · abgelegt " + s.erzeugt : "")));
     const anweisung = feld("input", "anweisung");
     anweisung.value = s.bemerkung || "";
+    anweisung.dataset.geladen = anweisung.value;
+    anweisung.dataset.merk = "anweisung:" + s.skizze;
     anweisung.placeholder = "Was sich am Bild ändern soll (ohne Angabe gilt die Bemerkung)";
     const zeile = feld("div", "knopfzeile");
     const entwurfWahl = feld("input");
     entwurfWahl.type = "checkbox";
+    entwurfWahl.dataset.merk = "entwurf:" + s.skizze;
     const entwurfLabel = feld("label", "leise");
     entwurfLabel.append(entwurfWahl, document.createTextNode(" Entwurf"));
     const los = feld("button", null, "Rechnen lassen");
     los.type = "button";
     los.addEventListener("click", () =>
-      skizzeRechnen(s.skizze, anweisung.value.trim() || null, entwurfWahl.checked));
+      skizzeRechnen(s.skizze, anweisung.value.trim() || null, entwurfWahl.checked, los.textContent));
     zeile.append(los, entwurfLabel);
     rechts.append(anweisung, zeile, benennFeld(d, "skizze", s));
     eintrag.append(marke, rechts);
@@ -1961,9 +2135,12 @@ function zeigeWarteschlange(d) {
         bild.skizze_hinweis || "Die Skizze ist beim Bildmodell nicht angekommen."));
     }
   }
+  eingabenZurueck(eingaben);
 }
 
-async function skizzeRechnen(skizze, anweisung, entwurf) {
+async function skizzeRechnen(skizze, anweisung, entwurf, knopf) {
+  // Auch ein Bild aus einer Skizze nimmt die Einstellungen der Mappe.
+  if (!await getipptesUebernehmen(knopf)) return;
   $("stand").textContent = "startet …";
   try {
     const antwort = await fetch("/api/rechne-skizze", {
@@ -1988,7 +2165,7 @@ function ebenenRechnen() {
     return;
   }
   // KEINE GEMEINSAME ANWEISUNG: Jede Ebene nimmt ihre eigene Bemerkung.
-  skizzeRechnen(namen, null, false);
+  skizzeRechnen(namen, null, false, $("ebenenRechnen").textContent);
 }
 
 /** Alle zehn Sekunden nachsehen, ob vom iPad etwas angekommen ist — nur die
@@ -2049,6 +2226,7 @@ async function skizzeAblegen() {
   // Mappe legen», waehrend der erste noch unterwegs ist, legt keine zweite Datei an —
   // der Server erkennt den Schluessel und antwortet wie beim ersten Mal.
   if (!tafel.schluessel) tafel.schluessel = neuerSchluessel();
+  const {zuege, schluessel} = tafel, bis = zuege.liste.length;
   $("stand").textContent = "legt ab …";
   try {
     const antwort = await fetch("/api/skizze", {
@@ -2065,7 +2243,7 @@ async function skizzeAblegen() {
     // abgelegt und NICHT gerechnet wurde — eine Bestellung, die angenommen und nicht
     // ausgeliefert wird, ist schlimmer als eine abgelehnte.
     $("stand").textContent = d.fehler ? d.fehler : (d.skizze + " — " + d.hinweis);
-    if (!d.fehler) { tafelLeeren(); await laden(); }
+    if (!d.fehler) { tafelAbgelegt(zuege, bis, schluessel); await laden(); }
   } catch (f) {
     $("stand").textContent = "Die Zeichnung liess sich nicht ablegen: " + f;
   }
@@ -2087,7 +2265,7 @@ $("radierer").addEventListener("click", () => {
 
 $("riss").addEventListener("pointerdown", rissKlick);
 $("risszurueck").addEventListener("click", () => {
-  riss.auge = null; riss.ziel = null; zeichneRiss(); zeigeRisssatz();
+  setzePunkte(null, null);
 });
 $("rissuebernehmen").addEventListener("click", rissUebernehmen);
 
