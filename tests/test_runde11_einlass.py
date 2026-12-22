@@ -502,6 +502,8 @@ def test_keine_weitere_handkopie_der_feldnamen_im_paket():
 
     funde = []
     for datei in sorted(PAKET.rglob("*.py")):
+        if "_beilage" in datei.parts:   # eine Kopie der Fläche, nie eingecheckt (test_a1380_beilage)
+            continue
         baum = ast.parse(datei.read_text(encoding="utf-8"))
         erlaubt = {id(k)
                    for z in ast.walk(baum)

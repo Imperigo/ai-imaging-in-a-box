@@ -58,6 +58,25 @@ def _gemeldete_testzahl(text: str) -> int:
     return int(re.sub(r"[^\d]", "", treffer[0]))
 
 
+#: ``pytest``, das Fälle über Dateien unter ``src/aiimaging/_beilage/`` nicht mitzählt: Der Ordner ist eine nie
+#: eingecheckte Kopie der Fläche (A1380). Drei Proben haben je Quelldatei einen Fall und zählten sie doppelt.
+_ZAEHLER = """
+import pathlib, sys, pytest
+
+
+class OhneBeilage:
+    def pytest_collection_modifyitems(self, config, items):
+        weg = [i for i in items if any(isinstance(w, pathlib.Path) and '_beilage' in w.parts
+                                       for w in getattr(getattr(i, 'callspec', None), 'params', {}).values())]
+        if weg:
+            items[:] = [i for i in items if i not in weg]
+            config.hook.pytest_deselected(items=weg)
+
+
+sys.exit(pytest.main(sys.argv[1:], plugins=[OhneBeilage()]))
+"""
+
+
 def _gesammelte_testzahl() -> int:
     """Was ``pytest --collect-only -q`` wirklich zählt.
 
@@ -67,11 +86,11 @@ def _gesammelte_testzahl() -> int:
     und der Wächter meldete einen Fehler, den es nicht gibt.
     """
     lauf = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
+        [sys.executable, "-c", _ZAEHLER, "--collect-only", "-q", "-p", "no:cacheprovider"],
         cwd=WURZEL, capture_output=True, text=True, timeout=300)
     letzte = [z for z in lauf.stdout.splitlines() if z.strip()]
     assert letzte, f"Die Sammlung hat nichts ausgegeben. rc={lauf.returncode}\n{lauf.stderr[-2000:]}"
-    treffer = re.search(r"(\d+)\s+tests?\s+collected", "\n".join(letzte[-5:]))
+    treffer = re.search(r"(\d+)(?:/\d+)?\s+tests?\s+collected", "\n".join(letzte[-5:]))
     assert treffer, (
         f"Aus der Sammlung liess sich keine Zahl lesen. rc={lauf.returncode}\n"
         f"{chr(10).join(letzte[-5:])}")
