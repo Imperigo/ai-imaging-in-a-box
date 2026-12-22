@@ -45,6 +45,7 @@
  * gesetzt. Andere Adressen gehören zu KosmoOrbit und haben in diesem Ursprung nichts zu tun.
  */
 import { newId, setzeModellGlb, type FreeMesh, type Storey } from '@kosmo/kernel';
+import { melde as meldeUnten } from '@kosmo/ui';
 import { useProject } from '../../kosmo-orbit/src/state/project-store';
 import {
   setzeModellLadeZustand,
@@ -464,6 +465,65 @@ export function laeuftSatz(stand: Pick<LadeStand, 'satz' | 'seit_s'>): string {
 
 const warte = (ms: number) => new Promise((fertig) => setTimeout(fertig, ms));
 
+/** Wie lange der Satz unten steht: bis er geschlossen wird (grösste Frist für `setTimeout`). */
+const BLEIBT_STEHEN_MS = 2 ** 31 - 1;
+/** Der Satz, der zuletzt unten gezeigt wurde. */
+let satzUnten: string | null = null;
+/** Alte Sätze, deren Karte gerade unter neueren Meldungen verdeckt und so noch nicht zu schliessen ist. */
+let zuSchliessen: string[] = [];
+let schliesser: ReturnType<typeof setInterval> | undefined;
+
+/** Schliesst die Karten der alten Sätze über ihren ✕-Knopf (wie `graph-sichern.ts`, von aussen geht es nur so). */
+function schliesseAlte(): void {
+  const verdeckt = document.querySelector('[data-testid="meldung-stapel-hinweis"]') !== null;
+  zuSchliessen = zuSchliessen.filter((satz) => {
+    const karten = Array.from(document.querySelectorAll('[data-testid="meldung-fehler"]')).filter(
+      (karte) => karte.querySelector('.k-meldung-text')?.textContent === satz,
+    );
+    // Trägt der neue Fehlschlag denselben Satz, bleibt seine Karte (die unterste) stehen.
+    if (karten.length > (satz === satzUnten ? 1 : 0)) {
+      karten[0]?.querySelector<HTMLButtonElement>('.k-meldung-schliessen')?.click();
+      return false;
+    }
+    return verdeckt;
+  });
+  if (zuSchliessen.length === 0) {
+    clearInterval(schliesser);
+    schliesser = undefined;
+  }
+}
+
+/** Ein neuer Ladeversuch beginnt: der Satz des letzten verschwindet. */
+function raeumeSatzUnten(): void {
+  if (satzUnten === null || typeof document === 'undefined') return;
+  zuSchliessen.push(satzUnten);
+  satzUnten = null;
+  schliesser ??= setInterval(schliesseAlte, 500);
+  schliesseAlte();
+}
+
+/**
+ * A1292: Der Knoten kürzt den Fehlersatz auf vier Zeilen, der nächste Schritt fiel weg. Ein
+ * gescheitertes Laden steht darum zusätzlich ganz als Meldung unten, bis sie geschlossen wird oder
+ * ein neuer Versuch beginnt.
+ */
+async function mitSatzUnten(laden: () => Promise<ModellLadeZustand>): Promise<ModellLadeZustand> {
+  const zeige = (satz: string) => {
+    if (satz === satzUnten) return; // `verfolge` hat ihn in diesem Versuch schon gezeigt
+    satzUnten = satz;
+    meldeUnten(satz, { ton: 'fehler', dauerMs: BLEIBT_STEHEN_MS });
+  };
+  raeumeSatzUnten();
+  try {
+    const ende = await laden();
+    if (ende.stand === 'fehler') zeige(ende.satz);
+    return ende;
+  } catch (fehler) {
+    zeige(fehler instanceof Error ? fehler.message : String(fehler)); // derselbe Satz wie im Knoten
+    throw fehler;
+  }
+}
+
 /**
  * Die Lade-Fähigkeit für den Modell-Knoten (Entscheid 90). `formate`/`annehmen` kommen vom
  * Server (`GET ./modell-laden`, also aus `importeur.WEGE`) — bis die Antwort da ist, stehen
@@ -473,7 +533,7 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
   return {
     formate: sicht?.formate ?? [],
     annehmen: sicht?.annehmen ?? '',
-    async laden(datei, melde) {
+    laden: (datei, melde) => mitSatzUnten(async () => {
       const formular = new FormData();
       formular.append('datei', datei, datei.name);
       const antwort = await fetch('./modell-laden', { method: 'POST', body: formular });
@@ -481,7 +541,7 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
       const begonnen = ((await antwort.json()) as LadeSicht).laden;
       if (!begonnen) return { stand: 'fehler', datei: datei.name, satz: 'Der Heim-PC hat das Laden nicht begonnen.' };
       return verfolge(begonnen, melde);
-    },
+    }),
   };
 }
 
@@ -490,60 +550,62 @@ export async function verfolge(
   stand: LadeStand,
   melde: (z: ModellLadeZustand) => void,
 ): Promise<ModellLadeZustand> {
-  const ende = Date.now() + NACHFRAGE_HOECHSTENS_MS;
-  let jetzt: LadeStand = stand;
-  let fehlversuche = 0;
-  while (jetzt.stand === 'laeuft') {
-    melde({ stand: 'laeuft', datei: jetzt.datei, satz: laeuftSatz(jetzt) });
-    if (Date.now() > ende) {
-      return { stand: 'fehler', datei: jetzt.datei, satz: 'Der Heim-PC meldet seit einer halben Stunde nichts Neues. Die Visbox-Seite zeigt, ob die Mappe angekommen ist.' };
-    }
-    await warte(NACHFRAGE_MS);
-    try {
-      const antwort = await fetch('./modell-laden');
-      if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
-      const neu = ((await antwort.json()) as LadeSicht).laden;
-      if (!neu || neu.kennung !== stand.kennung) {
-        return { stand: 'fehler', datei: stand.datei, satz: 'Der Heim-PC weiss von diesem Laden nichts mehr — vermutlich wurde er neu gestartet.' };
+  return mitSatzUnten(async () => {
+    const ende = Date.now() + NACHFRAGE_HOECHSTENS_MS;
+    let jetzt: LadeStand = stand;
+    let fehlversuche = 0;
+    while (jetzt.stand === 'laeuft') {
+      melde({ stand: 'laeuft', datei: jetzt.datei, satz: laeuftSatz(jetzt) });
+      if (Date.now() > ende) {
+        return { stand: 'fehler', datei: jetzt.datei, satz: 'Der Heim-PC meldet seit einer halben Stunde nichts Neues. Die Visbox-Seite zeigt, ob die Mappe angekommen ist.' };
       }
-      jetzt = neu;
-      fehlversuche = 0;
-    } catch (fehler) {
-      fehlversuche += 1;
-      if (fehlversuche >= 5) {
-        return { stand: 'fehler', datei: stand.datei, satz: `Der Heim-PC antwortet nicht: ${String(fehler)}` };
+      await warte(NACHFRAGE_MS);
+      try {
+        const antwort = await fetch('./modell-laden');
+        if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
+        const neu = ((await antwort.json()) as LadeSicht).laden;
+        if (!neu || neu.kennung !== stand.kennung) {
+          return { stand: 'fehler', datei: stand.datei, satz: 'Der Heim-PC weiss von diesem Laden nichts mehr — vermutlich wurde er neu gestartet.' };
+        }
+        jetzt = neu;
+        fehlversuche = 0;
+      } catch (fehler) {
+        fehlversuche += 1;
+        if (fehlversuche >= 5) {
+          return { stand: 'fehler', datei: stand.datei, satz: `Der Heim-PC antwortet nicht: ${String(fehler)}` };
+        }
       }
     }
-  }
-  if (jetzt.stand === 'fehler') return { stand: 'fehler', datei: jetzt.datei, satz: jetzt.satz };
+    if (jetzt.stand === 'fehler') return { stand: 'fehler', datei: jetzt.datei, satz: jetzt.satz };
 
-  // SCHRITT 3 (21.10.2026): IN DER MAC-APP MIT MAPPE AM MAC kommt das Modell in DIESE Mappe —
-  // die App holt es von der neuen Mappe am Heim-PC (`holeInDieMappeAmMac`).
-  // BEFUND «ANDERE DATEI» (Mac 0.3.67, 25.10.2026): Sagt der Heim-PC, dass das Laden aus einer Mappe
-  // am Mac kam (`am_mac`), MUSS die App es übernehmen — ein 404 ist dann kein «nichts zu tun».
-  const amMac = Boolean(jetzt.am_mac) && imEigenenSchema();
-  const nichtGeholt = await holeInDieMappeAmMac(jetzt.mappe, undefined, undefined, amMac);
-  if (nichtGeholt) return { stand: 'fehler', datei: jetzt.datei, satz: nichtGeholt };
+    // SCHRITT 3 (21.10.2026): IN DER MAC-APP MIT MAPPE AM MAC kommt das Modell in DIESE Mappe —
+    // die App holt es von der neuen Mappe am Heim-PC (`holeInDieMappeAmMac`).
+    // BEFUND «ANDERE DATEI» (Mac 0.3.67, 25.10.2026): Sagt der Heim-PC, dass das Laden aus einer Mappe
+    // am Mac kam (`am_mac`), MUSS die App es übernehmen — ein 404 ist dann kein «nichts zu tun».
+    const amMac = Boolean(jetzt.am_mac) && imEigenenSchema();
+    const nichtGeholt = await holeInDieMappeAmMac(jetzt.mappe, undefined, undefined, amMac);
+    if (nichtGeholt) return { stand: 'fehler', datei: jetzt.datei, satz: nichtGeholt };
 
-  // GELADEN: Die neue Mappe ist am Server jetzt die zuletzt geoeffnete. Ein `?ordner=` in der
-  // Adresse zeigte weiter auf die alte — er faellt weg, dann laedt `ladeMappe` die neue.
-  if (location.search) history.replaceState(null, '', location.pathname);
-  const vorher = offeneMappe;
-  await ladeMappe();
-  // Generalprobe 327 (S2): eine ANDERE Mappe bringt ihren Graph mit (oder den fertigen Anfang) —
-  // eine neue Fassung in derselben Mappe behält den Graph, an dem gerade gearbeitet wird.
-  if (offeneMappe !== vorher && beiAndererMappe) await beiAndererMappe();
-  // MIT MAPPE AM MAC zeigt der Knoten, was IN DER MAPPE AM MAC liegt — nicht die Zahl des Heim-PC.
-  // Bis 0.3.67 stand hier «38 Bauteile» vom Heim-PC, die Mappe am Mac hatte weiter 30.
-  if (amMac) return zustandNachDemHolen(jetzt, offeneAntwort);
-  return {
-    stand: 'geladen',
-    bauteile: jetzt.bauteile ?? null,
-    herkunft: jetzt.herkunft ?? 'glb',
-    mappe: jetzt.mappe ?? '',
-    ...(jetzt.fassung ? { fassung: jetzt.fassung } : {}),
-    satz: jetzt.satz,
-  };
+    // GELADEN: Die neue Mappe ist am Server jetzt die zuletzt geoeffnete. Ein `?ordner=` in der
+    // Adresse zeigte weiter auf die alte — er faellt weg, dann laedt `ladeMappe` die neue.
+    if (location.search) history.replaceState(null, '', location.pathname);
+    const vorher = offeneMappe;
+    await ladeMappe();
+    // Generalprobe 327 (S2): eine ANDERE Mappe bringt ihren Graph mit (oder den fertigen Anfang) —
+    // eine neue Fassung in derselben Mappe behält den Graph, an dem gerade gearbeitet wird.
+    if (offeneMappe !== vorher && beiAndererMappe) await beiAndererMappe();
+    // MIT MAPPE AM MAC zeigt der Knoten, was IN DER MAPPE AM MAC liegt — nicht die Zahl des Heim-PC.
+    // Bis 0.3.67 stand hier «38 Bauteile» vom Heim-PC, die Mappe am Mac hatte weiter 30.
+    if (amMac) return zustandNachDemHolen(jetzt, offeneAntwort);
+    return {
+      stand: 'geladen',
+      bauteile: jetzt.bauteile ?? null,
+      herkunft: jetzt.herkunft ?? 'glb',
+      mappe: jetzt.mappe ?? '',
+      ...(jetzt.fassung ? { fassung: jetzt.fassung } : {}),
+      satz: jetzt.satz,
+    };
+  });
 }
 
 /** Der Weg der Mac-App nach «Datei laden …» (`Mappenkern.wegModellHolen`) — nur dort bekannt. */

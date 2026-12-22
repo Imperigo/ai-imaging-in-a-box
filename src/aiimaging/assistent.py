@@ -209,6 +209,19 @@ FRIST_ENTLADEN_S = 30.0
 #: (``auf-20261001-218``).
 FRIST_FRAGE_GESAMT_S = 240.0
 
+#: Der Kontext, den der Kern bei Ollama verlangt (``num_ctx``), **gemessen am 22.12.2026** (A1287).
+#: Ohne Angabe gilt je nach Grafikspeicher: unter 24 GiB 4096 Token, bis 48 GiB 32768, darüber 262144
+#: (docs.ollama.com/context-length). Mit 4096 kam von 6690 Token einer Frage zum Graph nur ein Teil
+#: an (2050), ohne Meldung. Gezählt von Ollama: Anweisung und Werkzeugliste 4491 (mit Blick und Maus
+#: der Mac-App 5160), dazu im engsten Fall Frage und Graph 4251, dazu :data:`ANTWORT_TOKEN`; das sind
+#: 11459, und 12288 ist die kleinste Stufe zu 1024 darüber.
+#: **Speicher:** ``qwen3:14b`` braucht 160 KiB je Token (40 Schichten, 8 Köpfe zu 128, K und V in f16),
+#: also 1,9 GiB neben 8,6 GiB Gewichten; mit 4096 wären es 0,6 GiB, mit 32768 5 GiB.
+#: **Immer dieselbe Zahl:** Eine andere liesse Ollama das Modell neu laden.
+KONTEXT_TOKEN = 12_288
+#: So viel davon bleibt für Denken und Antwort frei — **gesetzt**.
+ANTWORT_TOKEN = 2048
+
 #: Der Satz, wenn die Gesamtfrist abläuft, bevor ein Vorschlag steht.
 SATZ_FRIST_ABGELAUFEN = (
     f"Der Assistent hat in {FRIST_FRAGE_GESAMT_S:.0f} s keine Antwort gefunden — bitte "
@@ -330,10 +343,16 @@ class Ollama:
         frist = FRIST_ANTWORT_S if frist is None else max(0.1, min(frist, FRIST_ANTWORT_S))
         antwort = self._rufe("POST", "/api/chat", {
             "model": self.modell, "messages": nachrichten, "tools": werkzeuge,
-            "think": True, "stream": False}, frist=frist)
+            "think": True, "stream": False, "options": {"num_ctx": KONTEXT_TOKEN},
+            # NIE STILL: Was nicht passt, lehnt Ollama ab, statt den Anfang wegzulassen (A1287).
+            "truncate": False, "shift": False}, frist=frist)
         botschaft = antwort.get("message")
         if not isinstance(botschaft, dict):
             raise AssistentError("Ollama antwortete ohne Botschaft.")
+        if antwort.get("done_reason") == "length" and not (
+                _ohne_denken(botschaft.get("content")) or botschaft.get("tool_calls")):
+            raise AssistentError("Der Assistent hat zu lange überlegt und kam zu keiner Antwort. "
+                                 "Frag bitte noch einmal, kürzer oder mit weniger auf einmal.")
         return botschaft
 
     def vorhandene(self) -> list[str]:
@@ -644,15 +663,18 @@ def stand(*, sprachmodell=None, bild_rechnet: bool = False,
         vorhanden = modell.vorhandene()
     except NichtErreichbar:
         return {"stand": STAND_AUS, "modell": name,
-                "satz": "Ollama antwortet am Heim-PC nicht — der Assistent ist aus. "
-                        "Starte Ollama am Heim-PC (dort: ollama serve), dann antwortet er. "
-                        "Bilder gehen trotzdem."}
+                "satz": "Der Assistent ist aus, weil das Programm Ollama am Heim-PC nicht läuft. "
+                        "Starte Ollama am Heim-PC; fehlt es, hol es auf ollama.com. Das "
+                        "Eingabefeld kommt dann von selbst. Bilder gehen auch ohne Assistent."}
     except AssistentError as fehler:
         return {"stand": STAND_AUS, "modell": name, "satz": str(fehler)}
     if not _enthalten(name, vorhanden):
+        # Die Grösse ist die der Vorgabe (``bausteine.py``); für ein anderes Modell steht keine da.
+        groesse = " (rund 9 GB)" if name == VORGABE_MODELL else ""
         return {"stand": STAND_FEHLT, "modell": name,
-                "satz": f"Das Sprachmodell {name} liegt am Heim-PC nicht vor "
-                        f"(dort: ollama pull {name})."}
+                "satz": f"Dem Assistenten fehlt noch sein Sprachmodell. Öffne am Heim-PC ein "
+                        f"Terminal, gib «ollama pull {name}» ein und warte, bis der Download "
+                        f"fertig ist{groesse}. Das Eingabefeld kommt dann von selbst."}
     if bild_rechnet:
         return {"stand": STAND_LAEDT, "modell": name, "satz": SATZ_BILD_RECHNET}
     if bildmodell_geladen:
@@ -1220,6 +1242,58 @@ def kontext_der_mappe(mappe) -> str | None:
     return " ".join(zeilen)
 
 
+#: Ungefähr die Stücke, in die das Sprachmodell einen Text zerlegt: vier Buchstaben (in langen
+#: Wörtern und lauter Grossbuchstaben zwei), eine Ziffer, bis zu drei Satzzeichen.
+_TOKEN_UNGEFAEHR = re.compile(r"[A-ZÄÖÜ]{2}|(?<=[^\W\d_]{8})[^\W\d_]{1,2}|[^\W\d_]{1,4}|[!-/:-@\[-`{-~]{1,3}|\n|\s{2,}|\S")
+_AELTERES_WEG = "[Ein älteres Ergebnis fehlt hier: kein Platz mehr im Sprachmodell.]"
+
+
+def _token_geschaetzt(text: str) -> int:
+    """Wie viele Token ein Text braucht — **geschätzt**, der Kern hat keinen Tokenizer.
+
+    An Werkzeugliste, Anweisung, Graphen und Fragen gegen den Tokenizer von Qwen3 geeicht. Liegt sie
+    einmal daneben, lehnt Ollama die Anfrage ab (``truncate: false``); still fehlt auch dann nichts.
+    """
+    return sum(1 for _ in _TOKEN_UNGEFAEHR.finditer(text))
+
+
+def _in_den_kontext(system: str, frueher: list[dict], nachricht: str, liste: list[dict],
+                    getan=()) -> tuple[str, list[dict], list[dict]]:
+    """Was in :data:`KONTEXT_TOKEN` passt: ``(Anweisung, Verlauf, Schritte)`` (A1287).
+
+    Zuerst fallen die ältesten Beiträge des Verlaufs weg, dann ältere Ergebnisse dieser Frage (das
+    Gelesene vor dem Getanen, das letzte nie), zuletzt der vorige Wortwechsel: Auf «Ja, mach das.»
+    steht dort der Auftrag. Alles erfährt das Modell. Anweisung, Werkzeugliste und Frage bleiben
+    immer ganz; Ollama liesse von sich aus auch die Frage weg.
+    """
+    def token(*teile) -> int:
+        return sum(_token_geschaetzt(t if isinstance(t, str) else json.dumps(t, ensure_ascii=False)) + 8
+                   for t in teile)
+
+    getan = list(getan)
+    platz = KONTEXT_TOKEN - ANTWORT_TOKEN - token(system, nachricht, liste) - sum(
+        token(sch["argumente"], sch["ergebnis"]) for sch in getan) - sum(
+        token(b["content"]) for b in frueher[-2:])
+    for i in sorted(range(len(getan) - 1),
+                    key=lambda i: (getan[i]["werkzeug"] not in _NUR_LESEN, i)):
+        if platz >= 0:
+            break
+        platz += token(getan[i]["ergebnis"]) - token(_AELTERES_WEG)
+        lesung = getan[i]["lesung"]
+        getan[i] = {**getan[i], "ergebnis": _AELTERES_WEG, "lesung": lesung and {
+            g: (alle, frozenset()) for g, (alle, _) in lesung.items()}}
+    bleibt = len(frueher)
+    platz += sum(token(b["content"]) for b in frueher[-2:])
+    for beitrag in reversed(frueher):
+        if (platz := platz - token(beitrag["content"])) < 0:
+            break
+        bleibt -= 1
+    if bleibt:
+        system += (f"\n\nVom bisherigen Gespräch fehlen hier die ältesten {bleibt} Beiträge, weil "
+                   f"der Platz nicht reicht. Fragt jemand danach, sag das.")
+    return system, frueher[bleibt:], getan
+
+
 def _chat(modell, nachrichten: list, frist: float, werkzeuge: list | None = None) -> dict:
     """Eine Runde — mit dem Rest der Gesamtfrist, **wenn das Sprachmodell eine kennt.**
 
@@ -1297,6 +1371,7 @@ def frage(nachricht, verlauf=(), *, sprachmodell=None, bild_rechnet: bool = Fals
     # eine Chatvorlage eine zweite behandelt, ist je Modell verschieden.
     kontext = kontext_der_mappe(mappe)
     system = SYSTEMTEXT if kontext is None else SYSTEMTEXT + "\n\n" + kontext
+    system, frueher, _ = _in_den_kontext(system, frueher, nachricht, WERKZEUGE)
     nachrichten = ([{"role": "system", "content": system}] + frueher
                    + [{"role": "user", "content": nachricht.strip()}])
     pruefer = dict(_PRUEFER)
@@ -1401,8 +1476,9 @@ WERKZEUGLISTE_ZEICHEN_HOECHSTENS = 120_000
 #: So viele Werkzeugschritte darf eine Frage machen — **gesetzt**. Danach antwortet das Modell
 #: ohne Werkzeuge (es bekommt keine mehr angeboten) und sagt, was es tat.
 SCHRITTE_HOECHSTENS = 12
-#: So lang darf das Ergebnis eines Schritts sein, das ans Modell geht — **gesetzt**; länger wird
-#: gekürzt (``graph_lesen`` eines grossen Graphen ist lang, das Kontextfenster nicht).
+#: So lang darf das Ergebnis eines Schritts sein, das ans Modell geht — **gesetzt** (das
+#: Kontextfenster ist begrenzt). ``graph_lesen`` geht verdichtet hinaus (:func:`_graph_fuers_modell`);
+#: was auch dann nicht passt, wird gekürzt, und das Modell erfährt es (A1287).
 ERGEBNIS_HOECHSTENS = 6000
 #: So lang darf eine Beschreibung sein.
 BESCHREIBUNG_HOECHSTENS = 4000
@@ -2379,7 +2455,199 @@ def pruefe_werkzeugliste(werkzeuge) -> list[dict]:
 
 
 def _kuerze(text: str, hoechstens: int) -> str:
-    return text if len(text) <= hoechstens else text[:hoechstens - 1] + "…"
+    """Höchstens so lang, und **nie still**: Am Ende steht, wie viel davon fehlt (A1287)."""
+    if len(text) <= hoechstens:
+        return text
+    ansage = " … [gekürzt: {} von " + f"{len(text)} Zeichen, der Rest fehlt]"
+    platz = hoechstens - len(ansage.format(hoechstens))
+    return text[:platz] + ansage.format(platz)
+
+
+# ------------------------------------------------------- der Graph, verdichtet (A1287)
+
+#: So liest das Modell die verdichtete Form; steht in jedem solchen Ergebnis.
+_LESART = "ein: Eingang → Kante [nodeId, Ausgang, edgeId] oder null; aus: Ausgänge"
+#: Die Köpfe der nicht offenen Graphen dürfen den Knoten höchstens so viel Platz nehmen.
+_KOEPFE_HOECHSTENS = 1500
+#: Platz für die Ansage, was fehlt, und den Rahmen des JSON-Objekts.
+_ANSAGE_PLATZ = 500
+SATZ_GRAPH_GROSS = "Der Graph ist gross; ich habe nur {} von {} Knoten gelesen."
+_SATZ_GRAPH_GROSS = re.compile(r"\s*" + SATZ_GRAPH_GROSS.replace("{}", r"\d+").replace(".", r"\.?")
+                               .replace("gross", "gro(?:ss|ß)"))
+#: «Hast du alle Knoten gelesen?», «Kennst du den ganzen Graph?»
+_FRAGE_NACH_LESEN = re.compile(r"(?=.*(?:gelesen|\bliest\b|\bkennst\b|\bsiehst\b))"
+                               r"(?=.*(?:\balle|\bganze|\bviele|knoten|graph))", re.I | re.S)
+
+
+def _dicht(wert) -> str:
+    return json.dumps(wert, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _knoten_dicht(k: dict) -> dict:
+    """Ein Knoten aus ``graphLesen`` ohne Doppeltes: Seine Ausgangskanten stehen am Eingang drüben."""
+    raus = {f: k[f] for f in ("nodeId", "typ", "label", "x", "y")}
+    ein = {e["name"]: [e["kante"][f] for f in ("von", "port", "edgeId")] if e["kante"] else None
+           for e in k["eingaenge"]}
+    raus.update({f: w for f, w in (("ein", ein), ("aus", [a["name"] for a in k["ausgaenge"]])) if w})
+    # Alles Übrige bleibt, wie es kam, auch was erst später dazukommt; nur Leeres fällt weg.
+    raus.update({f: w for f, w in k.items()
+                 if f not in raus and f not in ("eingaenge", "ausgaenge")
+                 and w is not None and w is not False and w != {} and w != []})
+    return raus
+
+
+def _graph_dicht(g: dict) -> dict:
+    knoten = [_knoten_dicht(k) for k in g["knoten"]]
+    am_eingang = {kante[2] for k in knoten for kante in k.get("ein", {}).values() if kante}
+    # Ein Knoten ohne Katalogeintrag hat keine Eingänge: Seine Kanten stehen nur in der Liste.
+    weitere = [[e[f] for f in ("from", "fromPort", "to", "toPort", "edgeId")]
+               for e in g["kanten"] if e["edgeId"] not in am_eingang]
+    return {"graphId": g["graphId"], "name": g["name"], "gezeigt": g["gezeigt"],
+            "anzahlKnoten": len(knoten), **({"weitereKanten": weitere} if weitere else {}),
+            "knoten": knoten}
+
+
+def _graph_fuers_modell(text: str, hoechstens: int) -> tuple[str, dict] | None:
+    """Das Ergebnis von ``graph_lesen``, wie es ans Modell geht, und was davon ankommt.
+
+    **Warum (Gegenlesung A1284, Befund 1):** Bei 6000 Zeichen brach der Text ab. Ab etwa 13 Knoten
+    fehlten die zuletzt gesetzten, ein zweiter Graph ganz, und niemand erfuhr es.
+
+    Zuerst wird nur verdichtet. Reicht das nicht, fallen der Reihe nach die Hilfetexte des Katalogs
+    und die Lage der Knoten weg; danach bleiben ganze Knoten weg, der offene Graph kommt zuerst. Was
+    fehlt, steht unter «gekürzt». Zurück kommt ``(text, {graphId: (alle, gelesene)})`` mit den
+    Kennungen der Knoten, oder ``None``, wenn der Text nicht die Form von ``graphLesen`` hat.
+    """
+    try:
+        daten = json.loads(text)
+        graphen = sorted((_graph_dicht(g) for g in daten["graphen"]), key=lambda g: not g["gezeigt"])
+        if not graphen:
+            return None
+        alle = {g["graphId"]: frozenset(k["nodeId"] for k in g["knoten"]) for g in graphen}
+        katalog = daten.get("katalog") or []
+        kurz_katalog = [{f: w for f, w in t.items() if f != "hilfe"} for t in katalog]
+        weiteres = {f: w for f, w in daten.items() if f not in ("graphen", "katalog") and w is not None}
+        ohne_lage = [{**g, "knoten": [{f: w for f, w in k.items() if f not in ("x", "y")}
+                                      for k in g["knoten"]]} for g in graphen]
+
+        def setze(fehlt: list[str], gr: list[dict], kat: list[dict], mehr: dict) -> str:
+            return _dicht({**({"gekürzt": "; ".join(fehlt)} if fehlt else {}), "lesart": _LESART,
+                           "graphen": gr, **({"katalog": kat} if kat else {}), **mehr})
+
+        keine_hilfe = ["ohne die Hilfetexte im Katalog"] if katalog else []
+        keine_lage = [*keine_hilfe, "ohne die Lage x/y der Knoten"]
+        for fehlt, gr, kat in (([], graphen, katalog), (keine_hilfe, graphen, kurz_katalog),
+                               (keine_lage, ohne_lage, kurz_katalog)):
+            ganz = setze(fehlt, gr, kat, weiteres)
+            if len(ganz) <= hoechstens:
+                return ganz, {g: (k, k) for g, k in alle.items()}
+        teile = _an_knotengrenzen(ohne_lage, kurz_katalog, weiteres, hoechstens - _ANSAGE_PLATZ)
+        gezeigt, katalog_da, mehr, kanten_fehlen = teile
+        gelesen = {g["graphId"]: frozenset(k["nodeId"] for k in g["knoten"]) for g in gezeigt}
+        x, y = (sum(map(len, n.values())) for n in (gelesen, alle))
+        if x < y and (katalog or weiteres):
+            # AM RAND geht der Platz für die Ansage nie auf Kosten der Knoten.
+            nur_knoten = setze(["ohne die Lage x/y der Knoten",
+                                *(["ohne den Katalog der Knotentypen"] if katalog else []),
+                                *(["ohne weitere Angaben zum Projekt"] if weiteres else [])],
+                               ohne_lage, [], {})
+            if len(nur_knoten) <= hoechstens:
+                return nur_knoten, {g: (k, k) for g, k in alle.items()}
+        fehlt = [*([f"nur {x} von {y} Knoten, die übrigen und ihre Kanten fehlen hier"] if x < y else []),
+                 *(keine_lage if katalog_da else keine_lage[-1:])]
+        if len(gezeigt) < len(graphen):
+            fehlt.append(f"nur {len(gezeigt)} von {len(graphen)} Graphen")
+        if len(katalog_da) < len(katalog):
+            fehlt.append(f"nur {len(katalog_da)} von {len(katalog)} Knotentypen im Katalog"
+                         if katalog_da else "ohne den Katalog der Knotentypen")
+        if kanten_fehlen:
+            fehlt.append("ohne weitereKanten")
+        if len(mehr) < len(weiteres):
+            fehlt.append("ohne weitere Angaben zum Projekt")
+        if len(graphen) > 1:
+            fehlt.append("graph_lesen mit graphId liest einen Graph allein")
+        return (setze(fehlt, gezeigt, katalog_da, mehr),
+                {g: (k, gelesen.get(g, frozenset())) for g, k in alle.items()})
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+def _an_knotengrenzen(graphen: list[dict], katalog: list[dict], weiteres: dict,
+                      platz: int) -> tuple[list[dict], list[dict], dict, bool]:
+    """Was in ``platz`` Zeichen geht, je Stück ganz oder gar nicht.
+
+    Zuerst der offene Graph und die Köpfe der übrigen, dann die Knoten in ihrer Reihenfolge; der
+    Katalog und das Weitere bekommen den Rest (Gegenlesung A1287: Das Modell verlangt den Katalog oft
+    mit, und er verdrängte Knoten, die Platz hatten). Ein Knoten, der allein zu lang ist (ein sehr
+    langer Bildtext), verdrängt die nächsten nicht.
+    """
+    def nimm(stueck, grenze: int = 0) -> bool:
+        nonlocal platz
+        laenge = len(_dicht(stueck)) + 1
+        if platz - laenge < grenze:
+            return False
+        platz -= laenge
+        return True
+
+    gezeigt, kanten_fehlen = [], False
+    koepfe_bis = platz - _KOEPFE_HOECHSTENS
+    for g in graphen:
+        kopf = {f: w for f, w in g.items() if f != "weitereKanten"} | {"knoten": []}
+        if nimm(kopf, 0 if not gezeigt else koepfe_bis):
+            gezeigt.append((g, kopf))
+    for g, kopf in gezeigt:
+        kopf["knoten"] = [k for k in g["knoten"] if nimm(k)]
+    for g, kopf in gezeigt:
+        if "weitereKanten" in g:
+            if nimm({"weitereKanten": g["weitereKanten"]}):
+                kopf["weitereKanten"] = g["weitereKanten"]
+            else:
+                kanten_fehlen = True
+    katalog_da = [t for t in katalog if nimm(t)]
+    mehr = {f: w for f, w in weiteres.items() if nimm({f: w})}
+    return [kopf for _, kopf in gezeigt], katalog_da, mehr, kanten_fehlen
+
+
+def _letzter_lesestand(frueher: list[dict], nachricht: str) -> tuple[str | None, bool]:
+    """Der letzte Satz des Kerns im Verlauf, und ob er zur Antwort gehört, auch wenn das Modell schweigt.
+
+    Das zweite nur, wenn nach dem Gelesenen gefragt ist und der Satz in der letzten Antwort steht:
+    Weiter hinten könnte inzwischen neu und ganz gelesen sein, und das sagt der Verlauf nicht.
+    """
+    saetze = [_SATZ_GRAPH_GROSS.findall(m["content"]) for m in frueher if m["role"] == "assistant"]
+    letzter = next((s[-1].strip() for s in reversed(saetze) if s), None)
+    return letzter, bool(saetze and saetze[-1] and _FRAGE_NACH_LESEN.search(nachricht))
+
+
+def _mit_lesestand(text: str, getan: list[dict], letzter_stand: tuple[str | None, bool]) -> str:
+    """Sagt dem Architekten, wenn das Modell nicht alle Knoten zu lesen bekam (A1287).
+
+    Der Kern zählt über alle Schritte der Frage: Las das Modell einen Graph allein nach, zählen
+    dessen Knoten mit. Einen Satz mit anderen Zahlen (aus dem Verlauf abgeschrieben) ersetzt er. Las
+    es in dieser Frage nicht, gilt der letzte Satz aus dem Verlauf (:func:`_letzter_lesestand`).
+    """
+    if all(sch["lesung"] is None for sch in getan):
+        satz, gefragt = letzter_stand
+        if satz and _SATZ_GRAPH_GROSS.search(text):
+            erster, *_ = _SATZ_GRAPH_GROSS.finditer(text)
+            rest = _SATZ_GRAPH_GROSS.sub("", text[erster.end():])
+            return f"{text[:erster.start()]} {satz}{rest}".strip()
+        if satz and gefragt and re.search(r"\d+ von \d+", satz)[0] not in text:
+            return f"{text} Beim letzten Lesen: {satz}"
+    alle: dict[str, frozenset] = {}
+    gelesen: dict[str, frozenset] = {}
+    for sch in getan:
+        if (lesung := sch["lesung"]) is None:
+            continue
+        if "graphId" not in sch["argumente"]:
+            alle = {}                                     # nennt jeden Graph, den es noch gibt
+        for g, (knoten, da) in lesung.items():
+            alle[g] = knoten
+            gelesen[g] = gelesen.get(g, frozenset()) | da
+    x = sum(len(gelesen[g] & knoten) for g, knoten in alle.items())
+    y = sum(len(knoten) for knoten in alle.values())
+    text = _SATZ_GRAPH_GROSS.sub("", text).strip() or "Fertig."
+    return text if x == y else f"{text} {SATZ_GRAPH_GROSS.format(x, y)}"
 
 
 def _pruefe_schritte(schritte, namen) -> list[dict]:
@@ -2397,8 +2665,11 @@ def _pruefe_schritte(schritte, namen) -> list[dict]:
                 or not isinstance(sch.get("ergebnis"), str)):
             raise AssistentError("Ein Schritt ist {«werkzeug» aus der Liste, «argumente»: {…}, "
                                  "«ergebnis»: Text}.")
+        dicht = (_graph_fuers_modell(sch["ergebnis"], ERGEBNIS_HOECHSTENS)
+                 if sch["werkzeug"] == "graph_lesen" else None)
+        ergebnis, lesung = dicht or (sch["ergebnis"], None)
         raus.append({"werkzeug": sch["werkzeug"], "argumente": sch.get("argumente") or {},
-                     "ergebnis": _kuerze(sch["ergebnis"], ERGEBNIS_HOECHSTENS)})
+                     "ergebnis": _kuerze(ergebnis, ERGEBNIS_HOECHSTENS), "lesung": lesung})
     return raus
 
 
@@ -2431,11 +2702,14 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
     modell = sprachmodell if sprachmodell is not None else Ollama()
     pruefe_sprachmodell(getattr(modell, "modell", None))
 
-    nachrichten = ([{"role": "system", "content": SYSTEMTEXT_KNOTEN}] + frueher
+    # Die Prüfungen unten sehen weiter alles, das Modell nur, was in seinen Kontext passt (A1287).
+    system, verlauf_da, getan_da = _in_den_kontext(SYSTEMTEXT_KNOTEN, frueher, nachricht, liste, getan)
+    letzter_stand = _letzter_lesestand(frueher, nachricht)
+    nachrichten = ([{"role": "system", "content": system}] + verlauf_da
                    + [{"role": "user", "content": nachricht.strip()}])
     # WAS SCHON GESCHAH, IN DER FORM, DIE OLLAMA KENNT: je Schritt der Aufruf des Modells und das
     # Ergebnis des Werkzeugs. Das Ergebnis kommt von der Knotenansicht — es ist Text, nie eine Rolle.
-    for sch in getan:
+    for sch in getan_da:
         nachrichten.append({"role": "assistant", "content": "", "tool_calls": [
             {"function": {"name": sch["werkzeug"], "arguments": sch["argumente"]}}]})
         # EINE KARTE IST NICHT GETAN (auf-20261021-314, B3 F4): Das Ergebnis sagte «VORSCHLAG …
@@ -2491,7 +2765,9 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
                 nachrichten.append({"role": "assistant", "content": inhalt})
                 nachrichten.append({"role": "user", "content": SATZ_BILD_ANSTOSS})
                 continue
-            return {"antwort": _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech)}
+            return {"antwort": _mit_lesestand(
+                _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech), getan_da,
+                letzter_stand)}
         offen, abgewiesen = [], []
         for aufruf in aufrufe:
             funktion = aufruf.get("function") if isinstance(aufruf, dict) else None
@@ -2582,15 +2858,17 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
         for name, grund in abgewiesen:
             nachrichten.append({"role": "tool", "tool_name": name, "content": f"Abgewiesen: {grund}"})
     if antwort:
-        return {"antwort": _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech)}
+        return {"antwort": _mit_lesestand(
+            _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech), getan_da,
+            letzter_stand)}
     if abgelaufen or not abgewiesen:
         raise AssistentError(SATZ_FRIST_ABGELAUFEN)
     # Auch dieser Ausgang trägt den Freigabesatz (auf-20261021-320, B3).
     # Auch hier nicht der Abweisungstext an das Modell (322 B1), sondern was nicht vorliegt.
-    return {"antwort": _mit_freigabesatz(
+    return {"antwort": _mit_lesestand(_mit_freigabesatz(
         "Dazu fand ich kein passendes Werkzeug — nicht vorgeschlagen: "  # klein nach «—» (323 B3)
         + _satz_nicht_vorgeschlagen([abgewiesen[-1][0]]).removeprefix("Nicht vorgeschlagen: "),
-        nachricht)}
+        nachricht), getan_da, letzter_stand)}
 
 
 # =========================================================================== anwenden
