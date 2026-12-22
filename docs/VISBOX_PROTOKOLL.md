@@ -35,6 +35,7 @@ die Wege in `ipad/Visbox.swiftpm/Kern/Wege.swift` ab; `tests/test_ipad_geruest.p
 | Versionskennung des Protokolls | **Nur im Rundruf:** Der TXT-Eintrag trägt `fassung=1` (§8). Keine HTTP-Antwort nennt eine Protokollfassung; die Mappe trägt `schema: "visbox.projekt/v1"`. |
 | Abbrechen eines Laufs | `POST /api/abbrechen` (Entscheid 31) — angehalten wird **zwischen zwei Knoten**, siehe §3. |
 | Nebenläufigkeit | Seit dem 01.10.2026 bedient der Server jede Anfrage in einem eigenen Faden (`ThreadingHTTPServer`). **Hintereinander laufen trotzdem alle Wege** — unter einer Sperre (`Flaeche.reihe`), in der Reihenfolge wie bisher —, **ausser zweien:** `POST /api/assistent` (wartet auf das Sprachmodell; eigene Sperre «eine Frage zur Zeit») und `GET /api/heim` (liest nur). Während eine Frage denkt, antworten `/api/fortschritt`, die Webseite und die Vermittlung zum iPad sofort; bis dahin hingen sie, bis die Antwort da war. |
+| Langsame Leitung | **Der Rumpf eines POST wird vor der Reihe gelesen** (seit A1470), nach der Tür; die Antwort geht erst **nach** der Reihe hinaus (seit A1471). Wer seine Anfrage nicht fertig schickt oder seine Antwort nicht abnimmt, hält darum niemanden sonst auf. Kommt der Rumpf 30 s lang nicht weiter (`ANFRAGE_FRIST_S`, gezählt wird die Stille, nicht die Dauer), kommt **408** «Die Anfrage an <weg> kam nicht vollständig an und wurde nach 30 s ohne Fortschritt beendet.», und derselbe Satz steht im Protokoll. Ein Kopf, der so lange unvollständig bleibt, endet ohne Antwort. Alle Wege, auch die ohne Anmeldung. |
 
 ## 2 · Die Tür (Anmeldung)
 
@@ -250,7 +251,32 @@ Bildeintrag in der Mappe** (`herkunft.standpunkt_vorgabe`); die Sicht gibt die Z
 
 **Zum Pfad `ordner`:** Er ist ein Pfad **auf der HomeStation**. Die App kennt ihn nur, wenn sie
 ihn gesagt bekommt; wurde der Server mit `--ordner` gestartet, kann sie ihn weglassen. Ein Weg,
-auf dem die App die Projekte der HomeStation auflisten könnte: **nicht vorhanden.**
+auf dem die App die Projekte der HomeStation auflisten könnte: `GET /knoten/mappen` (nur Namen).
+
+**Ein gekoppeltes Gerät öffnet nur bekannte Mappen** (seit A1471). Nennt es unter `ordner`, beim
+Lesen oder beim Schreiben, etwas anderes, kommt immer dieselbe Antwort, gleich ob dort etwas liegt:
+**404** «Das liegt in keiner bekannten Mappe. Ein gekoppeltes Gerät öffnet nur, was in den Mappen am
+Heim-PC liegt. Öffne die Mappe am Heim-PC selbst, dann findet sie auch dieses Gerät.» Geprüft wird
+`ordner` für alle Wege an derselben Stelle (`Flaeche._nur_mappen_lesen`, `_nur_mappen_schreiben`).
+
+* **Bekannt** sind die Mappen aus `GET /knoten/mappen`: die vom Start, die zuletzt geöffnete, die
+  Mappen im selben Ordner daneben und die im Ordner für neue Mappen. Dazu jede, die am Rechner
+  selbst geöffnet wurde, bis der Server neu startet. `..` und Verweise werden vorher aufgelöst. Ein
+  Verweis, den der Besitzer selbst **neben** seine Mappen legt, macht die Mappe dahinter bekannt.
+* **Ein Gerät** ist jede Anfrage über eine Weiterleitung (Tailscale Serve), über den Zuhörer im
+  Heim-WLAN oder von einer anderen Adresse. Am Rechner selbst (`127.0.0.1` oder seine eigene
+  Adresse, ohne Weiterleitung) öffnet die Fläche jede Mappe wie bisher. Ein SSH-Tunnel zählt als
+  «am Rechner».
+* Dasselbe **404** gibt es für andere Pfade ausserhalb der bekannten Mappen: `modell`
+  (`/api/anlegen`) und `context.ply` und `context.verortung` in der Szene eines Auftrags
+  (`/bruecke/jobs`; dort gilt auch die Auftragsablage). Die Pfade in den Einstellungen
+  (`kette.EINGABEDATEIEN`, etwa `umgebung_hdr`) setzt ein Gerät gar nicht. Eine **neue** Mappe legt ein Gerät darum nicht mehr über `/api/anlegen` an,
+  sondern mit «Datei laden …» (`/knoten/modell-laden`).
+* `cameras[].name` wird zum Ordner der Bilder. Von einem Gerät gilt darum nur ein reiner Name (kein
+  `/`, kein `\`, keine Steuerzeichen, höchstens 100 Zeichen), sonst **400** mit Satz.
+* Ist das Modell in der Mappe ein Verweis nach draussen, geht es an kein Gerät (**404** mit Satz). Ein
+  Modell, dessen Ort die Projektdatei selbst ausserhalb nennt, geht hinaus wie bisher: So legt nur der
+  Rechner selbst Mappen an.
 
 ## 4 · Die Sicht auf ein Projekt (`GET /api/projekt`)
 
@@ -429,7 +455,12 @@ Antwort an den Mac, nicht im Fenster des Dienstes.
 | … wenn die Zahl vom Mac kam | Seit dem 01.10.2026 (Befund `auf-20261001-221`): Kam die offene Zahl über `POST /api/kopplung`, lautet der Satz «Das hat nicht geklappt. Am Mac unter «iPad koppeln» eine neue Zahl holen.» — unterwegs steht die HomeStation zuhause. |
 | Erfolg | `{"verbunden": true, "benutzer": …, "kennwort": …, "satz": "Verbunden. Benutzer und Kennwort kommen nur dieses eine Mal über die Leitung."}` — seit dem 22.09.2026. Vorher hiess der Satz «Dieses Gerät merkt sich die Anmeldung»; das stimmt für die App (Schlüsselbund), nicht für einen Browser auf der Koppelseite, und der Server kann es für keines der beiden wissen. Ob und wo die Anmeldung aufbewahrt wird, sagt die App selbst. |
 
-Ein Weg, eine erteilte Anmeldung zurückzuziehen oder ein Gerät zu vergessen: **nicht vorhanden.**
+**Eine erteilte Anmeldung zurückziehen** (seit A1471): nur für alle zugleich, denn alle Geräte tragen
+dasselbe Kennwort. `--kennwort-erneuern` schreibt ein neues in die Kennwortdatei; nach dem Neustart
+des Dienstes bekommt jedes Gerät 401, bis es neu gekoppelt ist. Die drei Schritte stehen in
+`betrieb/README.md`, «Gerät verloren?». Ein einzelnes Gerät am Heim-PC auszusperren: **nicht
+vorhanden**, es bräuchte ein eigenes Kennwort je Gerät. Ein iPad ist am Mac angemeldet und wird dort
+vergessen (§8b).
 
 ## 7b · Der Mac koppelt sich selbst (Entscheid 83, 13.10.2026)
 
@@ -446,14 +477,15 @@ Gerät an `POST /api/verbinden` gegen Benutzer und Kennwort.
 | **200**, neue Zahl | `{"angezeigt": true, "neu": true, "gilt_bis": "HH:MM", "gilt_noch_s": 300, "versuche": 3, "satz": "Zahl am Heim-PC angezeigt, gültig bis …"}` |
 | **200**, gedrosselt, die letzte gilt noch | `{"angezeigt": true, "neu": false, "gilt_bis", "gilt_noch_s", "versuche", "satz": "Die Zahl steht schon am Heim-PC, … Eine neue gibt es in N s."}` |
 | **429**, gedrosselt, keine gilt | `{"angezeigt": false, "warten_s": N, "satz"}` |
+| **429**, eine Zahl des Besitzers gilt (seit A1470) | `{"angezeigt": false, "warten_s": N, "satz": "Es gilt gerade eine andere Zahl. Eine neue gibt es in …"}` |
 | **400** | Server ohne Kennwort: `{"fehler": …}` |
 
 | | |
 |---|---|
 | Frist | **300 s**, stetige Uhr (`kopplung.FRIST_ANGEFORDERT_S`) |
 | Versuche | **3** (`kopplung.VERSUCHE_ANGEFORDERT`); der Mac zählt selbst mit und meldet nach dem dritten «geschlossen» — der Server sagt es absichtlich nicht |
-| Drossel | höchstens **eine neue Zahl je 30 s** (`kopplung.DROSSEL_ANGEFORDERT_S`), gesetzt |
-| Verbrauch | einmal; eine neue Zahl ersetzt jede offene (auch eine fürs iPad) |
+| Drossel | höchstens **eine neue Zahl je 30 s** (`kopplung.DROSSEL_ANGEFORDERT_S`), gesetzt. **Nach zehn Zahlen, die niemand brauchte** (`kopplung.UNGENUTZT_FREI`, seit A1470), wächst der Abstand: 5, 10, 20, 40, dann 60 Minuten (`kopplung.drossel_nach`), bis eine angeforderte Zahl gebraucht wird oder der Server neu startet |
+| Verbrauch | einmal; eine neue Zahl ersetzt die vorige angeforderte. **Nicht** ersetzt wird eine Zahl des Besitzers, solange sie gilt (`POST /api/kopplung`, `--kopplung`; seit A1470) |
 | Ablehnung | «Das hat nicht geklappt. Am Mac «Neue Zahl anfordern» wählen — sie erscheint am Heim-PC.» |
 
 **`POST /api/verbinden` sagt seither, wohin es künftig geht** — Feld `zugang` in der

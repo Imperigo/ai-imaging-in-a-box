@@ -108,6 +108,7 @@ import errno
 import hashlib
 import hmac
 import html
+import io
 import math
 import importlib.util
 import json
@@ -123,7 +124,7 @@ import threading
 import urllib.parse
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 # DER KERN WIRD IMPORTIERT, NICHT UMGEKEHRT. Diese Richtung ist die ganze Regel 4: Die
 # Bibliothek weiss von dieser Datei nichts und laeuft ohne sie vollstaendig.
@@ -800,6 +801,30 @@ def kennwort_aus(datei) -> tuple[str, bool]:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(wert + "\n")
     return wert, True
+
+
+def erneuere_kennwort(datei) -> None:
+    """Ein neues Kennwort in eine **vorhandene** Kennwortdatei schreiben (``--kennwort-erneuern``).
+
+    Der Weg, ein verlorenes Gerät auszusperren (A1471): Alle Geräte melden sich mit demselben
+    Kennwort an, also gilt danach jede Kopplung nicht mehr, sobald der Dienst neu gestartet ist.
+    Fehlt die Datei, wird nichts angelegt: Sonst meldete ein Tippfehler im Pfad Erfolg, und das
+    verlorene Gerät käme weiter herein.
+    """
+    pfad = Path(datei).expanduser().resolve()
+    if not pfad.is_file():
+        raise FlaechenError(f"Die Kennwortdatei {Path(datei).name!r} gibt es nicht. Erneuert wurde "
+                            f"nichts. Den richtigen Pfad nennt die Zeile ExecStart des Dienstes.")
+    neben = pfad.with_name(pfad.name + ".neu")
+    try:
+        fd = os.open(neben, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(erzeuge_kennwort() + "\n")
+        os.chmod(neben, 0o600)
+        os.replace(neben, pfad)
+    except OSError as fehler:
+        raise FlaechenError(f"Das Kennwort ist nicht erneuert ({fehler.strerror}). Es gilt weiter "
+                            f"das alte.") from fehler
 
 
 def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
@@ -2458,6 +2483,40 @@ class _AnfrageSteht(Exception):
     Kein ``OSError``: Den läse mancher Weg als Fehler der Platte."""
 
 
+class _NurMappen(Exception):
+    """Ein gekoppeltes Gerät nannte etwas, das in keiner bekannten Mappe liegt (A1471)."""
+
+
+#: Was ein gekoppeltes Gerät dann liest. **Ein** Satz, gleich ob dort etwas liegt oder nichts, und
+#: ohne den Pfad: Sonst liesse sich die Platte damit abfragen.
+SATZ_NUR_MAPPEN = ("Das liegt in keiner bekannten Mappe. Ein gekoppeltes Gerät öffnet nur, was in den "
+                   "Mappen am Heim-PC liegt. Öffne die Mappe am Heim-PC selbst, dann findet sie auch "
+                   "dieses Gerät.")
+
+#: Diese Einstellungen sind Pfade auf der Platte. Ein gekoppeltes Gerät setzt keine davon, auch nicht
+#: auf eine Datei in der Mappe: Zwei sind JSON und nennen selbst wieder Dateien. Die Liste führt die
+#: Kette, damit ein neues Feld hier nicht vergessen geht.
+PFAD_EINSTELLUNGEN = tuple(feld for felder in kette.EINGABEDATEIEN.values() for feld in felder)
+
+
+SATZ_KAMERANAME = ("Der Name einer Kamera darf kein «/», kein «\\» und keine Steuerzeichen enthalten und "
+                   "höchstens 100 Zeichen lang sein. Benenne sie um und schick den Auftrag noch einmal.")
+
+
+def _ist_reiner_name(name: str) -> bool:
+    """Taugt dieser Name als **ein** Stück eines Pfads, unter Linux, macOS und Windows?"""
+    return (name.strip() not in (".", "..") and len(name) <= 100 and name.isprintable()
+            and PurePosixPath(name).name == name and PureWindowsPath(name).name == name)
+
+
+def _liegt_in(datei: Path, ordner: Path) -> bool:
+    """Liegt diese Datei in diesem Ordner, auch nachdem jeder Verweis aufgelöst ist?"""
+    try:
+        return datei.resolve().is_relative_to(ordner.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _dauer(sekunden: float) -> str:
     """«25 s» oder «5 Minuten», aufgerundet."""
     return f"{math.ceil(sekunden)} s" if sekunden <= 120 else f"{math.ceil(sekunden / 60)} Minuten"
@@ -2495,6 +2554,8 @@ class Flaeche(BaseHTTPRequestHandler):
     #: ohne ``?ordner=`` zeigt sie (Entscheid 85 B, 14.10.2026: die Mac-App öffnet zuerst die
     #: Knoten). Auf der Klasse, weil jede Anfrage ein neues Objekt ist.
     zuletzt_geoeffnet = None
+    #: Jede Mappe, die seit dem Start am Rechner selbst geöffnet wurde (A1471).
+    am_rechner_geoeffnet = frozenset()
     #: Das Laden einer Datei am Modell-Knoten (Entscheid 90): der Stand des letzten oder
     #: laufenden, oder ``None``. Auf der Klasse wie ``zuletzt_geoeffnet`` — und nur EINES zur
     #: Zeit: Zwei Umwandlungen, die beide eine Mappe anlegen oder ersetzen, gäben zwei Stände.
@@ -2684,6 +2745,138 @@ class Flaeche(BaseHTTPRequestHandler):
             f"{NAME} nur mit Kennwort erreichbar — den Server mit --kennwort-erzeugen "
             f"starten und Benutzer und Kennwort aus seinem Fenster nehmen.", 403)
 
+    # ------------------------------------------------- was ein gekoppeltes Gerät öffnen darf (A1471)
+    def _am_rechner(self) -> bool:
+        """Kommt die Anfrage von diesem Rechner selbst? Sonst von einem gekoppelten Gerät.
+
+        Es entscheidet die Leitung, nicht was die Anfrage von sich sagt: Im Heimnetz und über eine
+        Weiterleitung ist es immer ein Gerät. Tailscale Serve setzt die Köpfe selbst, ein Gerät
+        kann sie nicht weglassen.
+        """
+        gegenueber = getattr(self, "client_address", None)
+        # Ohne Gegenüber gibt es keine Leitung: So rufen nur die Proben einen Weg direkt auf.
+        if (_ueber_weiterleitung(getattr(self, "headers", None))
+                or hasattr(getattr(self, "server", None), "heimnetz_zugang")):
+            return False
+        if gegenueber is None:
+            return True
+        return (gegenueber[0].startswith("127.")
+                or gegenueber[0] == self.connection.getsockname()[0])
+
+    def _bekannte_mappen(self) -> list[Path]:
+        """Die Mappen, die auch «An den Mac holen» zeigt, und jede, die seit dem Start des Servers
+        am Rechner selbst geöffnet wurde."""
+        klasse = type(self)
+        return (mappenpaket._orte(self.ordner, klasse.zuletzt_geoeffnet, mappenpaket._rueckfall())
+                + [Path(m) for m in sorted(klasse.am_rechner_geoeffnet)])
+
+    def _in_bekannter_mappe(self, datei, *weitere) -> bool:
+        """Liegt diese Datei in einer bekannten Mappe (oder in einem der Ordner ``weitere``)?"""
+        return isinstance(datei, str) and any(
+            _liegt_in(Path(datei), ordner) for ordner in (*self._bekannte_mappen(), *weitere))
+
+    def _bekannte_mappe(self, ordner) -> Path:
+        """Die bekannte Mappe an diesem Ort.
+
+        Zurück kommt sie so, **wie der Heim-PC sie nennt**. Ein Umweg über einen Verweis würde
+        sonst zur zuletzt geöffneten, und deren Nachbarn gälten dann auch als bekannt.
+        """
+        try:
+            gemeint = Path(ordner).resolve()
+            for mappe in self._bekannte_mappen():
+                if mappe.resolve() == gemeint:
+                    return self._ohne_verweis_hinaus(mappe)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            pass
+        raise _NurMappen
+
+    def _ohne_verweis_hinaus(self, mappe: Path) -> Path:
+        """Diese Mappe, wenn die Dateien, die sie ausmachen, wirklich in ihr liegen."""
+        if not all(_liegt_in(mappe / name, mappe)
+                   for name in (projekt.PROJEKTDATEI, knotenweg.GRAPH_DATEI)):
+            raise _NurMappen
+        return mappe
+
+    def _nur_mappen_lesen(self, weg):
+        """Die Adresse einer Leseanfrage, ``ordner`` darin geprüft. Am Rechner unverändert.
+
+        **An einer Stelle für alle Wege** (:meth:`_lies`, :meth:`_handeln`): Ein neuer Weg, der
+        einen Ordner nimmt, ist damit schon geprüft.
+        """
+        frage = urllib.parse.parse_qs(weg.query)
+        if "ordner" not in frage or self._am_rechner():
+            return weg
+        frage["ordner"] = [str(self._bekannte_mappe(o)) for o in frage["ordner"]]
+        return weg._replace(query=urllib.parse.urlencode(frage, doseq=True))
+
+    def _nur_mappen_schreiben(self, wunsch, weg: str):
+        """Dasselbe für den Rumpf eines POST, dazu die zwei anderen Orte, an denen ein Pfad steht:
+        ``modell`` beim Anlegen und :data:`PFAD_EINSTELLUNGEN`. Der vierte steht in der Szene eines
+        Auftrags (:meth:`_szene_nur_aus_mappen`)."""
+        if not isinstance(wunsch, dict) or self._am_rechner():
+            return wunsch
+        if wunsch.get("ordner"):
+            wunsch = {**wunsch, "ordner": str(self._bekannte_mappe(wunsch["ordner"]))}
+        einstellungen = wunsch.get("einstellungen")
+        if isinstance(einstellungen, dict) and any(
+                einstellungen.get(feld) is not None for feld in PFAD_EINSTELLUNGEN):
+            raise _NurMappen
+        if (weg == WEG_ANLEGEN and wunsch.get("modell")
+                and not self._in_bekannter_mappe(wunsch["modell"])):
+            raise _NurMappen
+        return wunsch
+
+    def _szene_nur_aus_mappen(self, szene, ablage: Path) -> None:
+        """Was in der Szene eines Auftrags zum Pfad wird, bleibt bei einem Gerät in den Mappen.
+
+        Die Umgebung (``context``) nennt Dateien mit Pfad: Es gelten nur solche aus einer bekannten
+        Mappe oder aus der Auftragsablage. Und aus dem **Namen einer Kamera** macht der Abholer den
+        Ordner ihrer Bilder: Mit ``../`` oder einem ganzen Pfad schriebe er anderswohin.
+        """
+        if not isinstance(szene, dict) or self._am_rechner():
+            return
+        kameras = szene.get("cameras")
+        for kamera in kameras if isinstance(kameras, list) else ():
+            name = kamera.get("name") if isinstance(kamera, dict) else None
+            if name is not None and not _ist_reiner_name(str(name)):
+                raise knotenweg.KnotenwegError(SATZ_KAMERANAME)
+        umgebung = szene.get("context")
+        if not isinstance(umgebung, dict):
+            return
+        for feld in ("ply", "verortung"):
+            if umgebung.get(feld) and not self._in_bekannter_mappe(umgebung[feld], ablage):
+                raise _NurMappen
+
+    def _modell_darf_hinaus(self, glb: Path, ordner) -> bool:
+        """Führt das Modell über einen **Verweis** aus der Mappe, geht es an kein Gerät.
+
+        Nennt die Projektdatei selbst einen Ort ausserhalb, ist das in Ordnung: Eine glb wird beim
+        Anlegen nicht kopiert, und angelegt wird mit einem solchen Ort nur am Rechner.
+        """
+        glb, ordner = Path(os.path.abspath(glb)), Path(os.path.abspath(ordner))
+        if self._am_rechner() or not glb.is_relative_to(ordner) or _liegt_in(glb, ordner):
+            return True
+        self._fehler("Das Modell dieser Mappe ist ein Verweis auf eine Datei ausserhalb und geht "
+                     "darum an kein gekoppeltes Gerät. Lade es am Heim-PC neu in die Mappe.", 404)
+        return False
+
+    @contextlib.contextmanager
+    def _in_der_reihe(self):
+        """In der Reihe arbeiten und die Antwort **erst danach** hinausgeben (A1471).
+
+        Nimmt ein Gerät seine Antwort nicht ab, blieb der Server beim Senden stehen und die Reihe
+        gesperrt. Im WLAN genügten 0,1 MB. Jetzt wartet nur diese eine Anfrage.
+        """
+        leitung, self.wfile = self.wfile, io.BytesIO()
+        try:
+            with Flaeche.reihe:
+                yield
+        finally:
+            antwort, self.wfile = self.wfile.getvalue(), leitung
+            # In Stücken: Die Frist im Heimnetz (HEIMNETZ_FRIST_S) gilt je Schreibvorgang.
+            for ab in range(0, len(antwort), 1024 * 1024):
+                leitung.write(antwort[ab:ab + 1024 * 1024])
+
     def _kopplung_gilt(self) -> bool:
         """Ob gerade eine Zahl gilt — nicht nur, ob es eine Kopplung gibt."""
         offen = type(self).kopplung_offen
@@ -2813,24 +3006,26 @@ class Flaeche(BaseHTTPRequestHandler):
                 if self._darf_herein():
                     handeln()
                 return
-            with Flaeche.reihe:
+            with self._in_der_reihe():
                 if not self._darf_herein():
                     return
                 if self.command != "POST":
                     handeln()
                     return
             self._lies_rumpf_voraus(weg)
-            with Flaeche.reihe:
+            with self._in_der_reihe():
                 handeln()
         except _AnfrageSteht:
             self._anfrage_steht(weg)
+        except _NurMappen:
+            self._fehler(SATZ_NUR_MAPPEN, 404)
 
     # -------------------------------------------------------------------------- lesen
     def do_GET(self) -> None:                        # noqa: N802 — Name der Basisklasse
         self._bediene(self._lies)
 
     def _lies(self) -> None:
-        weg = urllib.parse.urlparse(self.path)
+        weg = self._nur_mappen_lesen(urllib.parse.urlparse(self.path))
         if _ist_knotenweg(weg.path):
             self._knotenweg_lesen(weg.path, urllib.parse.parse_qs(weg.query))
             return
@@ -2904,6 +3099,10 @@ class Flaeche(BaseHTTPRequestHandler):
         # Knoten ohne `?ordner=`; sie sollen die Mappe zeigen, die zuletzt auf der Seite offen
         # war. Gemerkt nur, was sich oeffnen liess — eine Fehleingabe verschiebt nichts.
         type(self).zuletzt_geoeffnet = str(ordner)
+        # WAS AM RECHNER OFFEN WAR, BLEIBT FUER DIE GERAETE BEKANNT (A1471), auch wenn danach
+        # jemand eine andere Mappe oeffnet.
+        if self._am_rechner():
+            type(self).am_rechner_geoeffnet |= {str(Path(ordner).resolve())}
 
     def _warteschlange(self, weg) -> None:
         """``GET /api/warteschlange?ordner=`` — das Nachsehen der Seite (A0834).
@@ -2966,9 +3165,10 @@ class Flaeche(BaseHTTPRequestHandler):
     def _mappe_beim_namen(self, kennung) -> Path:
         """Die Mappe mit dieser Kennung (:func:`aiimaging.mappenpaket.finde`)."""
         try:
-            return mappenpaket.finde(kennung, self.ordner, type(self).zuletzt_geoeffnet)
+            mappe = mappenpaket.finde(kennung, self.ordner, type(self).zuletzt_geoeffnet)
         except mappenpaket.MappenpaketError as fehler:
             raise knotenweg.KnotenwegError(str(fehler), fehler.code) from fehler
+        return mappe if self._am_rechner() else self._ohne_verweis_hinaus(mappe)
 
     def _mappenpaket_lesen(self, pfad: str, frage: dict) -> None:
         """Die drei Wege von «An den Mac holen» (Schritt 3) — lesen nur."""
@@ -2984,6 +3184,8 @@ class Flaeche(BaseHTTPRequestHandler):
             ziel = mappenpaket.datei(ordner, (frage.get("weg") or [None])[0])
         except mappenpaket.MappenpaketError as fehler:
             raise knotenweg.KnotenwegError(str(fehler), fehler.code) from fehler
+        if not self._modell_darf_hinaus(ziel, ordner):
+            return
         typ = "model/gltf-binary" if ziel.suffix.lower() == ".glb" else BILDTYPEN.get(
             ziel.suffix.lower(), "application/octet-stream")
         self._sende_datei_strom(ziel, typ)
@@ -3147,7 +3349,8 @@ class Flaeche(BaseHTTPRequestHandler):
                 if glb is None:
                     self._fehler("Die Mappe hat noch kein glb.", 404)
                     return
-                self._sende_datei_strom(glb, "model/gltf-binary")
+                if self._modell_darf_hinaus(glb, ordner):
+                    self._sende_datei_strom(glb, "model/gltf-binary")
             else:
                 self._knotenseite(pfad)
         except knotenweg.KnotenwegError as fehler:
@@ -3462,6 +3665,7 @@ class Flaeche(BaseHTTPRequestHandler):
             except ValueError as fehler:
                 raise knotenweg.KnotenwegError(f"Die Szene ist kein JSON: {fehler}") \
                     from fehler
+            self._szene_nur_aus_mappen(szene, ablage)
             dateiname, modell = felder.get("model", (None, None))
             # DIE SKIZZE REIST MIT (Demobefund 25.10.2026): nur gelesen; ob sie gilt, entscheidet
             # `lege_an` — und nur mit Mappe am Mac.
@@ -3590,6 +3794,7 @@ class Flaeche(BaseHTTPRequestHandler):
         # als JSON — die Zeile darunter wuerde ihn als unlesbar abweisen.
         weg_knoten = urllib.parse.urlparse(self.path).path
         if _ist_knotenweg(weg_knoten):
+            self._nur_mappen_lesen(urllib.parse.urlparse(self.path))
             self._knotenweg_handeln(weg_knoten, laenge)
             return
         try:
@@ -3605,7 +3810,7 @@ class Flaeche(BaseHTTPRequestHandler):
         if methode is None:
             self._fehler(f"Unbekannter Weg: {weg}", 404)
             return
-        getattr(self, methode)(wunsch)
+        getattr(self, methode)(self._nur_mappen_schreiben(wunsch, weg))
 
     def _verbinden(self, wunsch: dict) -> None:
         """Das erste Verbinden: eine kurze Zahl gegen das lange Kennwort.
@@ -4908,6 +5113,7 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
                   {"ordner": Path(ordner) if ordner else None,
                    # JE SERVER, nicht in der Grundklasse (Entscheid 85 B).
                    "zuletzt_geoeffnet": None,
+                   "am_rechner_geoeffnet": frozenset(),
                    # DAS LADEN AM MODELL-KNOTEN je Server (Entscheid 90), wie oben.
                    "modell_laden": None,
                    "modell_faden": None,
@@ -5203,6 +5409,11 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
                          "und dort abgelegt (nur für den eigenen Benutzer lesbar). Für den "
                          "Dauerbetrieb hinter einer Weiterleitung — das Kennwort übersteht "
                          "einen Neustart.")
+    ap.add_argument("--kennwort-erneuern", action="store_true",
+                    help="Ein Gerät ist verloren: in die Datei von --kennwort-datei ein neues "
+                         "Kennwort schreiben und aufhören. Danach den Dienst neu starten, dann "
+                         "ist jedes Gerät ausgesperrt, bis es neu gekoppelt ist. Siehe "
+                         "betrieb/README.md, «Gerät verloren?».")
     ap.add_argument("--kopplung", action="store_true",
                     help="Eine sechsstellige Zahl anzeigen, mit der sich ein Gerät "
                          "EINMAL verbinden darf. Sie gilt zwei Minuten.")
@@ -5239,6 +5450,20 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
         adresse = ALLE_ADRESSEN
     else:
         adresse = a.adresse if a.adresse is not None else VORGABE_ADRESSE
+    if a.kennwort_erneuern:
+        if not a.kennwort_datei:
+            print("--kennwort-erneuern verlangt --kennwort-datei mit der Datei, die der Dienst "
+                  "benutzt. Erneuert wurde nichts.")
+            return 2
+        try:
+            erneuere_kennwort(a.kennwort_datei)
+        except FlaechenError as fehler:
+            print(str(fehler))
+            return 2
+        print("Das Kennwort ist erneuert. Es gilt erst, wenn der Dienst neu startet. Jetzt neu starten:\n"
+              "    systemctl --user restart visbox-flaeche\n"
+              "Danach ist jedes Gerät ausgesperrt. Kopple die, die du noch hast, mit einer neuen Zahl.")
+        return 0
     kennwort = a.kennwort
     kennwort_aus_datei = None
     if getattr(a, "kennwort_datei", None):
