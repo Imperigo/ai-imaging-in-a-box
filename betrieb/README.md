@@ -158,5 +158,10 @@ Heim-PC nicht. Zwei Dinge dazu:
 * War das iPad vor dem 21.10.2026 direkt mit dem Heim-PC gekoppelt, gehören die drei Schritte oben
   dazu.
 
-**Was konnte das Gerät bis dahin öffnen?** Seit A1471 nur die Mappen, die der Heim-PC kennt. Vorher
-auch andere Ordner, die der Dienst lesen darf.
+**Was konnte das Gerät bis dahin öffnen?** Seit A1471 die Mappen, die der Heim-PC kennt, und keine
+anderen Ordner. Vorher auch andere Ordner, die der Dienst lesen darf.
+
+* **Noch offen (A1492):** Schickt jemand mit dem Gerät eine dafür gebaute Modelldatei, kann sie ein Bild
+  von ausserhalb der Mappen in das Ergebnis ziehen. Dafür muss er wissen, wo das Bild liegt.
+* **Auch die Nachbarn:** Öffnest du am Heim-PC eine Mappe an einem anderen Ort, sehen die Geräte auch
+  die Mappen daneben, bis du die nächste öffnest.
