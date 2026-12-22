@@ -2034,7 +2034,8 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
                     gruppe["skizze"] = plan["skizze"]
                 _melde_sicher(melder, {"art": "variante_beginnt", "nummer": nummer,
                                        "von": len(plaene), "gruppe": gruppe_id})
-            lauf = kette.fuehre_aus(plan["graph"], ausfuehrer=tabelle, cache=cache,
+            lauf = kette.fuehre_aus(plan["graph"], ausfuehrer=tabelle,
+                                    cache=_ohne_altes_urteil(cache, plan["graph"], p, wurzel),
                                     melder=melder, abbrechen=abbrechen,
                                     out_dir=str(wurzel / "laeufe"))
             laeufe.append(lauf)
@@ -2178,6 +2179,50 @@ def _mit_bildabdruck(tabelle: dict) -> dict:
             antwort = {**antwort, projekt.BILD_ABDRUCK: abdruck}
         return antwort
     return {**tabelle, kette.ART_QA: mit_abdruck}
+
+
+class _OhneAltesUrteil:
+    """Ein Zwischenspeicher, in dem ein altes Urteil kein Treffer ist (A1453).
+
+    Alt heisst: Das Urteil trägt keine Prüfsumme, das Bild in der Mappe aber wurde schon mit einer
+    beurteilt. Niemand weiss dann, ob das Urteil zu der Datei gehört, die da liegt. Es gilt als nicht
+    gemessen, und die Kette misst neu. Alles andere geht unverändert durch."""
+
+    def __init__(self, cache, graph, bilder: set, wurzel: Path):
+        self.cache, self.graph, self.bilder, self.wurzel = cache, graph, bilder, wurzel
+
+    def lege_ab(self, schluessel, ergebnis, *, zusagen=()):
+        return self.cache.lege_ab(schluessel, ergebnis, zusagen=zusagen)
+
+    def hole(self, schluessel):
+        eintrag = self.cache.hole(schluessel)
+        if (isinstance(eintrag, dict) and eintrag.get("art") == kette.ART_QA
+                and not (eintrag.get("ausgaben") or {}).get(projekt.BILD_ABDRUCK)
+                and self._bild_zu(schluessel) in {None, *self.bilder}):
+            return None
+        return eintrag
+
+    def _bild_zu(self, schluessel) -> str | None:
+        """Welches Bild der Mappe die Prüfung mit diesem Schlüssel ansieht. Es steht im Speicher, denn
+        der Bildknoten kommt vor der Prüfung dran. Die Schlüssel werden erst hier gebildet: Gebraucht
+        werden sie nur für ein Urteil ohne Prüfsumme. ``None`` heisst unbekannt: Auch dann wird gemessen."""
+        schluessel_von = {}
+        for kid in self.graph.topologische_reihenfolge():
+            davor = self.graph.vorgaenger(kid)
+            schluessel_von[kid] = kette._knoten_hash(
+                self.graph.knoten[kid], [schluessel_von[v] for v in davor])
+            if schluessel_von[kid] == schluessel and len(davor) > 1:
+                bild = self.cache.hole(schluessel_von[davor[1]]) or {}
+                bild = (bild.get("ausgaben") or {}).get("bild_png")
+                return projekt.pfad_fuer_die_mappe(bild, self.wurzel) if bild else None
+        return None
+
+
+def _ohne_altes_urteil(cache, graph, p: dict, wurzel: Path):
+    """Der Zwischenspeicher für diesen Lauf. Führt kein Bild der Mappe eine Prüfsumme, ist es
+    derselbe: Eine ältere Mappe misst nicht mehr als bisher."""
+    bilder = {b.get("bild") for b in p.get("bilder") or [] if projekt.fuehrt_bildsumme(b)}
+    return _OhneAltesUrteil(cache, graph, bilder, wurzel) if cache is not None and bilder else cache
 
 
 def _vermerke_und_speichere(p: dict, wurzel: Path, gerechnet: list, stand, *,

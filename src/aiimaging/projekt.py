@@ -145,6 +145,10 @@ GLB_FEHLT = "fehlt"
 #: das Urteil gehört (A1369). Ältere Mappen führen ihn nicht; dann gilt das Urteil wie bisher.
 BILD_ABDRUCK = "bild_abdruck"
 
+#: Steht an einem Eintrag **ohne** Prüfsumme, der schon eine führte (A1453): Ein Lauf dazwischen
+#: scheiterte oder wurde angehalten. Ein altes Urteil ohne Prüfsumme gilt auch dann nicht wieder.
+BILD_ABDRUCK_FRUEHER = "bild_abdruck_frueher"
+
 
 def glb_abdruck(pfad) -> dict:
     """Der Abdruck der glb **in** der Mappe: Grösse, Änderungszeit und Summe.
@@ -210,6 +214,12 @@ def bild_summe(eintrag) -> str | None:
     ab = eintrag.get(BILD_ABDRUCK) if isinstance(eintrag, dict) else None
     summe = ab.get("summe") if isinstance(ab, dict) else None
     return summe if isinstance(summe, str) and summe else None
+
+
+def fuehrt_bildsumme(eintrag) -> bool:
+    """Ob dieses Bild je mit Prüfsumme beurteilt wurde, auch wenn es gerade kein Urteil hat (A1453)."""
+    return bild_summe(eintrag) is not None or (
+        isinstance(eintrag, dict) and eintrag.get(BILD_ABDRUCK_FRUEHER) is True)
 
 
 def _zeitpunkt(ns) -> str:
@@ -1472,6 +1482,8 @@ def vermerke_bild(projekt: dict, *, bild: str, schicht: str, urteil=None,
         # DAS URTEIL GEHÖRT ZU DIESER DATEI (A1369). Kein Abdruck, keine Behauptung: Aus der Datei,
         # die gerade da liegt, wird er nie gebildet, sie kann inzwischen eine andere sein.
         eintrag[BILD_ABDRUCK] = dict(abdruck)
+    elif vorher is not None and fuehrt_bildsumme(projekt["bilder"][vorher]):
+        eintrag[BILD_ABDRUCK_FRUEHER] = True
     if vorher is not None:
         # AN DERSELBEN STELLE, nicht hinten angehaengt. Die Reihenfolge einer
         # Bilderliste ist eine Auskunft — wer sie beim Neurechnen umstellt, nimmt sie ihr.
