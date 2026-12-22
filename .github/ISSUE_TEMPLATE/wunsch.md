@@ -13,9 +13,8 @@ BITTE ZUERST LESEN — sonst kostet der Vorschlag Sie mehr Zeit, als er bringt:
   Plan steht, hat Vorrang (docs/PLAN_BIS_FEBRUAR_2027.md). Ein guter Vorschlag kann
   liegen bleiben, ohne dass etwas mit ihm falsch ist. Ab dem 1. Februar 2027 kommt
   kein neues Merkmal mehr dazu.
-* Zielhardware ist ein Laptop (MacBook M1 Max), nicht eine Arbeitsstation mit grosser
-  Grafikkarte. Was nur auf schneller Hardware erträglich ist, ist hier kein fertiges
-  Merkmal.
+* Erstes Zielgerät ist ein Heim-PC mit Grafikkarte. Ein Laptop (MacBook M1 Max) kommt
+  danach. Schreiben Sie dazu, auf welchem Gerät Sie den Wunsch brauchen.
 * Regel 3: keine echten Projektdaten, keine Büro-, Kunden- oder Projektnamen, keine
   absoluten Pfade mit einem Benutzernamen darin.
 

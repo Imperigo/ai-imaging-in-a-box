@@ -43,15 +43,22 @@ was gebaut wird — nicht die Reihenfolge der eingehenden Pull Requests. Ein gut
 Beitrag, der nicht auf dem Plan steht, kann **liegen bleiben**, ohne dass etwas mit ihm
 falsch ist.
 
-Darum: **Erst ein Issue, dann Code.** Bei allem, was grösser ist als eine Zeile.
+Darum: **Erst ein Issue, dann Code.** Bei allem, was grösser ist als eine Zeile. Wo Sie
+einen Fehler melden und was dazugehört, steht in
+[`docs/FEHLER_MELDEN.md`](docs/FEHLER_MELDEN.md)
+([English](docs/FEHLER_MELDEN.en.md)). Ein Issue darf englisch sein, dafür gibt es eigene
+Vorlagen; für den Code gilt Punkt 1.
 
 Ab dem 1. Februar 2027 wird kein neues Merkmal mehr aufgenommen. Fehlerbehebungen
 weiterhin.
 
-### 3 · Es gibt heute keine CI. Sie sind die CI.
+### 3 · GitHub prüft nach. Zuerst prüfen Sie.
 
-Kein Lauf prüft Ihren Pull Request automatisch nach. Was Sie nicht selbst laufen
-lassen, hat niemand laufen lassen:
+Bei jedem Schieben und jedem Pull Request läuft
+[«Proben»](.github/workflows/pruefung.yml): die Testsammlung, dazu Proben, Typen und Bau
+der Knotenansicht. Der Lauf hat keine Grafikkarte, kein Blender und keine IFC-Umgebung;
+was die braucht, meldet er als übersprungen. Das hat dann nur geprüft, wer es selbst
+laufen liess. Darum vor dem Pull Request:
 
 ```
 python3 -m pytest
