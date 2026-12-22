@@ -6,10 +6,14 @@ der echte Lauf gegen den Stellvertreter aus A1206.
 """
 from __future__ import annotations
 
+import dataclasses
+import io
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -114,6 +118,116 @@ def test_ist_der_blender_ordner_eingehaengt_wird_nichts_geladen(lauf, monkeypatc
     assert not [u for u in geladen if T.TOP in u]
 
 
+# ------------------------------------------------ Satz 1, Patch 0002: was Blender selbst anlegt, und der Inhalt
+QUELLE, UEBERSETZT = "5.2/scripts/start.py", "5.2/scripts/__pycache__/start.cpython-313.pyc"
+
+
+@pytest.fixture
+def gestartet(server, tmp_path, monkeypatch):  # noqa: F811
+    """Wie ``_ohne_programm``, nur liegen im Archiv auch eine Python-Quelle und ein Verweis, wie im echten."""
+    puffer = io.BytesIO()
+    with tarfile.open(fileobj=puffer, mode="w:xz") as t:
+        for name, daten in (("blender", b"#!/bin/sh\n"), (QUELLE, b"a = 1\n"), ("lib/libx.so.1", b"eins"),
+                            ("lib/libx.so.2", b"zwei")):
+            info = tarfile.TarInfo(f"{T.TOP}/{name}")
+            info.size, info.mode = len(daten), 0o755
+            t.addfile(info, io.BytesIO(daten))
+        info = tarfile.TarInfo(f"{T.TOP}/lib/libx.so")
+        info.type, info.linkname = tarfile.SYMTYPE, "libx.so.1"
+        t.addfile(info)
+    echt = T._inhalt
+    monkeypatch.setattr(T, "_inhalt", lambda f: puffer.getvalue() if f.schluessel == "blender" else echt(f))
+    T._heim(monkeypatch, tmp_path)
+    lauf = T._lauf(server)
+    return lauf, _ohne_programm(lauf)
+
+
+def _alte(top: Path) -> list[str]:
+    return sorted(p.name for p in top.parent.iterdir() if p.name.startswith(ALT))
+
+
+@pytest.mark.parametrize("stufe", [-1, 1, 2])
+def test_was_python_beim_start_uebersetzt_ist_nichts_eigenes(gestartet, stufe):
+    """Ein einziger Start von Blender legt rund 480 solche Einträge an; sonst blieben jedes Mal 1,2 GB liegen."""
+    lauf, top = gestartet
+    p = py_compile.compile(str(top / QUELLE), optimize=stufe, doraise=True)
+    assert Path(p).parent.name == "__pycache__"
+    rc, aus, fehler = T._holen(lauf)
+    assert rc == 0 and B.da(lauf, "blender") and not (top / UEBERSETZT).parent.exists(), fehler
+    assert _alte(top) == [] and ALT not in aus
+
+
+def test_massgebend_ist_die_quelle_im_archiv_nicht_die_im_alten_ordner(gestartet):
+    lauf, top = gestartet
+    _schreibe(top / UEBERSETZT)
+    (top / QUELLE).unlink()
+    assert T._holen(lauf)[0] == 0 and _alte(top) == [] and (top / QUELLE).is_file()
+
+
+@pytest.mark.parametrize("name", [
+    "5.2/scripts/__pycache__/meins.cpython-313.pyc", "5.2/scripts/__pycache__/notiz.txt",
+    "5.2/scripts/__pycache__/start.py", "5.2/scripts/__pycache__/start.pyc", "5.2/scripts/start.cpython-313.pyc",
+    "5.2/scripts/__pycache__/start.cpython-313.jpg",
+    "5.2/scripts/__pycache__/start.cpython-313.pyc/foto.jpg", "5.2/scripts/__pycache__/fotos/start.cpython-313.pyc",
+    "5.2/addons/meins/__pycache__/start.cpython-313.pyc", "__pycache__/start.cpython-313.pyc"])
+def test_alles_andere_in_pycache_bleibt_eigenes(gestartet, name):
+    lauf, top = gestartet
+    _schreibe(top / UEBERSETZT) if not name.startswith(UEBERSETZT) else None
+    _schreibe(top / name)
+    assert T._holen(lauf)[0] == 0
+    assert _alte(top) == [ALT] and (top.with_name(ALT) / name).read_bytes() == b"meins"
+
+
+@pytest.mark.parametrize("was", ["Ordner", "Datei"])
+def test_ein_verweis_statt_des_uebersetzten_bleibt_eigenes(gestartet, tmp_path, was):
+    lauf, top = gestartet
+    ziel = _schreibe(tmp_path / "eigene" / Path(UEBERSETZT).name)
+    p = top / UEBERSETZT
+    p, ziel = (p.parent, ziel.parent) if was == "Ordner" else (p, ziel)
+    p.parent.mkdir(exist_ok=True)
+    p.symlink_to(ziel)
+    assert T._holen(lauf)[0] == 0 and _alte(top) == [ALT] and ziel.exists()
+    assert os.readlink(top.with_name(ALT) / p.relative_to(top)) == str(ziel)
+
+
+def test_gleich_gross_und_gleich_alt_ist_noch_nicht_gleich(gestartet):
+    lauf, top = gestartet
+    p = top / QUELLE
+    vorher = p.stat()
+    p.write_bytes(b"a = 2\n")
+    os.utime(p, ns=(vorher.st_atime_ns, vorher.st_mtime_ns))
+    assert T._holen(lauf)[0] == 0 and (top.with_name(ALT) / QUELLE).read_bytes() == b"a = 2\n"
+
+
+def test_ein_verweis_ins_leere_auf_dem_ablagenamen_bleibt(gestartet, tmp_path):
+    lauf, top = gestartet
+    _schreibe(top / "foto.jpg")
+    top.with_name(ALT).symlink_to(tmp_path / "nicht-da")
+    assert T._holen(lauf)[0] == 0 and _alte(top) == [ALT, f"{ALT}-2"]
+    assert os.readlink(top.with_name(ALT)) == str(tmp_path / "nicht-da")
+    assert (top.with_name(f"{ALT}-2") / "foto.jpg").read_bytes() == b"meins"
+
+
+def test_eingehaengtes_im_alten_ordner_gilt_als_eigenes(gestartet, monkeypatch):
+    """Auch wenn der Inhalt zufällig gleich ist: Was darunter liegt, ist eine andere Platte."""
+    lauf, top = gestartet
+    _haenge_ein(monkeypatch, top / "lib")
+    assert T._holen(lauf)[0] == 0 and _alte(top) == [ALT]
+    assert (top.with_name(ALT) / "lib" / "libx.so.1").read_bytes() == b"eins"
+
+
+def test_ein_umgebogener_verweis_ist_etwas_eigenes(gestartet):
+    lauf, top = gestartet
+    (top / "lib" / "libx.so").unlink()
+    (top / "lib" / "libx.so").symlink_to("libx.so.2")
+    assert T._holen(lauf)[0] == 0 and os.readlink(top.with_name(ALT) / "lib" / "libx.so") == "libx.so.2"
+
+
+def test_unveraendert_samt_verweis_wird_ersetzt(gestartet):
+    lauf, top = gestartet
+    assert T._holen(lauf)[0] == 0 and _alte(top) == [] and os.readlink(top / "lib" / "libx.so") == "libx.so.1"
+
+
 # ------------------------------------------------------------------------------------- Satz 2
 FREMD = ["plan.teil", "himmel/plan.teil", "umfeld/baum.glb.teil", "material/_zips/eigenes.zip.teil",
          "blender/skizze.teil", f"umfeld/{B.DATEIEN[1].datei}.teil", "blender/.entpackt-fotos/a.jpg",
@@ -158,6 +272,18 @@ def test_die_eigenen_halben_dateien_kommen_alle_weg(tmp_path):
     B._halbe_weg(tmp_path)
     assert [p for p in tmp_path.rglob("*") if not p.is_dir()] == []
     assert not list((tmp_path / "blender").glob(".entpackt-*"))
+
+
+def test_geraeumt_wird_nach_der_tabelle_des_laufs(server, tmp_path, monkeypatch):  # noqa: F811
+    """Ein Lauf mit eigener Tabelle räumt deren Namen, nicht die der eingebauten."""
+    T._heim(monkeypatch, tmp_path)
+    alt = next(f.datei for f in B.DATEIEN if f.schluessel == "himmel")
+    lauf = T._lauf(server, dateien=T._dateien(
+        server, aendere=lambda f: dataclasses.replace(f, datei=f"neu_{alt}") if f.datei == alt else f))
+    _ohne_programm(lauf)
+    eigen = _schreibe(lauf.ordner / "himmel" / f"neu_{alt}.teil")
+    fremd = _schreibe(lauf.ordner / "himmel" / f"{alt}.teil")
+    assert T._holen(lauf)[0] == 0 and not eigen.exists() and fremd.exists()
 
 
 def test_der_lauf_legt_keine_halbe_datei_unter_einem_unbekannten_namen_an(lauf, monkeypatch):
