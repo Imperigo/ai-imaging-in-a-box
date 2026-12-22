@@ -30,6 +30,9 @@
        «Zeichen»). Derselbe Wert wie im iPad-Entwurf. Es ist KEIN viertes Urteil — ein
        Entwurf ist nicht gemessen; das Blau sagt nur, warum. */
     --entwurf: #6fb3d2;
+    /* PETROL HEISST BEDIENUNG (Owner-Entscheide K3 und K8, 24.11.2026: Akzent dunkel #57B6C2).
+       Bisher nur am Fokusring der Klappzeilen (A0847). */
+    --bedienung: #57b6c2;
   }
   * { box-sizing: border-box; }
   body {
@@ -264,6 +267,12 @@
   .knoten { display: block; }
   .knoten > .zeile { display: flex; gap: 10px; align-items: baseline; cursor: pointer; }
   .knoten > .zeile:hover .art { color: #fff; }
+  /* DIE KLAPPZEILE IST EIN KNOPF (A0847, Audit 24.11.2026 Station 3): Tab erreicht sie, Enter
+     und Leertaste schalten sie, und ein Hilfsmittel liest «ausgeklappt» oder «eingeklappt».
+     Aussehen wie die Zeile davor: ohne Rahmen, Grund und Innenabstand eines Knopfs. */
+  .knoten > button.zeile { width: 100%; margin: 0; padding: 0; border: 0; border-radius: 4px;
+                           background: none; color: inherit; font: inherit; text-align: left; }
+  .knoten > button.zeile:focus-visible { outline: 2px solid var(--bedienung); outline-offset: 2px; }
   .felder { margin: 8px 0 10px 12px; padding-left: 12px; border-left: 2px solid var(--rand);
             display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; }
   .felder label { font-size: 13px; color: var(--leise); font-family: ui-monospace, Menlo, monospace; }
@@ -940,13 +949,16 @@ function zeigeBaum(d) {
     }
   }
 
+  let gruppe = 0;
   for (const k of d.knotenbaum) {
     const block = feld("div", "knoten");
-    const zeile = feld("div", "zeile");
+    const eigene = felderJeKnoten.get(k.id) || [];
+    // Nur eine Zeile, die etwas aufklappt, ist ein Knopf (A0847); die anderen bleiben Text und
+    // bekommen keinen Tab-Stopp, der nichts tut.
+    const zeile = feld(eigene.length ? "button" : "div", "zeile");
     zeile.append(feld("span", "art", k.art));
     zeile.append(feld("span", "von",
       k.eingaenge.length ? "aus " + k.eingaenge.join(", ") : "Anfang"));
-    const eigene = felderJeKnoten.get(k.id) || [];
     zeile.append(feld("span", "von", eigene.length ? eigene.length + " Einstellungen" : ""));
     const marke = feld("span", "von");
     zeile.append(marke);
@@ -958,7 +970,14 @@ function zeigeBaum(d) {
     felder.append(...eingaben.flat());
     feldgruppen.push({marke, eingaben: eingaben.map(([, e]) => e)});
     if (eigene.length) {
-      zeile.addEventListener("click", () => { felder.hidden = !felder.hidden; });
+      felder.id = "gruppe-" + (++gruppe);
+      zeile.type = "button";
+      zeile.setAttribute("aria-controls", felder.id);
+      zeile.setAttribute("aria-expanded", "false");
+      zeile.addEventListener("click", () => {
+        felder.hidden = !felder.hidden;
+        zeile.setAttribute("aria-expanded", String(!felder.hidden));
+      });
       block.append(felder);
     }
     ziel.append(block);
