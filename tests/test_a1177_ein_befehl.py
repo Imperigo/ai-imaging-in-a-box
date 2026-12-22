@@ -73,6 +73,12 @@ def _anschluss_frei(port: int) -> bool:
         return True
 
 
+def _ohne_pythonpath() -> dict:
+    """A1380: mit ``PYTHONPATH=src`` fand die venv ``aiimaging`` im Quellbaum statt in sich, und die Beilage landete
+    unter ``src/aiimaging/_beilage/``."""
+    return {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+
 def _baue_venv(ziel: Path, mit_beilage: bool) -> Path:
     """Frische venv, Visbox mit ``pip install --no-deps`` darin. Gibt den Python-Pfad zurück.
 
@@ -85,18 +91,18 @@ def _baue_venv(ziel: Path, mit_beilage: bool) -> Path:
     # an, und die gehören nicht in den Checkout.
     q = ziel.parent / (ziel.name + "-quelle")
     q.mkdir()
+    # ``_beilage``: ein im Quellbaum liegen gebliebener Ordner (vor A1380) gehört nicht in die venv.
     shutil.copytree(WURZEL / "src", q / "src",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "_beilage"))
     for datei in ("pyproject.toml", "README.md"):
         shutil.copy2(WURZEL / datei, q / datei)
     r = subprocess.run([str(python), "-m", "pip", "install", "--no-deps", "--quiet",
                         "--disable-pip-version-check", str(q)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=_ohne_pythonpath())
     assert r.returncode == 0, "pip install --no-deps scheiterte:\n" + r.stderr[-1500:]
     if mit_beilage:
-        paket = Path(subprocess.run(
-            [str(python), "-c", "import aiimaging,sys;print(aiimaging.__file__)"],
-            capture_output=True, text=True, check=True).stdout.strip()).parent
+        paket = _paketordner(python)
+        assert paket.is_relative_to(ziel.resolve()), f"aiimaging kommt nicht aus der venv: {paket}"
         for name in ("oberflaeche", "tools"):
             shutil.copytree(WURZEL / name, paket / "_beilage" / name,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -420,8 +426,10 @@ _LANGSAMER_ABHOLER = (
 
 
 def _paketordner(python: Path) -> Path:
+    """Der Paketordner in der venv, nie der des Quellbaums (A1380)."""
     return Path(subprocess.run([str(python), "-c", "import aiimaging;print(aiimaging.__file__)"],
-                               capture_output=True, text=True, check=True).stdout.strip()).parent
+                               capture_output=True, text=True, check=True,
+                               env=_ohne_pythonpath()).stdout.strip()).resolve().parent
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen und Signale gibt es dort so nicht")
@@ -562,8 +570,7 @@ def test_fehlt_die_flaeche_endet_visbox_mit_zwei_und_einem_satz(venv_nackt, tmp_
 
 def test_fehlt_nur_der_abholer_hilft_der_satz_mit_ohne_abholer(venv_voll, tmp_path):
     """Fläche da, Abholer nicht auffindbar: 2, ein Satz, und ``--ohne-abholer`` wird genannt."""
-    voll = Path(subprocess.run([str(venv_voll), "-c", "import aiimaging;print(aiimaging.__file__)"],
-                               capture_output=True, text=True, check=True).stdout.strip()).parent
+    voll = _paketordner(venv_voll)
     weg = voll / "_beilage" / "tools" / "abholen.py"
     versteckt = weg.with_name("abholen.py.versteckt")
     weg.rename(versteckt)       # nur die Kopie in der venv dieser Probe, nie ein Repo-Stück

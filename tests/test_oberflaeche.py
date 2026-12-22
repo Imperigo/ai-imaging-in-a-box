@@ -55,6 +55,8 @@ def test_der_kern_weiss_von_der_flaeche_nichts():
     """
     funde = []
     for datei in (WURZEL / "src" / "aiimaging").rglob("*.py"):
+        if "_beilage" in datei.parts:   # eine Kopie der Fläche, nie eingecheckt (test_a1380_beilage)
+            continue
         quelle = datei.read_text(encoding="utf-8")
         if "oberflaeche" in quelle and "src" not in datei.name:
             funde.append(datei.name)
