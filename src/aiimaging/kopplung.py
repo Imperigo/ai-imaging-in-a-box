@@ -77,13 +77,14 @@ from datetime import datetime, timedelta
 __all__ = [
     "FRIST_S", "PIN_STELLEN", "VERSUCHE",
     "DROSSEL_ANGEFORDERT_S", "DROSSEL_HOECHSTENS_S", "FRIST_ANGEFORDERT_S",
-    "UNGENUTZT_FREI", "VERSUCHE_ANGEFORDERT",
+    "FRIST_SCHLUESSEL_S", "RUHE_S", "UNGENUTZT_FREI", "VERSUCHE_ANGEFORDERT",
     "SATZ_FUER_DEN_MAC_ANGEFORDERT", "drossel_nach", "naechste_anforderung_in",
     "GRUND_ABGELAUFEN", "GRUND_AUFGEBRAUCHT", "GRUND_FALSCH", "GRUND_VERBRAUCHT",
     "SATZ_FUER_DAS_GERAET",
     "SATZ_FUER_DAS_GERAET_VOM_MAC",
     "STAND_ABGELAUFEN", "STAND_AUFGEBRAUCHT", "STAND_OFFEN", "STAND_VERBRAUCHT",
-    "Kopplung", "KopplungError", "eroeffne", "pruefe", "schliesse", "stand",
+    "Kopplung", "KopplungError", "Schluessel", "eroeffne", "eroeffne_schluessel", "pruefe",
+    "pruefe_schluessel", "schliesse", "schluessel_gilt", "stand", "ungenutzt_nach",
 ]
 
 
@@ -132,6 +133,16 @@ DROSSEL_ANGEFORDERT_S = 30.0
 UNGENUTZT_FREI = 10
 #: Länger als eine Stunde wartet niemand. Das sind höchstens 24 Zahlen am Tag, in 30 Tagen rund 0,2 %.
 DROSSEL_HOECHSTENS_S = 3600.0
+#: So lange nach der letzten ausgegebenen Zahl beginnt der Zähler wieder bei null (A1482). Kürzer
+#: darf es nicht sein: Nach einem Tag Pause gibt es zwölf Zahlen schneller als sonst, die Pause selbst
+#: kostet aber vierundzwanzig. Wer wartet, rät also seltener und nicht öfter.
+RUHE_S = 86400.0
+
+#: DER LANGE SCHLÜSSEL FÜR DEN BESITZER (A1482). Die Zahl schliessen drei oder fünf falsche Eingaben,
+#: von wem auch immer; wer stört, sperrt damit auch den Besitzer aus. 256 zufällige Bit lassen sich
+#: nicht erraten, darum zählt hier niemand Fehlversuche, und keiner schliesst ihn.
+FRIST_SCHLUESSEL_S = 300.0
+_SCHLUESSEL_BYTES = 32
 
 STAND_OFFEN = "offen"
 STAND_ABGELAUFEN = "abgelaufen"
@@ -339,6 +350,44 @@ def drossel_nach(ungenutzt: int) -> float:
         return DROSSEL_ANGEFORDERT_S
     # Der Exponent ist begrenzt: 2.0 ** 1100 wäre ein OverflowError.
     return min(DROSSEL_HOECHSTENS_S, FRIST_ANGEFORDERT_S * 2.0 ** min(darueber, 16))
+
+
+def ungenutzt_nach(ungenutzt: int, letzte_um, *, jetzt=None) -> int:
+    """Der Zähler für :func:`drossel_nach`: null, wenn seit der letzten Zahl :data:`RUHE_S` vergingen.
+
+    ``letzte_um`` ist die stetige Uhr bei der letzten **ausgegebenen** Zahl, gleich wer sie holte.
+    """
+    if letzte_um is not None and _uhr(jetzt) - float(letzte_um) >= RUHE_S:
+        return 0
+    return int(ungenutzt)
+
+
+@dataclass
+class Schluessel:
+    """Ein langer Schlüssel zum Verbinden: gilt kurz und einmal, nur im Arbeitsspeicher."""
+
+    #: Steht nicht in ``repr``, damit ihn auch keine Fehlermeldung nennt.
+    wert: str = field(repr=False)
+    faellig: float
+    verbraucht: bool = False
+
+
+def eroeffne_schluessel(*, jetzt=None) -> Schluessel:
+    return Schluessel(wert=secrets.token_urlsafe(_SCHLUESSEL_BYTES),
+                      faellig=_uhr(jetzt) + FRIST_SCHLUESSEL_S)
+
+
+def schluessel_gilt(schluessel: Schluessel | None, *, jetzt=None) -> bool:
+    return schluessel is not None and not schluessel.verbraucht and _uhr(jetzt) < schluessel.faellig
+
+
+def pruefe_schluessel(schluessel: Schluessel | None, eingabe, *, jetzt=None) -> bool:
+    """Stimmt er? Dann ist er damit verbraucht. Ein falscher Versuch ändert nichts."""
+    if (not schluessel_gilt(schluessel, jetzt=jetzt) or not isinstance(eingabe, str)
+            or not eingabe.isascii() or not hmac.compare_digest(eingabe, schluessel.wert)):
+        return False
+    schluessel.verbraucht = True
+    return True
 
 
 def schliesse(kopplung: Kopplung) -> None:

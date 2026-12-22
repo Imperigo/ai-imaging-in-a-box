@@ -485,7 +485,8 @@ Gerät an `POST /api/verbinden` gegen Benutzer und Kennwort.
 |---|---|
 | Frist | **300 s**, stetige Uhr (`kopplung.FRIST_ANGEFORDERT_S`) |
 | Versuche | **3** (`kopplung.VERSUCHE_ANGEFORDERT`); der Mac zählt selbst mit und meldet nach dem dritten «geschlossen» — der Server sagt es absichtlich nicht |
-| Drossel | höchstens **eine neue Zahl je 30 s** (`kopplung.DROSSEL_ANGEFORDERT_S`), gesetzt. **Nach zehn Zahlen, die niemand brauchte** (`kopplung.UNGENUTZT_FREI`, seit A1470), wächst der Abstand: 5, 10, 20, 40, dann 60 Minuten (`kopplung.drossel_nach`), bis eine angeforderte Zahl gebraucht wird oder der Server neu startet |
+| Drossel | höchstens **eine neue Zahl je 30 s** (`kopplung.DROSSEL_ANGEFORDERT_S`), gesetzt. **Nach zehn Zahlen, die niemand brauchte** (`kopplung.UNGENUTZT_FREI`, seit A1470), wächst der Abstand: 5, 10, 20, 40, dann 60 Minuten (`kopplung.drossel_nach`). Der Zähler steht wieder auf null nach jedem gelungenen Koppeln (auch mit einer Zahl oder dem Schlüssel des Besitzers), 24 Stunden nach der letzten ausgegebenen Zahl (`kopplung.RUHE_S`, seit A1482) oder nach einem Neustart |
+| Der Besitzer | wartet nie: `POST /api/kopplung` mit `{"schluessel": true}`, **nur angemeldet**, gibt statt der Zahl `{"schluessel", "pfad": "/koppeln#…", "gilt_noch_s": 300, "satz"}` (seit A1482). Der Schlüssel hat 256 zufällige Bit, gilt fünf Minuten und einmal, und kein Fehlversuch schliesst ihn. Eingelöst mit `POST /api/verbinden`, Rumpf `{"schluessel": "…"}`, oder im Browser über den Pfad. Am Heim-PC zeigt ihn `python oberflaeche/server.py --koppel-link --kennwort-datei …`, nie das Fenster des Dienstes |
 | Verbrauch | einmal; eine neue Zahl ersetzt die vorige angeforderte. **Nicht** ersetzt wird eine Zahl des Besitzers, solange sie gilt (`POST /api/kopplung`, `--kopplung`; seit A1470) |
 | Ablehnung | «Das hat nicht geklappt. Am Mac «Neue Zahl anfordern» wählen — sie erscheint am Heim-PC.» |
 
