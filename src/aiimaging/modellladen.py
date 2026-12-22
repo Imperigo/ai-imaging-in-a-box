@@ -426,10 +426,11 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     ablage: Path | None = None
 
     def raeume() -> None:
-        """Nur, was dieses Laden selbst angelegt hat (A1435)."""
+        """Nur, was dieses Laden selbst angelegt hat (A1435), und nie, worauf die Mappe schon zeigt
+        oder zeigen könnte (A1445)."""
         if neu_angelegt:
             _raeume_auf(mappe)
-        elif ablage:
+        elif ablage and not (ersetzen and _zeigt_auf(mappe, ablage)):
             arbeitsgang.raeume_ordner(ablage)
 
     def melde(schritt: str, satz: str, **mehr) -> None:
@@ -595,6 +596,15 @@ def _durchgereicht_untauglich(endung: str, inhalt: bytes) -> str | None:
                     f"(etwa «{fremd[0]}»), die nicht mitkommen. Als eine Datei ausgeben: "
                     f"glTF 2.0 binär (.glb).")
     return None
+
+
+def _zeigt_auf(mappe: Path, ordner: Path) -> bool:
+    """Liegt das Modell der Mappe in ``ordner``? Lässt sie sich nicht lesen, gilt es als ja."""
+    try:
+        pfad = projekt.oeffne(mappe)["projekt"]["modell"]["pfad"]
+        return projekt.loese_pfad(pfad, mappe).resolve().is_relative_to(ordner.resolve())
+    except (projekt.ProjektError, OSError, KeyError, TypeError):
+        return True
 
 
 def _raeume_auf(ordner: Path) -> None:

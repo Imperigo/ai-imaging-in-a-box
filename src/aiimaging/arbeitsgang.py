@@ -61,12 +61,14 @@ import filecmp
 import hashlib
 import inspect
 import json
+import logging
 import math
 import os
 import platform
 import re
 import secrets
 import shutil
+import stat
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -212,8 +214,13 @@ def _importeintrag(modell, bericht: dict, wurzel: Path, *, melder=None, _starte=
 
 #: Wohin :func:`ersetze_modell` die neue glb zuerst schreibt — neben die alte, nicht darüber.
 ZWISCHEN_GLB = ".modell-neu.glb"
-#: Unter diesem Vorsatz wartet die umgewandelte glb der vorigen Fassung, bis gespeichert ist.
-_VORIGE_GLB = ".modell-vorig"
+#: Unter diesem Vorsatz wartet, was am Ort der neuen glb lag, samt der Nummer seiner Fassung und dem
+#: Zeichen der Laufsperre. Steht in ``projekt.json`` noch dieselbe Nummer, wurde nicht gespeichert.
+_VORIGE_GLB = projekt.VORIGE_GLB
+#: Folgt auf diesen Vorsatz, solange die Datei erst zum Teil geschrieben ist.
+_TEIL = "-teil"
+#: So oft versucht :func:`neuer_ordner` es, wenn ein anderer Prozess ``quelle/`` gerade räumt.
+_ANLEGEVERSUCHE = 10_000
 
 
 def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
@@ -245,7 +252,8 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
     selbst liegt, an dem Ort, den die neue glb braucht, kommt zuerst als Kopie nach ``quelle/``:
     das Modell selbst oder seine Umwandlung. ``modell_fassungen`` zeigt dann auf sie. Gelingt die
     Kopie nicht, wird nicht ersetzt. Auch wenn erst das Speichern scheitert, ist die Mappe danach,
-    wie sie war.
+    wie sie war. Brach der Prozess mitten im Tausch ab, meldet :func:`projekt.oeffne` ein
+    verändertes Modell, und das nächste Ersetzen stellt zuerst die alte glb zurück (A1445).
 
     **Unter der Laufsperre** (:func:`_nimm_sperre`): Ein Modell, das während einer Rechnung
     ausgetauscht wird, gäbe Bilder, die unter dem neuen Stand stehen und aus dem alten
@@ -267,6 +275,7 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
     try:
         auf = projekt.oeffne(wurzel)
         p = auf["projekt"]
+        modell = _hole_abgebrochenes_zurueck(p, wurzel, Path(modell))
         zusatz = {"timeout": timeout} if timeout is not None else {}
         _melde_sicher(melder, {"schritt": "umwandeln"})
         try:
@@ -286,7 +295,13 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
             raise
         return {"projekt": p, "import_bericht": bericht, "pfad": pfad, "ersetzt": True}
     finally:
-        _gib_sperre_frei(sperre)
+        # Ein Fehler hier machte aus einem gespeicherten Ersetzen ein gescheitertes. Ohne Laufmarke
+        # (Netzlaufwerk) sperrt die Datei aber bis zur Frist; darum steht er im Protokoll.
+        try:
+            _gib_sperre_frei(sperre)
+        except OSError as fehler:
+            logging.getLogger(__name__).warning("Die Laufsperre liess sich nicht wegräumen",
+                                                exc_info=fehler)
 
 
 def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _starte) -> tuple:
@@ -319,10 +334,13 @@ def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _star
     aufbewahrt = _bewahre_auf(p, wurzel, ziel, neu) if neu or ueberzaehlig else None
     vorige: dict[Path, Path] = {}
     gesetzt: list[Path] = []
+    bisher = projekt.modellfassung(p)
+    stand_nr = p.get("stand_nr") or 0
+    speichert = False
     try:
         for datei, ort in neu.items():
             if ort.exists():
-                beiseite = wurzel / ort.name.replace("modell", _VORIGE_GLB, 1)
+                beiseite = wurzel / ort.name.replace("modell", f"{_VORIGE_GLB}-f{bisher}{_sperrzeichen(wurzel)}", 1)
                 _lege_daneben(ort, beiseite)
                 vorige[beiseite] = ort
             os.replace(datei, ort)
@@ -334,8 +352,22 @@ def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _star
         if umgewandelt:                 # erst jetzt: vorher kann dort ein Verweis nach aussen liegen
             eintrag["glb"] = projekt.pfad_fuer_die_mappe(ziel, wurzel)
         p["import"] = eintrag
+        speichert = True
         pfad = projekt.speichere(p, wurzel)
-    except BaseException:
+    except BaseException as fehler:
+        # EINE KOLLISION HEISST: nicht geschrieben. Drüben liegt die Fassung eines anderen.
+        gespeichert = (_ist_gespeichert(p, wurzel)
+                       if speichert and not isinstance(fehler, projekt.ProjektKollision) else False)
+        if gespeichert is None:         # nichts anfassen; das nächste Ersetzen sieht nach
+            raise
+        if gespeichert:
+            # DER FEHLER KAM NACH DEM SPEICHERN (Sperre lösen, Netzlaufwerk): Die Mappe trägt schon
+            # die neue Fassung. Zurücknehmen hiesse, dass sie auf eine fehlende Datei zeigt.
+            p["stand_nr"], pfad = stand_nr + 1, wurzel / projekt.PROJEKTDATEI
+            _raeume_vorige(vorige, ziel if ueberzaehlig else None)
+            if isinstance(fehler, Exception):
+                return pfad, bericht
+            raise
         # JEDER SCHRITT FUER SICH: Klemmt einer, kommen die anderen trotzdem zurück, und der Satz
         # nennt den ersten Grund. Die Kopie geht nur, wenn das Modell wieder an seinem Ort liegt.
         zurueck = True
@@ -350,9 +382,91 @@ def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _star
             raeume_ordner(aufbewahrt.parent)
         raise
     # AB HIER IST GESPEICHERT: Was sich nicht raeumen laesst, macht das Ersetzen nicht ungeschehen.
-    for datei in [*vorige, *([ziel] if ueberzaehlig else [])]:
-        _still(datei.unlink, missing_ok=True)
+    _raeume_vorige(vorige, ziel if ueberzaehlig else None)
     return pfad, bericht
+
+
+def _raeume_vorige(vorige, ueberzaehlig: Path | None) -> None:
+    for datei in [*vorige, *([ueberzaehlig] if ueberzaehlig else [])]:
+        _still(datei.unlink, missing_ok=True)
+
+
+def _ist_gespeichert(p: dict, wurzel: Path) -> bool | None:
+    """Liegt die Fassung aus ``p`` schon auf der Platte? ``None``: Es liess sich nicht lesen.
+
+    Gefragt wird nach Nummer und Abdruck der Fassung: Ein anderes Fenster kann inzwischen auch
+    gespeichert haben, aber mit der alten oder einer eigenen."""
+    try:
+        drueben = projekt.oeffne(wurzel)["projekt"]
+    except (projekt.ProjektError, OSError):
+        return None
+    return (projekt.modellfassung(drueben) == projekt.modellfassung(p)
+            and _summe(drueben) == _summe(p))
+
+
+def _summe(p: dict) -> str | None:
+    return ((p.get("modell") or {}).get("abdruck") or {}).get("summe")
+
+
+def _sperrzeichen(wurzel: Path) -> str:
+    """``-`` und das Zeichen der Laufsperre, die gerade in der Mappe liegt; leer ohne Sperre."""
+    inhalt = _lies_sperre(wurzel / SPERRDATEI)
+    return "-" + hashlib.sha256(inhalt.encode("utf-8")).hexdigest()[:8] if inhalt else ""
+
+
+def ersetzen_laeuft(wurzel, rest: Path) -> bool:
+    """Hält der Lauf, der ``rest`` beiseite gelegt hat, noch seine Laufsperre? (A1445)
+
+    Lässt sich nicht sagen, ob er noch lebt, gilt er bis zur Frist als laufend, wie überall.
+    """
+    pfad = Path(wurzel) / SPERRDATEI
+    zeichen, inhalt = _sperrzeichen(Path(wurzel)), _lies_sperre(pfad)
+    if not zeichen or not inhalt or not rest.stem.endswith(zeichen):
+        return False
+    lage, alter = _sperrlage(inhalt), _sperralter(pfad)
+    return lage == LAGE_LEBT or (lage == LAGE_UNBEKANNT and (alter is None or alter <= SPERRFRIST_S))
+
+
+def _hole_abgebrochenes_zurueck(p: dict, wurzel: Path, modell: Path) -> Path:
+    """Räumt auf, was ein hart abgebrochenes Ersetzen neben der glb liess (A1445).
+
+    Ist die neue Fassung nicht gespeichert, gehört an den Ort der glb wieder die alte. Sonst käme
+    die neue unter der alten Fassung in den Verlauf. Was inzwischen dort liegt, kommt nach
+    ``quelle/``.
+
+    Returns:
+        Wo ``modell`` jetzt liegt: Wer genau die Datei an diesem Ort laden will, bekommt sie.
+    """
+    ziel, zurueck = wurzel / "modell.glb", {}
+    for datei in sorted(wurzel.glob(_VORIGE_GLB + "*")):
+        m = re.fullmatch(re.escape(_VORIGE_GLB) + r"-f(\d+)(?:-[0-9a-f]{8})?([._].*)", datei.name)
+        if m and int(m[1]) == projekt.modellfassung(p):
+            zurueck[datei] = wurzel / f"modell{m[2]}"
+        else:                                               # gespeichert, oder nur ein Teil
+            _still(datei.unlink, missing_ok=True)
+    vorig = next((datei for datei, ort in zurueck.items() if ort == ziel), None)
+    filecmp.clear_cache()
+    if vorig and ziel.is_file() and not filecmp.cmp(vorig, ziel, shallow=False):
+        # OHNE ABDRUCK GESPEICHERT, während die fremde glb hier lag: Er gehört zu ihr. Berichtigt
+        # wird zuerst; scheitert das, liegt der Rest noch da, und der nächste Versuch holt es nach.
+        einfuhr = p.get("import") or {}
+        falsch = (einfuhr.get("glb_abdruck") or {}).get("summe")
+        if falsch and falsch == projekt.fingerabdruck(ziel)["summe"]:
+            einfuhr["glb_abdruck"] = projekt.glb_abdruck(vorig)
+            projekt.speichere(p, wurzel)
+        from aiimaging.modellladen import QUELLORDNER                      # noqa: PLC0415
+        ordner = neuer_ordner(wurzel / QUELLORDNER, f"f{projekt.modellfassung(p)}")
+        try:
+            _lege_daneben(ziel, ordner / ziel.name)
+        except BaseException:
+            raeume_ordner(ordner)
+            raise
+        if _dieselbe_datei(modell, ziel):
+            modell = ordner / ziel.name
+    for datei, ort in zurueck.items():
+        os.replace(datei, ort)
+        datei.unlink(missing_ok=True)                       # derselbe Inhalt unter zwei Namen
+    return modell
 
 
 def _still(tu, *args, **kw) -> bool:
@@ -365,26 +479,47 @@ def _still(tu, *args, **kw) -> bool:
 
 def _lege_daneben(ort: Path, beiseite: Path) -> None:
     """``ort`` zusätzlich unter dem Namen ``beiseite``: So fehlt ``ort`` in keinem Augenblick, auch
-    nicht, wenn der Prozess hier abbricht."""
+    nicht, wenn der Prozess hier abbricht. Unter ``beiseite`` liegt nie eine halbe Datei."""
     beiseite.unlink(missing_ok=True)
     try:
         os.link(ort, beiseite, follow_symlinks=False)
     except (OSError, NotImplementedError):                  # nicht jedes Dateisystem kann das
-        shutil.copy2(ort, beiseite, follow_symlinks=False)
+        teil = beiseite.with_name(_VORIGE_GLB + _TEIL + beiseite.suffix)
+        try:
+            shutil.copy2(ort, teil, follow_symlinks=False)
+            if not teil.is_symlink():                       # erst ganz auf der Platte, dann der Name
+                with open(teil, "rb+") as datei:
+                    os.fsync(datei.fileno())
+            os.replace(teil, beiseite)
+        except BaseException:
+            _still(teil.unlink, missing_ok=True)
+            raise
 
 
 def neuer_ordner(eltern: Path, name: str) -> Path:
     """Legt ``eltern/name`` neu an, bei belegtem Namen ``name-2`` …: nie einen, den es schon gab,
-    auch nicht, wenn ein anderer Prozess im selben Augenblick dasselbe tut (A1435)."""
-    eltern.mkdir(parents=True, exist_ok=True)
+    auch nicht, wenn ein anderer Prozess im selben Augenblick dasselbe tut (A1435) oder das leere
+    ``eltern`` gerade räumt; dann noch einmal (A1445)."""
     nummer = 1
-    while True:
+    for _ in range(_ANLEGEVERSUCHE):
+        try:
+            eltern.mkdir(parents=True, exist_ok=True)
+        except FileExistsError:
+            try:
+                if not stat.S_ISDIR(os.lstat(eltern).st_mode):
+                    raise                                    # eine Datei oder ein Verweis ins Leere
+            except FileNotFoundError:
+                pass
+            continue
         ordner = eltern / (name if nummer == 1 else f"{name}-{nummer}")
         try:
             ordner.mkdir()
             return ordner
         except FileExistsError:
             nummer += 1
+        except FileNotFoundError:
+            pass
+    raise OSError(errno.EAGAIN, "In diesem Ordner liess sich nichts anlegen", str(eltern))
 
 
 def raeume_ordner(ordner: Path) -> None:
