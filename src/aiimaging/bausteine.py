@@ -50,10 +50,12 @@ import atexit
 import contextlib
 import dataclasses
 import errno
+import filecmp
 import hashlib
 import http.client
 import os
 import platform
+import re
 import select
 import shlex
 import shutil
@@ -952,11 +954,44 @@ def _entpacke_tar(archiv: Path, roh: Path) -> None:
         t.extractall(roh)
 
 
+def _nur_von_visbox(alt: Path, neu: Path) -> bool:
+    """Ob in ``alt`` nichts liegt, was nicht genau so auch in ``neu`` steht, dem eben entpackten Archiv (A1393)."""
+    from aiimaging import gewichte_abruf as regel   # erst hier: das Modul läuft sonst für sich allein
+    if alt.is_symlink() or not alt.is_dir() or regel._fremder_ort(alt):
+        return False
+    for p in alt.rglob("*"):
+        q = neu / p.relative_to(alt)
+        if p.is_symlink() or q.is_symlink():
+            gleich = p.is_symlink() and q.is_symlink() and os.readlink(p) == os.readlink(q)
+        elif p.is_dir():
+            gleich = q.is_dir()
+        else:
+            gleich = p.is_file() and q.is_file() and filecmp.cmp(p, q)
+        if not gleich:
+            return False
+    return True
+
+
+def _beiseite(alt: Path) -> None:
+    """Einen Ordner mit Eigenem umbenennen statt löschen, und es sagen (A1393, E7)."""
+    n, neu = 1, alt.with_name(f"{alt.name}.alt")
+    while os.path.lexists(neu):
+        n += 1
+        neu = alt.with_name(f"{alt.name}.alt-{n}")
+    os.rename(alt, neu)
+    print(f"  Im Ordner «{alt.name}» lag etwas, das nicht von Visbox stammt. Er heisst jetzt «{neu.name}», "
+          "gelöscht wurde nichts.", flush=True)
+
+
 def hole_blender(lauf: Lauf) -> None:
+    from aiimaging import gewichte_abruf as regel
     (f,) = lauf.d("blender")[:1] or (None,)
     if f is None or not f.datei.endswith(".tar.xz"):
         raise Fehler("die Datei in der Tabelle ist kein tar.xz")
     top = f.datei[: -len(".tar.xz")]
+    endgueltig = lauf.ordner / "blender" / top
+    if endgueltig.exists() and not endgueltig.is_symlink() and regel._eingehaengt(endgueltig):
+        raise Fehler(f"der Ordner «{top}» ist eingehängt, dorthin schreibt Visbox nicht; bitte zuerst aushängen")
     archiv = lauf.ordner / "blender" / "_geladen" / f.datei
     lauf.lade(f.adresse, archiv, f.sha256, f.groesse or None)
     roh = Path(tempfile.mkdtemp(prefix=".entpackt-", dir=lauf.ordner / "blender"))
@@ -969,12 +1004,14 @@ def hole_blender(lauf: Lauf) -> None:
         if not binar.is_file():
             raise Fehler(f"im Archiv {f.datei} fehlt {top}/blender")
         binar.chmod(binar.stat().st_mode | 0o100)
-        endgueltig = lauf.ordner / "blender" / top
-        if endgueltig.exists():
-            shutil.rmtree(endgueltig)
+        if os.path.lexists(endgueltig):
+            if _nur_von_visbox(endgueltig, roh / top):
+                regel._entferne(endgueltig)
+            else:
+                _beiseite(endgueltig)
         os.replace(roh / top, endgueltig)
     finally:
-        shutil.rmtree(roh, ignore_errors=True)
+        regel._entferne(roh)
 
 
 def hole_ifc(lauf: Lauf) -> None:
@@ -1272,15 +1309,42 @@ def orte_lesen(ordner: Path) -> tuple[dict[str, str], str | None]:
     return {n: w for n, w in orte.items() if os.path.exists(w)}, None
 
 
-def _halbe_weg(ordner: Path) -> None:
+def _halbe_namen(dateien: tuple) -> list[str]:
+    """Jeder Name, unter dem Visbox im Ordner der Bausteine etwas halb liegen lassen kann (A1393)."""
+    namen = ["umgebung.sh.teil"]
+    for f in dateien:
+        if f.schluessel == "blender":
+            namen.append(f"blender/_geladen/{f.datei}.teil")
+        elif f.schluessel == "material":
+            namen.append(f"material/_zips/{f.datei}.teil")
+            namen += [f"material/{f.name}__{f.datei.removesuffix('.zip')}_{k}.jpg.teil" for k in KARTEN]
+        else:
+            namen.append(f"{f.schluessel}/{f.datei}.teil")
+    return namen
+
+
+def _betretbar(ordner: Path, ziel: Path) -> bool:
+    """Ob vom Ordner der Bausteine bis ``ziel`` nichts eingehängt oder verknüpft ist, wie in A1391."""
+    from aiimaging import gewichte_abruf as regel
+    try:
+        return not any(p.is_symlink() or regel._eingehaengt(p) for p in (ziel, *ziel.parents)
+                       if p.is_relative_to(ordner))
+    except OSError:            # nicht da
+        return False
+
+
+def _halbe_weg(ordner: Path, dateien: tuple = DATEIEN) -> None:
+    """Nur entfernen, was Visbox selbst halb liegen liess; eine fremde «plan.teil» bleibt (A1393)."""
+    from aiimaging import gewichte_abruf as regel
     with _gesperrt():   # A1239: kein Signal hält das Aufräumen an, bis die .teil-Dateien weg sind
-        if not ordner.exists():
-            return
-        for p in ordner.rglob("*"):
-            if p.name.endswith(".teil") and p.is_file():
+        for name in _halbe_namen(dateien):
+            p = ordner / name
+            if p.is_file() and _betretbar(ordner, p.parent):
                 _weg(p)
-            elif p.name.startswith(".entpackt-") and p.is_dir():
-                shutil.rmtree(p, ignore_errors=True)
+        with contextlib.suppress(OSError):   # noch kein Ordner, oder nicht lesbar
+            for p in list((ordner / "blender").iterdir()) if _betretbar(ordner, ordner / "blender") else ():
+                if re.fullmatch(r"\.entpackt-[a-z0-9_]{8}", p.name) and p.is_dir():   # so benennt sie mkdtemp
+                    regel._entferne(p)
 
 
 def holen(lauf: Lauf, *, fragen: bool = False) -> int:
@@ -1345,7 +1409,7 @@ def holen(lauf: Lauf, *, fragen: bool = False) -> int:
             status[k] = ("abgebrochen", f"{b.name}: {e}")
             print(f"Visbox-Bausteine: Baustein {b.name} abgebrochen: {e}. {e.schritt or SATZ_NEU}", file=sys.stderr, flush=True)
         finally:
-            _halbe_weg(lauf.ordner)
+            _halbe_weg(lauf.ordner, lauf.dateien)
     try:
         umgebungsdatei(lauf)
     except OSError as e:
