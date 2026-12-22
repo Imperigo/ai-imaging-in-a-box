@@ -65,6 +65,8 @@
   button:hover { border-color: var(--leise); }
   .leise { color: var(--leise); }
   .satz { color: var(--leise); font-size: 13px; margin-top: 4px; }
+  /* DER GRUND EINES LAUFS kommt aus der Bibliothek und kann lange Wörter tragen (A1195). */
+  #laufsatz { overflow-wrap: anywhere; }
 
   /* DIE DREI ZEICHEN — und sie sind mit ABSICHT verschieden stark.
      Ein ungeprueftes Bild darf nie aussehen wie ein bestandenes, und auch nicht wie
@@ -1128,6 +1130,16 @@ let laufUhr = null;
 // sagt, welche Mappe ihn belegt. Der Satz dazu bleibt stehen, solange dieser andere laeuft.
 let gesehenerLauf = null;
 let abbruchFremd = null;
+// EIN START, DESSEN ENDE DIE SEITE NOCH NICHT GESEHEN HAT (A1195): Ein Lauf kann vorbei sein,
+// bevor das erste Nachsehen kommt. Dann gibt es keine Uhr, und der Kopf blieb auf «rechnet …».
+let endeAusstehend = false;
+
+/** Gescheitert (A1195): eine Ausnahme (`fehler`) oder ein Ergebnis mit `error`. Ein
+ *  angehaltener Lauf ist es nicht, auch wenn sein Ergebnis einen Satz traegt. */
+function laufGescheitert(f) {
+  const e = f.ergebnis;
+  return !!f.fehler || !!(e && (e.error || e.status === "fehler") && e.abgebrochen !== true);
+}
 
 function zeigeLauf(f) {
   const block = $("lauf");
@@ -1151,9 +1163,10 @@ function zeigeLauf(f) {
   const zusatz = (b.art === "skizze" ? " · aus Skizze" : "") +
                  (b.entwurf ? " · Entwurf" : "") +
                  (f.variante ? ` · Variante ${f.variante.nummer} von ${f.variante.von}` : "");
+  const gescheitert = !f.laeuft && laufGescheitert(f);
   $("laufknoten").textContent = f.laeuft
     ? `${f.knotenart || "…"}  (${f.nummer || "?"} von ${f.von || "?"})${zusatz}`
-    : "fertig";
+    : (gescheitert ? "Lauf" : "fertig");
 
   const zeichen = $("laufzeichen");
   zeichen.replaceChildren();
@@ -1172,9 +1185,9 @@ function zeigeLauf(f) {
       : (e ? (angehalten ? "Angehalten — " : "") + `${e.vermerkt} ${e.vermerkt === 1 ? "Bild" : "Bilder"} eingetragen` +
              (e.varianten_nicht_begonnen ? `, ${e.varianten_nicht_begonnen} ${e.varianten_nicht_begonnen === 1 ? "Variante" : "Varianten"} nicht begonnen` : "") +
              (e.error ? " — " + e.error : "") : "");
-    zeichen.classList.add(f.fehler ? "durchgefallen" : (angehalten ? "nicht-gemessen" : "bestanden"));
-    zeichen.textContent = f.fehler ? "fehlgeschlagen" : (angehalten ? "angehalten" : "fertig");
-    if (f.abbruch_verlangt && !angehalten && !f.fehler) {
+    zeichen.classList.add(gescheitert ? "durchgefallen" : (angehalten ? "nicht-gemessen" : "bestanden"));
+    zeichen.textContent = gescheitert ? "fehlgeschlagen" : (angehalten ? "angehalten" : "fertig");
+    if (f.abbruch_verlangt && !angehalten && !gescheitert) {
       // VERLANGT IST NICHT GEWIRKT: Kam der Wunsch nach dem letzten Schritt, lief der Lauf
       // regulaer zu Ende. Das darf nicht aussehen wie ein Abbruch.
       $("abbruchsatz").textContent = "Der Abbruch kam nach dem letzten Schritt — der Lauf war schon fertig.";
@@ -1229,14 +1242,18 @@ async function fortschrittHolen() {
     // nicht am Fenster: Wer die Seite neu laedt, soll nicht denken, sein Lauf sei weg.
     if (f.laeuft && !laufUhr) laufUhr = setInterval(fortschrittHolen, 1000);
 
-    if (!f.laeuft && laufUhr) {
+    if (!f.laeuft && (laufUhr || endeAusstehend)) {
       clearInterval(laufUhr);
       laufUhr = null;
+      endeAusstehend = false;
       $("stand").textContent = f.fehler ? f.fehler : "Lauf beendet.";
       await laden();
+      // DER AUSGANG BLEIBT IM KOPF STEHEN (A1195): `laden` schreibt ihn neu, darum danach.
+      if (laufGescheitert(f)) $("stand").prepend("Lauf fehlgeschlagen. ");
     }
   } catch (fehler) {
     if (laufUhr) { clearInterval(laufUhr); laufUhr = null; }
+    endeAusstehend = false;
     $("stand").textContent = "Der Fortschritt liess sich nicht abfragen: " + fehler;
   }
 }
@@ -1264,6 +1281,7 @@ async function rechnen() {
     if (d.fehler) { $("stand").textContent = d.fehler; return; }
 
     $("stand").textContent = "rechnet …";
+    endeAusstehend = true;
     // EINE SEKUNDE, und die Uhr stellt `fortschrittHolen` selbst. Haeufiger waere eine
     // Anfrage je Bildschirmaufbau fuer eine Zahl, die sich alle paar Sekunden aendert;
     // seltener saehe nach Stillstand aus.
@@ -1732,6 +1750,7 @@ async function skizzeRechnen(skizze, anweisung, entwurf) {
     const d = await antwort.json();
     if (d.fehler) { $("stand").textContent = d.fehler; return; }
     $("stand").textContent = "rechnet …";
+    endeAusstehend = true;
     fortschrittHolen();
   } catch (f) {
     $("stand").textContent = "Der Lauf liess sich nicht starten: " + f;
