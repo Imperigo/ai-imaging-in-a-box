@@ -217,7 +217,7 @@ def test_es_gibt_nur_einen_weg_der_einstellungen_einer_bestehenden_mappe_schreib
     neue an oder geben sie nur dem einen Lauf mit. Kommt ein Weg dazu, braucht er diese Regel."""
     wurzel = Path(__file__).resolve().parents[1]
     stellen = [(d.name, z.strip()) for ort in ("src", "oberflaeche")
-               for d in sorted((wurzel / ort).rglob("*.py"))
+               for d in sorted((wurzel / ort).rglob("*.py")) if "_beilage" not in d.parts   # Kopie der Fläche (A1380)
                for z in d.read_text(encoding="utf-8").splitlines()
                if '["einstellungen"] =' in z and z.strip().startswith(("p[", "projekt[", "frisch["))]
     assert stellen == [("server.py", 'p["einstellungen"] = gemischt')]
