@@ -30,7 +30,7 @@ Dies ist eine technische Aufstellung, keine Rechtsberatung.
 
 2 · Was install-linux.sh vom Paketindex nachlädt
 ------------------------------------------------
-pip holt beim ersten Installieren 62 Pakete vom Standard-Paketindex (pypi.org), jedes
+pip holt beim ersten Installieren 63 Pakete vom Standard-Paketindex (pypi.org), jedes
 in der Fassung und mit der Prüfsumme aus anforderungen-linux.txt. Sie kommen direkt
 von ihren Herausgebern, nicht von Visbox. Ihre Lizenzdateien liegen nach der
 Installation in der Umgebung unter lib/python3.*/site-packages/*.dist-info/, mit drei
@@ -42,7 +42,7 @@ Ausnahmen:
   · tokenizers: keine Lizenzdatei im Paket; die Lizenz (Apache-2.0) steht in den
     Paketmetadaten, Näheres in Abschnitt 3.
 
-a) 44 Pakete freier Lizenz (Paket, Fassung, Lizenz laut Paket und Lizenzdatei):
+a) 45 Pakete freier Lizenz (Paket, Fassung, Lizenz laut Paket und Lizenzdatei):
 
   accelerate              1.15.0        Apache-2.0
   annotated-doc           0.0.5         MIT
@@ -50,14 +50,14 @@ a) 44 Pakete freier Lizenz (Paket, Fassung, Lizenz laut Paket und Lizenzdatei):
   certifi                 2026.7.22     MPL-2.0
   charset-normalizer      3.5.1         MIT
   click                   8.4.2         BSD-3-Clause
-  diffusers               0.39.0        Apache-2.0
+  diffusers               0.41.0        Apache-2.0
   filelock                3.32.3        MIT
   fsspec                  2026.7.0      BSD-3-Clause
   h11                     0.16.0        MIT
   hf-xet                  1.6.0         Apache-2.0
   httpcore                1.0.9         BSD-3-Clause
   httpx                   0.28.1        BSD-3-Clause
-  huggingface-hub         1.28.0        Apache-2.0
+  huggingface-hub         1.32.0        Apache-2.0
   idna                    3.19          BSD-3-Clause
   importlib-metadata      9.0.0         Apache-2.0
   jinja2                  3.1.6         BSD-3-Clause
@@ -81,6 +81,7 @@ a) 44 Pakete freier Lizenz (Paket, Fassung, Lizenz laut Paket und Lizenzdatei):
   sympy                   1.14.0        BSD-3-Clause
   tokenizers              0.22.2        Apache-2.0 (Text nicht im Wheel)
   torch                   2.13.0        Apache-2.0 AND BSD-2/3-Clause AND MIT AND BSL-1.0 u. a. (Abschnitt 4)
+  torchvision             0.28.0        BSD-3-Clause, mit Fremdbibliotheken (Abschnitte 2 b und 4)
   tqdm                    4.70.0        MPL-2.0 AND MIT
   transformers            5.15.0        Apache-2.0
   triton                  3.7.1         MIT (enthält NVIDIA-Werkzeuge, Abschnitt 2)
@@ -98,7 +99,10 @@ b) NVIDIA: 18 Pakete, nicht ausgeliefert, vom Paketindex, Lizenz von NVIDIA.
    Wer sie installiert, nimmt sie unter diesen
    Bedingungen von NVIDIA entgegen. Dazu gehört auch der NVIDIA-Anteil in triton
    (ptxas, cuobjdump, nvdisasm, CUPTI-Bibliotheken, rund 90 MB, ohne eigene
-   Lizenzdatei im triton-Paket).
+   Lizenzdatei im triton-Paket). Ebenso die zwei Bibliotheken von NVIDIA in
+   torchvision (libnvjpeg und libcudart, CUDA 13.0, rund 7 MB, ohne eigene
+   Lizenzdatei im torchvision-Paket): Beide nennt das NVIDIA CUDA Toolkit EULA,
+   das dem Paket nvidia-cuda-runtime beiliegt.
 
   cuda-bindings           13.3.1        NVIDIA Software License
   cuda-pathfinder         1.6.0         Apache-2.0
@@ -151,6 +155,17 @@ b) NVIDIA: 18 Pakete, nicht ausgeliefert, vom Paketindex, Lizenz von NVIDIA.
   libgomp (GPL-3.0-or-later WITH GCC-exception-3.1) und unter third_party/ den Text
   der GPL-3.0 für ein Testverzeichnis mit, dessen Code nicht im Wheel liegt.
   Einordnung: docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md, §4.1 und §4.2.
+- torchvision bringt unter torchvision.libs/ und in image.so fremde Bibliotheken mit,
+  legt aber nur seine eigene Lizenz bei: libjpeg-turbo 3.1.3 (IJG, BSD-3-Clause, Zlib),
+  libpng 1.6.56 (PNG Reference Library License version 2), libwebp 1.6.0 mit
+  libsharpyuv (BSD-3-Clause), zlib 1.3.2 (Zlib), giflib 5.2.2 (MIT), dazu die zwei
+  Bibliotheken von NVIDIA aus Abschnitt 2 b. This software is based in part on the
+  work of the Independent JPEG Group. Lizenztexte bei den Urhebern:
+  https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.1.3/LICENSE.md,
+  https://github.com/pnggroup/libpng/blob/v1.6.56/LICENSE,
+  https://github.com/webmproject/libwebp/blob/v1.6.0/COPYING,
+  https://github.com/madler/zlib/blob/v1.3.2/LICENSE,
+  https://github.com/pytorch/vision/tree/v0.28.0/torchvision/csrc/io/image/cpu/giflib.
 - setuptools (von PyTorch verlangt) bettet unter setuptools/_vendor/
   autocommand 2.2.2 unter LGPL-3.0 unverändert ein; Visbox lädt es nicht.
   AUFLOESUNG: Mitgeliefert - Ausnahme 101 (Owner-Entscheid 101, 20.10.2026), für

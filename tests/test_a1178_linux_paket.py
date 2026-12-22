@@ -596,8 +596,8 @@ def test_die_host_listen_sind_gleich():
 def test_die_kernfassungen_sind_die_gepruefen():
     """Satz 5, der prüfbare Kern: die Pakete aus der Lizenzprüfung stehen in ihrer Fassung."""
     text = (LINUX / "anforderungen-linux.txt").read_text(encoding="utf-8").lower()
-    for paar in ("torch==2.13.0", "diffusers==0.39.0", "transformers==5.15.0", "safetensors==0.8.0",
-                 "huggingface-hub==1.28.0", "numpy==2.4.6", "pillow==12.3.0", "hf-xet==1.6.0"):
+    for paar in ("torch==2.13.0", "diffusers==0.41.0", "transformers==5.15.0", "safetensors==0.8.0",
+                 "huggingface-hub==1.32.0", "numpy==2.4.6", "pillow==12.3.0", "hf-xet==1.6.0"):
         assert re.search(rf"^{re.escape(paar)} ", text, re.M), paar
 
 
