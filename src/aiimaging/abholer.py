@@ -67,6 +67,7 @@ from . import bruecke, fortschritt, maske as maske_modul
 # Nur fuer die Modus-Konstante. Der Name `kameras` ist in `verarbeite` lokal
 # belegt (die Kameraliste der Szene) — darum wird das Modul ausschliesslich in
 # der Vorgabe von `verarbeiter` benutzt, wo noch Modulgeltung herrscht.
+from . import einlass as _einlass
 from . import graph as _graph
 from . import innenlicht as _innenlicht
 from . import kameras as _kameras_modul
@@ -4890,6 +4891,11 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
         #
         # Seit dem 20.10.2026 auch bei `skip` (Nr. 83): «nur Grundlage» rechnet Blender.
         modell = auftrag["modell"]
+        # EIN MODELL LIEST NUR SICH (A1492). Die Quellen prüfen schon; hier noch einmal, denn das
+        # ist die letzte Stelle, bevor Blender die Datei öffnet.
+        fremde = modell and _einlass.satz_fremde_verweise(modell)
+        if fremde:
+            raise AbholerError(f"{fremde} {_einlass.NEU_MIT_BILDERN}")
         # EINE VARIANTE OHNE MODELL (Fehler Test-App R48, 21.10.2026): Mit `vis.grundlage`
         # darf die Bestellung ohne Modelldatei kommen; gerechnet wird aus der abgelegten
         # Grundlage, Bestand und Modellstand kommen aus ihr (`lege_grundlage_ab`). Ohne

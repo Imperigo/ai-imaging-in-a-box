@@ -241,6 +241,8 @@ def _blender_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict
 
     cmd = [blender, "--background", "--factory-startup", "--python", str(runner), "--",
            "--quelle", str(quelle), "--glb", str(ziel), "--report", str(bericht_datei)]
+    if quelle.suffix.lower() == ".obj" and einlass.obj_material_draussen(quelle):
+        cmd.append("--ohne-material")                       # A1492: die Farben bleiben weg
     ergebnis = starte(cmd, int(timeout))
 
     # DER BERICHT ZUERST, DER RUECKGABEWERT DANACH — und die Reihenfolge ist ein Entscheid.
@@ -256,7 +258,7 @@ def _blender_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict
             raise ImporteurError(
                 f"Der Import-Bericht liess sich nicht lesen ({fehler}). Das ist ein "
                 f"Fehler der Einrichtung, nicht der Datei.") from fehler
-        if bericht.get("status") == "ok":
+        if bericht.get("status") in ("ok", "abgelehnt"):
             return bericht
         raise ImporteurError(
             f"Blender konnte {quelle.name} nicht lesen: {bericht.get('error')}")
@@ -1342,6 +1344,11 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
             einlass.exportweg_fuer_endung(endung) + " Die meisten CAD-Programme können "
             "glTF 2.0 (.glb) oder IFC ausgeben — beides kommt hier direkt herein.")
 
+    # EIN MODELL LIEST NUR SICH (A1492): hier streng, auch was unlesbar ist oder ins Netz zeigt.
+    fremde = einlass.satz_fremde_verweise(quelle)
+    if fremde:
+        return _ablehnung(befund or {}, quelle, fremde, einlass.NEU_MIT_BILDERN)
+
     hinweise = list((befund or {}).get("hinweise") or [])
 
     if weg == WEG_DURCHGEREICHT:
@@ -1375,6 +1382,8 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
         bericht = _blender_import(
             quelle, ziel, timeout=GESAMTFRIST_BLENDER_S if timeout is None else timeout,
             starte=starte)
+        if bericht["status"] == "abgelehnt":                # A1492: eine USD holt Teile von draussen
+            return _ablehnung(befund or {}, quelle, bericht["error"], einlass.NEU_MIT_BILDERN)
         hinweise += list(bericht.get("warnungen") or [])
 
     treue = None

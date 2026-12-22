@@ -43,7 +43,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from aiimaging import bruecke, jobs, kosmo_naht, kosmo_szene
+from aiimaging import bruecke, einlass, jobs, kosmo_naht, kosmo_szene
 
 #: Die Statuswerte, die der Abholer setzt. Sie kommen aus ``jobs`` und heissen dort
 #: gleich wie im fremden Vertrag — eine der wenigen Stellen, an denen sich die beiden
@@ -189,6 +189,8 @@ def lies_auftrag(verzeichnis, *, fremde_freigabe_gilt: bool = False) -> dict:
             f"Ausnahme."
         )
         modell = None
+    elif fremde := einlass.satz_fremde_verweise(modell):              # A1492
+        maengel.append(f"{fremde} {einlass.NEU_MIT_BILDERN}")
 
     freigegeben = satz.get("status") == STATUS_QUEUED
     buchbefund = _freigabe_laut_buch(ordner, satz) if freigegeben else None

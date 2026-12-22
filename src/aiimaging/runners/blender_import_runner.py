@@ -47,6 +47,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -153,7 +155,80 @@ def _masse() -> dict:
     return {"bbox": [minimum, maximum], "n_elements": n_objekte, "n_triangles": n_dreiecke}
 
 
-def importiere(quelle: str, glb: str) -> dict:
+def _liegt_draussen(ziel, ordner) -> bool:
+    """Liegt das wirkliche Ziel ausserhalb von ``ordner``? Dasselbe Mass wie ``einlass`` (A1492),
+    hier ein zweites Mal, weil dieser Prozess das Produkt nicht importiert."""
+    try:
+        return not all(Path(z).resolve().is_relative_to(Path(ordner).resolve())
+                       for z in (ziel, os.path.normpath(ziel)))
+    except (OSError, ValueError, RuntimeError):
+        return True
+
+
+def _bilder_von_draussen(ordner) -> int:
+    """Jedes Bild entfernen, das ausserhalb von ``ordner`` liegt, und zählen (A1492).
+
+    Eingebettete Bilder kamen aus der Datei selbst und bleiben. Gezählt wird der Verweis, nicht
+    ob es die Datei dort gibt: Auch das wäre eine Auskunft über diesen Rechner.
+    """
+    weg = 0
+    daten = getattr(bpy, "data", None)               # die Nachbildung in A1208 hat keine Bilder
+    for bild in list(daten.images) if daten else ():
+        if bild.packed_file or bild.source in ("GENERATED", "VIEWER") or not bild.filepath:
+            continue
+        name = bpy.path.abspath(bild.filepath)
+        wege = [name]
+        if bild.source == "TILED":                   # ein Verweis, viele Dateien
+            for kachel in bild.tiles:
+                u, v = (kachel.number - 1001) % 10, (kachel.number - 1001) // 10
+                wege.append(name.replace("<UDIM>", str(kachel.number))
+                            .replace("<UVTILE>", f"u{u + 1}_v{v + 1}"))
+        if any(_liegt_draussen(w, ordner) for w in wege):
+            bpy.data.images.remove(bild)
+            weg += 1
+    return weg
+
+
+def _materialien_leeren() -> None:
+    """Jedes Material durch ein leeres mit demselben Namen ersetzen: Die Werte kamen aus einer
+    Materialdatei ausserhalb. Der Name steht in der OBJ selbst und trägt die spätere Zuordnung."""
+    for alt in list(bpy.data.materials):
+        name = alt.name
+        neu = bpy.data.materials.new("leer")
+        alt.user_remap(neu)
+        bpy.data.materials.remove(alt)
+        neu.name = name
+    for bild in list(bpy.data.images):
+        bpy.data.images.remove(bild)
+
+
+def _bindet_ein(weg: str) -> bool:
+    """Holt eine MaterialX-Datei weitere? Ohne Nullzeichen gelesen gilt das auch in UTF-16."""
+    return weg.lower().endswith(".mtlx") and b"include" in Path(weg).read_bytes().replace(b"\0", b"")
+
+
+def _usd_von_draussen(pfad: Path) -> str | None:
+    """Ein Satz, wenn eine USD ganze Teile aus Dateien ausserhalb holt (Ebenen, Archive)."""
+    try:
+        from pxr import Usd, UsdUtils
+    except ImportError:
+        return ("Diese Blender-Fassung kann nicht prüfen, welche Dateien eine USD nachlädt.")
+    ebenen, beilagen, fehlt = UsdUtils.ComputeAllDependencies(str(pfad))
+    buehne = Usd.Stage.Open(str(pfad))                # ohne den Namen sind ihre Ebenen schon weg
+    wege = {e.realPath for e in [*ebenen, *buehne.GetUsedLayers()]}
+    # Einzelne Bilder fallen beim Bilderfilter weg; ein Bild aus einem Archiv kommt gepackt.
+    wege |= {str(b) for b in [*beilagen, *fehlt] if ".usdz[" in str(b).lower()}
+    wege = {re.sub(r"(\.usdz)\[.*", r"\1", w, flags=re.DOTALL | re.IGNORECASE) for w in wege if w}
+    # Was eine MaterialX-Datei einbindet, zählt USD nicht auf: siehe `_bindet_ein`.
+    weg = sum(_liegt_draussen(w, pfad.parent) for w in wege)
+    if not weg and any(_bindet_ein(w) for w in wege):
+        return f"{pfad.name} nennt eine MaterialX-Datei, die weitere Dateien einbindet. Das liest Visbox nicht."
+    return None if not weg else (
+        f"{pfad.name} holt Teile aus {'einer Datei' if weg == 1 else f'{weg} Dateien'} ausserhalb "
+        f"ihres Ordners. Visbox liest nur, was in der Datei selbst oder neben ihr liegt.")
+
+
+def importiere(quelle: str, glb: str, ohne_material: bool = False) -> dict:
     """Eine Datei importieren und als glb schreiben. Gibt den Bericht zurück."""
     pfad = Path(quelle)
     endung = pfad.suffix.lower()
@@ -179,6 +254,14 @@ def importiere(quelle: str, glb: str) -> dict:
         return {"status": "error", "glb_path": None,
                 "error": f"{type(fehler).__name__}: {fehler}"}
 
+    # EIN MODELL LIEST NUR SICH (A1492): was von ausserhalb kam, geht nicht in die glb.
+    draussen = _usd_von_draussen(pfad) if operator_name == "wm.usd_import" else None
+    if draussen:
+        return {"status": "abgelehnt", "glb_path": None, "error": draussen}
+    if ohne_material:
+        _materialien_leeren()
+    bilder_weg = _bilder_von_draussen(pfad.parent)
+
     gemessen = _masse()
     if gemessen["n_elements"] == 0:
         return {"status": "error", "glb_path": None, "error": (
@@ -192,6 +275,15 @@ def importiere(quelle: str, glb: str) -> dict:
                               export_yup=endung not in OHNE_ACHSE, use_selection=False)
 
     warnungen = []
+    if ohne_material:
+        warnungen.append(
+            "ACHTUNG: Die Farben kommen nicht mit, die Materialdatei (.mtl) liegt ausserhalb des "
+            "Ordners der Datei. OBJ und MTL in denselben Ordner legen oder als .glb ausgeben.")
+    if bilder_weg:
+        warnungen.append(
+            f"ACHTUNG: {'Ein Bild kommt' if bilder_weg == 1 else f'{bilder_weg} Bilder kommen'} "
+            f"nicht mit, {'es liegt' if bilder_weg == 1 else 'sie liegen'} ausserhalb des Ordners "
+            f"der Datei. Mit eingebetteten Bildern neu ausgeben, am besten als .glb.")
     if endung in NUR_DREIECKE:
         warnungen.append(
             f"{name} trägt nur Dreiecke — keine Bauteile, keine Räume, keine Materialien. "
@@ -234,10 +326,11 @@ def main(argv=None) -> int:
     ap.add_argument("--quelle", required=True)
     ap.add_argument("--glb", required=True)
     ap.add_argument("--report", default=None)
+    ap.add_argument("--ohne-material", action="store_true")
     a = ap.parse_args(argv)
 
     try:
-        bericht = importiere(a.quelle, a.glb)
+        bericht = importiere(a.quelle, a.glb, a.ohne_material)
     except Exception as fehler:                      # Fehler als Bericht, nicht als Traceback
         bericht = {"status": "error", "glb_path": None,
                    "error": f"{type(fehler).__name__}: {fehler}"}
