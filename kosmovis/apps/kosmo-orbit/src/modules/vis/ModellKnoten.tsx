@@ -6,6 +6,7 @@ import { useProject } from '../../state/project-store';
 import {
   abonniereModellLaden,
   beantworteModellFrage,
+  zurueckZurMappe,
   ladeModellDatei,
   modellLadeStand,
   szeneZeile,
@@ -110,14 +111,27 @@ function ModellFenster({ hatModell, schluessel, knotenZoom }: { hatModell: boole
  * Die Rückfrage «Dasselbe Projekt?» (A1339, Visbox): dieselben drei Knöpfe wie auf der Web-Seite.
  * Als Dialog in Bildschirmgrösse, denn die Knotenansicht öffnet oft so klein, dass im Knoten niemand
  * etwas liest. Schliessen ist keine Antwort: Der Knoten zeigt dann den Satz und «Antworten …».
+ *
+ * Heisst die offene Mappe anders als die Datei (A1423), ist es dieselbe Rückfrage mit anderen Worten;
+ * vorgegeben ist die neue Mappe (erster Knopf, betont, Eingabetaste).
  */
 function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
   const [offen, setOffen] = useState(true);
-  const wahl: [ModellAntwort, string][] = [
-    ['neue_fassung', `Neue Fassung ${frage.fassung} von «${frage.mappe}»`],
-    ['neue_mappe', `Neue Mappe «${frage.neueMappe}»`],
-    ['nichts', 'Nichts ändern'],
-  ];
+  const { andereMappe, vorhanden } = frage;
+  const wahl: [ModellAntwort, string][] = andereMappe
+    ? [
+        ['neue_mappe', `Neue Mappe anlegen («${frage.neueMappe}»)`],
+        ['neue_fassung', `In dieser Mappe ersetzen («${frage.mappe}»)`],
+        ...(vorhanden
+          ? [['vorhandene', `Neue Fassung ${vorhanden.fassung} von «${vorhanden.mappe}»`] as [ModellAntwort, string]]
+          : []),
+        ['nichts', 'Nichts ändern'],
+      ]
+    : [
+        ['neue_fassung', `Neue Fassung ${frage.fassung} von «${frage.mappe}»`],
+        ['neue_mappe', `Neue Mappe «${frage.neueMappe}»`],
+        ['nichts', 'Nichts ändern'],
+      ];
   return (
     <>
       <KButton
@@ -132,16 +146,18 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
       </KButton>
       {offen && typeof document !== 'undefined'
         ? createPortal(
-            <KDialog titel="Dasselbe Projekt?" onClose={() => setOffen(false)} data-testid="modell-frage">
+            <KDialog titel={andereMappe ? 'In welche Mappe?' : 'Dasselbe Projekt?'} onClose={() => setOffen(false)} data-testid="modell-frage">
               <p style={{ margin: 0, overflowWrap: 'anywhere' }}>
-                Du hast «{frage.datei}» geladen. In der Mappe «{frage.mappe}» liegt schon eine Datei dieses
-                Namens mit anderem Inhalt. Noch ist nichts geändert.
+                {andereMappe
+                  ? `Du hast «${frage.datei}» geladen, offen ist die Mappe «${frage.mappe}». Noch ist nichts geändert.`
+                  : `Du hast «${frage.datei}» geladen. In der Mappe «${frage.mappe}» liegt schon eine Datei dieses Namens mit anderem Inhalt. Noch ist nichts geändert.`}
               </p>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '16px 0' }}>
                 {wahl.map(([antwort, wort]) => (
                   <KButton
                     key={antwort}
                     data-testid={`modell-antwort-${antwort}`}
+                    {...(andereMappe && antwort === 'neue_mappe' ? { tone: 'accent' as const, autoFocus: true } : {})}
                     onClick={() => void beantworteModellFrage(antwort)}
                     style={{ height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
                   >
@@ -150,8 +166,9 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
                 ))}
               </div>
               <p style={{ margin: 0, overflowWrap: 'anywhere', color: 'var(--k-ink-soft)' }}>
-                Neue Fassung: Prompt und Standpunkt gelten weiter, die bisherigen Bilder bleiben und zeigen das
-                bisherige Modell. Neue Mappe: «{frage.neueMappe}» beginnt leer, «{frage.mappe}» bleibt, wie sie ist.
+                {andereMappe
+                  ? `Neue Mappe: «${frage.neueMappe}» beginnt leer, Bilder und Skizzen bleiben in «${frage.mappe}». Ersetzen: «${frage.mappe}» behält Bilder, Skizzen und Standpunkt, das bisherige Modell bleibt darin liegen.${vorhanden ? ` Neue Fassung: Die Mappe «${vorhanden.mappe}» trägt schon eine Datei dieses Namens.` : ''}`
+                  : `Neue Fassung: Prompt und Standpunkt gelten weiter, die bisherigen Bilder bleiben und zeigen das bisherige Modell. Neue Mappe: «${frage.neueMappe}» beginnt leer, «${frage.mappe}» bleibt, wie sie ist.`}
               </p>
             </KDialog>,
             document.body,
@@ -274,6 +291,19 @@ export function ModellKnotenKoerper({
               Mac) schob ihn sonst unten hinaus und nahm den Rückweg. Der Satz ist begrenzt, der
               volle Text steht im Hinweis. */}
           {knopf('Andere Datei …')}
+          {/* A1423: wie A0266 vor dem Satz, damit ein langer ihn nicht hinausschiebt. */}
+          {zustand.zurueck ? (
+            <KButton
+              size="sm"
+              tone="quiet"
+              data-testid="modell-zurueck"
+              onClick={() => void zurueckZurMappe()}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="vis-modell-knopf"
+            >
+              Zurück zu «{zustand.zurueck.mappe}»
+            </KButton>
+          ) : null}
           {zustand.satz ? (
             <div className="vis-modell-satz" data-testid="modell-satz" title={zustand.satz}>{zustand.satz}</div>
           ) : null}

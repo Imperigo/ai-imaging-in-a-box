@@ -40,6 +40,9 @@ export type ModellLadeZustand =
       /** Die wievielte Fassung des Modells in dieser Mappe (1 beim ersten Laden). */
       fassung?: number;
       satz?: string;
+      /** A1423 (Visbox): Das Laden hat eine andere Mappe geöffnet, diese war es vorher. Der Knoten
+       *  zeigt den Knopf zurück; `kennung` geht mit ihm an den Wirt. */
+      zurueck?: { kennung: string; mappe: string };
     }
   /** (4) Nicht lesbar — mit dem Satz, warum, und was stattdessen zu tun ist. `noch`: das
    *  Modell, das davor geladen war und weiter gilt (KV-STARTGRAPH, Visbox-Plan «Modell laden
@@ -64,9 +67,13 @@ export interface ModellFrage {
   fassung: number;
   /** So hiesse die neue Mappe. */
   neueMappe: string;
+  /** A1423: `mappe` ist die offene, und sie heisst anders als die Datei. Vorgabe ist die neue Mappe. */
+  andereMappe?: boolean;
+  /** A1423: eine weitere Mappe, die schon eine Datei dieses Namens trägt. */
+  vorhanden?: { mappe: string; fassung: number };
 }
 
-export type ModellAntwort = 'neue_fassung' | 'neue_mappe' | 'nichts';
+export type ModellAntwort = 'neue_fassung' | 'neue_mappe' | 'vorhandene' | 'nichts';
 
 /** Was von einem geladenen Modell genannt wird, wenn danach eine Datei nicht lesbar war. */
 export interface GeladenesModell {
@@ -94,6 +101,8 @@ export interface ModellLadeWirt {
     antwort: ModellAntwort,
     melde: (zustand: ModellLadeZustand) => void,
   ): Promise<ModellLadeZustand | null>;
+  /** Öffnet wieder die Mappe, die vor dem Laden offen war (A1423). Wirft mit dem Satz, warum nicht. */
+  zurueck?(kennung: string): Promise<ModellLadeZustand>;
 }
 
 interface Stand {
@@ -163,6 +172,20 @@ export async function beantworteModellFrage(antwort: ModellAntwort): Promise<Mod
   return fuehreAus({ name: frage.datei }, async () =>
     (await antworten(frage, antwort, (zwischen) => setze({ zustand: zwischen })))
       ?? (noch ? { stand: 'geladen', ...noch } : { stand: 'leer' }));
+}
+
+/** Zurück in die Mappe, die vor dem Laden offen war (A1423). Geht es nicht, bleibt alles, wie es ist,
+ *  und der Satz sagt warum. */
+export async function zurueckZurMappe(): Promise<void> {
+  const { wirt, zustand } = stand;
+  if (!wirt?.zurueck || zustand.stand !== 'geladen' || !zustand.zurueck) return;
+  const { zurueck, ...bleibt } = zustand;
+  setze({ zustand: bleibt }); // der Knopf ist weg, ein zweiter Klick trifft nichts
+  try {
+    setze({ zustand: await wirt.zurueck(zurueck.kennung) });
+  } catch (fehler) {
+    setze({ zustand: { ...bleibt, zurueck, satz: fehler instanceof Error ? fehler.message : String(fehler) } });
+  }
 }
 
 async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZustand>): Promise<ModellLadeZustand> {
