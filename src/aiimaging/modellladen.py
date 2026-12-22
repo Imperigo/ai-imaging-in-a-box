@@ -23,6 +23,10 @@ anderen Projekt heisst genauso wie die weitergezeichnete; am Namen allein ist es
 erkennen. Der Server ruft :func:`lade` darum mit ``antwort=None``: Dann ändert sich nichts, und
 ``stand`` ist ``"frage"``. Mit :data:`NEUE_FASSUNG` oder :data:`NEUE_MAPPE` geht es weiter.
 
+**Heisst die offene Mappe anders als die Datei, wird ebenso gefragt** (A1423, 22.12.2026): Bis dahin
+entstand still eine neue Mappe, und Bilder und Skizzen blieben ungesagt in der offenen. Es ist
+dieselbe Rückfrage mit ``art`` :data:`ANDERE_MAPPE`; danach nennt der Satz, was wo geblieben ist.
+
 **90c · Ein geschlossenes Format bekommt einen Satz, der weiterhilft.** Eine ArchiCAD-Datei
 (``.pln``) kann niemand ausser ArchiCAD lesen. Statt «Format unbekannt» sagt
 :data:`GESCHLOSSENE_FORMATE`, wie man aus ArchiCAD eine IFC macht.
@@ -387,6 +391,11 @@ def _angefangene_mappe(eltern: Path, dateiname: str, inhalt: bytes) -> Path | No
 NEUE_FASSUNG = "neue_fassung"
 NEUE_MAPPE = "neue_mappe"
 
+#: Warum gefragt wird: gleicher Name mit anderem Inhalt (A1339), oder die offene Mappe heisst anders
+#: als die Datei (A1423).
+GLEICHER_NAME = "gleicher_name"
+ANDERE_MAPPE = "andere_mappe"
+
 
 def _gleichnamige(eltern: Path, dateiname: str, ersetzbar=None) -> list[Path]:
     """Alle Mappen neben der Start-Mappe, deren Modell so heisst und die ersetzt werden dürften."""
@@ -416,8 +425,35 @@ def _zu_fragen(eltern: Path, dateiname: str, auch_fragen) -> list[Path]:
     return [m for m in map(Path, auch_fragen) if _traegt_dieselbe_datei(m, dateiname)]
 
 
-def _freier_name(eltern: Path, dateiname: str) -> Path:
-    return ziel_fuer(eltern, dateiname, ersetzbar=())[0]
+def _liegt_daneben(offen: Path, eltern: Path, dateiname: str) -> bool:
+    """Ginge diese Datei von selbst an der offenen Mappe vorbei (A1423)? Nicht am Namen allein: Eine
+    gleichnamige an einem anderen Ort, oder eine, die inzwischen eine andere Datei trägt, träfe sie
+    auch nicht."""
+    return offen not in [m.resolve() for m in _gleichnamige(eltern, dateiname)]
+
+
+def _ist_mappe(ordner: Path) -> bool:
+    try:
+        projekt.oeffne(ordner)
+    except projekt.ProjektError:
+        return False
+    return True
+
+
+def _freier_name(eltern: Path, dateiname: str, offen: Path | None = None) -> Path:
+    """Der nächste freie Name, nie der der offenen Mappe: Zwei «haus» könnte niemand auseinanderhalten."""
+    frei = ziel_fuer(eltern, dateiname, ersetzbar=())[0]
+    if offen is None or frei.name.casefold() != offen.name.casefold():
+        return frei
+    name = mappenname(dateiname)
+    return next(k for n in range(2, 1000) if not (k := eltern / f"{name}-{n}").exists()
+                and k.name.casefold() != offen.name.casefold())
+
+
+def _angefangene_neben(offen: Path, eltern: Path, dateiname: str, inhalt: bytes) -> Path | None:
+    """Wie :func:`_angefangene_mappe`, nur nie eine, die heisst wie die offene (A1423)."""
+    mappe = _angefangene_mappe(eltern, dateiname, inhalt)
+    return mappe if mappe and mappe.name.casefold() != offen.name.casefold() else None
 
 
 def _abdruck(inhalt: bytes) -> dict:
@@ -454,7 +490,29 @@ def _frage(mappe: Path, dateiname: str, fassung: int, abdruck: dict, frei: Path,
     satz = (f"Nichts geändert. Entscheide auf der Web-Seite der Visbox: «{dateiname}» gibt es in "
             f"der Mappe «{mappe.name}» schon, mit anderem Inhalt.")
     return {"stand": "frage", "satz": satz, "mappe": mappe, "ersetzt": False, "fassung": fassung,
-            "herkunft": herkunft, "abdruck": abdruck["summe"], "neue_mappe": frei.name}
+            "herkunft": herkunft, "abdruck": abdruck["summe"], "neue_mappe": frei.name,
+            "art": GLEICHER_NAME, "vorhanden": None}
+
+
+def _frage_andere_mappe(offen: Path, eltern: Path, dateiname: str, inhalt: bytes, herkunft) -> dict:
+    """Die Rückfrage, wenn die offene Mappe anders heisst als die Datei (A1423). ``mappe`` ist die
+    offene; ``vorhanden`` die Mappe, die diese Datei bisher als neue Fassung bekommen hätte."""
+    abdruck = _abdruck(inhalt)
+    namensgleich = _gleichnamige(eltern, dateiname)
+    namensgleich = [m for m in namensgleich if m.name.casefold() != offen.name.casefold()]
+    vorhanden = next((m for m in namensgleich if _gleicher_inhalt(m, inhalt, abdruck)),
+                     next(iter(namensgleich), None))
+
+    def naechste(mappe: Path) -> int:
+        return projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1
+
+    neue = (_angefangene_neben(offen, eltern, dateiname, inhalt)
+            or _freier_name(eltern, dateiname, offen))
+    frage = _frage(offen, dateiname, naechste(offen), abdruck, neue, herkunft)
+    return {**frage, "art": ANDERE_MAPPE,
+            "satz": f"Nichts geändert. Entscheide auf der Web-Seite der Visbox: Kommt «{dateiname}» "
+                    f"in die offene Mappe «{offen.name}» oder in eine neue?",
+            "vorhanden": vorhanden and {"mappe": vorhanden, "fassung": naechste(vorhanden)}}
 
 
 def satz_dateifehler(fehler: OSError) -> str:
@@ -482,7 +540,7 @@ def _nennt_pfad(satz: str) -> bool:
 
 def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float | None = None,
          ersetzbar=None, am_mac: bool = False, antwort: str | None = NEUE_FASSUNG,
-         bevorzugt=None, auch_fragen=(), wieder_in=None, _starte=None) -> dict:
+         bevorzugt=None, auch_fragen=(), wieder_in=None, offen=None, ziel=None, _starte=None) -> dict:
     """Eine geladene Datei zu einer Mappe machen — neu (90a) oder als neue Fassung (90b).
 
     Args:
@@ -505,9 +563,15 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             Mit einer Antwort entsteht dann immer eine eigene Mappe.
         wieder_in: Eine angefangene Mappe (:func:`angefangen`), die mit dieser Datei fertig wird.
             Ohne Angabe wird sie gefunden, wenn dieselbe Datei noch einmal kommt.
+        offen: Die Mappe, die der Mensch vor sich hat (A1423). Ginge die Datei an ihr vorbei, wird
+            gefragt (nur mit ``antwort=None``); landet das Modell woanders, sagt der Satz, was in ihr
+            geblieben ist, und ``vorher`` nennt sie. ``None``: Es ist keine offen.
+        ziel: Die Mappe, der die Antwort gilt (A1423), gleich wie sie heisst: Mit
+            :data:`NEUE_FASSUNG` bekommt genau sie das Modell, mit :data:`NEUE_MAPPE` entsteht immer
+            eine eigene.
 
     Returns:
-        ``{stand, satz, mappe, ersetzt, fassung, herkunft, import}``. ``stand`` ist
+        ``{stand, satz, mappe, ersetzt, fassung, herkunft, import, vorher}``. ``stand`` ist
         ``"geladen"``, ``"fehler"`` oder ``"frage"`` (nur mit ``antwort=None``; geändert ist dann
         nichts, ``neue_mappe`` nennt den freien Namen); ``mappe`` der Pfad der Mappe (oder ``None``).
         **Eine Datei, die nicht durchkommt, wirft nicht** — sie ist ein Befund, und ihr
@@ -548,6 +612,9 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             eltern.mkdir(parents=True, exist_ok=True)
         except OSError as fehler:
             return _fehler(importeur.satz_zum_fehlschlag(dateiname, fehler), herkunft=herkunft)
+    offen = Path(offen).resolve() if offen and _ist_mappe(Path(offen)) else None
+    if offen and antwort is None and _liegt_daneben(offen, eltern, dateiname):
+        return _frage_andere_mappe(offen, eltern, dateiname, inhalt, herkunft)
     mappe, ersetzen = ziel_fuer(eltern, dateiname, ersetzbar=ersetzbar)
     gewaehlt = wieder_in
     if wieder_in is None and not ersetzen:
@@ -557,7 +624,13 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     # Mac bleibe alles, wie es ist.
     fuer_den_mac = am_mac and not ersetzen and ersetzbar is not None and antwort == NEUE_FASSUNG
     fragen = [] if ersetzen or antwort is not None else _zu_fragen(eltern, dateiname, auch_fragen)
-    if ersetzen or fragen:
+    if ziel is not None:
+        mappe, ersetzen = (Path(ziel), True) if antwort == NEUE_FASSUNG else (
+            _freier_name(eltern, dateiname, Path(ziel)), False)
+        gleich = ersetzen and _gleicher_inhalt(mappe, inhalt, _abdruck(inhalt))
+        # EINE ANGEFANGENE (A1406) wird nur fertig, wo eine neue Mappe verlangt ist.
+        wieder_in = None if ersetzen else _angefangene_neben(Path(ziel), eltern, dateiname, inhalt)
+    elif ersetzen or fragen:
         abdruck = _abdruck(inhalt)
         namensgleich = fragen or _gleichnamige(eltern, dateiname, ersetzbar)
         inhaltsgleich = [m for m in namensgleich if _gleicher_inhalt(m, inhalt, abdruck)]
@@ -568,8 +641,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             namensgleich = [m for m in fragen if m not in inhaltsgleich]
             inhaltsgleich = []
         wahl = inhaltsgleich or namensgleich
-        offen = Path(bevorzugt).resolve() if bevorzugt else None
-        gemeint = next((m for m in wahl if m.resolve() == offen), wahl[0])
+        erste_wahl = Path(bevorzugt).resolve() if bevorzugt else None
+        gemeint = next((m for m in wahl if m.resolve() == erste_wahl), wahl[0])
         if not inhaltsgleich and antwort is None:
             return _frage(gemeint, dateiname,
                           projekt.modellfassung(projekt.oeffne(gemeint)["projekt"]) + 1, abdruck,
@@ -665,7 +738,7 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
                 mappe.mkdir()
                 neu_angelegt = True
             except FileExistsError:                 # eine andere Visbox war schneller
-                frei = _freier_name(eltern, dateiname)
+                frei = _freier_name(eltern, dateiname, ziel and Path(ziel))
                 if frei == mappe:                   # ein Verweis ins Leere: Das Anlegen nennt gleich den Grund
                     break
                 mappe = frei
@@ -760,6 +833,10 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
                  f"«{mappe.name}»." if fuer_den_mac
             else f"Mappe «{mappe.name}» am Heim-PC angelegt — am Mac bleibt alles, wie es ist."
             if am_mac else f"Mappe «{mappe.name}» angelegt.")
+    andere = offen if offen and offen != mappe.resolve() and _ist_mappe(offen) else None
+    if andere:
+        satz = (f"{satz} Die Mappe «{andere.name}» ist unverändert." if ersetzen else
+                f"{satz} Bilder und Skizzen bleiben in der Mappe «{andere.name}».")
     return {
         "stand": "geladen",
         "satz": " ".join([satz, *_import_hinweise(ergebnis["import_bericht"])]),
@@ -769,6 +846,7 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         "herkunft": herkunft,
         "dauer_s": round(time.monotonic() - beginn, 1),
         "import": ergebnis["projekt"].get("import"),
+        "vorher": andere,
     }
 
 

@@ -2503,6 +2503,8 @@ class Flaeche(BaseHTTPRequestHandler):
     #: solange in einem Zwischenordner. Gelesen und gesetzt wird sie **nur unter der Reihe**, den
     #: Ordner räumt danach :func:`_raeume_rueckfrage` (A1428).
     modell_frage = None
+    #: Mappenordner → zufälliges Kennzeichen, das die Ansicht statt des Pfads nennt (A1423).
+    orte: dict[str, str] = {}
     #: Der Faden, in dem das Laden läuft (für die Proben, die auf sein Ende warten).
     modell_faden = None
     #: Wann zuletzt eine Zahl angefordert und erzeugt wurde, auf der stetigen Uhr — für die
@@ -3098,6 +3100,10 @@ class Flaeche(BaseHTTPRequestHandler):
                 # glb inzwischen ersetzt, gilt der Satz dazu und nicht mehr der vom Laden.
                 if antwort["glb"] and not antwort["glb_stand"]["satz"]:
                     antwort["glb_stand"]["satz"] = _fehlende_bauteile(ordner)
+                # WELCHE MAPPE ES IST, ohne Pfad (A1423): Zwei an verschiedenen Orten können gleich
+                # heissen, und beim Laden muss die Antwort an diese gehen.
+                antwort["ort"] = type(self).orte.setdefault(str(Path(ordner).resolve()),
+                                                            secrets.token_hex(8))
                 self._sende(antwort)
             elif pfad == WEG_KNOTEN_MODELL_LADEN:
                 self._sende({**modell_laden_sicht(type(self).modell_laden,
@@ -3198,6 +3204,10 @@ class Flaeche(BaseHTTPRequestHandler):
             with Flaeche.reihe:
                 self._laden_fertigstellen(Path(frage["weiter"][0]))
             return
+        if "zurueck" in frage:
+            with Flaeche.reihe:
+                self._modell_zurueck(frage["zurueck"][0])
+            return
         laufend = klasse.modell_laden
         if laufend and laufend.get("stand") == "laeuft":
             self._fehler(f"Es wird schon eine Datei geladen («{laufend.get('datei')}»). "
@@ -3273,7 +3283,52 @@ class Flaeche(BaseHTTPRequestHandler):
             for offen in (self.ordner, klasse.zuletzt_geoeffnet):
                 if offen:
                     ersetzbar.discard(Path(offen).resolve())
-        self._starte_laden(start, dateiname, inhalt, am_mac, ersetzbar, auch_fragen=auch_fragen)
+        try:
+            offen = None if am_mac else self._offen_beim_laden(felder)
+        except knotenweg.KnotenwegError as fehler:
+            self._fehler(str(fehler), fehler.code)
+            return
+        self._starte_laden(start, dateiname, inhalt, am_mac, ersetzbar, auch_fragen=auch_fragen,
+                           offen=offen)
+
+    def _offen_beim_laden(self, felder: dict):
+        """Die Mappe, aus der geladen wird (A1423): die, deren ``ort`` die Ansicht mit
+        ``/knoten/mappe`` bekam; kennt der Server ihn nicht (älter als sein Start, ältere Ansicht),
+        die im Feld «mappe» beim Namen genannte, sonst die der Knotenansicht. Vom Mac keine, dort ist
+        die Mappe am Mac offen. Tragen mehrere den Namen, wird nicht geraten."""
+        def feld(name: str) -> str:
+            return felder[name][1].decode("utf-8", "replace") if name in felder else ""
+
+        for ordner, ort in type(self).orte.items():
+            if ort == feld("ort"):
+                return ordner
+        hier, name = self._knoten_ordner(None), feld("mappe")
+        if not name or (hier and Path(hier).name == name):
+            return hier
+        passend = [o for o in mappenpaket._orte(self.ordner, type(self).zuletzt_geoeffnet,
+                                                modellladen.mappen_ordner()) if o.name == name]
+        if len(passend) > 1:
+            raise knotenweg.KnotenwegError(
+                f"Es gibt mehrere Mappen namens «{name}». Nichts ist geändert. Öffne die richtige auf "
+                f"der {NAME}-Seite und lade die Datei dann noch einmal.", 409)
+        return str(passend[0]) if passend else hier
+
+    def _modell_zurueck(self, kennung: str) -> None:
+        """``POST /knoten/modell-laden?zurueck=…``: wieder die Mappe öffnen, die vor diesem Laden
+        offen war (A1423). Ohne Pfad im Browser (Regel 3); an keiner Mappe ändert sich etwas."""
+        klasse = type(self)
+        stand = klasse.modell_laden or {}
+        if stand.get("kennung") != kennung or not stand.get("vorher_pfad"):
+            self._fehler("Seither wurde noch einmal geladen. Öffne die Mappe auf der "
+                         f"{NAME}-Seite.", 409)
+            return
+        try:
+            projekt.oeffne(stand["vorher_pfad"])
+        except projekt.ProjektError:
+            self._fehler(f"Die Mappe «{stand['vorher']}» lässt sich nicht mehr öffnen.", 404)
+            return
+        klasse.zuletzt_geoeffnet = stand["vorher_pfad"]
+        self._sende(modell_laden_sicht(stand, klasse.zuletzt_geoeffnet))
 
     def _modell_antwort(self, wunsch: dict) -> None:
         """``POST /knoten/modell-laden?kennung=…&antwort=…``: «neue Fassung», «neue Mappe» oder «nichts ändern» (A1339).
@@ -3288,7 +3343,7 @@ class Flaeche(BaseHTTPRequestHandler):
         with Flaeche.reihe:
             gemeint = klasse.modell_frage
         if (gemeint and gemeint["kennung"] == wunsch.get("kennung")
-                and wunsch.get("antwort") in (modellladen.NEUE_FASSUNG, modellladen.NEUE_MAPPE)):
+                and wunsch.get("antwort") in (modellladen.NEUE_FASSUNG, modellladen.NEUE_MAPPE, "vorhandene")):
             try:
                 inhalt = gemeint["ablage"].joinpath("datei").read_bytes()
             except OSError:
@@ -3315,19 +3370,23 @@ class Flaeche(BaseHTTPRequestHandler):
             klasse.modell_frage = None
             self._sende({"laden": None})
             return
-        if antwort not in (modellladen.NEUE_FASSUNG, modellladen.NEUE_MAPPE):
+        vorhanden = frage["vorhanden"]
+        if antwort not in (modellladen.NEUE_FASSUNG, modellladen.NEUE_MAPPE) \
+                and not (antwort == "vorhandene" and vorhanden):
             self._fehler("Zur Wahl stehen: neue Fassung, neue Mappe, nichts ändern.")
             return
+        # DIE MAPPE, DER DIE ANTWORT GILT (A1423): die offene, oder die, die schon so heisst.
+        gemeint = vorhanden if antwort == "vorhandene" else frage
         if (klasse.modell_laden or {}).get("stand") == "laeuft":
             self._fehler("Es wird gerade eine andere Datei geladen. Warte, bis sie da ist.", 409)
             return
         try:
-            heute = projekt.modellfassung(projekt.oeffne(frage["mappe"])["projekt"])
+            heute = projekt.modellfassung(projekt.oeffne(gemeint["mappe"])["projekt"])
         except (projekt.ProjektError, OSError):
             heute = None
-        if heute is None or inhalt is None or heute + 1 != frage["fassung"]:
+        if heute is None or inhalt is None or heute + 1 != gemeint["fassung"]:
             klasse.modell_frage = None
-            self._fehler(f"Die Mappe «{frage['mappe'].name}» hat sich seither geändert. "
+            self._fehler(f"Die Mappe «{gemeint['mappe'].name}» hat sich seither geändert. "
                          "Lade die Datei noch einmal.", 409)
             return
         am_mac, ersetzbar = frage["am_mac"], frage["ersetzbar"]
@@ -3343,9 +3402,13 @@ class Flaeche(BaseHTTPRequestHandler):
         # EINE NEUE MAPPE GEHT NICHT IN DIE OFFENE AM MAC: Ohne `am_mac` holt der Mac sie nicht
         # ab, sonst stünde dort doch das andere Haus.
         nur_heim = ersetzbar is not None and antwort == modellladen.NEUE_MAPPE
+        if antwort == "vorhandene":
+            antwort = modellladen.NEUE_FASSUNG
         self._starte_laden(frage["start"], frage["datei"], inhalt, None if nur_heim else am_mac,
                            ersetzbar, nur_am_heim_pc=nur_heim, antwort=antwort,
-                           bevorzugt=frage["mappe"])
+                           bevorzugt=frage["mappe"], offen=frage["offen"],
+                           ziel=gemeint["mappe"] if frage["art"] == modellladen.ANDERE_MAPPE
+                           else None)
 
     def _laden_fertigstellen(self, mappe: Path) -> None:
         """``POST /knoten/modell-laden?weiter=<Mappe>``: ein abgebrochenes Laden noch einmal, mit der
@@ -4625,7 +4688,7 @@ def modell_laden_sicht(stand: dict | None, zuletzt_geoeffnet=None) -> dict:
     ihn fuer die offene Mappe. Ein Laden aus der Mappe am Mac war nie die offene (``false``)."""
     sicht = None
     if stand:
-        sicht = {k: v for k, v in stand.items() if k not in ("begonnen", "mappe_pfad")}
+        sicht = {k: v for k, v in stand.items() if k not in ("begonnen", "mappe_pfad", "vorher_pfad")}
         # DER EXPORTWEG AUS RHINO nennt das Feld der Kette beim Namen; hier liest ihn ein Mensch.
         for a in ("Y", "Z"):
             sicht["satz"] = str(sicht.get("satz") or "").replace(f"up_axis='{a}'", f"«{a} oben»")
@@ -4650,7 +4713,9 @@ def _rueckfrage_sicht(frage: dict | None) -> dict | None:
         return None
     return {"kennung": frage["kennung"], "datei": frage["datei"], "mappe": frage["mappe"].name,
             "fassung": frage["fassung"], "neue_mappe": frage["neue_mappe"],
-            "am_mac": frage["am_mac"]}
+            "am_mac": frage["am_mac"], "art": frage["art"],
+            "vorhanden": frage["vorhanden"] and {**frage["vorhanden"],
+                                                 "mappe": frage["vorhanden"]["mappe"].name}}
 
 
 def _raeume_rueckfrage(frage: dict | None) -> None:
@@ -4666,8 +4731,9 @@ def _raeume_rueckfrage(frage: dict | None) -> None:
 
 
 def _lade_oder_frage(klasse, start, dateiname: str, inhalt: bytes, *, ersetzbar, antwort=None,
-                     bevorzugt=None, **mehr) -> dict:
-    """:func:`modellladen.lade`, und bei gleichem Namen mit anderem Inhalt die Rückfrage (A1339).
+                     bevorzugt=None, offen=None, **mehr) -> dict:
+    """:func:`modellladen.lade`, und bei gleichem Namen mit anderem Inhalt die Rückfrage (A1339),
+    ebenso, wenn die offene Mappe anders heisst als die Datei (A1423).
 
     **Noch einmal laden ist nie eine Antwort.** Wer dieselbe Datei wieder schickt, sah die Frage
     vielleicht nie: Die Verbindung brach ab, sie stand an einem anderen Gerät, oder die Anfrage
@@ -4677,27 +4743,31 @@ def _lade_oder_frage(klasse, start, dateiname: str, inhalt: bytes, *, ersetzbar,
     """
     ergebnis = modellladen.lade(
         start, dateiname, inhalt, ersetzbar=ersetzbar, am_mac=ersetzbar is not None,
-        bevorzugt=bevorzugt or klasse.zuletzt_geoeffnet or start, antwort=antwort, **mehr)
+        bevorzugt=bevorzugt or offen or klasse.zuletzt_geoeffnet or start, antwort=antwort,
+        offen=offen, **mehr)
     if ergebnis["stand"] != "frage":
         return ergebnis
     am_mac = (klasse.modell_laden or {}).get("am_mac")
-    neu = {"am_mac": am_mac, "ersetzbar": ersetzbar,
-           **{k: ergebnis[k] for k in ("mappe", "fassung", "abdruck")}}
+    neu = {"am_mac": am_mac, "ersetzbar": ersetzbar, "offen": offen, "datei": dateiname,
+           **{k: ergebnis[k] for k in ("mappe", "fassung", "abdruck", "art", "vorhanden")}}
     with Flaeche.reihe:
-        offen = klasse.modell_frage
-    if not offen or any(offen[k] != neu[k] for k in neu):
+        gestellt = klasse.modell_frage
+    if not gestellt or any(gestellt[k] != neu[k] for k in neu):
         halter = tempfile.TemporaryDirectory(prefix="visbox-modell-", ignore_cleanup_errors=True)
         ablage = Path(halter.name)
         (ablage / "datei").write_bytes(inhalt)
-        offen = {
+        gestellt = {
             **neu, "kennung": secrets.token_hex(6), "halter": halter, "ablage": ablage,
-            "datei": dateiname, "start": start, "neue_mappe": ergebnis["neue_mappe"]}
+            "start": start, "neue_mappe": ergebnis["neue_mappe"]}
         with Flaeche.reihe:
             # `bisher` hält die alte fest, bis sie ersetzt ist.
-            bisher, klasse.modell_frage = klasse.modell_frage, offen
+            bisher, klasse.modell_frage = klasse.modell_frage, gestellt
         _raeume_rueckfrage(bisher)
+    # EIN EIGENES FELD FUER A1423: Eine ältere Knotenansicht (in der Mac-App) stellte sonst die Frage
+    # mit dem Text aus A1339, und der wäre hier falsch. So zeigt sie den Satz.
+    feld = "frage" if gestellt["art"] == modellladen.GLEICHER_NAME else "frage_mappe"
     return {**ergebnis, "stand": "fehler", "mappe": None, "fassung": None,
-            "frage": offen["kennung"]}
+            feld: gestellt["kennung"]}
 
 
 def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inhalt: bytes,
@@ -4736,8 +4806,12 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
             "satz": ergebnis["satz"], "schritt": None, "fortschritt": None,
             "dauer_s": ergebnis.get("dauer_s"), "herkunft": ergebnis.get("herkunft"),
             "ersetzt": bool(ergebnis.get("ersetzt")), "fassung": ergebnis.get("fassung"),
-            "frage": ergebnis.get("frage"),
-            "mappe": None, "bauteile": None, "zuletzt_geoeffnet": ersetzbar is None}
+            "frage": ergebnis.get("frage"), "frage_mappe": ergebnis.get("frage_mappe"),
+            "mappe": None, "bauteile": None, "zuletzt_geoeffnet": ersetzbar is None,
+            "vorher": None}
+    # DIE MAPPE, DIE VORHER OFFEN WAR (A1423): für den Knopf zurück. Ihr Pfad bleibt hier.
+    if ergebnis.get("vorher"):
+        ende.update(vorher=ergebnis["vorher"].name, vorher_pfad=str(ergebnis["vorher"]))
     mappe = ergebnis.get("mappe")
     if ergebnis["stand"] == "geladen" and mappe:
         ende["mappe"] = Path(mappe).name

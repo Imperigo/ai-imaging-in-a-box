@@ -51,6 +51,7 @@ import {
   setzeModellLadeZustand,
   type ModellLadeWirt,
   type ModellLadeZustand,
+  zurueckZurMappe,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
 import {
   registriereHeimStandpunkte,
@@ -69,6 +70,8 @@ import type { SkizzenAnlage } from '../../kosmo-orbit/src/modules/vis/vis-jobs';
 
 export interface MappeAntwort {
   name: string | null;
+  /** A1423: Kennzeichen dieser Mappe am Heim-PC, ohne Pfad; beim Laden geht es zurück. */
+  ort?: string;
   glb: boolean;
   /** Welt, Meter, Z oben: [[xmin, ymin, zmin], [xmax, ymax, zmax]]. */
   huellbox_m: [[number, number, number], [number, number, number]] | null;
@@ -146,8 +149,12 @@ export interface LadeStand {
   am_mac?: string;
   /** A1339: die Kennung der Rückfrage «gleicher Name, anderer Inhalt», wenn dieses Laden sie stellte. */
   frage?: string | null;
+  /** A1423: ebenso, wenn die Datei an der offenen Mappe vorbeiginge. */
+  frage_mappe?: string | null;
   /** A1339: Die neue Mappe zu einer Datei vom Mac liegt nur am Heim-PC, die offene am Mac bleibt. */
   nur_am_heim_pc?: boolean;
+  /** A1423: Die Mappe, die vor diesem Laden offen war, wenn das Modell in einer anderen liegt. */
+  vorher?: string | null;
 }
 
 export interface LadeSicht {
@@ -156,7 +163,9 @@ export interface LadeSicht {
   hoechstens_mb: number;
   laden: LadeStand | null;
   /** Die offene Rückfrage (A1339), dieselbe wie auf der Web-Seite. */
-  rueckfrage?: { kennung: string; datei: string; mappe: string; fassung: number; neue_mappe: string } | null;
+  rueckfrage?: { kennung: string; datei: string; mappe: string; fassung: number; neue_mappe: string;
+    /** A1423: `andere_mappe`, wenn die offene Mappe anders heisst als die Datei. */
+    art?: string; vorhanden?: { mappe: string; fassung: number } | null } | null;
 }
 
 /** Läuft die Seite auf dem Visbox-Server (unter `/knoten/`) bzw. in der Mac-App
@@ -483,7 +492,7 @@ let schliesser: ReturnType<typeof setInterval> | undefined;
 function schliesseAlte(): void {
   const verdeckt = document.querySelector('[data-testid="meldung-stapel-hinweis"]') !== null;
   zuSchliessen = zuSchliessen.filter((satz) => {
-    const karten = Array.from(document.querySelectorAll('[data-testid="meldung-fehler"]')).filter(
+    const karten = Array.from(document.querySelectorAll('[data-testid="meldung-fehler"], [data-testid="meldung-info"]')).filter(
       (karte) => karte.querySelector('.k-meldung-text')?.textContent === satz,
     );
     // Trägt der neue Fehlschlag denselben Satz, bleibt seine Karte (die unterste) stehen.
@@ -512,18 +521,28 @@ function raeumeSatzUnten(): void {
  * A1292: Der Knoten kürzt den Fehlersatz auf vier Zeilen, der nächste Schritt fiel weg. Ein
  * gescheitertes Laden steht darum zusätzlich ganz als Meldung unten, bis sie geschlossen wird oder
  * ein neuer Versuch beginnt.
+ *
+ * A1423: Ebenso, wenn das Modell jetzt in einer anderen Mappe liegt als der offenen. Die Knotenansicht
+ * öffnet so klein, dass den Satz im Knoten niemand liest; der Knopf zurück steht darum auch hier.
  */
 async function mitSatzUnten<Z extends ModellLadeZustand | null>(laden: () => Promise<Z>): Promise<Z> {
-  const zeige = (satz: string) => {
+  const zeige = (satz: string, zurueck?: { mappe: string }) => {
     if (satz === satzUnten) return; // `verfolge` hat ihn in diesem Versuch schon gezeigt
     satzUnten = satz;
-    meldeUnten(satz, { ton: 'fehler', dauerMs: BLEIBT_STEHEN_MS });
+    meldeUnten(satz, {
+      ton: zurueck ? 'info' : 'fehler',
+      dauerMs: BLEIBT_STEHEN_MS,
+      ...(zurueck
+        ? { aktion: { label: `Zurück zu «${zurueck.mappe}»`, testid: 'modell-zurueck-unten', run: () => void zurueckZurMappe() } }
+        : {}),
+    });
   };
   raeumeSatzUnten();
   try {
     const ende = await laden();
     // Eine Rückfrage (A1339) ist kein Fehlschlag: Sie steht mit ihren Knöpfen im Knoten.
     if (ende?.stand === 'fehler' && !ende.frage) zeige(ende.satz);
+    if (ende?.stand === 'geladen' && ende.zurueck && ende.satz) zeige(ende.satz, ende.zurueck);
     return ende;
   } catch (fehler) {
     zeige(fehler instanceof Error ? fehler.message : String(fehler)); // derselbe Satz wie im Knoten
@@ -543,6 +562,10 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
     laden: (datei, melde) => mitSatzUnten(async () => {
       const formular = new FormData();
       formular.append('datei', datei, datei.name);
+      // A1423: mit der Mappe, die HIER offen ist. Am Heim-PC kann inzwischen ein anderes Gerät eine
+      // andere geöffnet haben.
+      if (offeneMappe) formular.append('mappe', offeneMappe);
+      if (offeneAntwort?.ort) formular.append('ort', offeneAntwort.ort);
       const antwort = await fetch('./modell-laden', { method: 'POST', body: formular });
       if (!antwort.ok) return { stand: 'fehler', datei: datei.name, satz: await fehlerSatz(antwort) };
       const begonnen = ((await antwort.json()) as LadeSicht).laden;
@@ -563,6 +586,16 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
       if (begonnen) return verfolge(begonnen, melde);
       // «Nichts ändern»: zurück zum Modell der Mappe, auch wenn sie erst nach der Wahl fertig geladen war.
       return offeneAntwort ? zustandAusMappe(offeneAntwort) : null;
+    }),
+    // A1423: Der Heim-PC öffnet die bisherige Mappe wieder, dann wie nach jedem Mappenwechsel.
+    zurueck: (kennung) => mitSatzUnten(async () => {
+      const antwort = await fetch(`./modell-laden?zurueck=${encodeURIComponent(kennung)}`, { method: 'POST' });
+      if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
+      if (location.search) history.replaceState(null, '', location.pathname);
+      await ladeMappe();
+      if (beiAndererMappe) await beiAndererMappe();
+      if (!offeneAntwort) throw new Error('Die Mappe liess sich nicht laden. Lade die Seite neu.');
+      return zustandAusMappe(offeneAntwort);
     }),
   };
 }
@@ -602,11 +635,15 @@ export async function verfolge(
       }
     }
     if (jetzt.stand === 'fehler') {
-      if (!rueckfrage || rueckfrage.kennung !== jetzt.frage) return { stand: 'fehler', datei: jetzt.datei, satz: jetzt.satz };
-      const { neue_mappe: neueMappe, kennung, datei, mappe, fassung } = rueckfrage;
+      if (!rueckfrage || rueckfrage.kennung !== (jetzt.frage ?? jetzt.frage_mappe)) return { stand: 'fehler', datei: jetzt.datei, satz: jetzt.satz };
+      const { neue_mappe: neueMappe, kennung, datei, mappe, fassung, vorhanden } = rueckfrage;
+      const andereMappe = rueckfrage.art === 'andere_mappe';
       // Der Satz des Heim-PC schickt auf die Web-Seite; hier stehen die Knöpfe selbst.
-      const satz = `Nichts geändert. «${datei}» gibt es hier schon, mit anderem Inhalt.`;
-      return { stand: 'fehler', datei: jetzt.datei, satz, frage: { kennung, datei, mappe, fassung, neueMappe } };
+      const satz = andereMappe
+        ? `Nichts geändert. In welche Mappe soll «${datei}»?`
+        : `Nichts geändert. «${datei}» gibt es hier schon, mit anderem Inhalt.`;
+      const frage = { kennung, datei, mappe, fassung, neueMappe, ...(andereMappe ? { andereMappe } : {}), ...(vorhanden ? { vorhanden } : {}) };
+      return { stand: 'fehler', datei: jetzt.datei, satz, frage };
     }
     // A1339: Die neue Mappe gehört nicht in die offene am Mac. Dort bleibt, was da ist.
     if (jetzt.nur_am_heim_pc) {
@@ -640,6 +677,7 @@ export async function verfolge(
       mappe: jetzt.mappe ?? '',
       ...(jetzt.fassung ? { fassung: jetzt.fassung } : {}),
       satz: jetzt.satz,
+      ...(jetzt.vorher ? { zurueck: { kennung: jetzt.kennung, mappe: jetzt.vorher } } : {}),
     };
   });
 }

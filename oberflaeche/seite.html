@@ -2634,13 +2634,55 @@ async function ladenNachsehen() {
     if (!laeuft && !(l && ladeKennung === l.kennung)) return;
     ladeKennung = l.kennung;
     // Der Satz einer Rueckfrage schickt auf die Web-Seite, und die ist schon offen.
-    // Und was bei der eigenen Antwort steht, steht hier nicht noch einmal.
-    const beiDerAntwort = (eigeneLadung === true || eigeneLadung === l.kennung)
-      && !($("modellfrage").hidden && $("angefangen").hidden);
-    $("ladesatz").hidden = (!laeuft && !!l.frage) || beiDerAntwort;
-    $("ladesatz").textContent = (laeuft ? `«${l.datei}»: ` : "") + l.satz;
+    zeigeLadesatz(l);
   } catch (f) {
     $("ladesatz").textContent = "Der Stand des Ladens liess sich nicht abfragen: " + f;
+  }
+}
+
+/** Der Satz zum Laden, und nach einem Laden in eine andere Mappe der Knopf zurueck (A1423). Neu
+ *  gezeichnet nur bei einer Aenderung: Sonst verloere der Knopf alle zwei Sekunden den Fokus. */
+function zeigeLadesatz(l) {
+  const ziel = $("ladesatz"), laeuft = l.stand === "laeuft";
+  // Zeigt diese Seite die bisherige Mappe noch, fuehrt der Knopf nirgends hin.
+  const hier = (offenerOrdner || "").split(/[\\/]/).pop();
+  const zurueck = l.stand === "geladen" && !l.veraltet && l.vorher && l.vorher !== hier;
+  const satz = (laeuft ? `«${l.datei}»: ` : "") + l.satz;
+  const bild = JSON.stringify([l.kennung, satz, !!zurueck]);
+  // Und was bei der eigenen Antwort steht, steht hier nicht noch einmal (A1406).
+  const beiDerAntwort = (eigeneLadung === true || eigeneLadung === l.kennung)
+    && !($("modellfrage").hidden && $("angefangen").hidden);
+  ziel.hidden = (!laeuft && !!(l.frage || l.frage_mappe)) || beiDerAntwort;
+  if (ziel.dataset.bild === bild) return;
+  ziel.dataset.bild = bild;
+  ziel.replaceChildren(document.createTextNode(satz));
+  if (!zurueck) return;
+  const zeile = feld("div", "knopfzeile");
+  zeile.append(zurueckKnopf(l));
+  ziel.append(zeile);
+}
+
+function zurueckKnopf(l) {
+  const knopf = feld("button", "zurueck", "Zurück zu «" + l.vorher + "»");
+  knopf.type = "button";
+  knopf.addEventListener("click", () => ladenZurueck(l, knopf));
+  return knopf;
+}
+
+async function ladenZurueck(l, knopf) {
+  knopf.disabled = true;
+  try {
+    const d = await (await fetch("/knoten/modell-laden?zurueck=" + encodeURIComponent(l.kennung),
+                                 {method: "POST"})).json();
+    if (d.fehler) { $("stand").textContent = d.fehler; knopf.disabled = false; return; }
+    // Wie nach dem Laden: leer gefragt zeigt der Server die zuletzt geoeffnete, jetzt die bisherige.
+    $("ordner").value = "";
+    if (!await laden("")) { knopf.disabled = false; return; }
+    $("ladesatz").hidden = true;
+    ladeKennung = null;
+  } catch (f) {
+    $("stand").textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + f;
+    knopf.disabled = false;
   }
 }
 
@@ -2793,16 +2835,28 @@ function zeigeModellfrage(f) {
   ziel.hidden = !f;
   ziel.replaceChildren();
   if (!f) return;
-  ziel.append(feld("h2", null, "Dasselbe Projekt?"));
-  ziel.append(feld("div", "meldung", "Du hast «" + f.datei + "» geladen" +
+  // DIE OFFENE MAPPE HEISST ANDERS ALS DIE DATEI (A1423): dieselbe Frage, vorgegeben die neue Mappe.
+  const andere = f.art === "andere_mappe";
+  ziel.append(feld("h2", null, andere ? "In welche Mappe?" : "Dasselbe Projekt?"));
+  ziel.append(feld("div", "meldung", andere
+    ? "Du hast «" + f.datei + "» geladen, offen ist die Mappe «" + f.mappe + "». Noch ist nichts geändert."
+    : "Du hast «" + f.datei + "» geladen" +
     (f.am_mac ? ", am Mac in der Mappe «" + f.am_mac + "»" : "") + ". In der Mappe «" + f.mappe +
     "» liegt schon eine Datei dieses Namens mit anderem Inhalt. Noch ist nichts geändert."));
   const zeile = feld("div", "knopfzeile");
-  const satz = feld("div", "satz",
-    "Neue Fassung: Prompt und Standpunkt gelten weiter, die bisherigen Bilder bleiben und zeigen das bisherige Modell. " +
+  const satz = feld("div", "satz", andere
+    ? "Neue Mappe: «" + f.neue_mappe + "» beginnt leer, Bilder und Skizzen bleiben in «" + f.mappe + "». " +
+      "Ersetzen: «" + f.mappe + "» behält Bilder, Skizzen und Standpunkt, das bisherige Modell bleibt darin liegen." +
+      (f.vorhanden ? " Neue Fassung: Die Mappe «" + f.vorhanden.mappe + "» trägt schon eine Datei dieses Namens." : "")
+    : "Neue Fassung: Prompt und Standpunkt gelten weiter, die bisherigen Bilder bleiben und zeigen das bisherige Modell. " +
     "Neue Mappe: «" + f.neue_mappe + "» beginnt leer, «" + f.mappe + "» bleibt, wie sie ist." +
     (f.am_mac ? " Der Mac holt die neue Fassung, sobald du die Mappe dort wieder öffnest." : ""));
-  for (const [wort, antwort] of [["Neue Fassung " + f.fassung + " von «" + f.mappe + "»", "neue_fassung"],
+  for (const [wort, antwort] of andere
+    ? [["Neue Mappe anlegen («" + f.neue_mappe + "»)", "neue_mappe"],
+       ["In dieser Mappe ersetzen («" + f.mappe + "»)", "neue_fassung"],
+       ...(f.vorhanden ? [["Neue Fassung " + f.vorhanden.fassung + " von «" + f.vorhanden.mappe + "»", "vorhandene"]] : []),
+       ["Nichts ändern", "nichts"]]
+    :                            [["Neue Fassung " + f.fassung + " von «" + f.mappe + "»", "neue_fassung"],
                                  ["Neue Mappe «" + f.neue_mappe + "»", "neue_mappe"],
                                  ["Nichts ändern", "nichts"]]) {
     const knopf = feld("button", null, wort);
@@ -2812,6 +2866,12 @@ function zeigeModellfrage(f) {
     zeile.append(knopf);
   }
   ziel.append(zeile, satz);
+  if (andere) {
+    // Die Vorgabe: zuerst, hervorgehoben, und mit der Eingabetaste, wenn hier niemand gerade tippt.
+    zeile.style.flexWrap = "wrap";
+    zeile.firstChild.style.borderColor = "var(--schrift)";
+    if (!document.activeElement || document.activeElement === document.body) zeile.firstChild.focus();
+  }
 }
 
 async function modellfrageAntworten(f, antwort, zeile, satz) {
@@ -2842,6 +2902,11 @@ async function modellfrageAntworten(f, antwort, zeile, satz) {
     $("ordner").value = "";
     await laden("");
     $("stand").textContent = stand.satz;
+    // Im Kopf, wo der Satz im kleinen Fenster zu sehen ist: Im Abschnitt Modell steht er unter dem,
+    // was die neue Mappe zur Hochachse fragt.
+    if (stand.vorher) $("stand").append(" ", zurueckKnopf(stand));
+    ladeKennung = kennung;
+    zeigeLadesatz(stand);
   } catch (fehler) {
     satz.textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + fehler;
     sperre(false);
