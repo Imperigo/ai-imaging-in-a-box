@@ -1069,22 +1069,22 @@ def _unklar_satz(ergebnis: dict) -> str:
             f"daneben; geraten wurde nicht.")
 
 
-def _zweitmeinung(alle, *, up_axis: str, hatte_namen: bool) -> dict:
+def _zweitmeinung(alle, *, hoch: int, hatte_namen: bool) -> dict:
     """Die Form fragen, wenn die Namensregel nichts getrennt hat.
 
     Returns:
         Nur die Felder, die sich ändern — ``entschieden_durch``, ``form_befund`` und, bei
         einem Treffer, ``gelaende_namen``.
 
-    **Die Höhenachse ist hier ``Y``**, nicht die Weltachse: Die Knotenboxen aus
-    :func:`knotenboxen` stehen in glTF-Koordinaten, und die Umrechnung nach Welt
-    geschieht erst danach. *Die Form an bereits gedrehten Boxen zu messen wäre derselbe
+    **Die Höhenachse ``hoch`` ist die der Datei** (Y: 1, Z: 2), nicht die der Welt: Die
+    Knotenboxen aus :func:`knotenboxen` stehen in Dateikoordinaten, und die Umrechnung nach
+    Welt geschieht erst danach. *Die Form an bereits gedrehten Boxen zu messen wäre derselbe
     Vorzeichenfehler, der am 01.09.2026 ein Gebäude auf den Kopf gestellt hat.*
     """
     from . import gelaendeform as _gf
 
     try:
-        befund = _gf.gelaende_knoten(alle, hoch=1)
+        befund = _gf.gelaende_knoten(alle, hoch=hoch)
     except _gf.GelaendeformError:
         # KEINE AUSKUNFT IST BESSER ALS EINE GERATENE. Eine Szene ohne Ausdehnung gibt
         # keine Anteile her; dann bleibt es bei dem, was die Namensregel ergeben hat.
@@ -1146,6 +1146,32 @@ def bauwerksbox(pfad, *, up_axis: str = "Y", regel=ist_gelaende) -> dict:
         GlbError: Datei unlesbar, ``up_axis`` unbekannt, oder ein Mesh ohne ``min``/``max``
             (siehe :func:`knotenboxen`).
     """
+    return _bauwerksbox(pfad, up_axis=up_axis, regel=regel, hoch=1,
+                        welt=lambda lo, hi: nach_welt(lo, hi, up_axis=up_axis))
+
+
+def grundrissbox(pfad, *, up_axis: str) -> dict:
+    """:func:`bauwerksbox` für den Grundriss, in dem ein Mensch seinen Standpunkt anklickt (A1360).
+
+    Mit Y oben ist es dieselbe Antwort. Mit Z oben ist die Welt die Datei, wie in
+    :func:`szenenbox` begründet; seit dem 01.09.2026 ist das am echten Blender-Lauf gemessen
+    (``contracts.DREHUNG_Z_UP_GRAD``). Der angeklickte Punkt gilt damit in beiden Fassungen
+    für dieselbe Stelle am Haus.
+
+    :func:`bauwerksbox` verweigert Z weiterhin, und mit ihr die Rahmung einer Kamera ohne
+    eigenen Standpunkt: Daran ändert ein Grundriss nichts.
+
+    Raises:
+        GlbError: wie :func:`bauwerksbox`; jede Achse ausser Y und Z wird abgelehnt.
+    """
+    if str(up_axis).strip().upper() != "Z":
+        return bauwerksbox(pfad, up_axis=up_axis)
+    return _bauwerksbox(pfad, up_axis=up_axis, regel=ist_gelaende, hoch=2,
+                        welt=lambda lo, hi: (list(lo), list(hi)))
+
+
+def _bauwerksbox(pfad, *, up_axis: str, regel, hoch: int, welt) -> dict:
+    """Der gemeinsame Rumpf: ``hoch`` ist die Höhenachse der Datei, ``welt`` rechnet um."""
     beginn = time.monotonic()
     js, binaer = lies_gltf_json(pfad, mit_bin=True)
     gelesen = knotenboxen(js, binaer)
@@ -1180,7 +1206,7 @@ def bauwerksbox(pfad, *, up_axis: str = "Y", regel=ist_gelaende) -> dict:
         ergebnis["dauer_s"] = time.monotonic() - beginn
         return ergebnis
 
-    ergebnis["bbox_szene"] = [list(v) for v in nach_welt(*_huelle(alle), up_axis=up_axis)]
+    ergebnis["bbox_szene"] = [list(v) for v in welt(*_huelle(alle))]
 
     gelaende = [k for k in alle if regel(k[0])]
     bauwerk = [k for k in alle if not regel(k[0])]
@@ -1201,7 +1227,7 @@ def bauwerksbox(pfad, *, up_axis: str = "Y", regel=ist_gelaende) -> dict:
         ergebnis["dauer_s"] = time.monotonic() - beginn
         return ergebnis
 
-    ergebnis["bbox_bauwerk"] = [list(v) for v in nach_welt(*_huelle(bauwerk), up_axis=up_axis)]
+    ergebnis["bbox_bauwerk"] = [list(v) for v in welt(*_huelle(bauwerk))]
 
     # Die Zahl, die einen wirkungslosen Filter von einem wirksamen unterscheidet.
     #
@@ -1232,13 +1258,12 @@ def bauwerksbox(pfad, *, up_axis: str = "Y", regel=ist_gelaende) -> dict:
     # Die Bedingung ist dieselbe Schwelle, die hier ohnehin schon warnt. Am echten
     # Bestand greift sie: 2,32 % Schrumpfung, also weit unter GERINGE_SCHRUMPFUNG.
     if regel is ist_gelaende and ergebnis["schrumpfung"] < GERINGE_SCHRUMPFUNG:
-        ergebnis.update(_zweitmeinung(alle, up_axis=up_axis, hatte_namen=bool(gelaende)))
+        ergebnis.update(_zweitmeinung(alle, hoch=hoch, hatte_namen=bool(gelaende)))
         if ergebnis["entschieden_durch"] == "form":
             gelaende = [k for k in alle if k[0] in set(ergebnis["gelaende_namen"])]
             bauwerk = [k for k in alle if k[0] not in set(ergebnis["gelaende_namen"])]
             ergebnis["n_gelaende"], ergebnis["n_bauwerk"] = len(gelaende), len(bauwerk)
-            ergebnis["bbox_bauwerk"] = [list(v) for v in
-                                        nach_welt(*_huelle(bauwerk), up_axis=up_axis)]
+            ergebnis["bbox_bauwerk"] = [list(v) for v in welt(*_huelle(bauwerk))]
             b_bau = breite(ergebnis["bbox_bauwerk"])
             ergebnis["schrumpfung"] = (1.0 - b_bau / b_szene) if b_szene > 0.0 else 0.0
 
@@ -1266,9 +1291,8 @@ def bauwerksbox(pfad, *, up_axis: str = "Y", regel=ist_gelaende) -> dict:
         # braucht, ist der groesste Knoten, den die Regel in DIESER Datei als Bauwerk
         # gezaehlt hat: Wenn ein einziges Objekt die halbe Szene aufspannt, ist es das
         # Gelaende, und sein Name sagt, welches Wort der Regel fehlt.
-        groesster = max(bauwerk, key=lambda k: breite(nach_welt(k[1], k[2],
-                                                               up_axis=up_axis)))
-        b_gross = breite(nach_welt(groesster[1], groesster[2], up_axis=up_axis))
+        groesster = max(bauwerk, key=lambda k: breite(welt(k[1], k[2])))
+        b_gross = breite(welt(groesster[1], groesster[2]))
         ergebnis["groesster_bauwerksknoten"] = {
             "name": groesster[0], "breite_m": round(b_gross, 3),
             "anteil_szene": round(b_gross / b_szene, 4) if b_szene > 0.0 else None}
