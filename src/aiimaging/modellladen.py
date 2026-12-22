@@ -347,12 +347,13 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     for alt in (mappe / QUELLORDNER).glob("f*"):
         if alt.is_dir() and alt != ablage:
             _raeume_auf(alt)
+    satz = (f"Neue Fassung {fassung} in der Mappe «{mappe.name}» — Bilder und Skizzen "
+            f"bleiben." if ersetzen
+            else f"Mappe «{mappe.name}» am Heim-PC angelegt — am Mac bleibt alles, wie es ist."
+            if am_mac else f"Mappe «{mappe.name}» angelegt.")
     return {
         "stand": "geladen",
-        "satz": (f"Neue Fassung {fassung} in der Mappe «{mappe.name}» — Bilder und Skizzen "
-                 f"bleiben." if ersetzen
-                 else f"Mappe «{mappe.name}» am Heim-PC angelegt — am Mac bleibt alles, wie es ist."
-                 if am_mac else f"Mappe «{mappe.name}» angelegt."),
+        "satz": " ".join([satz, *_import_hinweise(ergebnis["import_bericht"])]),
         "mappe": mappe,
         "ersetzt": ersetzen,
         "fassung": fassung,
@@ -360,6 +361,21 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         "dauer_s": round(time.monotonic() - beginn, 1),
         "import": ergebnis["projekt"].get("import"),
     }
+
+
+def _import_hinweise(bericht: dict) -> list[str]:
+    """Was der Import zu sagen hat, für den Satz nach dem Laden (A1209): Die Knotenansicht zeigt
+    nur diesen Satz, was hier fehlt, sieht dort niemand.
+
+    Der Knoten zeigt den Anfang, der Hinweis beim Überfahren alles. Darum steht vorne, was fehlt
+    («ACHTUNG»), dann was die Umwandlung meldet, zuletzt was schon der Blick auf die Datei ergab.
+    """
+    gemeldet = [str(h) for h in (bericht.get("bericht") or {}).get("warnungen") or ()]
+    alle = dict.fromkeys(str(h).strip() for h in bericht.get("hinweise") or () if str(h).strip())
+    if bericht.get("weg") == importeur.WEG_DURCHGEREICHT:    # nichts umgewandelt, nichts verloren
+        alle = [h for h in alle if h.startswith("ACHTUNG")]
+    geordnet = sorted(alle, key=lambda h: (not h.startswith("ACHTUNG"), h not in gemeldet))
+    return [h if h.endswith((".", "!", "?", ")", "»")) else f"{h}." for h in geordnet]
 
 
 def _durchgereicht_untauglich(endung: str, inhalt: bytes) -> str | None:

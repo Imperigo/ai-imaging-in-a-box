@@ -234,3 +234,38 @@ starten widerspräche der Prüfsumme je Datei). qwen3:14b (Apache-2.0, rund 9 GB
 mit «ollama pull qwen3:14b»; Ollama prüft die Gewichte selbst. Zugelassen sind nur Modelle unter
 Apache-2.0 (qwen3:30b, qwen3:14b, gpt-oss:20b); Llama, Gemma und Qwen2.5-3B/-72B sind
 ausgeschlossen (NOTICE).
+
+6 · Rhino-Leser (öffnet .3dm direkt)
+------------------------------------
+Visbox liest Rhino-Dateien (.3dm) über einen eigenen kleinen Leser. Er liegt nicht in diesem Archiv
+und wird von --bausteine nicht geholt. Ohne ihn bleibt der Weg über Rhino: Datei, Auswahl
+exportieren, glTF (.glb) oder Wavefront OBJ (.obj).
+
+Paket rhino3dm · Fassung 9.2.0 · Lizenz MIT · vom Nutzer zu holen · Bezugsort
+https://pypi.org/project/rhino3dm/
+
+Einrichten (einmal, ohne Administratorrechte, Python ab 3.11):
+  ordner="${XDG_DATA_HOME:-$HOME/.local/share}/visbox/bausteine/3dm-venv"
+  python3 -m venv "$ordner"
+  "$ordner/bin/pip" install --no-deps rhino3dm==9.2.0
+Visbox findet den Leser dort von selbst. Liegt er anderswo, nennt AIIMAGING_3DM_PYTHON das Python
+seiner Umgebung.
+
+Der Leser läuft nur als eigener Prozess in seiner eigenen Umgebung; Visbox lädt ihn nie in den
+eigenen Prozess. Urheber ist Robert McNeel & Associates. Fest eingebaut sind openNURBS (McNeel,
+mit rhino3dm unter MIT), zlib 1.3.1 (Zlib), FreeType 2.6.3 (FreeType License), android_uuid
+(BSD-3-Clause), Draco (Apache-2.0), nanobind (BSD-3-Clause) und robin_map (MIT). Der Lizenztext
+liegt nach der Installation im dist-info-Ordner dieser Umgebung. Prüfung:
+docs/LIZENZPRUEFUNG_3DM_2026-12.md im Quelltext von Visbox.
+
+openNURBS enthält ausserdem den "RSA Data Security, Inc. MD5 Message-Digest Algorithm":
+  Copyright (C) 1991-2, RSA Data Security, Inc. Created 1991. All rights reserved.
+  License to copy and use this software is granted provided that it is identified as the "RSA Data
+  Security, Inc. MD5 Message-Digest Algorithm" in all material mentioning or referencing this
+  software or this function. License is also granted to make and use derivative works provided that
+  such works are identified as "derived from the RSA Data Security, Inc. MD5 Message-Digest
+  Algorithm" in all material mentioning or referencing the derived work. RSA Data Security, Inc.
+  makes no representations concerning either the merchantability of this software or the suitability
+  of this software for any particular purpose. It is provided "as is" without express or implied
+  warranty of any kind. These notices must be retained in any copies of any part of this
+  documentation and/or software.
