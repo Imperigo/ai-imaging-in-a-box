@@ -56,6 +56,8 @@ from __future__ import annotations
 
 import copy
 import datetime
+import errno
+import filecmp
 import hashlib
 import inspect
 import json
@@ -64,6 +66,7 @@ import os
 import platform
 import re
 import secrets
+import shutil
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -209,6 +212,8 @@ def _importeintrag(modell, bericht: dict, wurzel: Path, *, melder=None, _starte=
 
 #: Wohin :func:`ersetze_modell` die neue glb zuerst schreibt — neben die alte, nicht darüber.
 ZWISCHEN_GLB = ".modell-neu.glb"
+#: Unter diesem Vorsatz wartet die umgewandelte glb der vorigen Fassung, bis gespeichert ist.
+_VORIGE_GLB = ".modell-vorig"
 
 
 def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
@@ -236,6 +241,12 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
     neben die alte geschrieben (:data:`ZWISCHEN_GLB`) und erst nach dem Erfolg an ihren Ort
     gerückt.
 
+    **Das bisherige Modell bleibt immer liegen** (A1435, E7). Was als ``modell.glb`` in der Mappe
+    selbst liegt, an dem Ort, den die neue glb braucht, kommt zuerst als Kopie nach ``quelle/``:
+    das Modell selbst oder seine Umwandlung. ``modell_fassungen`` zeigt dann auf sie. Gelingt die
+    Kopie nicht, wird nicht ersetzt. Auch wenn erst das Speichern scheitert, ist die Mappe danach,
+    wie sie war.
+
     **Unter der Laufsperre** (:func:`_nimm_sperre`): Ein Modell, das während einer Rechnung
     ausgetauscht wird, gäbe Bilder, die unter dem neuen Stand stehen und aus dem alten
     gerechnet sind.
@@ -245,12 +256,11 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
         neue Datei abgelehnt wurde; der Grund steht dann im ``import_bericht``.
 
     Raises:
-        ArbeitsgangError: In der Mappe läuft gerade eine Rechnung.
+        ArbeitsgangError: In der Mappe läuft gerade eine Rechnung, oder das bisherige Modell
+            liess sich nicht aufbewahren.
         projekt.ProjektError: In ``wurzel`` liegt keine Mappe.
         importeur.ImporteurError: Die Umwandlung selbst ist gescheitert.
     """
-    import os
-
     wurzel = Path(wurzel)
     sperre = _nimm_sperre(wurzel)
     zwischen = wurzel / ZWISCHEN_GLB
@@ -269,28 +279,161 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
             return {"projekt": p, "import_bericht": bericht, "pfad": auf["pfad"],
                     "ersetzt": False}
 
-        alte_glb = (p.get("import") or {}).get("glb")
-        alte_glb = projekt.loese_pfad(alte_glb, wurzel) if alte_glb else None
-        ziel = wurzel / "modell.glb"
-        if bericht["weg"] != importeur.WEG_DURCHGEREICHT:
-            # DIE NEUE GLB AN IHREN ORT, samt dem, was der Weg daneben geschrieben hat
-            # (Importbericht). Erst jetzt — vorher stand die alte Fassung unberuehrt da.
-            for datei in sorted(wurzel.glob(ZWISCHEN_GLB.removesuffix(".glb") + "*")):
-                os.replace(datei, wurzel / datei.name.replace(
-                    ZWISCHEN_GLB.removesuffix(".glb"), "modell", 1))
-            bericht = {**bericht, "glb_path": str(ziel)}
-        elif alte_glb is not None and Path(alte_glb).resolve() == ziel.resolve():
-            # EINE DURCHGEREICHTE GLB ERSETZT EINE UMGEWANDELTE: Die alte `modell.glb` waere
-            # danach ein Erzeugnis ohne Herkunft in der Mappe — eines, das aussieht wie das
-            # Modell und es nicht ist.
-            ziel.unlink(missing_ok=True)
-
-        projekt.neue_fassung(p, wurzel, modell)
-        p["import"] = _importeintrag(modell, bericht, wurzel, melder=melder, _starte=_starte)
-        pfad = projekt.speichere(p, wurzel)
+        try:
+            pfad, bericht = _setze_ein(p, wurzel, Path(modell), bericht, melder, _starte)
+        except BaseException:
+            _raeume_zwischen_weg(wurzel)
+            raise
         return {"projekt": p, "import_bericht": bericht, "pfad": pfad, "ersetzt": True}
     finally:
         _gib_sperre_frei(sperre)
+
+
+def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _starte) -> tuple:
+    """Der zweite Teil von :func:`ersetze_modell`: Die neue glb ist fertig, die Mappe noch die alte.
+
+    Am Ort der alten glb ändert sich erst etwas, wenn alles andere bereit ist, und bis zum
+    Speichern lässt sich jeder Schritt zurücknehmen.
+    """
+    ziel = wurzel / "modell.glb"
+    alte_glb = (p.get("import") or {}).get("glb")
+    alte_glb = projekt.loese_pfad(alte_glb, wurzel) if alte_glb else None
+    umgewandelt = bericht["weg"] != importeur.WEG_DURCHGEREICHT
+    neu = {}
+    if umgewandelt:
+        # DIE NEUE GLB AN IHREN ORT, samt dem, was der Weg daneben geschrieben hat (Importbericht).
+        vorsatz = ZWISCHEN_GLB.removesuffix(".glb")
+        neu = {datei: wurzel / datei.name.replace(vorsatz, "modell", 1)
+               for datei in sorted(wurzel.glob(vorsatz + "*"))}
+    # EINE DURCHGEREICHTE GLB ERSETZT EINE UMGEWANDELTE: Die alte `modell.glb` waere danach ein
+    # Erzeugnis ohne Herkunft in der Mappe, das aussieht wie das Modell und es nicht ist.
+    ueberzaehlig = (not umgewandelt and alte_glb is not None and _dieselbe_datei(alte_glb, ziel)
+                    and not _dieselbe_datei(modell, ziel))
+
+    eintrag = _importeintrag(modell, bericht, wurzel, melder=melder, _starte=_starte)
+    if umgewandelt:
+        bericht = {**bericht, "glb_path": str(ziel)}
+    # Welche Angaben heute auf diesen Ort zeigen; sie zeigen danach auf die Kopie.
+    hier = {str(v["pfad"]) for v in [p.get("modell") or {}, *(p.get("modell_fassungen") or [])]
+            if v.get("pfad") and _dieselbe_datei(projekt.loese_pfad(v["pfad"], wurzel), ziel)}
+    aufbewahrt = _bewahre_auf(p, wurzel, ziel, neu) if neu or ueberzaehlig else None
+    vorige: dict[Path, Path] = {}
+    gesetzt: list[Path] = []
+    try:
+        for datei, ort in neu.items():
+            if ort.exists():
+                beiseite = wurzel / ort.name.replace("modell", _VORIGE_GLB, 1)
+                _lege_daneben(ort, beiseite)
+                vorige[beiseite] = ort
+            os.replace(datei, ort)
+            gesetzt.append(ort)
+        projekt.neue_fassung(p, wurzel, modell)
+        for fassung in p["modell_fassungen"] if aufbewahrt else ():
+            if str(fassung.get("pfad") or "") in hier:
+                fassung["pfad"] = projekt.pfad_fuer_die_mappe(aufbewahrt, wurzel)
+        if umgewandelt:                 # erst jetzt: vorher kann dort ein Verweis nach aussen liegen
+            eintrag["glb"] = projekt.pfad_fuer_die_mappe(ziel, wurzel)
+        p["import"] = eintrag
+        pfad = projekt.speichere(p, wurzel)
+    except BaseException:
+        # JEDER SCHRITT FUER SICH: Klemmt einer, kommen die anderen trotzdem zurück, und der Satz
+        # nennt den ersten Grund. Die Kopie geht nur, wenn das Modell wieder an seinem Ort liegt.
+        zurueck = True
+        for ort in gesetzt:
+            if ort not in vorige.values():
+                _still(ort.unlink, missing_ok=True)
+        for beiseite, ort in vorige.items():
+            zurueck = _still(os.replace, beiseite, ort) and zurueck
+            if zurueck:                 # derselbe Inhalt unter zwei Namen: replace liesse beide
+                _still(beiseite.unlink, missing_ok=True)
+        if aufbewahrt and zurueck:
+            raeume_ordner(aufbewahrt.parent)
+        raise
+    # AB HIER IST GESPEICHERT: Was sich nicht raeumen laesst, macht das Ersetzen nicht ungeschehen.
+    for datei in [*vorige, *([ziel] if ueberzaehlig else [])]:
+        _still(datei.unlink, missing_ok=True)
+    return pfad, bericht
+
+
+def _still(tu, *args, **kw) -> bool:
+    try:
+        tu(*args, **kw)
+    except OSError:
+        return False
+    return True
+
+
+def _lege_daneben(ort: Path, beiseite: Path) -> None:
+    """``ort`` zusätzlich unter dem Namen ``beiseite``: So fehlt ``ort`` in keinem Augenblick, auch
+    nicht, wenn der Prozess hier abbricht."""
+    beiseite.unlink(missing_ok=True)
+    try:
+        os.link(ort, beiseite, follow_symlinks=False)
+    except (OSError, NotImplementedError):                  # nicht jedes Dateisystem kann das
+        shutil.copy2(ort, beiseite, follow_symlinks=False)
+
+
+def neuer_ordner(eltern: Path, name: str) -> Path:
+    """Legt ``eltern/name`` neu an, bei belegtem Namen ``name-2`` …: nie einen, den es schon gab,
+    auch nicht, wenn ein anderer Prozess im selben Augenblick dasselbe tut (A1435)."""
+    eltern.mkdir(parents=True, exist_ok=True)
+    nummer = 1
+    while True:
+        ordner = eltern / (name if nummer == 1 else f"{name}-{nummer}")
+        try:
+            ordner.mkdir()
+            return ordner
+        except FileExistsError:
+            nummer += 1
+
+
+def raeume_ordner(ordner: Path) -> None:
+    """Einen selbst angelegten Ordner unter ``quelle/`` wieder entfernen."""
+    shutil.rmtree(ordner, ignore_errors=True)
+    _still(ordner.parent.rmdir)                              # nur, wenn quelle/ sonst leer ist
+
+
+def _dieselbe_datei(a, b) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _bewahre_auf(p: dict, wurzel: Path, ziel: Path, neu: dict) -> Path | None:
+    """Eine Kopie von ``ziel`` in einen neuen Ordner unter ``quelle/``; ``None``, wenn dort nichts
+    liegt oder die neue Datei dieselbe ist. Ein vorhandener Ordner wird nie benutzt.
+
+    Raises:
+        ArbeitsgangError: Die Kopie gelang nicht. Von ihr bleibt nichts liegen.
+    """
+    from aiimaging.modellladen import QUELLORDNER                          # noqa: PLC0415
+    filecmp.clear_cache()
+    if not ziel.is_file() or any(ort == ziel and filecmp.cmp(datei, ziel, shallow=False)
+                                 for datei, ort in neu.items()):
+        return None
+    name = f"f{projekt.modellfassung(p)}"
+    ordner = None
+    try:
+        ordner = neuer_ordner(wurzel / QUELLORDNER, name)
+        kopie = ordner / ziel.name
+        with open(ziel, "rb") as von, open(kopie, "xb") as nach:
+            shutil.copyfileobj(von, nach)
+            nach.flush()
+            os.fsync(nach.fileno())            # sonst fehlte sie nach einem Stromausfall
+        if not filecmp.cmp(ziel, kopie, shallow=False):
+            raise OSError("die Kopie ist nicht dieselbe Datei")
+        return kopie
+    except OSError as fehler:
+        if ordner:
+            raeume_ordner(ordner)
+        voll = fehler.errno in (errno.ENOSPC, errno.EDQUOT)
+        raise ArbeitsgangError(
+            "Das bisherige Modell liess sich nicht aufbewahren"
+            + (", auf dem Heim-PC ist kein Speicherplatz mehr frei" if voll else "")
+            + ". Nichts ist geändert. "
+            + ("Schaffe Platz" if voll else "Prüfe am Heim-PC, ob der Ordner der Mappe beschreibbar ist,")
+            + " und lade die Datei noch einmal.") from fehler
 
 
 def _raeume_zwischen_weg(wurzel: Path) -> None:

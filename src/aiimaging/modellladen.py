@@ -422,8 +422,15 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         if ersetzen and not gleich and antwort == NEUE_MAPPE:
             mappe, ersetzen = _freier_name(eltern, dateiname), False
     fassung = (projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1) if ersetzen else 1
-    ablage = mappe / QUELLORDNER / f"f{fassung}"
-    neu_angelegt = not mappe.exists()
+    neu_angelegt = False
+    ablage: Path | None = None
+
+    def raeume() -> None:
+        """Nur, was dieses Laden selbst angelegt hat (A1435)."""
+        if neu_angelegt:
+            _raeume_auf(mappe)
+        elif ablage:
+            arbeitsgang.raeume_ordner(ablage)
 
     def melde(schritt: str, satz: str, **mehr) -> None:
         if melder is not None:
@@ -456,7 +463,13 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     beginn = time.monotonic()
     melde("ablegen", "Die Datei wird in die Mappe gelegt …")
     try:
-        ablage.mkdir(parents=True, exist_ok=True)
+        mappe.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            mappe.mkdir()
+            neu_angelegt = True
+        except FileExistsError:
+            pass
+        ablage = arbeitsgang.neuer_ordner(mappe / QUELLORDNER, f"f{fassung}")
         quelle = ablage / dateiname
         quelle.write_bytes(inhalt)
         with seams.aufsicht(umwandlung):
@@ -469,7 +482,7 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
                                                melder=schritte, _starte=_starte)
                 angenommen = ergebnis["import_bericht"]["status"] == "ok"
     except (arbeitsgang.ArbeitsgangError, projekt.ProjektError) as fehler:
-        _raeume_auf(mappe if neu_angelegt else ablage)
+        raeume()
         protokolliere(fehler)
         satz = str(fehler).replace(str(mappe), f"«{mappe.name}»")
         return _fehler(importeur.SATZ_UNERWARTET if _nennt_pfad(satz) else satz,
@@ -478,7 +491,7 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             subprocess.SubprocessError) as fehler:
         # A1292: derselbe Satz wie bei «Anlegen» (A1196), auch bei Fristablauf (dort blieb die
         # halbe Mappe liegen). UnicodeError: eine Ausgabe des Werkzeugs, die kein UTF-8 ist.
-        _raeume_auf(mappe if neu_angelegt else ablage)
+        raeume()
         protokolliere(fehler)
         if isinstance(fehler, OSError) and fehler.errno in (errno.ENOSPC, errno.EDQUOT):
             return _fehler(satz_dateifehler(fehler), herkunft=herkunft)      # A1339: volle Platte
@@ -497,18 +510,30 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
                            or "Die Umwandlung hat kein Modell ergeben."), herkunft=herkunft)
     if not angenommen:
         bericht = ergebnis["import_bericht"]
-        _raeume_auf(mappe if neu_angelegt else ablage)
+        raeume()
         satz = " ".join(t for t in (bericht.get("grund"), bericht.get("naechster_schritt")) if t)
         return _fehler(satz or "Die Datei kam nicht durch.", herkunft=herkunft)
 
     # NUR DIE INHALTSGLEICHE VORIGE RAEUMEN (A1339); jede andere Fassung bleibt liegen.
     if gleich:
-        _raeume_auf(mappe / QUELLORDNER / f"f{fassung - 1}")
         # DIESELBE DATEI: Was an der vorigen Fassung geprüft wurde, gilt auch für diese.
         try:
             p = projekt.oeffne(mappe)["projekt"]
-            p["modell_fassungen"][-1]["gleicher_inhalt_wie_die_naechste"] = True
+            vorige = p["modell_fassungen"][-1]
+            vorige["gleicher_inhalt_wie_die_naechste"] = True
+            alt = projekt.loese_pfad(vorige["pfad"], mappe).resolve()
+            # GERÄUMT WIRD NUR DIE DATEI, und nur, wenn sie wirklich gleich ist (A1435): Eine von
+            # Hand ersetzte trägt noch den alten Abdruck. Der Verlauf zeigt danach auf die neue.
+            doppelt = (alt.is_relative_to((mappe / QUELLORDNER).resolve()) and alt.is_file()
+                       and alt != quelle.resolve() and alt.read_bytes() == inhalt)
+            if doppelt:
+                for v in p["modell_fassungen"]:
+                    if v.get("pfad") and projekt.loese_pfad(v["pfad"], mappe).resolve() == alt:
+                        v["pfad"] = projekt.pfad_fuer_die_mappe(quelle, mappe)
             projekt.speichere(p, mappe)
+            if doppelt:
+                alt.unlink()
+                alt.parent.rmdir()              # nur, wenn sonst nichts darin liegt
         except (projekt.ProjektError, OSError, KeyError, IndexError):
             pass                       # ohne den Vermerk gelten die Urteile nicht, das ist sicher
     satz = (f"Neue Fassung {fassung} in der Mappe «{mappe.name}» — Bilder und Skizzen "
