@@ -84,8 +84,11 @@ import {
   ladeMappe,
   ladeWirt,
   nimmFertigesLadenAn,
+  offeneMappeAntwort,
   offeneMappeName,
   registriereMappenWechsel,
+  SATZ_MAPPE_NICHT_LESBAR,
+  SATZ_OHNE_MAPPE,
   skizzenQuelleDerMappe,
   skizzenAnlageDerMappe,
   standpunkteAbfrageDerMappe,
@@ -118,6 +121,64 @@ function VisboxKnoten() {
       <KBestaetigung />
     </div>
   );
+}
+
+/**
+ * A0584 «Mappen-Meldung bleibt richtig» (WCAG 2.2.1): Fehlt die Mappe oder lässt sie sich nicht lesen, steht der Satz,
+ * bis sie gelesen ist oder der Architekt ihn schliesst. Kein Programmtext im Satz, der Fehler geht ins Protokoll.
+ */
+const BLEIBT_STEHEN_MS = 2 ** 31 - 1; // grösste Frist für `setTimeout`, wie in `graph-sichern.ts`
+const SATZ_MAPPE_KAPUTT =
+  'Die Mappe lässt sich nicht lesen. Klick «Nochmals laden»; hilft das nicht, prüfe die Visbox-Seite (Palette am Logo).';
+/** Wortgleich mit `ladeMappe` (`mappe.ts`); die Probe `mappen-meldung.test.tsx` fällt, wenn er dort anders lautet. */
+const SATZ_MODELL_FEHLT = 'Das Modell der Mappe liess sich nicht laden.';
+
+let schliesseMappenMeldung = (): void => {};
+
+/** Zeigt den Satz, bis `schliesseMappenMeldung` läuft: beim nächsten Laden oder sobald die Mappe neu gelesen ist. */
+function zeigeMappenMeldung(satz: string): void {
+  const stand = offeneMappeAntwort();
+  // Auch «Datei laden …» im Modell-Knoten liest die Mappe neu (`verfolge`): neue Antwort und neue Revision.
+  const abbestellen = useProject.subscribe((s, vorher) => {
+    if (s.revision !== vorher.revision && offeneMappeAntwort() !== stand) schliesseMappenMeldung();
+  });
+  schliesseMappenMeldung = () => {
+    abbestellen();
+    schliesseMappenMeldung = () => {};
+    // `melde` hat keinen Weg zum Schliessen von aussen: der ✕-Knopf der Karte mit genau diesem Satz.
+    for (const text of Array.from(document.querySelectorAll('.k-meldung-text'))) {
+      if (text.textContent !== satz) continue;
+      text.closest('.k-meldung')?.querySelector<HTMLButtonElement>('.k-meldung-schliessen')?.click();
+    }
+  };
+  melde(satz, {
+    ton: satz === SATZ_OHNE_MAPPE ? 'info' : 'fehler',
+    dauerMs: BLEIBT_STEHEN_MS,
+    // Ohne Mappe hilft nochmals lesen nichts: dort nennt der Satz «Datei laden …».
+    ...(satz === SATZ_OHNE_MAPPE
+      ? {}
+      : { aktion: { label: 'Nochmals laden', run: () => void ladeUndMelde(), testid: 'mappe-nochmals-laden' } }),
+  });
+}
+
+/** Holt die Mappe (`ladeMappe`) und sagt, was ist: gelesen kurz, fehlend oder kaputt bleibend. */
+async function ladeUndMelde(): Promise<void> {
+  schliesseMappenMeldung();
+  const vorher = offeneMappeAntwort();
+  try {
+    const satz = await ladeMappe();
+    // Unverändert heisst: nichts gelesen (keine Antwort, 404 oder ein anderer Fehler).
+    const nichtGelesen = offeneMappeAntwort() === vorher;
+    if (!nichtGelesen && satz !== SATZ_MODELL_FEHLT) return melde(satz);
+    if (satz === SATZ_OHNE_MAPPE || satz === SATZ_MAPPE_NICHT_LESBAR) return zeigeMappenMeldung(satz);
+    // Ein Satz des Heim-PC oder der zum Modell nennt nur den Grund: der nächste Schritt dazu.
+    zeigeMappenMeldung(
+      nichtGelesen ? `${satz} Die Visbox-Seite (Palette am Logo) zeigt, woran es liegt.` : `${satz} Klick «Nochmals laden».`,
+    );
+  } catch (fehler) {
+    console.error('Die Mappe liess sich nicht laden:', fehler);
+    zeigeMappenMeldung(SATZ_MAPPE_KAPUTT);
+  }
 }
 
 // Gemerkte Schriftgrösse und Bewegung vor dem ersten Bild an <html>, sonst springt die Schrift.
@@ -171,9 +232,7 @@ if (aufDemVisboxServer()) {
   // Generalprobe 327 (S2): nach «Datei laden …» in eine andere Mappe deren Graph (oder der fertige
   // Anfang) — vorher erst nach dem Neuladen der Seite.
   registriereMappenWechsel(() => graphDerNeuenMappe());
-  void ladeMappe()
-    .then((satz) => melde(satz))
-    .catch((fehler: unknown) => melde(`Die Mappe liess sich nicht laden: ${String(fehler)}`, { ton: 'fehler' }))
+  void ladeUndMelde()
     .then(() => fetch('./modell-laden'))
     .then(async (antwort) => {
       if (!antwort.ok) return;
