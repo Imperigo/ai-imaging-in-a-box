@@ -103,6 +103,7 @@ if __name__ == "__main__":
 import argparse
 import base64
 import binascii
+import contextlib
 import errno
 import hashlib
 import hmac
@@ -515,6 +516,9 @@ KOPF_WEG = "X-Geraet-Weg"
 #: Höchstens so viele Bytes liest `POST /api/verbinden` — der einzige Weg, der ohne Anmeldung
 #: einen Rumpf annimmt. Gleich der Grenze der Vermittlung am Mac (`koppelRumpfGrenze`).
 VERBINDEN_HOECHSTENS = 1024
+#: So lange darf eine Anfrage **still stehen**, bevor sie endet (A1470), gleich :data:`HEIMNETZ_FRIST_S`.
+#: Gezählt wird die Stille, nicht die Dauer: Ein langsames Hochladen, das vorankommt, läuft weiter.
+ANFRAGE_FRIST_S = 30.0
 
 # DIE KNOTENANSICHT (E26, 24.09.2026) — und warum ihre Wege NICHT in den Tafeln stehen.
 #
@@ -2330,6 +2334,17 @@ def _als_datei(name: str) -> str:
             f"filename*=UTF-8''{urllib.parse.quote(name, safe='')}")
 
 
+class _AnfrageSteht(Exception):
+    """Der Rumpf kam :data:`ANFRAGE_FRIST_S` lang nicht weiter.
+
+    Kein ``OSError``: Den läse mancher Weg als Fehler der Platte."""
+
+
+def _dauer(sekunden: float) -> str:
+    """«25 s» oder «5 Minuten», aufgerundet."""
+    return f"{math.ceil(sekunden)} s" if sekunden <= 120 else f"{math.ceil(sekunden / 60)} Minuten"
+
+
 class Flaeche(BaseHTTPRequestHandler):
     """Übersetzt Anfragen in Bibliotheksaufrufe. Mehr tut sie nicht."""
 
@@ -2376,6 +2391,14 @@ class Flaeche(BaseHTTPRequestHandler):
     #: Drossel (``kopplung.naechste_anforderung_in``). Auf der Klasse wie die Kopplung: Eine
     #: Drossel je Verbindung drosselte nichts.
     kopplung_angefordert_um = None
+    #: Wie viele angeforderte Zahlen seit der letzten gebrauchten kamen (``kopplung.drossel_nach``).
+    kopplung_ungenutzt = 0
+    #: Der schon gelesene Rumpf dieser Anfrage, oder ``None`` (:meth:`_lies_rumpf_voraus`).
+    _rumpf = None
+    #: Ob die Kopfzeilen da sind. Danach meldet eine Frist der Leitung keine halbe Anfrage mehr.
+    _kopf_da = False
+    #: Die Zeitgrenze der Leitung, wie der Server sie übergab: Sie gilt wieder beim Antworten.
+    _frist_der_leitung = None
     #: Wie eine angeforderte Zahl am Heim-PC erscheint — ``zeige(kopplung)``. ``None`` heisst
     #: nur im Fenster (:func:`zeige_zahl_im_fenster`); :func:`baue_server` setzt mit
     #: ``mitteilung=True`` die Fassung, die zusätzlich eine Mitteilung am Bildschirm zeigt.
@@ -2584,9 +2607,77 @@ class Flaeche(BaseHTTPRequestHandler):
         """Still. Eine Oberfläche, die bei jedem Klick eine Zeile ins Terminal schreibt,
         macht das Terminal unbrauchbar für das, wofür man es offen hat."""
 
+    # --------------------------------------------------------- die halbe Anfrage (A1470)
+    def setup(self) -> None:
+        """Ab hier zählt die Zeitgrenze, auch für die Kopfzeilen."""
+        super().setup()
+        self._frist_der_leitung = self.connection.gettimeout()
+        self.connection.settimeout(ANFRAGE_FRIST_S)
+
+    def log_error(self, format, *args):             # noqa: A002 — Signatur der Basisklasse
+        """Die Basisklasse meldet hier den Kopf, der nicht fertig kam. Eine Leitung, auf der noch gar
+        nichts stand, ist keine Anfrage: Browser öffnen solche auf Vorrat."""
+        if (args and isinstance(args[0], TimeoutError) and not self._kopf_da
+                and getattr(self, "raw_requestline", None)):
+            _protokoll(f"Eine Anfrage kam nicht vollständig an und wurde nach "
+                       f"{ANFRAGE_FRIST_S:g} s ohne Fortschritt beendet.")
+
+    @contextlib.contextmanager
+    def _mit_zeitgrenze(self):
+        """Solange aus der Leitung gelesen wird: Steht sie still, kommt :class:`_AnfrageSteht`."""
+        leitung = getattr(self, "connection", None)
+        if leitung is None:                          # eine Anfrage ohne Leitung (Proben)
+            yield
+            return
+        leitung.settimeout(ANFRAGE_FRIST_S)
+        try:
+            yield
+        except TimeoutError as fehler:
+            raise _AnfrageSteht from fehler
+        finally:
+            leitung.settimeout(self._frist_der_leitung)
+
+    def _nimm_rumpf(self, laenge: int) -> bytes:
+        """Der Rumpf: schon vor der Reihe gelesen, sonst jetzt."""
+        if self._rumpf is not None:
+            return self._rumpf
+        with self._mit_zeitgrenze():
+            return self.rfile.read(laenge)
+
+    def _lies_rumpf_voraus(self, weg: str) -> None:
+        """Den Rumpf lesen, **bevor** die Anfrage in die Reihe geht: Bleibt er aus, wartet nur sie.
+
+        Was der Weg gar nicht liest (falsche Länge, zu gross, unbekannter Knotenweg), bleibt
+        ungelesen; die Antwort darauf gibt er selbst.
+        """
+        try:
+            laenge = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        hoechstens = laenge
+        if weg in (WEG_VERBINDEN, WEG_KOPPLUNG_ANFORDERN):
+            hoechstens = VERBINDEN_HOECHSTENS
+        elif weg == WEG_KNOTEN_GRAPH:
+            hoechstens = knotenweg.GRAPH_HOECHSTENS
+        elif _ist_knotenweg(weg) and not weg.endswith(("/approve", "/cancel")):
+            return
+        if 0 <= laenge <= hoechstens:
+            self._rumpf = self._nimm_rumpf(laenge)
+
+    def _anfrage_steht(self, weg: str) -> None:
+        satz = (f"Die Anfrage an {weg} kam nicht vollständig an und wurde nach "
+                f"{ANFRAGE_FRIST_S:g} s ohne Fortschritt beendet.")
+        _protokoll(satz)
+        self.close_connection = True
+        self._sende({"fehler": satz}, 408)
+
     # ------------------------------------------------------------------- die Reihe
     def _bediene(self, handeln) -> None:
         """Tür, dann Weg — **in der Reihe**, ausser für :data:`WEGE_NEBENHER`.
+
+        Der Rumpf eines POST wird zwischen Tür und Weg gelesen, **ausserhalb** der Reihe (A1470):
+        nach der Tür, damit ein Fremder nichts Grosses schickt, und vor dem Weg, damit niemand auf
+        eine Leitung wartet, auf der nichts mehr kommt.
 
         Für die zwei Wege nebenher läuft auch die Tür ausserhalb der Reihe. Das ist
         sicher, weil sie für sie nichts Geteiltes anfasst: Die Kopplung fragt sie nur auf
@@ -2594,13 +2685,25 @@ class Flaeche(BaseHTTPRequestHandler):
         nur Kopfzeile und Kennwort.
         """
         weg = urllib.parse.urlparse(self.path).path
-        if (self.command, weg) in WEGE_NEBENHER or ausserhalb_der_reihe(self.command, weg):
-            if self._darf_herein():
+        self._kopf_da, self._rumpf = True, None
+        if getattr(self, "connection", None) is not None:
+            self.connection.settimeout(self._frist_der_leitung)
+        try:
+            if (self.command, weg) in WEGE_NEBENHER or ausserhalb_der_reihe(self.command, weg):
+                if self._darf_herein():
+                    handeln()
+                return
+            with Flaeche.reihe:
+                if not self._darf_herein():
+                    return
+                if self.command != "POST":
+                    handeln()
+                    return
+            self._lies_rumpf_voraus(weg)
+            with Flaeche.reihe:
                 handeln()
-            return
-        with Flaeche.reihe:
-            if self._darf_herein():
-                handeln()
+        except _AnfrageSteht:
+            self._anfrage_steht(weg)
 
     # -------------------------------------------------------------------------- lesen
     def do_GET(self) -> None:                        # noqa: N802 — Name der Basisklasse
@@ -2979,9 +3082,10 @@ class Flaeche(BaseHTTPRequestHandler):
         # AUSSERHALB DER REIHE GELESEN (20.10.2026, :func:`ausserhalb_der_reihe`): Eine
         # grosse IFC braucht ueber die Leitung Minuten; in der Reihe hielt das den Server an.
         try:
-            felder = knotenweg.teile_formular(
-                self.rfile, laenge, self.headers.get("Content-Type", ""),
-                hoechstens_feld=modellladen.GROESSTE_DATEI_BYTE + 1024 * 1024)
+            with self._mit_zeitgrenze():
+                felder = knotenweg.teile_formular(
+                    self.rfile, laenge, self.headers.get("Content-Type", ""),
+                    hoechstens_feld=modellladen.GROESSTE_DATEI_BYTE + 1024 * 1024)
         except knotenweg.KnotenwegError as fehler:
             if fehler.code == 413:
                 self._fehler(str(fehler), 413)
@@ -3148,9 +3252,10 @@ class Flaeche(BaseHTTPRequestHandler):
                 "Der Auftrag ist zu gross — angenommen werden Modelle bis "
                 f"{knotenweg.MAX_MODELL_BYTES // (1024 * 1024)} MB.", 413)
         ablage = self._ablage()
-        felder = knotenweg.teile_formular(
-            self.rfile, laenge, self.headers.get("Content-Type", ""), ordner=ablage,
-            datei_felder=("model",), hoechstens_datei=knotenweg.MAX_MODELL_BYTES)
+        with self._mit_zeitgrenze():
+            felder = knotenweg.teile_formular(
+                self.rfile, laenge, self.headers.get("Content-Type", ""), ordner=ablage,
+                datei_felder=("model",), hoechstens_datei=knotenweg.MAX_MODELL_BYTES)
         try:
             if "scene" not in felder:
                 raise knotenweg.KnotenwegError(
@@ -3224,7 +3329,7 @@ class Flaeche(BaseHTTPRequestHandler):
                 if not ordner:
                     raise knotenweg.KnotenwegError("Keine Mappe offen — nichts zu sichern.", 404)
                 try:
-                    daten = json.loads(self.rfile.read(laenge) or b"{}")
+                    daten = json.loads(self._nimm_rumpf(laenge) or b"{}")
                 except ValueError as fehler:
                     raise knotenweg.KnotenwegError(f"Der Graph ist kein JSON: {fehler}") from fehler
                 self._sende(knotenweg.schreibe_graph(ordner, (daten or {}).get("graphen"),
@@ -3243,7 +3348,7 @@ class Flaeche(BaseHTTPRequestHandler):
             elif teile == ["jobs"]:
                 self._auftrag_annehmen(laenge)
             elif len(teile) == 3 and teile[0] == "jobs" and teile[2] in ("approve", "cancel"):
-                roh = self.rfile.read(laenge) if laenge else b""
+                roh = self._nimm_rumpf(laenge) if laenge else b""
                 if teile[2] == "approve":
                     try:
                         wunsch = json.loads(roh or b"{}")
@@ -3292,7 +3397,7 @@ class Flaeche(BaseHTTPRequestHandler):
             self._knotenweg_handeln(weg_knoten, laenge)
             return
         try:
-            wunsch = json.loads(self.rfile.read(laenge) or b"{}")
+            wunsch = json.loads(self._nimm_rumpf(laenge) or b"{}")
         except ValueError as fehler:
             self._fehler(f"Die Anfrage war nicht lesbar: {fehler}")
             return
@@ -3344,6 +3449,8 @@ class Flaeche(BaseHTTPRequestHandler):
             return
 
         print("  Ein Gerät hat sich verbunden. Die Zahl ist damit verbraucht.")
+        if type(self).kopplung_angefordert:
+            type(self).kopplung_ungenutzt = 0
         self._vermerke_kopplung()
         # DER SATZ SAGT NUR, WAS DER SERVER WEISS (Befund der Durchsicht D-SERVER,
         # 22.09.2026): Hier stand «Dieses Gerät merkt sich die Anmeldung». Die App legt
@@ -3480,8 +3587,12 @@ class Flaeche(BaseHTTPRequestHandler):
         **Gedrosselt:** höchstens eine neue Zahl je ``kopplung.DROSSEL_ANGEFORDERT_S``. Kommt
         die Anforderung früher und gilt die letzte angeforderte noch, **bleibt sie** (die
         Antwort sagt «steht schon da»); gilt sie nicht mehr, kommt 429 mit der Wartezeit.
-        Eine neue Zahl ersetzt jede offene — auch eine fürs iPad —, sonst gälten zwei
-        zugleich.
+        Eine neue Zahl ersetzt die vorige angeforderte, sonst gälten zwei zugleich.
+
+        **Obergrenze** (A1470): Nach ``kopplung.UNGENUTZT_FREI`` Zahlen, die niemand brauchte,
+        wächst die Wartezeit (``kopplung.drossel_nach``), bis eine gebraucht wird oder der Server
+        neu startet. **Die Zahl des Besitzers bleibt:** Solange eine gilt, die er angemeldet
+        (``POST /api/kopplung``) oder beim Start (``--kopplung``) holte, gibt es hier 429.
 
         **Das Fenster des Dienstes ist ein Protokoll**, und hier steht die Zahl darin —
         anders als bei ``POST /api/kopplung``. Das ist Entscheid 83a: Der Heim-PC muss sie
@@ -3494,8 +3605,16 @@ class Flaeche(BaseHTTPRequestHandler):
                          f"(betrieb/README.md).")
             return
         klasse = type(self)
-        warten = kopplung.naechste_anforderung_in(klasse.kopplung_angefordert_um)
+        warten = kopplung.naechste_anforderung_in(
+            klasse.kopplung_angefordert_um,
+            drossel_s=kopplung.drossel_nach(klasse.kopplung_ungenutzt))
         offen = klasse.kopplung_offen
+        if self._kopplung_gilt() and not klasse.kopplung_angefordert:
+            warten = max(warten, offen.faellig - time.monotonic())
+            self._sende({"angezeigt": False, "warten_s": math.ceil(warten),
+                         "satz": f"Es gilt gerade eine andere Zahl. Eine neue gibt es in "
+                                 f"{_dauer(warten)}."}, 429)
+            return
         if warten > 0:
             if (offen is not None and klasse.kopplung_angefordert
                     and kopplung.stand(offen) == kopplung.STAND_OFFEN):
@@ -3504,10 +3623,13 @@ class Flaeche(BaseHTTPRequestHandler):
                              "versuche": offen.versuche_uebrig,
                              "satz": f"Die Zahl steht schon am Heim-PC, gültig bis "
                                      f"{offen.gilt_bis}. Eine neue gibt es in "
-                                     f"{math.ceil(warten)} s."})
+                                     f"{_dauer(warten)}."})
                 return
-            self._sende({"angezeigt": False, "warten_s": math.ceil(warten),
-                         "satz": f"Eine neue Zahl gibt es in {math.ceil(warten)} s."}, 429)
+            satz = f"Eine neue Zahl gibt es in {_dauer(warten)}."
+            if klasse.kopplung_ungenutzt >= kopplung.UNGENUTZT_FREI:
+                satz += (f" Zu viele Zahlen blieben ungenutzt. Wer nicht warten will, kann {NAME} "
+                         f"am Heim-PC neu starten.")
+            self._sende({"angezeigt": False, "warten_s": math.ceil(warten), "satz": satz}, 429)
             return
         if offen is not None:
             kopplung.schliesse(offen)
@@ -3517,6 +3639,7 @@ class Flaeche(BaseHTTPRequestHandler):
         klasse.kopplung_vom_mac = False
         klasse.kopplung_angefordert = True
         klasse.kopplung_angefordert_um = time.monotonic()
+        klasse.kopplung_ungenutzt += 1
         (klasse.zeige_zahl or zeige_zahl_im_fenster)(neu)
         self._sende({"angezeigt": True, "neu": True, "gilt_bis": neu.gilt_bis,
                      "gilt_noch_s": int(kopplung.FRIST_ANGEFORDERT_S),
@@ -4597,7 +4720,8 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
                                          else None),
                    # EIGENE DROSSEL UND KOPPLUNGSART JE SERVER, nicht die der Grundklasse.
                    "kopplung_angefordert": False,
-                   "kopplung_angefordert_um": None})
+                   "kopplung_angefordert_um": None,
+                   "kopplung_ungenutzt": 0})
     # JEDE ANFRAGE IN EINEM EIGENEN FADEN (01.10.2026) — damit eine Frage an den
     # Assistenten den Server nicht festhaelt. Hintereinander laeuft trotzdem alles ausser
     # `WEGE_NEBENHER`, unter `Flaeche.reihe`. Die Faeden sind Daemonen: Ein Strg-C wartet
