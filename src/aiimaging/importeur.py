@@ -292,7 +292,10 @@ baum.body = [k for k in baum.body if getattr(k, "name", "") == "_leser_3dm"]
 raum = {}
 exec(compile(baum, "leser_3dm", "exec"), raum)
 try:
-    raum["_leser_3dm"](*sys.argv[2:5])
+    raum["_leser_3dm"](*sys.argv[3:6], int(sys.argv[2]))
+except MemoryError:
+    with open(sys.argv[5], "w", encoding="utf-8") as datei:
+        datei.write('{"status": "fehler", "fall": "speicher"}')
 except OSError as fehler:
     if fehler.errno in (13, 28, 30):
         sys.exit(fehler.errno)
@@ -356,6 +359,21 @@ def finde_3dm_python() -> str:
     raise _leser_fehlt()
 
 
+def _speichergrenze_3dm() -> int | None:
+    """Wie viele Byte der Leser belegen darf: die Hälfte dessen, was beim Start frei ist.
+
+    Wenige KB können beim Lesen Gigabyte ergeben. Ohne Grenze träfe das den ganzen Rechner und,
+    läuft die Visbox als Dienst, auch sie selbst. ``None``, wo es ``/proc`` nicht gibt.
+    """
+    try:
+        for zeile in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if zeile.startswith("MemAvailable:"):
+                return int(zeile.split()[1]) * 1024 // 2
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def _rhino_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict:
     """Der Subprozess-Aufruf. Der Bericht hat ``status`` «ok» oder «abgelehnt» mit bekanntem
     ``fall``; alles andere fliegt als :class:`ImporteurError` mit fertigem Satz."""
@@ -370,8 +388,8 @@ def _rhino_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict:
     ziel.parent.mkdir(parents=True, exist_ok=True)
     bericht_datei.unlink(missing_ok=True)       # sonst gälte der Bericht eines früheren Laufs
     try:
-        ergebnis = starte([python, "-I", "-c", _START_3DM, __file__, str(quelle), str(ziel),
-                           str(bericht_datei)], int(timeout))
+        ergebnis = starte([python, "-I", "-c", _START_3DM, __file__, str(_speichergrenze_3dm() or 0), str(quelle),
+                           str(ziel), str(bericht_datei)], int(timeout))
     except subprocess.TimeoutExpired as fehler:
         raise _fehlschlag_3dm("Das Lesen dieser Rhino-Datei hat das Zeitlimit überschritten und wurde "
                               "abgebrochen.", "ein kleineres Modell speichern, zum Beispiel ohne "
@@ -402,6 +420,10 @@ def _rhino_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict:
     if fall == "leser_alt":
         raise _fehlschlag_3dm("Der eingerichtete Rhino-Leser ist zu alt.", f"Fassung {LESER_3DM_FASSUNG} "
                               "einrichten (HINWEIS-LIZENZEN.txt, Abschnitt «Rhino-Leser»), oder ")
+    if fall == "speicher":
+        raise _fehlschlag_3dm("Diese Rhino-Datei ist zu gross für den Speicher dieses Rechners.",
+                              "andere Programme schliessen, in einer Kopie der Datei feine Netze löschen "
+                              "(Bäume, Möbel, Gelände) und diese laden, oder ")
     if fall == "zu_gross":
         raise _fehlschlag_3dm("Dieses Modell ist zu gross für eine einzelne glTF-Datei (über 4 GB).",
                               "Ebenen ausschalten, die im Bild nicht vorkommen, und neu speichern, oder ")
@@ -409,7 +431,7 @@ def _rhino_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict:
                           "die Datei in Rhino öffnen und neu speichern, oder ")
 
 
-def _leser_3dm(quelle, ziel, berichtpfad):
+def _leser_3dm(quelle, ziel, berichtpfad, grenze=0):
     """Der 3DM-Leser: liest eine Rhino-Datei und schreibt eine glb und einen Bericht.
 
     **LÄUFT NIE IN DIESEM PROZESS.** Sie steht hier als Quelltext und wird von
@@ -429,12 +451,18 @@ def _leser_3dm(quelle, ziel, berichtpfad):
     * **Weit vom Nullpunkt** (Landeskoordinaten): glb speichert Orte einfach genau, bei
       2600 km auf 25 cm. Das Modell wird darum um runde 100 m verschoben, in doppelter
       Genauigkeit, und der Betrag steht im Bericht.
+    * **Speicher**: Belegt sie mehr als ``grenze`` Byte, beendet ein kleiner Wächterprozess sie.
+      ``RLIMIT_AS`` taugt dafür nicht: openNURBS lässt bei verweigertem Speicher Objekte still
+      weg, und ein halbes Modell käme als ganzes heraus.
     """
+    import atexit
     import bisect
     import json
     import math
     import os
+    import signal
     import struct
+    import time
     from array import array
 
     TOLERANZ_M = 0.005          # so weit darf ein Netz höchstens neben der Fläche liegen
@@ -444,6 +472,29 @@ def _leser_3dm(quelle, ziel, berichtpfad):
     def melde(**felder):
         with open(berichtpfad, "w", encoding="utf-8") as datei:
             json.dump(felder, datei, ensure_ascii=False)
+
+    leser = os.getpid()
+    waechter = os.fork() if grenze and os.path.exists(f"/proc/{leser}/statm") else None
+    if waechter:
+        atexit.register(lambda: (os.kill(waechter, signal.SIGKILL), os.waitpid(waechter, 0)))
+    elif waechter == 0:
+        try:
+            leer = os.open(os.devnull, os.O_RDWR)
+            for k in range(3):                        # sonst wartet der Kern auf diese Ausgabe
+                os.dup2(leer, k)
+            while os.getppid() == leser:              # endet mit dem Leser, wie auch immer er endet
+                with open(f"/proc/{leser}/statm", encoding="ascii") as datei:
+                    belegt = int(datei.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+                if belegt > grenze:
+                    os.kill(leser, signal.SIGSTOP)    # erst der Bericht, dann das Ende
+                    try:
+                        melde(status="fehler", fall="speicher", error=None)
+                    finally:
+                        os.kill(leser, signal.SIGKILL)
+                    break
+                time.sleep(0.02)
+        finally:
+            os._exit(0)
 
     try:
         import rhino3dm as r3
@@ -455,6 +506,8 @@ def _leser_3dm(quelle, ziel, berichtpfad):
 
     try:
         modell = r3.File3dm.Read(quelle)
+    except MemoryError:
+        raise
     except Exception:                                 # noqa: BLE001 — wird ein Satz
         modell = None
     if modell is None:
@@ -474,7 +527,7 @@ def _leser_3dm(quelle, ziel, berichtpfad):
         masstab = float(r3.RhinoMath.UnitScale(einheit, r3.UnitSystem.Meters))
     if not (math.isfinite(masstab) and masstab > 0):
         masstab, einheit_name = 1.0, None
-        warnungen.append("In der Rhino-Datei steht keine Masseinheit. Die Zahlen gelten hier als "
+        warnungen.append("In der Rhino-Datei steht keine Masseinheit, die der Leser umrechnen kann. Die Zahlen gelten hier als "
                          "Meter; stimmt die Grösse nicht, in Rhino unter Dokumenteigenschaften, "
                          "Einheiten, die Einheit setzen und neu speichern.")
 
@@ -496,7 +549,7 @@ def _leser_3dm(quelle, ziel, berichtpfad):
     sichtbar = {i: ebene_sichtbar(e) for i, e in ebenen.items()}
 
     # ── Materialien ────────────────────────────────────────────────────────────────────
-    materialien, material_nr = [], {}
+    materialien, material_nr, mit_textur = [], {}, set()
 
     def linear(c):
         c = min(max(c / 255.0, 0.0), 1.0)
@@ -513,9 +566,22 @@ def _leser_3dm(quelle, ziel, berichtpfad):
         nr = attribute.MaterialIndex if quelle_m.endswith("Object") else (
             ebene.RenderMaterialIndex if ebene is not None else -1)
         m = modell.Materials.FindIndex(nr) if nr is not None and nr >= 0 else None
+        metall, rauheit = 0.0, None
         if m is not None:
             farbe, durch = tuple(m.DiffuseColor)[:3], float(m.Transparency)
             name = m.Name or ebenenname or "Material"
+            p = m.PhysicallyBased
+            if p is not None:                         # die alte Farbe daneben ist nur eine Näherung
+                werte = [float(w) for w in (p.BaseColor.R, p.BaseColor.G, p.BaseColor.B, p.Opacity, p.Alpha,
+                                            p.Metallic, p.Roughness)]
+                if all(map(math.isfinite, werte)):
+                    werte = [min(max(w, 0.0), 1.0) for w in werte]
+                    farbe, durch = tuple(round(w * 255.0, 3) for w in werte[:3]), 1.0 - werte[3] * werte[4]
+                    metall, rauheit = werte[5], werte[6]
+            if nr not in mit_textur and any(
+                    m.GetTexture(art) is not None for wort, art in r3.TextureType.__members__.items()
+                    if wort not in ("None", "None_", "Emap")):
+                mit_textur.add(nr)
         else:
             quelle_f = str(attribute.ColorSource)
             if quelle_f.endswith("Parent") and eltern is not None:
@@ -527,12 +593,14 @@ def _leser_3dm(quelle, ziel, berichtpfad):
                 farbe = (204, 204, 204)
             name = ebenenname or "Ohne Ebene"
         durch = durch if math.isfinite(durch) and durch > 0.01 else 0.0
-        schluessel = (name, farbe, round(durch, 3))
+        if rauheit is None:
+            rauheit = 0.05 if durch else 0.8
+        schluessel = (name, farbe, round(durch, 3), round(metall, 3), round(rauheit, 3))
         if schluessel not in material_nr:
             material_nr[schluessel] = len(materialien)
             eintrag = {"name": name, "doubleSided": True, "pbrMetallicRoughness": {
                 "baseColorFactor": [round(linear(c), 6) for c in farbe] + [1.0],
-                "metallicFactor": 0.0, "roughnessFactor": 0.05 if durch else 0.8}}
+                "metallicFactor": round(metall, 4), "roughnessFactor": round(rauheit, 4)}}
             if durch:
                 # Wie beim IFC-Weg: Durchlass statt Alpha, sonst spiegelt Glas nicht.
                 eintrag["extensions"] = {
@@ -651,6 +719,8 @@ def _leser_3dm(quelle, ziel, berichtpfad):
             stellen = [t0, t1]
             try:
                 stellen = sorted({t0, t1, *(t for t in kurve.SpanVector() if t0 < t < t1)})
+            except MemoryError:
+                raise
             except Exception:                         # noqa: BLE001 — dann gleichmässig
                 pass
             if not gerade and kurve.Degree > 1:
@@ -829,6 +899,8 @@ def _leser_3dm(quelle, ziel, berichtpfad):
             if fertig is None or fertig[3]:
                 try:
                     selbst = flaeche_vernetzen(flaeche)
+                except MemoryError:
+                    raise
                 except Exception:                     # noqa: BLE001 — gezählt, nicht verschluckt
                     selbst = None
                 if selbst is not None:
@@ -882,6 +954,8 @@ def _leser_3dm(quelle, ziel, berichtpfad):
                     zaehle("kein_koerper")
                 elif formen[k][1] is None:
                     zaehle("leere_koerper")
+            except MemoryError:
+                raise
             except Exception:                         # noqa: BLE001 — gezählt, nicht verschluckt
                 formen[k] = ("", None)
                 zaehle("nicht_lesbar")
@@ -922,7 +996,10 @@ def _leser_3dm(quelle, ziel, berichtpfad):
         if block is None or k in pfad:                # ein Block, der sich selbst enthält
             return zaehle("block_kaputt")
         if k not in block_glieder:
-            block_glieder[k] = [objekte[str(i)] for i in block.GetObjectIds() if str(i) in objekte]
+            kennungen = [str(i) for i in block.GetObjectIds()]
+            block_glieder[k] = [objekte[i] for i in kennungen if i in objekte]
+            if block_glieder[k] and len(block_glieder[k]) < len(kennungen):
+                zaehle("block_teile", len(kennungen) - len(block_glieder[k]))
         if not block_glieder[k]:
             return zaehle("block_leer")
         x = g.Xform
@@ -1147,21 +1224,24 @@ def _leser_3dm(quelle, ziel, berichtpfad):
         raise
 
     # ── Was der Mensch wissen soll ─────────────────────────────────────────────────────
+    if mit_textur:
+        zaehle("textur", len(mit_textur))
     saetze = (
-        ("selbst_vernetzt", "{} hatte kein gespeichertes Netz und wurde hier vernetzt|{} hatten kein "
-         "gespeichertes Netz und wurden hier vernetzt", "Fläche|Flächen",
-         ", höchstens 5 mm neben der Form. Für Rhinos eigenes Netz die Ansicht auf Schattiert stellen und "
-         "ohne «Klein speichern» neu speichern."),
         ("ohne_netz", "ACHTUNG: {} liess sich nicht vernetzen und fehlt im Bild|ACHTUNG: {} liessen sich "
          "nicht vernetzen und fehlen im Bild", "Fläche|Flächen",
          ". In Rhino die Ansicht auf Schattiert stellen und ohne «Klein speichern» neu speichern, oder als "
          "glTF ausgeben."),
+        ("block_teile", "ACHTUNG: {} fehlt in der Datei und im Bild|ACHTUNG: {} fehlen in der Datei und im Bild",
+         "Teil eines Blocks|Teile von Blöcken", ". In Rhino den Block prüfen und neu speichern."),
         ("gerundet", "{} liegt so weit vom Nullpunkt, dass das Netz schon in der Datei gerundet ist|{} "
          "liegen so weit vom Nullpunkt, dass die Netze schon in der Datei gerundet sind", "Netz|Netze",
          "; Kanten können zackig sein. In Rhino näher an den Nullpunkt schieben und neu speichern."),
+        ("textur", "{} hat eine Textur, die hier nicht mitkommt|{} haben Texturen, die hier nicht mitkommen",
+         "Material|Materialien", "; es gilt die Grundfarbe. Mit Textur geht es über die Ausgabe als glTF (.glb)."),
         ("subd", "{} wurde angenähert|{} wurden angenähert", "SubD-Körper|SubD-Körper", "."),
         ("ebene_aus", "{} auf ausgeschalteten Ebenen ist nicht dabei|{} auf ausgeschalteten Ebenen sind "
          "nicht dabei", "Objekt|Objekte", "."),
+        ("layout", "{} aus dem Layout ist nicht dabei|{} aus dem Layout sind nicht dabei", "Objekt|Objekte", "."),
         ("versteckt", "{} ist nicht dabei|{} sind nicht dabei", "verstecktes Objekt|versteckte Objekte", "."),
         ("kein_koerper", "{} ohne Fläche ist nicht dabei|{} ohne Fläche sind nicht dabei",
          "Objekt|Objekte", " (Kurven, Punkte, Texte, Masse, Schraffuren, Lichter)."),
@@ -1174,6 +1254,10 @@ def _leser_3dm(quelle, ziel, berichtpfad):
          "Objekt|Objekte", "."),
         ("leere_koerper", "{} hat keine Fläche und fehlt im Bild|{} haben keine Fläche und fehlen im Bild",
          "Körper|Körper", "."),
+        ("selbst_vernetzt", "{} hatte kein gespeichertes Netz und wurde hier vernetzt|{} hatten kein "
+         "gespeichertes Netz und wurden hier vernetzt", "Fläche|Flächen",
+         ", höchstens 5 mm neben der Form. Für Rhinos eigenes Netz die Ansicht auf Schattiert stellen und "
+         "ohne «Klein speichern» neu speichern."),
     )
     if "zu_viele" in zahl:
         warnungen.insert(0, f"ACHTUNG: Das Modell hat mit allen Blöcken mehr als {HOECHSTENS} Teile. Die übrigen "

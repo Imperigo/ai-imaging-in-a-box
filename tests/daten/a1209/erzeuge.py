@@ -207,6 +207,47 @@ def blocklawine(ziel):
     f.Write(f"{ziel}/blocklawine.3dm", 8)
 
 
+def verluste(ziel):
+    """Meter. Physikalische Materialien, eine Textur, ein halber Block und ein Körper im Layout."""
+    f = datei(r.UnitSystem.Meters)
+    nr = ebene(f, "Ausbau")
+    kupfer, glas, holz = r.Material(), r.Material(), r.Material()
+    kupfer.Name, glas.Name, holz.Name = "Kupfer", "Scheibenglas", "Eiche"
+    kupfer.ToPhysicallyBased()
+    p = kupfer.PhysicallyBased
+    p.BaseColor, p.Metallic, p.Roughness = r.Color4f(0.9, 0.3, 0.1, 1.0), 1.0, 0.15
+    glas.ToPhysicallyBased()
+    glas.PhysicallyBased.Opacity, glas.PhysicallyBased.Roughness = 0.1, 0.02
+    holz.DiffuseColor = (150, 100, 60, 255)
+    holz.SetBitmapTexture("eiche.jpg")
+    for k, m in enumerate((kupfer, glas, holz)):
+        f.Materials.Add(m)
+        f.Objects.AddBrep(quader(3 * k, 0, 0, 1, 1, 1), attribute(
+            nr, m.Name, MaterialIndex=k, MaterialSource=r.ObjectMaterialSource.MaterialFromObject))
+    halb = f.InstanceDefinitions.Add("Halb", "", "", "", P(0, 0, 0), [quader(0, 5, 0, 1, 1, 1), quader(2, 5, 0, 1, 1, 1)],
+                                     [attribute(nr, "bleibt"), attribute(nr, "weg")])
+    for x in (0.0, 5.0):
+        f.Objects.AddInstanceObject(halb, X.Translation(x, 0.0, 0.0), attribute(nr))
+    for o in list(f.Objects):
+        if o.Attributes.Name == "weg":
+            f.Objects.Delete(o.Attributes.ObjectId)
+    f.Objects.AddBrep(quader(0, 0, 0, 9, 9, 9), attribute(nr, "Plankopf", Space=r.ActiveSpace.PageSpace))
+    f.Write(f"{ziel}/verluste.3dm", 8)
+
+
+def speicherfresser(ziel):
+    """Zwei Millionen Punkte an einem Ort: rund 70 KB auf der Platte, ein knappes Gigabyte beim Lesen."""
+    f = datei(r.UnitSystem.Meters)
+    m = r.Mesh()
+    for _ in range(2000000):
+        m.Vertices.Add(0.0, 0.0, 0.0)
+    m.Vertices.Add(1.0, 0.0, 0.0)
+    m.Vertices.Add(0.0, 1.0, 0.0)
+    m.Faces.AddFace(0, 2000000, 2000001)
+    f.Objects.AddMesh(m)
+    f.Write(f"{ziel}/speicherfresser.3dm", 8)
+
+
 BEILAGE = (haus_mm, weit_m, alt_v4, ohne_einheit, nur_linien)
 
 if __name__ == "__main__":

@@ -136,6 +136,19 @@ def test_hinweis_lizenzen_nennt_den_leser_mit_fassung_lizenz_und_bezugsort():
         assert wort in absatz, wort
 
 
+def test_die_lizenzpapiere_nennen_rsa_md5_und_schliessen_python_311_nicht_aus():
+    """Die MD5-Lizenz verlangt die Nennung im Wortlaut; ein eigenes Wheel für Python 3.11 gibt es."""
+    pruefung = (WURZEL / "docs" / "LIZENZPRUEFUNG_3DM_2026-12.md").read_text(encoding="utf-8")
+    hinweis = (WURZEL / "packaging" / "linux" / "HINWEIS-LIZENZEN.txt").read_text(encoding="utf-8")
+    hinweis = hinweis[hinweis.index("6 · Rhino-Leser"):]
+    for text in (pruefung, hinweis):
+        glatt = " ".join(text.split())
+        assert "RSA Data Security, Inc. MD5 Message-Digest Algorithm" in glatt
+        assert "Copyright (C) 1991-2, RSA Data Security, Inc. Created 1991. All rights reserved." in glatt
+    assert "Python ab 3.11" in hinweis and "3.12" not in hinweis
+    assert "600704a2afb84f71c733b6f1247fb09b074c03eee3f438b078218e16b43d839e" in pruefung
+
+
 def test_der_kern_laedt_den_leser_nie():
     lauf = subprocess.run([sys.executable, "-c", "import sys, aiimaging, aiimaging.importeur, aiimaging.einlass, "
                            "aiimaging.modellladen; print('rhino3dm' in sys.modules)"],
@@ -298,12 +311,89 @@ def test_eine_abgeschnittene_datei_bekommt_einen_satz(eingerichtet, tmp_path, re
     assert EXPORT in bericht["naechster_schritt"]
 
 
-# ================================================================ Gegenprobe am echten Leser
+# ================================================================ Runde 2: nichts geht still verloren
 
 def _erzeuge(tmp_path, name):
     subprocess.run([LESER, "-I", str(DATEN / "erzeuge.py"), str(tmp_path), name], check=True, capture_output=True)
     return tmp_path / f"{name}.3dm"
 
+
+@mit_leser
+def test_physikalische_materialien_behalten_farbe_deckkraft_metall_und_rauheit(eingerichtet, tmp_path):
+    bericht = importeur.importiere(_erzeuge(tmp_path, "verluste"), tmp_path / "m.glb")
+    m = {t["material"]["name"]: t["material"] for t in _teile(bericht["glb_path"]).values()}
+    kupfer = m["Kupfer"]["pbrMetallicRoughness"]
+    # 0.9 / 0.3 / 0.1 sind Anzeigewerte wie jede Farbe in Rhino; die glb verlangt sie linear.
+    assert kupfer["baseColorFactor"] == pytest.approx([0.7874, 0.0732, 0.0100, 1.0], abs=2e-4)
+    assert (kupfer["metallicFactor"], kupfer["roughnessFactor"]) == pytest.approx((1.0, 0.15))
+    glas = m["Scheibenglas"]
+    assert glas["extensions"]["KHR_materials_transmission"]["transmissionFactor"] == pytest.approx(0.9)
+    assert glas["pbrMetallicRoughness"]["roughnessFactor"] == pytest.approx(0.02)
+    eiche = m["Eiche"]["pbrMetallicRoughness"]
+    assert (eiche["metallicFactor"], eiche["roughnessFactor"]) == (0.0, 0.8) and "extensions" not in m["Eiche"]
+
+
+@mit_leser
+def test_texturen_blockteile_und_layout_werden_gezaehlt_und_gesagt(eingerichtet, tmp_path):
+    bericht = importeur.importiere(_erzeuge(tmp_path, "verluste"), tmp_path / "m.glb")
+    alle = " ".join(bericht["hinweise"])
+    assert "1 Material hat eine Textur" in alle and "eiche.jpg" not in alle
+    assert "ACHTUNG: 1 Teil eines Blocks fehlt" in alle, "einmal je Block, nicht je Einsatz"
+    assert "1 Objekt aus dem Layout ist nicht dabei" in alle
+    assert bericht["bericht"]["n_elements"] == 5
+
+
+@mit_leser
+def test_eine_datei_die_den_speicher_fuellt_bekommt_ihren_satz(eingerichtet, monkeypatch, tmp_path):
+    quelle = _erzeuge(tmp_path, "speicherfresser")
+    assert quelle.stat().st_size < 200_000
+    monkeypatch.setattr(importeur, "_speichergrenze_3dm", lambda: 400_000_000)
+    with pytest.raises(importeur.ImporteurError) as f:
+        importeur.importiere(quelle, tmp_path / "aus" / "m.glb")
+    satz = _klartext(importeur.satz_zum_fehlschlag("haus.3dm", f.value))
+    assert "zu gross für den Speicher" in satz
+    assert [p.name for p in (tmp_path / "aus").iterdir()] in ([], ["m_import.json"]), "keine halbe Datei"
+    assert _oeffne("haus_mm.3dm", tmp_path)[0]["bericht"]["n_elements"] == 7, "Gewöhnliches öffnet unverändert"
+
+
+def test_die_speichergrenze_haengt_am_freien_speicher():
+    grenze = importeur._speichergrenze_3dm()
+    assert grenze is None or 0 < grenze < os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+
+@mit_leser
+def test_die_hinweise_stehen_nach_dem_laden_im_satz_des_knotens(eingerichtet, tmp_path, monkeypatch):
+    monkeypatch.setenv(modellladen.MAPPEN_ORDNER_ENV, str(tmp_path / "mappen"))
+    inhalt = _erzeuge(tmp_path, "verluste").read_bytes()
+    for beginn in ("Mappe «haus» angelegt. ACHTUNG: 1 Teil eines Blocks fehlt", "Neue Fassung 2 in der Mappe «haus»"):
+        satz = modellladen.lade(None, "haus.3dm", inhalt)["satz"]
+        assert satz.startswith(beginn) and "1 Material hat eine Textur" in satz, satz
+
+
+def test_die_hinweise_stehen_bei_jedem_format_im_satz_und_verluste_zuerst(monkeypatch, tmp_path):
+    monkeypatch.setenv(modellladen.MAPPEN_ORDNER_ENV, str(tmp_path / "mappen"))
+
+    def importiere(quelle, ziel, **_):
+        Path(ziel).write_bytes(b"glTF")
+        return {"status": "ok", "weg": "blender", "glb_path": str(ziel), "format": "OBJ", "hochachse": None,
+                "hinweise": ["Vorab gesehen.", "Zwei Lichter fehlen", "ACHTUNG: Ein Dach fehlt.", "Vorab gesehen."],
+                "bericht": {"status": "ok", "warnungen": ["Zwei Lichter fehlen", "ACHTUNG: Ein Dach fehlt."]},
+                "treue": None}
+    monkeypatch.setattr(importeur, "importiere", importiere)
+    ergebnis = modellladen.lade(None, "haus.obj", b"v 0 0 0\n")
+    assert ergebnis["satz"] == ("Mappe «haus» angelegt. ACHTUNG: Ein Dach fehlt. Zwei Lichter fehlen. "
+                                "Vorab gesehen."), ergebnis
+
+
+def test_eine_durchgereichte_glb_bekommt_keine_fachsaetze_nach_dem_laden():
+    """Dort wurde nichts umgewandelt, also ging nichts verloren; der Blick auf die Datei redet in
+    Fachworten über die Hochachse («Phase-0-Befund») und stünde sonst nach jedem Laden da."""
+    hinweise = ["glTF 2.0 kennt kein Up-Achsen-Feld (Phase-0-Befund).", "ACHTUNG: Ein Dach fehlt."]
+    bericht = {"weg": importeur.WEG_DURCHGEREICHT, "hinweise": hinweise, "bericht": {"status": "ok"}}
+    assert modellladen._import_hinweise(bericht) == ["ACHTUNG: Ein Dach fehlt."]
+
+
+# ================================================================ Gegenprobe am echten Leser
 
 @mit_leser
 def test_gp_loecher_ring_schale_scherung_und_ein_verirrtes_objekt(eingerichtet, tmp_path):
