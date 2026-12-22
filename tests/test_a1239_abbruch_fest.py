@@ -123,6 +123,17 @@ def weg(p):
 B._weg = weg
 
 
+class Gemeldet(subprocess.Popen):
+    """A1368: die Nummer des Kindprozesses schreibt der Lauf selbst, sobald er ihn gestartet hat. Schrieb sie die
+    Shell (``echo $$ > …``), konnte der Wecker sie zwischen dem Anlegen und dem Schreiben der Datei anhalten: die
+    Datei blieb leer, und die Probe fiel, obwohl der Abbruch stimmte."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        with open(marker + ".pid", "w") as f:
+            f.write(str(self.pid))
+
+
 class Schlafend(T._Ausfuehren):
     def __call__(self, argv, **kw):
         if "install" in argv and "pip" in argv:
@@ -131,13 +142,33 @@ class Schlafend(T._Ausfuehren):
                 # A1239 R2: das Signal kommt, bevor pip als Kindprozess läuft (nach der letzten sicheren Stelle)
                 os.kill(os.getpid(), signal.SIGTERM)
                 time.sleep(0.3)   # der Wecker hat schon einmal geweckt, als noch kein Kind lief
-            return subprocess.run(["sh", "-c", f"echo $$ > {marker}.pid; echo bereit > {marker}; exec sleep 60"], **kw)
+            subprocess.Popen, echt = Gemeldet, subprocess.Popen   # ``subprocess.run`` startet damit
+            try:
+                return subprocess.run(["sh", "-c", f"echo bereit > {marker}; exec sleep 60"], **kw)
+            finally:
+                subprocess.Popen = echt
         return super().__call__(argv, **kw)
 
 
 T._Ausfuehren = Schlafend
 T.fahre(konfig)
 '''
+
+
+@pytest.fixture(autouse=True)
+def gewoehnlicher_start():
+    """Jede Probe misst den Start aus einem gewöhnlichen Terminal, gleich wie die Sammlung gestartet wurde (A1368).
+
+    Eine Shell ohne Auftragssteuerung startet mit ``&`` jeden Befehl mit ignoriertem SIGINT, ``nohup`` mit
+    ignoriertem SIGHUP; Sammlung und Kindprozesse erben das. Das Produkt stellt ein geerbtes SIG_IGN nach dem Lauf
+    richtig wieder her und achtet ``nohup``; die Proben fielen darum je nach Start der Sammlung. Wer ein geerbtes
+    SIG_IGN prüft, setzt es in der Probe selbst."""
+    gewoehnlich = {signal.SIGHUP: signal.SIG_DFL, signal.SIGINT: signal.default_int_handler,
+                   signal.SIGTERM: signal.SIG_DFL}
+    alt = {s: signal.signal(s, h) for s, h in gewoehnlich.items() if signal.getsignal(s) == signal.SIG_IGN}
+    yield
+    for s, h in alt.items():
+        signal.signal(s, h)
 
 
 def _vorbereiten(tmp_path, server, phase):
@@ -151,6 +182,8 @@ def _vorbereiten(tmp_path, server, phase):
     kind = tmp_path / "kind.py"
     kind.write_text(KIND, encoding="utf-8")
     marker = tmp_path / "marker"
+    if phase in ("pip", "pip_vorher"):   # A1368: hier läuft ein Kindprozess, seine Nummer muss am Ende dastehen
+        Path(f"{marker}.pid_erwartet").touch()
     argv = [sys.executable, "-I", str(kind), str(WURZEL / "src"), str(Path(__file__).parent), phase, str(marker),
             str(konfig)]
     env = {"PATH": "/usr/bin:/bin", "HOME": str(heim), "LANG": "C.UTF-8"}
@@ -187,7 +220,7 @@ def _reste(tmp_path: Path) -> list[str]:
 def _waise(marker: Path) -> str:
     pidf = Path(str(marker) + ".pid")
     if not pidf.exists():
-        return ""
+        return "die Nummer des Kindprozesses fehlt" if Path(f"{marker}.pid_erwartet").exists() else ""
     pid = int(pidf.read_text())
     try:
         os.kill(pid, 0)
@@ -591,6 +624,26 @@ def test_r2_ein_signal_kurz_vor_dem_start_von_pip_haelt_pip_trotzdem_an(server, 
     dauer = time.time() - start
     _urteil(p, err, tmp_path, marker)
     assert dauer < 20, f"der Lauf wartete {dauer:.0f} s auf pip, statt es anzuhalten"
+
+
+def sammlung_im_hintergrund(datei: str, faelle: list[str]) -> None:
+    """Fährt ``faelle`` in einer eigenen Sammlung, gestartet wie mit ``nohup … &``: HUP und INT sind ignoriert."""
+    def ignorieren():
+        for s in (signal.SIGHUP, signal.SIGINT):
+            signal.signal(s, signal.SIG_IGN)
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        *(f"{datei}::{f}" for f in faelle)], cwd=WURZEL, capture_output=True, text=True, timeout=300,
+                       preexec_fn=ignorieren)
+    assert r.returncode == 0 and f"{len(faelle)} passed" in r.stdout, r.stdout[-3000:] + r.stderr[-500:]
+
+
+def test_a1368_die_signalproben_haengen_nicht_am_start_der_sammlung():
+    """A1368: je ein Fall im Kindprozess, am Terminal und im Prozess der Sammlung, im Hintergrund gestartet."""
+    sammlung_im_hintergrund(__file__, [
+        "test_satz3_ohne_nohup_bricht_ein_einzelnes_signal_zu_jedem_zeitpunkt_mit_130_ab[HUP-pip]",
+        "test_satz3_ohne_nohup_bricht_ein_einzelnes_signal_zu_jedem_zeitpunkt_mit_130_ab[INT-pip]",
+        "test_satz2_schliesst_der_kern_das_terminal_bleibt_keine_teil_datei_und_der_ausgang_ist_130[pip]",
+        "test_r2_die_erste_marke_gewinnt"])
 
 
 def _behandler_im_lauf(monkeypatch, tmp_path, tun):
