@@ -254,6 +254,11 @@ _IM_GANG: set[Path] = set()
 #: Was ein Laden ausser der Quelldatei in eine neue Mappe legt, bevor die Projektdatei steht.
 _BEIM_LADEN = re.compile(r"modell\.glb(?:\.teil)?|modell_import\.json|tmp\w{8}\.tmp")
 
+#: Die festen Namen darunter. Liegt beim erneuten Laden etwas unter einem davon, wird es zuerst
+#: beiseitegelegt: «modell.glb» heisst dann «modell-beiseite.glb» (A1472).
+_FESTE_NAMEN = ("modell.glb", "modell.glb.teil", "modell_import.json")
+_BEISEITE = re.compile(r"(modell|modell_import)-beiseite(?:-\d+)?(\.glb(?:\.teil)?|\.json)")
+
 #: Was der Dateimanager beim blossen Ansehen in einen Ordner legt. Es zählt nicht als fremder Inhalt und wird
 #: nie gelöscht.
 _VOM_DATEIMANAGER = (".DS_Store", ".directory")
@@ -339,6 +344,144 @@ def _vom_umwandler(mappe: Path, vorher: dict, fremd: list) -> list[Path]:
     return eigene
 
 
+def _lege_beiseite(mappe: Path, beiseite: dict[Path, Path]) -> None:
+    """Umbenennen, was unter einem Namen liegt, den das Laden braucht (A1472): Der Umwandler schriebe darüber,
+    bei einer Verknüpfung in die Datei dahinter. ``beiseite`` hält fest, was jetzt wie heisst."""
+    for name in _FESTE_NAMEN:
+        if os.path.lexists(mappe / name):
+            stamm, _, ende = name.partition(".")
+            nummer, frei = 1, mappe / f"{stamm}-beiseite.{ende}"
+            while os.path.lexists(frei):
+                nummer += 1
+                frei = mappe / f"{stamm}-beiseite-{nummer}.{ende}"
+            (mappe / name).rename(frei)
+            beiseite[frei] = mappe / name
+
+
+def _lege_zurueck(beiseite: dict[Path, Path]) -> str:
+    """Jeder Datei ihren Namen zurückgeben, wo er frei ist. Für die anderen sagt der Satz, wie sie heissen."""
+    saetze = ""
+    for jetzt, frueher in beiseite.items():
+        try:
+            if not os.path.lexists(frueher):
+                jetzt.rename(frueher)
+                continue
+        except OSError:
+            pass
+        saetze += (f" Die bisherige «{frueher.name}» liegt jetzt in der Mappe «{jetzt.parent.name}» als "
+                   f"«{jetzt.name}».")
+    return saetze
+
+
+def _raeume_beiseite(mappe: Path) -> str:
+    """Nach einem gelungenen Laden: Reste eines eigenen abgebrochenen Versuchs entfernen, alles andere behalten.
+    Geschaut wird in der Mappe, denn beiseitegelegt haben kann auch ein Versuch, der selbst abbrach.
+
+    Als eigener Rest gilt nur, was nachweislich einer ist (:func:`_eigener_rest`)."""
+    beiseite = {}
+    for datei in sorted(mappe.iterdir()):
+        name = _BEISEITE.fullmatch(datei.name)
+        frueher = mappe / (name[1] + name[2]) if name else datei
+        if _eigener_rest(datei, frueher.name, mappe):
+            _still(datei.unlink)
+        elif frueher.name in _FESTE_NAMEN and frueher != datei:
+            beiseite[datei] = frueher
+    return _lege_zurueck(beiseite)
+
+
+def _eigener_rest(datei: Path, name: str, mappe: Path) -> bool:
+    """Ob diese Datei von einem abgebrochenen Laden derselben Quelldatei übrig ist. ``name`` hiess sie dort.
+
+    Der Umwandler schreibt aus derselben Datei wieder dieselbe glb. Ein Rest steckt darum ganz in der neuen;
+    was etwas anderes enthält, stammt von jemand anderem oder ist nicht zu belegen, und bleibt."""
+    glb = mappe / "modell.glb"
+    try:
+        if _spur(datei) is None or datei == mappe / name and name in _FESTE_NAMEN:
+            return False                                         # eine Verknüpfung, oder das neue Modell selbst
+        if name == "modell_import.json":
+            if _ist_anfang(datei, mappe / name):
+                return True
+            inhalt = json.loads(datei.read_text(encoding="utf-8"))
+            return (isinstance(inhalt, dict) and {"status", "glb_path"} <= inhalt.keys()
+                    and (inhalt["glb_path"] is None or Path(inhalt["glb_path"]).resolve() == glb.resolve()))
+        if name in _FESTE_NAMEN:
+            return _ist_anfang(datei, glb) or _vor_den_merkmalen(datei, glb)
+        if re.fullmatch(r"tmp\w{8}\.tmp", name):                 # die Projektdatei, bevor sie so heisst
+            anfang = f'{{\n  "schema": "{projekt.SCHEMA}"'.encode()
+            with datei.open("rb") as d:
+                kopf = d.read(len(anfang))
+            return kopf == anfang[:len(kopf)] and (kopf == anfang or datei.stat().st_size == len(kopf))
+    except Exception:                              # noqa: BLE001 — eine fremde Datei kann alles enthalten
+        pass
+    return False
+
+
+def _ist_anfang(alt: Path, neu: Path, ab_alt: int = 0, ab_neu: int = 0) -> bool:
+    """Ob ``alt`` von dort an Byte für Byte in ``neu`` steht. Eine halbe Datei gilt, eine längere nicht."""
+    with alt.open("rb") as a, neu.open("rb") as n:
+        a.seek(ab_alt)
+        n.seek(ab_neu)
+        while block := a.read(1024 * 1024):
+            if n.read(len(block)) != block:
+                return False
+    return True
+
+
+def _vor_den_merkmalen(alt: Path, neu: Path) -> bool:
+    """Der IFC-Umwandler schreibt die glb zweimal: ganz, dann mit Merkmalen an Knoten und Materialien
+    (``ifc_to_glb_runner.glb_nachtragen``). Ob ``alt`` die erste ist, ganz oder irgendwo abgebrochen."""
+    koepfe, stellen = [], []
+    for datei in (alt, neu):
+        with datei.open("rb") as d:
+            anfang = d.read(20)
+            laenge = int.from_bytes(anfang[12:16], "little")
+            if anfang[:4] != b"glTF" or anfang[16:20] != b"JSON":
+                return False
+            text = d.read(min(laenge, datei.stat().st_size))
+            halb = datei == alt and len(text) < laenge
+            koepfe.append(json.loads(_ergaenzt(text.decode("utf-8", "ignore")) if halb else text))
+            if datei == alt:
+                abgebrochen = halb
+            stellen.append(20 + laenge)
+    if any("extras" in k for k in [*(koepfe[0].get("nodes") or []), *(koepfe[0].get("materials") or [])]):
+        return False                                             # trägt schon Merkmale und ist doch eine andere
+    for kopf in koepfe:
+        kopf.pop("extensionsUsed", None)
+        for knoten in kopf.get("nodes") or []:
+            knoten.pop("extras", None)
+        for stoff in kopf.get("materials") or []:
+            if "name" in stoff:
+                stoff["name"] = str(stoff["name"]).split("\0")[0]
+            (stoff.get("pbrMetallicRoughness") or {}).pop("roughnessFactor", None)
+            for feld in ("extras", "extensions", "alphaMode"):
+                stoff.pop(feld, None)
+    if abgebrochen:
+        return _steckt_in(*koepfe)
+    return koepfe[0] == koepfe[1] and _ist_anfang(alt, neu, *stellen)
+
+
+def _ergaenzt(text: str) -> str:
+    """Ein mitten abgebrochenes JSON bis zum letzten ganzen Eintrag, mit den fehlenden Klammern."""
+    offen, ende, klammern = [], 0, ""
+    for z in re.finditer(r'"(?:[^"\\]|\\.)*"|[\[\]{},]', text):
+        if z[0] in "[{":
+            offen.append("]" if z[0] == "[" else "}")
+        elif z[0] in "]}":
+            offen.pop()
+        elif z[0] == ",":
+            ende, klammern = z.start(), "".join(reversed(offen))
+    return text[:ende] + klammern
+
+
+def _steckt_in(teil, ganzes) -> bool:
+    """Ob ``teil`` der Anfang von ``ganzes`` ist: jeder Eintrag gleich, am Ende dürfen welche fehlen."""
+    if isinstance(teil, dict) and isinstance(ganzes, dict):
+        return all(k in ganzes and _steckt_in(w, ganzes[k]) for k, w in teil.items())
+    if isinstance(teil, list) and isinstance(ganzes, list):
+        return len(teil) <= len(ganzes) and all(map(_steckt_in, teil, ganzes))
+    return teil == ganzes
+
+
 def angefangen(mappe) -> dict | None:
     """Eine Mappe, in der das Laden abgebrochen wurde: ``{"datei", "quelle", "satz"}``, sonst ``None``.
 
@@ -348,7 +491,8 @@ def angefangen(mappe) -> dict | None:
     try:
         if mappe.resolve() in _IM_GANG or (mappe / QUELLORDNER).is_symlink():
             return None
-        if any(p.name != QUELLORDNER and not (_BEIM_LADEN.fullmatch(p.name) and p.is_file())
+        if any(p.name != QUELLORDNER and not (
+                (_BEIM_LADEN.fullmatch(p.name) or _BEISEITE.fullmatch(p.name)) and p.is_file())
                for p in _inhalt(mappe)):
             return None
         (fassung,) = _inhalt(mappe / QUELLORDNER)
@@ -595,10 +739,15 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     neu_angelegt = False
     ablage: Path | None = None
     vorher = {} if wieder_in is None else {p.name: _spur(p) for p in mappe.iterdir()}
+    beiseite: dict[Path, Path] = {}
+    bleibt = ""
     geschrieben: dict[Path, tuple | None] = {}
     fremd: list[tuple | None] = []
 
     def raeume() -> str:
+        return raeume_eigenes() + _lege_zurueck(beiseite)
+
+    def raeume_eigenes() -> str:
         """Nur, was dieser Versuch selbst geschrieben hat (A1435, A1406), und nichts, sobald in der Mappe die
         Projektdatei eines anderen liegt. Beim erneuten Laden bleibt die Quelldatei. Bleibt darum eine neue
         Mappe liegen, kommt der Satz dazu zurück."""
@@ -671,6 +820,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
                   else mappe / QUELLORDNER / f"f{fassung}")
         if wieder_in is None:
             sperre = _halte(ablage)
+        else:
+            _lege_beiseite(mappe, beiseite)
         im_gang = mappe.resolve()
         _IM_GANG.add(im_gang)
         quelle = ablage / dateiname
@@ -699,6 +850,11 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         verworfen = angenommen and not ersetzen and innen not in (None, "ok")
         if verworfen or not angenommen:
             bleibt = raeume()                       # solange die Sperre noch hält
+        elif wieder_in is not None:
+            try:
+                bleibt = _raeume_beiseite(mappe)
+            except OSError:                         # das Modell ist da; was danebenliegt, bleibt
+                pass
     except (arbeitsgang.ArbeitsgangError, projekt.ProjektError) as fehler:
         bleibt = raeume()
         protokolliere(fehler)
@@ -760,7 +916,7 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             if am_mac else f"Mappe «{mappe.name}» angelegt.")
     return {
         "stand": "geladen",
-        "satz": " ".join([satz, *_import_hinweise(ergebnis["import_bericht"])]),
+        "satz": " ".join([satz + bleibt, *_import_hinweise(ergebnis["import_bericht"])]),
         "mappe": mappe,
         "ersetzt": ersetzen,
         "fassung": fassung,
