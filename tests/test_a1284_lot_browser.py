@@ -190,13 +190,35 @@ def test_eine_frage_wird_im_browser_beantwortet(browser, server_modul, tmp_path)
 
 # ------------------------------------------------------------------------------------ Satz 2
 
+class _MitKennung:
+    """Der Browser, dessen Zufall jeder Kennung im Graph «1234» gibt (A1409)."""
+
+    def __init__(self, browser):  # noqa: F811
+        self.browser, self.schliesse_tab = browser, browser.schliesse_tab
+
+    def neuer_tab(self):
+        tab, kennung = self.browser.neuer_tab()
+        tab.rufe("Page.enable")
+        tab.rufe("Page.addScriptToEvaluateOnNewDocument",
+                 source="Math.random = () => parseInt('1234', 36) / 36 ** 4;")
+        return tab, kennung
+
+
+def _orte(graph: str) -> list[tuple]:
+    """Wo die Knoten stehen: die Felder, nicht der Text. In einer Kennung kann jede Ziffernfolge vorkommen."""
+    return [(n["x"], n["y"]) for g in json.loads(graph)["graphen"] for n in g["knoten"]]
+
+
+@pytest.mark.parametrize("zufall", [False, True], ids=["", "Kennung mit 1234"])
 @pytest.mark.parametrize("knopf", ["anwenden", "ablehnen"])
 def test_ein_vorschlag_liegt_als_karte_und_aendert_erst_nach_anwenden(
-        browser, server_modul, tmp_path, knopf):  # noqa: F811
+        browser, server_modul, tmp_path, knopf, zufall):  # noqa: F811
+    browser = _MitKennung(browser) if zufall else browser
     with _Ollama(_verschiebt_den_ersten_knoten) as o, \
             _Knoten(browser, server_modul, tmp_path, o.adresse) as k:
         vorher = k.graph()
-        assert "1234" not in vorher
+        assert not zufall or re.search(r'"nodeId":"[^"]*1234', vorher), "die Kennung ist nicht nachgestellt"
+        assert (1234, 567) not in _orte(vorher)
         k.frage("Schieb den ersten Knoten zur Seite.")
         k.tab.warte_auf(_da("assistent-ki-karte"))
         k.tab.warte_auf("document.querySelectorAll('[data-testid=\"assistent-beitrag\"]')"
@@ -207,7 +229,7 @@ def test_ein_vorschlag_liegt_als_karte_und_aendert_erst_nach_anwenden(
         k.tab.klicke(f'[data-testid="assistent-ki-{knopf}"]')
         k.tab.warte_auf("!" + _da("assistent-ki-karte"))
         if knopf == "anwenden":
-            assert "1234" in k.graph() and k.graph() != vorher
+            assert _orte(k.graph()) == [(1234, 567), *_orte(vorher)[1:]]
         else:
             assert k.graph() == vorher
         assert k.bildauftraege() == []
