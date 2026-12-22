@@ -14,8 +14,12 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
 import random
+import statistics
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -54,6 +58,57 @@ def _schnitt(p, q) -> list:
             elif innen(c):
                 aus.append(_kreuzung(c, d, a, b))
     return aus
+
+
+def _rechenzeit(rechnung) -> tuple[float, object]:
+    """Die eigene Rechenzeit in Sekunden und das Ergebnis (A1426): die dieses Prozesses, dazu die seiner beendeten
+    Kindprozesse. Die Wanduhr mass mit, was der Rechner sonst tat, und machte die Proben unter Last rot."""
+    def stand():
+        kinder = os.times()
+        return time.process_time() + kinder.children_user + kinder.children_system
+    start = stand()
+    ergebnis = rechnung()
+    return stand() - start, ergebnis
+
+
+def _vergleichsrechnung() -> float:
+    """Eine feste Rechnung derselben Art wie der Grundriss (Rechtecke suchen, die sich überlappen, und schneiden), ganz
+    ohne das Produkt. An ihr misst :func:`_messe` den Aufwand; sie zu ändern, verschiebt jede Schranke."""
+    rnd, vielecke, summe = random.Random(1426), [], 0.0
+    for _ in range(320):
+        x, y, w, h = rnd.uniform(0, 120), rnd.uniform(0, 120), rnd.uniform(5, 40), rnd.uniform(5, 40)
+        a = rnd.uniform(0, math.pi)
+        c, s = math.cos(a), math.sin(a)
+        vielecke.append([(x + c * u - s * v, y + s * u + c * v) for u, v in ((-w / 2, -h / 2), (w / 2, -h / 2),
+                                                                            (w / 2, h / 2), (-w / 2, h / 2))])
+    for k, p in enumerate(vielecke):
+        links, rechts = min(e[0] for e in p), max(e[0] for e in p)
+        for q in vielecke[k + 1:]:
+            if min(e[0] for e in q) < rechts and max(e[0] for e in q) > links:
+                teil = _schnitt(p, q)
+                summe += _flaeche(teil) if len(teil) > 2 else 0.0
+    return summe
+
+
+def _messe(rechnung, aufwand: float) -> tuple[list, object]:
+    """Siebenmal ``rechnung``, davor und danach je die Vergleichsrechnung; zurück die Rechenzeiten und das Ergebnis.
+
+    ``aufwand`` ist, was die Rechnung höchstens kosten darf, als Vielfaches der Vergleichsrechnung. Sekunden allein
+    reichen nicht: Auf einem schnellen Rechner bliebe auch die doppelte Arbeit unter der Schranke. Die Werte liegen
+    rund 30 % über dem Gemessenen (Python 3.11 bis 3.13) und rund 30 % unter dem Doppelten.
+
+    Auch die Rechenzeit schwankt, wenn sich Prozesse einen Kern teilen. Rot ist darum nur, was in beiden Auswertungen zu
+    teuer ist: bester gegen besten Lauf (ein einzelner ungestörter Vergleich verzerrt sie) und der Median der Paare
+    (mehrere gestörte Läufe verzerren ihn). Doppelte Arbeit hebt beide."""
+    vergleich, zeiten, ergebnis = [_rechenzeit(_vergleichsrechnung)[0]], [], None
+    for _ in range(7):
+        dauer, ergebnis = _rechenzeit(rechnung)
+        zeiten.append(dauer)
+        vergleich.append(_rechenzeit(_vergleichsrechnung)[0])
+    paare = [2 * z / (vergleich[k] + vergleich[k + 1]) for k, z in enumerate(zeiten)]
+    ist = min(min(zeiten) / min(vergleich), statistics.median(paare))
+    assert ist < aufwand, f"Rechenarbeit {ist:.2f}, erlaubt {aufwand} (Vergleich {vergleich}, Zeiten {zeiten})"
+    return zeiten, ergebnis
 
 
 def _kreuzung(c, d, a, b):
@@ -169,7 +224,6 @@ def test_kreisring_mit_geschossen_raet_nicht():
 def test_zu_viele_randkanten_gibt_keinen_grundriss():
     """Überlappende Dächer mit mehr Randkanten, als sicher prüfbar sind, oder mit zu vielen Kantenschnitten: ``None``
     (die Box gilt), nie geraten, und schnell."""
-    import time
     rnd = random.Random(322)
 
     def wirr(anzahl, groesse):
@@ -180,10 +234,11 @@ def test_zu_viele_randkanten_gibt_keinen_grundriss():
         return _netz(koerper)
     viele = wirr(grundriss.KANTEN_HOECHSTENS // 3 + 1, 3.0)                  # mehr Randkanten als erlaubt
     wirre = wirr(300, 40.0)                                                    # 900 Kanten, sehr viele Schnitte
-    for dreiecke in (viele, wirre):
-        start = time.perf_counter()
+    # Der erste Fall bricht nach wenigen Millisekunden ab: zwanzigmal gerechnet, damit es etwas zu messen gibt.
+    for dreiecke, mal, aufwand in ((viele, 20, 1.18), (wirre, 1, 2.4)):
         assert grundriss.aus_dreiecken(dreiecke) is None
-        assert time.perf_counter() - start < 5.0
+        zeiten, _ = _messe(lambda: [grundriss.aus_dreiecken(dreiecke) for _ in range(mal)], aufwand)
+        assert max(zeiten) < 5.0, zeiten
 
 
 def _faelle_ueber_glb(tmp_path, faelle_liste):
@@ -277,16 +332,14 @@ def _gueltig(stuecke, soll):
             and _ueberlappung(stuecke) < 1e-6 * soll)
 
 
-@pytest.mark.parametrize("anzahl", [40, 60, 100])
-def test_lamellen_bleiben_unter_der_rechengrenze(anzahl):
+@pytest.mark.parametrize("anzahl, aufwand", [(40, 0.9), (60, 2.0), (100, 4.1)], ids=["40", "60", "100"])
+def test_lamellen_bleiben_unter_der_rechengrenze(anzahl, aufwand):
     """A0322 Runde 2, Mangel 1 des Gegenlesens: das Zusammenlegen der Trapeze lief ausserhalb der Rechengrenze und
     wuchs mit dem Quadrat ihrer Zahl (am Kopf 141898de1: J = 40 7,5 s, J = 60 41 s, J = 100 326 s für ein Teil). Jetzt
     unter 1 s, und das Ergebnis ist nie geraten (hier über 64 Stücke: ``None``, die Box gilt)."""
-    import time
     dreiecke = _lamellen(anzahl)
-    start = time.perf_counter()
-    stuecke = grundriss.aus_dreiecken(dreiecke)
-    dauer = time.perf_counter() - start
+    zeiten, stuecke = _messe(lambda: grundriss.aus_dreiecken(dreiecke), aufwand)
+    dauer = max(zeiten)
     assert dauer < 1.0, dauer
     assert _gueltig(stuecke, 100.0 * anzahl)
 
@@ -295,15 +348,32 @@ def test_rauschen_in_den_geschossen_bleibt_schnell():
     """Das U mit 4 Geschossen, jede Ecke jedes Dreiecks für sich um 0,1 mm verschoben, nicht geteilt (am Kopf
     141898de1: 2,9 bis 5,1 s, ``None``): jetzt unter 0,2 s (bester von drei Läufen), und das Ergebnis ist ``None``
     oder die Vereinigung."""
-    import time
     for saat in range(5):
         rnd = random.Random(3220 + saat)
         dreiecke = [tuple((x + rnd.uniform(-1e-4, 1e-4), y + rnd.uniform(-1e-4, 1e-4), z) for x, y, z in d)
                     for d in _netz([(s, 3.0 * k, 3.0 * k + 3.0) for k in range(4) for s in U])]
-        zeiten = []
-        for _ in range(3):
-            start = time.perf_counter()
-            stuecke = grundriss.aus_dreiecken(dreiecke)
-            zeiten.append(time.perf_counter() - start)
+        zeiten, stuecke = _messe(lambda: grundriss.aus_dreiecken(dreiecke), 1.05)
+        zeiten = zeiten[:3]                                # bester von drei, wie bisher
         assert min(zeiten) < 0.2, (saat, zeiten)
         assert _gueltig(stuecke, 1400.0), saat
+
+
+@pytest.mark.parametrize("probe", [
+    test_zu_viele_randkanten_gibt_keinen_grundriss, test_rauschen_in_den_geschossen_bleibt_schnell,
+    lambda: test_lamellen_bleiben_unter_der_rechengrenze(40, 0.9),
+    lambda: test_lamellen_bleiben_unter_der_rechengrenze(60, 2.0),
+    lambda: test_lamellen_bleiben_unter_der_rechengrenze(100, 4.1)],
+    ids=["Randkanten", "Rauschen", "Lamellen 40", "Lamellen 60", "Lamellen 100"])
+def test_doppelte_rechenarbeit_am_grundriss_macht_die_zeitprobe_rot(probe, monkeypatch):
+    """A1426: Rechnet der Grundriss alles zweimal, ist jede Zeitprobe dieser Datei rot."""
+    echt = grundriss.aus_dreiecken
+    monkeypatch.setattr(grundriss, "aus_dreiecken", lambda *a, **k: (echt(*a, **k), echt(*a, **k))[1])
+    with pytest.raises(AssertionError, match="Rechenarbeit"):
+        probe()
+
+
+def test_die_rechenzeit_zaehlt_kindprozesse_und_kein_warten():
+    """A1426: Was ein Kindprozess rechnet, zählt mit; wer nur wartet, rechnet nicht."""
+    rechne = "import time\nwhile time.process_time() < 0.5: pass"
+    assert _rechenzeit(lambda: subprocess.run([sys.executable, "-c", rechne], check=True))[0] >= 0.45
+    assert _rechenzeit(lambda: time.sleep(0.5))[0] < 0.1
