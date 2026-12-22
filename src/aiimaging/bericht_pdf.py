@@ -34,9 +34,11 @@ Grenzen, ausdrücklich
   Tabelle, sondern als obere Schätzung je Zeichenklasse (:func:`_breite`). Eine Zeile bricht
   darum eher zu früh als über den Rand.
 * **Bilder: PNG** mit 8 oder 16 Bit, Grau, Grau mit Alpha, RGB oder RGBA (16 Bit wird auf 8 Bit
-  gekürzt). Was ``bildlesen`` ablehnt (Palette, verschränkt, kaputt) oder was fehlt, steht auf
-  der Seite als Satz «Bild nicht lesbar: …» — ohne Plattenpfad (Regel 3), und der Bericht
-  entsteht trotzdem.
+  gekürzt). RGB und Grau mit 8 Bit, die Form, in der die Visbox speichert, gehen mit ihrem
+  geprüften Datenstrom unverändert ins PDF (:func:`_png_direkt`, A1299); alle anderen werden
+  entpackt und neu gepackt, rund zwei Sekunden je Bild zu 1600x1000. Was ``bildlesen`` ablehnt
+  (Palette, verschränkt, kaputt) oder was fehlt, steht auf der Seite als Satz «Bild nicht
+  lesbar: …» — ohne Plattenpfad (Regel 3), und der Bericht entsteht trotzdem.
 * **Byte-gleich wiederholbar**: kein Zeitstempel, die Dokumentkennung ist die Prüfsumme des
   Inhalts.
 """
@@ -44,6 +46,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import struct
 import sys
 import tempfile
 import zlib
@@ -204,9 +208,58 @@ class _Seite:
 # Bilder
 # ---------------------------------------------------------------------------------------------
 
-def _bild_lesen(wurzel: Path, name) -> tuple[dict | None, str | None]:
-    """``({breite, hoehe, farbe, kanaele, daten, alpha}, None)`` oder ``(None, satz)``.
+def _png_direkt(pfad: Path) -> dict | None:
+    """Der Datenstrom eines PNG, wie er in der Datei steht, oder ``None``: dann der alte Weg.
 
+    PDF liest PNG-Zeilen samt Filterbyte selbst (``/Predictor 15``). Direkt geht nur, was dort
+    dieselben Bildpunkte ergibt wie entpackt: Grau oder RGB, 8 Bit, unverschränkt. Alpha braucht
+    in PDF eine eigene Maske, 16 Bit wird für den Bericht gekürzt; beides steht so nicht in der
+    Datei.
+
+    Der PDF-Leser meldet einen kaputten Strom nicht, er zeigt ein halbes Bild. Darum wird der
+    Strom hier ganz entpackt und verlangt: Prüfsumme jedes Blocks und des Stroms, genau die Länge
+    aus dem Kopf, nichts dahinter, nur die Filterarten 0 bis 4. Jeder Zweifel ergibt ``None``;
+    den Satz dazu findet der alte Weg.
+    """
+    from aiimaging import bildlesen  # noqa: PLC0415
+
+    kopf, idat = None, bytearray()
+    try:
+        daten = pfad.read_bytes()
+        if daten[:8] != bildlesen.PNG_SIGNATUR:
+            return None
+        for typ, inhalt in bildlesen._png_bloecke(daten, pfad):
+            if typ == b"IHDR":
+                if kopf is not None or len(inhalt) != 13:
+                    return None
+                kopf = struct.unpack(">IIBBBBB", inhalt)
+            elif typ == b"IDAT":
+                idat += inhalt
+        if kopf is None or kopf[2:] not in ((8, 0, 0, 0, 0), (8, 2, 0, 0, 0)):
+            return None
+        breite, hoehe, _bit, farbtyp = kopf[:4]
+        kanaele = 3 if farbtyp == 2 else 1
+        zeile = 1 + breite * kanaele
+        erwartet = hoehe * zeile
+        # Mehr als rund das 1032-Fache gibt zlib nicht her: ein Kopf, der mehr behauptet, lügt.
+        if breite == 0 or hoehe == 0 or erwartet > 1100 * len(idat):
+            return None
+        entpacker = zlib.decompressobj()
+        roh = entpacker.decompress(idat, erwartet + 1)
+        if len(roh) != erwartet or not entpacker.eof or entpacker.unused_data:
+            return None
+    except (bildlesen.BildError, OSError, zlib.error):
+        return None
+    if max(roh[::zeile]) > 4:
+        return None
+    return {"breite": breite, "hoehe": hoehe, "kanaele": kanaele, "daten": bytes(idat),
+            "alpha": None, "direkt": True}
+
+
+def _bild_lesen(wurzel: Path, name) -> tuple[dict | None, str | None]:
+    """``({breite, hoehe, kanaele, daten, alpha, direkt}, None)`` oder ``(None, satz)``.
+
+    ``daten`` sind die Bildpunkte, bei ``direkt`` der fertige Datenstrom aus dem PNG.
     Der Satz nennt nie einen Plattenpfad (Regel 3), nur den Namen in der Mappe.
     """
     from aiimaging import bildlesen  # noqa: PLC0415 – ortsgebunden wie in der übrigen Bildkette
@@ -222,6 +275,9 @@ def _bild_lesen(wurzel: Path, name) -> tuple[dict | None, str | None]:
             return None, "die Bilddatei liegt nicht in der Mappe"
         if not pfad.is_file():
             return None, "die Datei fehlt in der Mappe"
+        direkt = _png_direkt(pfad)
+        if direkt is not None:
+            return direkt, None
         aus, breite, hoehe, bittiefe, farbtyp, kanaele, bpp = bildlesen._png_entpacken(pfad)
     except bildlesen.BildError:
         return None, "kein lesbares PNG (nur PNG mit 8 oder 16 Bit, ohne Palette)"
@@ -240,7 +296,7 @@ def _bild_lesen(wurzel: Path, name) -> tuple[dict | None, str | None]:
     else:
         farbe, alpha = bytes(aus), None
     return {"breite": breite, "hoehe": hoehe, "kanaele": farbe_n, "daten": bytes(farbe),
-            "alpha": None if alpha is None else bytes(alpha)}, None
+            "alpha": None if alpha is None else bytes(alpha), "direkt": False}, None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -301,6 +357,21 @@ def _angabe(wert) -> str:
     return str(wert)
 
 
+#: Ein absoluter Pfad: ``/…``, ``\\\\rechner\\…``, ``C:\\…``, ``C:/…`` oder ``file:…``.
+_ABSOLUT = re.compile(r"\s*(?:[/\\]|[a-z]:[/\\]|file:)", re.IGNORECASE)
+
+
+def _bildname(name) -> str:
+    """Der Name im Bericht: wie in der Mappe, von einem absoluten Pfad nur der Dateiname.
+
+    Ein Plattenpfad gehört in keinen Bericht (Regel 3). Erkannt werden beide Schreibweisen auf
+    jedem Rechner, denn die Mappe kann von einem anderen kommen; ``pathlib`` kennt nur die eigene.
+    """
+    if isinstance(name, str) and _ABSOLUT.match(name):
+        return _angabe(re.split(r"[/\\]+", name.strip().rstrip("/\\"))[-1])
+    return _angabe(name)
+
+
 def seitenzahl(projekt: dict) -> int:
     """Wie viele Seiten der Bericht hat: Deckblatt plus eine Seite je Bild."""
     return SEITEN_VOR_DEN_BILDERN + len(_bilder(projekt))
@@ -350,9 +421,9 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     herkunft = eintrag.get("herkunft") if isinstance(eintrag.get("herkunft"), dict) else {}
     name = eintrag.get("bild")
     titel = eintrag.get("titel") if isinstance(eintrag.get("titel"), str) else None
-    seite.absatz(f"Bild {index + 1} von {gesamt} · {titel or _angabe(name)}", fett=True,
+    seite.absatz(f"Bild {index + 1} von {gesamt} · {titel or _bildname(name)}", fett=True,
                  groesse=14, abstand=18, hoechstens=2)
-    seite.absatz(f"Datei: {_angabe(name)}", groesse=9, abstand=12, hoechstens=2)
+    seite.absatz(f"Datei: {_bildname(name)}", groesse=9, abstand=12, hoechstens=2)
 
     bild, warum = _bild_lesen(wurzel, name)
     if bild is not None:
@@ -405,8 +476,8 @@ def baue(projekt: dict, wurzel) -> bytes:
         objekte.append(inhalt)
         return len(objekte)
 
-    def strom(kopf: bytes, daten: bytes) -> bytes:
-        gepackt = zlib.compress(daten, 6)
+    def strom(kopf: bytes, daten: bytes, *, fertig: bool = False) -> bytes:
+        gepackt = daten if fertig else zlib.compress(daten, 6)
         return (b"<< " + kopf + b" /Filter /FlateDecode /Length %d >>\nstream\n" % len(gepackt)
                 + gepackt + b"\nendstream")
 
@@ -425,7 +496,10 @@ def baue(projekt: dict, wurzel) -> bytes:
                               b"/ColorSpace /DeviceGray /BitsPerComponent 8"
                               % (bild["breite"], bild["hoehe"]), bild["alpha"]))
             kopf += b" /SMask %d 0 R" % maske
-        bild_obj[res] = neu(strom(kopf, bild["daten"]))
+        if bild["direkt"]:
+            kopf += (b" /DecodeParms << /Predictor 15 /Colors %d /BitsPerComponent 8 /Columns %d >>"
+                     % (bild["kanaele"], bild["breite"]))
+        bild_obj[res] = neu(strom(kopf, bild["daten"], fertig=bild["direkt"]))
 
     kinder = []
     for seite in seiten:
