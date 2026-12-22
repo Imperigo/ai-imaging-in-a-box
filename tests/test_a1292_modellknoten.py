@@ -147,7 +147,7 @@ def test_falsche_einstellung_raet_nicht_zur_installation(mappen, tmp_path, monke
 @pytest.mark.parametrize("name", list(WEGE))
 def test_nach_der_installation_kommt_der_neustart(mappen, name):
     satz = modellladen.lade(None, name, WEGE[name][0])["satz"]
-    assert satz.index("install-linux.sh") < satz.index("Visbox neu starten"), satz
+    assert satz.index("visbox --nur-bausteine") < satz.index("Visbox neu starten"), satz
     assert satz.index("Visbox neu starten") < satz.index("--selbsttest"), satz
 
 
