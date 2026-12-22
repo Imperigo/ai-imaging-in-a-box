@@ -126,6 +126,8 @@ class _Stellvertreter:
         for c in self._halten:
             with contextlib.suppress(OSError):
                 c.close()
+        with contextlib.suppress(OSError):   # close() allein weckt accept() nicht: der Faden nähme späteren Proben Verbindungen weg
+            self.s.shutdown(socket.SHUT_RDWR)
         with contextlib.suppress(OSError):
             self.s.close()
 
