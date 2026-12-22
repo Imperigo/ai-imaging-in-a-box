@@ -1049,6 +1049,78 @@ def _pipeline_klassen(eintrag, modell_wurzel=None) -> tuple[tuple[str, ...], str
     return ((str(name),) if isinstance(name, str) and name else ()), "model_index.json"
 
 
+#: Prozessor-Klassen von ``transformers``, die immer auch einen Video-Prozessor bauen. Der verlangt
+#: ``torchvision``, auch wenn nie ein Video kommt (G-A1347, M1).
+PROZESSOREN_MIT_TORCHVISION = frozenset({"Qwen2VLProcessor", "Qwen2_5_VLProcessor", "Qwen3VLProcessor"})
+
+
+def _paket_da(name: str) -> bool:
+    """Ist das Paket mit diesem Python auffindbar? Nachgesehen, nicht importiert."""
+    import importlib.util
+
+    if sys.modules.get(name) is not None:
+        return True
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _karte_gesamt_mib() -> int | None:
+    """Der ganze Speicher der ersten Grafikkarte in MiB; ``None`` heisst: keine Karte oder unbekannt."""
+    import shutil
+    import subprocess
+
+    programm = shutil.which("nvidia-smi")
+    if programm is None:
+        return None
+    try:
+        lauf = subprocess.run([programm, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                              capture_output=True, text=True, timeout=10, check=False)
+        mib = int(float(lauf.stdout.splitlines()[0]))
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        return None
+    return mib if lauf.returncode == 0 and mib > 0 else None
+
+
+def _braucht_torchvision(eintrag, modell_wurzel=None) -> bool:
+    """Baut der Prozessor dieser Gewichte einen Video-Prozessor? Gelesen aus den Gewichten."""
+    try:
+        wurzel = Path(modell_wurzel) if modell_wurzel is not None else wurzel_fuer(eintrag.name)
+        if (wurzel / "processor" / "video_preprocessor_config.json").is_file():
+            return True
+        index = json.loads((wurzel / "model_index.json").read_text(encoding="utf-8"))
+        return index["processor"][1] in PROZESSOREN_MIT_TORCHVISION
+    except Exception:                      # noqa: BLE001 — ohne Gewichte ist nichts bekannt
+        return False
+
+
+def _fehlende_pakete(eintrag, modell_wurzel=None) -> tuple[tuple[str, ...], str]:
+    """Pakete, ohne die dieses Bildmodell hier nicht lädt oder nicht auf die Karte passt.
+
+    ``accelerate`` braucht nur, wer auslagert (:func:`_lege_auf_geraet`). Verglichen wird darum mit
+    dem **ganzen** Speicher der Karte: Reicht nicht einmal der, muss jeder Lauf auslagern. Was gerade
+    frei ist, zählt hier nicht, denn der Abholer räumt die Karte erst später. Ohne Karte rechnet die
+    CPU, das geht ohne ``accelerate``.
+    """
+    fehlend, saetze = [], []
+    if not _paket_da("torchvision") and _braucht_torchvision(eintrag, modell_wurzel):
+        fehlend.append("torchvision")
+        saetze.append(f"In der Render-Umgebung fehlt torchvision, ohne dieses Paket lädt "
+                      f"{eintrag.name} nicht.")
+    erwartet = _erwarteter_bedarf(eintrag)
+    if erwartet is not None and not _paket_da("accelerate"):
+        karte = _karte_gesamt_mib()
+        zuschlag = MESSUNG_ZUSCHLAG if _bedarf_ist_gemessen(eintrag) else GERAETE_ZUSCHLAG
+        verlangt = erwartet[0] * zuschlag / 2**20
+        if karte is not None and karte < verlangt:
+            fehlend.append("accelerate")
+            saetze.append(f"In der Render-Umgebung fehlt accelerate, und ohne dieses Paket braucht "
+                          f"{eintrag.name} {verlangt / 1024:.1f} GiB Grafikspeicher. Die Karte hat "
+                          f"{karte / 1024:.1f} GiB.")
+    return tuple(fehlend), " ".join(saetze)
+
+
 def pipeline_lage(backbone_name: str, *, diffusers_modul=None, modell_wurzel=None) -> dict:
     """Kennt die installierte ``diffusers`` die Pipeline-Klasse dieses Bildmodells?
 
@@ -1064,6 +1136,10 @@ def pipeline_lage(backbone_name: str, *, diffusers_modul=None, modell_wurzel=Non
     ``dir()`` nicht nennt, wird danach mit ``hasattr`` nachgefragt — bei einer echten
     diffusers ist das genau ein fehlender, und der lädt nichts; ein Modul, das seine Namen
     erst auf Anfrage bildet, kommt so trotzdem richtig an.
+
+    **Die Klasse allein genügt nicht (G-A1347):** Qwen-Image-2.1 galt als rechenbar und brach beim
+    Laden ab, weil sein Prozessor ``torchvision`` verlangt; ausgelagert wird nur mit ``accelerate``.
+    Beides fragt :func:`_fehlende_pakete`, ebenfalls ohne etwas zu laden.
 
     Args:
         diffusers_modul: das Modul, das gefragt wird; ``None`` heisst das installierte
@@ -1108,6 +1184,11 @@ def pipeline_lage(backbone_name: str, *, diffusers_modul=None, modell_wurzel=Non
 
     fehlend = tuple(k for k in klassen if k not in namen and not _hat(k))
     if not fehlend:
+        pakete, satz = _fehlende_pakete(eintrag, modell_wurzel)
+        if pakete:
+            return {"rechenbar": False, "klassen": klassen, "fehlend": pakete,
+                    "fassung": fassung, "quelle": quelle,
+                    "satz": f"{satz} Dieses Bildmodell ist hier nicht rechenbar."}
         return {"rechenbar": True, "klassen": klassen, "fehlend": (), "fassung": fassung,
                 "quelle": quelle,
                 "satz": f"da ({', '.join(klassen)}, diffusers {fassung})"}
