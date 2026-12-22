@@ -1,0 +1,26 @@
+Visbox für den Mac: Hinweis zu den Lizenzen
+===========================================
+
+Dies ist eine technische Aufstellung, keine Rechtsberatung.
+
+1 · Was dieses Archiv ausliefert
+--------------------------------
+- Visbox (das Rad visbox-<Fassung>-py3-none-any.whl), LIESMICH-MAC.txt, dieser Hinweis und
+  SHA256SUMS. Lizenz: Visbox steht unter Apache-2.0 (LICENSE und NOTICE im Rad).
+- Im Rad mitgeliefert, fertig gebaut unter aiimaging/_beilage/kosmovis/apps/visbox-knoten/dist/
+  · React, react-dom, scheduler, zod, zustand, three.js und html-to-image (MIT),
+  · die Schriften IBM Plex Mono, Lato und PT Sans Narrow (SIL OFL-1.1, Lizenztexte in
+    dist/fonts/),
+  · Materialtexturen von ambientCG und Himmelsbilder von Poly Haven (CC0-1.0, nur Bilddaten;
+    Quellen in den Dateien quellen.json daneben).
+  Herkunft und Prüfsummen stehen im NOTICE, im Rad unter
+  visbox-<Fassung>.dist-info/licenses/NOTICE, Abschnitt «Die Knotenansicht im Browser».
+
+2 · Was nicht dabei ist
+-----------------------
+- Es wird nichts nachgeladen: Das Rad verlangt kein weiteres Paket, und die Anleitung installiert
+  ohne Paketindex. Python bringt der Nutzer selbst mit (python.org, PSF-2.0).
+- Keine Modellgewichte, keine Rechen-Umgebung, keine NVIDIA-Bibliotheken.
+- Blender (GPL-3.0-or-later) und IfcOpenShell (LGPL-3.0-or-later, mit CGAL unter
+  GPL-3.0-or-later) liegen nicht im Archiv. Wer sie selbst einrichtet: Visbox ruft sie nur als
+  eigene Prozesse auf und bindet sie nie ein.

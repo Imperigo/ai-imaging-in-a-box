@@ -1,0 +1,164 @@
+# STARTET VISBOX AM MAC? (A1356) Das zeigt nur ein Mac. Dieser Lauf packt das Vorabpaket, faehrt
+# die drei Befehle aus packaging/mac/LIESMICH-MAC.txt so, wie sie dort stehen, und fragt danach
+# den echten Server auf 127.0.0.1. Dass Blatt und Lauf dieselben Befehle meinen, haelt
+# tests/test_a1356_mac_vorab.py fest.
+#
+# WAS EIN GRUENER LAUF NICHT SAGT: nichts ueber Gatekeeper, ueber Safari und ueber einen Mac mit
+# Intel-Chip. Und gerechnet wird am Mac nicht.
+#
+# Nur bei Aenderungen an den eigenen Pfaden und von Hand: Ein Mac-Lauf ist teuer. Von Hand geht
+# erst, wenn diese Datei auf dem Standardzweig liegt (Regel von GitHub); vorher «Re-run jobs».
+
+name: Mac-Vorabpaket
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/mac.yml"
+      - "packaging/mac/**"
+      - "tools/mac_paket.py"
+  workflow_dispatch:
+
+concurrency:
+  group: mac-vorab-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Mac-Vorabpaket (Python ${{ matrix.python }})
+    runs-on: macos-15
+    # GESETZT, nicht gemessen: ohne den Mac wenige Minuten; der Rest ist Luft.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Die zwei Enden dessen, was das Blatt verspricht.
+        python: ["3.11", "3.15"]
+
+    steps:
+      - name: Stand holen
+        uses: actions/checkout@v4
+        with:
+          # Die Zeitstempel im Archiv kommen aus dem Verlauf (linux_paket.zeitpunkt).
+          fetch-depth: 0
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          # Gebaut wird immer mit 3.11; die letzte Zeile ist das python3 des Nutzers.
+          python-version: |
+            3.11
+            ${{ matrix.python }}
+
+      - name: Bauumgebung (nicht die des Nutzers)
+        run: |
+          python3.11 -m venv "$RUNNER_TEMP/bau"
+          fassung="$(python3.11 -c 'import sys; sys.path.insert(0, "tools"); import linux_paket; print(linux_paket.SETUPTOOLS)')"
+          "$RUNNER_TEMP/bau/bin/pip" install "setuptools==$fassung" pytest numpy Pillow PyYAML
+
+      - name: Archiv packen
+        run: |
+          "$RUNNER_TEMP/bau/bin/python" tools/mac_paket.py --freigabe --ausgabe "$RUNNER_TEMP/dist"
+
+      - name: Eine Mappe mit drei Bildern, danach an einen anderen Ort gebracht
+        # Synthetisch, erzeugt wie in tests/test_a1285_bericht_knopf.py. Der Umzug steht fuer das
+        # Kopieren vom Heim-PC: Am neuen Ort muessen die Bilder noch da sein.
+        run: |
+          PYTHONPATH=src:tests:oberflaeche "$RUNNER_TEMP/bau/bin/python" - <<'PY'
+          import os
+          from pathlib import Path
+          from test_a1285_bericht_knopf import _mappe
+          _mappe(Path(os.environ["RUNNER_TEMP"]) / "erzeugt", "Atelier", 3)
+          PY
+          mkdir "$RUNNER_TEMP/kopiert"
+          mv "$RUNNER_TEMP/erzeugt/Atelier" "$RUNNER_TEMP/kopiert/Atelier"
+
+      - name: Entpacken, Summen pruefen
+        run: |
+          mkdir "$RUNNER_TEMP/entpackt"
+          tar xzf "$RUNNER_TEMP"/dist/visbox-*-macos-arm64-vorab.tar.gz -C "$RUNNER_TEMP/entpackt"
+          cd "$RUNNER_TEMP"/entpackt/visbox-*-macos-arm64-vorab
+          shasum -a 256 -c SHA256SUMS
+          test ! -e ~/visbox-mac
+
+      - name: Befehle 1 und 2 aus dem Blatt, dann Fassung und Selbsttest
+        # zsh, weil das Terminal am Mac zsh ist.
+        shell: zsh -e {0}
+        run: |
+          fassung="$(python3.11 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          cd "$RUNNER_TEMP"/entpackt/visbox-*-macos-arm64-vorab
+          sw_vers; uname -m; python3 --version
+          python3 -m venv --clear ~/visbox-mac
+          ~/visbox-mac/bin/pip install --no-index visbox-*.whl
+          test "$(~/visbox-mac/bin/visbox --version)" = "Visbox $fassung"
+          ~/visbox-mac/bin/visbox --selbsttest > "$RUNNER_TEMP/selbsttest.txt" 2>&1 || { cat "$RUNNER_TEMP/selbsttest.txt"; exit 1; }
+          cat "$RUNNER_TEMP/selbsttest.txt"
+          ! grep -q Traceback "$RUNNER_TEMP/selbsttest.txt"
+
+      - name: Befehl 3 aus dem Blatt, dann den laufenden Server fragen und beenden
+        shell: zsh -e {0}
+        run: |
+          cd ~
+          ~/visbox-mac/bin/visbox --ohne-abholer > "$RUNNER_TEMP/visbox.log" 2>&1 &
+          visbox=$!
+          python3 - "$RUNNER_TEMP/kopiert/Atelier" <<'PY'
+          import json, re, sys, time, urllib.error, urllib.parse, urllib.request
+          WURZEL = "http://127.0.0.1:8731"
+          mappe = urllib.parse.quote(sys.argv[1], safe="")
+
+          def frage(weg):
+              with urllib.request.urlopen(WURZEL + weg, timeout=60) as a:
+                  typ, rumpf = a.headers["Content-Type"], a.read()
+                  print(a.status, typ, len(rumpf), weg.split("?")[0], flush=True)
+                  assert a.status == 200, a.status
+                  return typ, rumpf
+
+          ende = time.monotonic() + 60
+          while True:
+              try:
+                  frage("/")
+                  break
+              except urllib.error.HTTPError:
+                  raise
+              except OSError:
+                  if time.monotonic() > ende:
+                      raise
+                  time.sleep(0.5)
+
+          _, knoten = frage("/knoten")
+          teile = re.findall(r'(?:src|href)="\./(assets/[^"]+)"', knoten.decode())
+          assert any(t.endswith(".js") for t in teile) and any(t.endswith(".css") for t in teile), teile
+          for t in teile:
+              typ, _ = frage("/knoten/" + t)
+              assert typ.startswith("text/javascript" if t.endswith(".js") else "text/css"), typ
+
+          bilder = json.loads(frage("/api/projekt?ordner=" + mappe)[1])["bilder"]
+          assert len(bilder) == 3, len(bilder)
+          for b in bilder:
+              typ, roh = frage(f"/bild?ordner={mappe}&name=" + urllib.parse.quote(b["bild"], safe=""))
+              assert typ == "image/png" and roh.startswith(b"\x89PNG"), typ
+
+          typ, bericht = frage("/api/bericht?ordner=" + mappe)
+          assert typ == "application/pdf" and bericht.startswith(b"%PDF-"), typ
+          PY
+          kill -INT $visbox
+          wait $visbox
+          echo "Beendet mit Strg+C, Ausgang 0."
+          ! curl -s -o /dev/null --max-time 5 http://127.0.0.1:8731/
+
+      - name: Was Visbox gesagt hat
+        if: always()
+        run: cat "$RUNNER_TEMP/visbox.log" || true
+
+      - name: Archiv ablegen
+        # Einmal genuegt: Beide Laeufe packen mit Python 3.11 aus demselben Stand.
+        if: matrix.python == '3.11'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visbox-macos-arm64-vorab
+          path: ${{ runner.temp }}/dist/visbox-*-macos-arm64-vorab.tar.gz
+          if-no-files-found: error
