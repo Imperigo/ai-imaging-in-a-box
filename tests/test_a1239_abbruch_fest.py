@@ -162,10 +162,17 @@ def gewoehnlicher_start():
     Eine Shell ohne Auftragssteuerung startet mit ``&`` jeden Befehl mit ignoriertem SIGINT, ``nohup`` mit
     ignoriertem SIGHUP; Sammlung und Kindprozesse erben das. Das Produkt stellt ein geerbtes SIG_IGN nach dem Lauf
     richtig wieder her und achtet ``nohup``; die Proben fielen darum je nach Start der Sammlung. Wer ein geerbtes
-    SIG_IGN prüft, setzt es in der Probe selbst."""
+    SIG_IGN prüft, setzt es in der Probe selbst.
+
+    Danach gelten wieder die Behandler von vorher (A1386): Nach einem Abbruch lässt ``B.main`` absichtlich ``_spaet``
+    stehen, weil der Prozess gleich endet. In der Sammlung erbten es die Kinder von ``multiprocessing`` in späteren
+    Dateien, kein SIGTERM beendete sie mehr, und ``Pool.terminate`` wartete je nach Zeitpunkt ewig."""
     gewoehnlich = {signal.SIGHUP: signal.SIG_DFL, signal.SIGINT: signal.default_int_handler,
                    signal.SIGTERM: signal.SIG_DFL}
-    alt = {s: signal.signal(s, h) for s, h in gewoehnlich.items() if signal.getsignal(s) == signal.SIG_IGN}
+    alt = {s: signal.getsignal(s) for s in gewoehnlich}
+    for s, h in gewoehnlich.items():
+        if alt[s] == signal.SIG_IGN:
+            signal.signal(s, h)
     yield
     for s, h in alt.items():
         signal.signal(s, h)
