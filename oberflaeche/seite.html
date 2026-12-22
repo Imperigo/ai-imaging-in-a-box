@@ -1452,6 +1452,8 @@ function zumJuengstenBild() {
 let offeneMappe = null;
 /** Dieselbe Mappe, geschrieben wie der Server sie im Laufstand nennt (A1291). */
 let offenerOrdner = null;
+/** Woran der Server dieselbe Mappe erkennt, auch ueber eine Verknuepfung geoeffnet (A1362). */
+let offeneKennung = null;
 
 /** Wohin eine Handlung geht: immer die offene Mappe, nie das Feld. */
 function zielMappe() {
@@ -1510,7 +1512,7 @@ async function laden(verlangt, gezeigt = []) {
     }
     // DIESELBE MAPPE: Was hier getippt und geklickt ist, bleibt (A1353). In einer anderen
     // haette es nichts zu suchen.
-    const dieselbe = offenerOrdner !== null && offenerOrdner === d.ordner;
+    const dieselbe = offenerOrdner !== null && gleicheMappe(d);
     const eingaben = dieselbe ? eingabenMerken() : [];
     // OFFEN IST DER STANDPUNKT AB DEM ERSTEN GEFUELLTEN FELD (A1392), nicht erst mit dem Standort:
     // Wer mit dem Blickziel beginnt, ersetzte sonst still den Standpunkt eines anderen Fensters.
@@ -1518,6 +1520,7 @@ async function laden(verlangt, gezeigt = []) {
       Object.values(RISSFELDER).flat().some((id) => $(id).value.trim() !== "");
     offeneMappe = ordner || d.ordner || "";
     offenerOrdner = d.ordner || null;
+    offeneKennung = d.mappe_kennung || null;
     // UND ZU EINER EINGABE, DIE STEHEN BLEIBT, GEHOERT, WAS BEIM TIPPEN DASTAND: Hat inzwischen
     // ein anderes Fenster das Feld gesetzt, soll das Uebernehmen es sagen und nicht ersetzen.
     const offen = eingaben.filter((m) => m.name && m.geaendert).map((m) => m.name)
@@ -1582,9 +1585,14 @@ function laufGescheitert(f) {
   return !!f.fehler || !!(e && (e.error || e.status === "fehler") && e.abgebrochen !== true);
 }
 
+/** Ob eine Antwort des Servers die offene Mappe meint (A1362). */
+function gleicheMappe(d) {
+  return d.mappe_kennung && offeneKennung ? d.mappe_kennung === offeneKennung : d.ordner === offenerOrdner;
+}
+
 /** Der Name der Mappe, zu der der Lauf gehoert, wenn eine andere offen ist, sonst `null` (A1291). */
 function fremdeMappe(f) {
-  return f.ordner && offenerOrdner && f.ordner !== offenerOrdner ? mappenName(f.ordner) : null;
+  return f.ordner && offenerOrdner && !gleicheMappe(f) ? mappenName(f.ordner) : null;
 }
 
 function zeigeLauf(f) {
@@ -1634,14 +1642,19 @@ function zeigeLauf(f) {
   if (!f.laeuft) {
     const e = f.ergebnis;
     const mappe = fremdeMappe(f);
+    // Scheiterte nur die Pruefung, zaehlt das Bild schon vorne mit (A1362).
+    const bilderDavon = (e && e.varianten_gescheitert_mit_bild) || 0;
+    const mitBild = !bilderDavon ? "" : (bilderDavon === e.varianten_gescheitert ? " (mit Bild)" : ` (${bilderDavon} davon mit Bild)`);
     $("laufsatz").textContent = (mappe ? `In der anderen Mappe «${mappe}»: ` : "") + (f.fehler
       ? f.fehler
       : (e ? (angehalten ? "Angehalten — " : "") + `${e.vermerkt} ${e.vermerkt === 1 ? "Bild" : "Bilder"} eingetragen` +
+             (e.varianten_nicht_fertig ? `, ${e.varianten_nicht_fertig} ` +
+               (e.varianten_nicht_fertig === 1 ? "Variante" : "Varianten") + " nicht fertig gerechnet" : "") +
              (e.varianten_nicht_begonnen ? `, ${e.varianten_nicht_begonnen} ` +
                (e.varianten_nicht_begonnen === 1 ? "Variante" : "Varianten") + " nicht begonnen" : "") +
              // Die gescheiterten zuletzt: der Grund folgt.
              (e.varianten_gescheitert ? `, ${e.varianten_gescheitert} ` +
-               (e.varianten_gescheitert === 1 ? "Variante" : "Varianten") + " fehlgeschlagen" : "") +
+               (e.varianten_gescheitert === 1 ? "Variante" : "Varianten") + " fehlgeschlagen" + mitBild : "") +
              (e.error ? " — " + e.error : "") : ""));
     zeichen.classList.add(gescheitert ? "durchgefallen" : (angehalten ? "nicht-gemessen" : "bestanden"));
     zeichen.textContent = gescheitert ? "fehlgeschlagen" : (angehalten ? "angehalten" : "fertig");

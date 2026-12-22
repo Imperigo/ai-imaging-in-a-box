@@ -845,6 +845,10 @@ def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
     return stimmt_name and stimmt_wort
 
 
+#: So heisst im Ergebnis ein Lauf oder eine Reihe, die jemand angehalten hat (A1362).
+STAND_ANGEHALTEN = "angehalten"
+
+
 class Laufstand:
     """Was ein laufender Auftrag von sich preisgibt — **und was er ausdrücklich nicht weiss.**
 
@@ -875,6 +879,7 @@ class Laufstand:
         self.sperre = threading.Lock()
         self.laeuft = False
         self.ordner = None
+        self.ort = None
         self.begonnen = None
         self.knoten = None
         self.knotenart = None
@@ -917,6 +922,7 @@ class Laufstand:
         # GESCHRIEBEN WIE IN `sicht` (A1291): Die Seite vergleicht beide, um zu wissen, ob der
         # Lauf zur offenen Mappe gehoert. «haus/» und «haus» sind dieselbe.
         self.ordner = str(Path(ordner))
+        self.ort = _mappe_kennung(ordner)
         self.kennung = secrets.token_hex(8)
         self.begonnen = time.time()
         self.schritte_gesamt = schritte_gesamt
@@ -1029,6 +1035,7 @@ class Laufstand:
             return {
                 "laeuft": self.laeuft,
                 "ordner": self.ordner,
+                "mappe_kennung": self.ort,
                 # WELCHER LAUF (A0838): Die Seite schickt beides beim Abbruch zurück.
                 "lauf": self.kennung,
                 "mappe": self._mappenname(),
@@ -1947,6 +1954,7 @@ def sicht(ordner) -> dict:
     return {
         "name": p.get("name"),
         "ordner": str(ordner),
+        "mappe_kennung": _mappe_kennung(ordner),
         # DIE STANDNUMMER DER MAPPE (22.09.2026). Wer benennt, schickt sie als `von_stand`
         # zurueck — dann wird abgewiesen statt ueberschrieben, wenn inzwischen jemand
         # anderes geschrieben hat (`projekt.benenne`). `None`: eine Mappe von vorher.
@@ -4196,6 +4204,21 @@ def _schritte_gesamt(ordner, einstellungen: dict, *, entwurf: bool = False):
     return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert > 0 else None
 
 
+def _mappe_kennung(ordner) -> str | None:
+    """Woran die Seite dieselbe Mappe erkennt, auch über eine Verknüpfung geöffnet (A1362): der aufgelöste Ort als
+    Prüfwert, nicht als Pfad."""
+    if not ordner:
+        return None
+    return hashlib.sha256(os.fsencode(os.path.realpath(ordner))).hexdigest()[:16]
+
+
+def _hat_bild(lauf: dict) -> bool:
+    """Ob aus diesem Lauf ein Bild in die Mappe kam. Die Bildquelle reicht nur die Skizze herein."""
+    return any((k.get("ausgaben") or {}).get("bild_png")
+               for k in (lauf.get("knoten") or {}).values()
+               if k.get("art") in (kette.ART_RENDER, kette.ART_NACHRENDER))
+
+
 def _gruende(laeufe, ordner=None) -> str | None:
     """Warum Läufe scheiterten — jeder Grund **einmal**, in der Reihenfolge der Läufe.
 
@@ -4241,14 +4264,21 @@ def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *
         else:
             ergebnis = arbeitsgang.rechne(
                 ordner, varianten=varianten, **gemeinsam, **einstellungen)
-        rote = [lauf for lauf in ergebnis.get("laeufe") or [ergebnis["lauf"]]
-                if lauf.get("status") == kette.STATUS_FEHLER]
+        # AUCH WER WAEHREND DES ABBRUCHS SCHEITERT (A1362): Sein Lauf heisst «abgebrochen», weil
+        # danach noch Schritte ausfielen; gescheitert ist er trotzdem.
+        laeufe = ergebnis.get("laeufe") or [ergebnis["lauf"]]
+        rote = [lauf for lauf in laeufe
+                if lauf.get("status") == kette.STATUS_FEHLER or lauf.get("gescheitert")]
+        reihe = bool(ergebnis.get("variantengruppe"))
         status = ergebnis["lauf"].get("status")
         ergebnis_fuer_den_stand = {
             # DIE REIHE IST SO GUT WIE IHRE SCHLECHTESTE VARIANTE (A1291, Befund 1 aus G-A1195):
             # `lauf` ist nur der letzte. Scheiterte die erste von dreien, stand hier «ok», und
             # die Seite zeigte ein gruenes «fertig» ohne Grund.
-            "status": kette.STATUS_FEHLER if rote and status == kette.STATUS_OK else status,
+            # ANGEHALTEN GEHT VOR (A1362): Das iPad schreibt dieses Feld nach «Letzter Lauf:»; dort
+            # stand «fehler» und darunter «Abgebrochen.».
+            "status": (STAND_ANGEHALTEN if ergebnis.get("abgebrochen") else
+                       kette.STATUS_FEHLER if rote and status == kette.STATUS_OK else status),
             "vermerkt": ergebnis["vermerkt"],
             "modell_stand": ergebnis["modell_stand"],
             "error": _gruende([*rote, ergebnis["lauf"]], ordner),
@@ -4261,7 +4291,13 @@ def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *
             "varianten_nicht_begonnen": ergebnis.get("varianten_nicht_begonnen"),
             # `None` heisst: keine Reihe. Gefragt wird die Gruppe und nicht die Zahl der Laeufe,
             # denn eine nach der ersten Variante angehaltene Reihe hat auch nur einen.
-            "varianten_gescheitert": len(rote) if ergebnis.get("variantengruppe") else None,
+            "varianten_gescheitert": len(rote) if reihe else None,
+            # DAMIT DIE ZAHLEN DIE REIHE ERGEBEN (A1362): Scheiterte nur die Pruefung, ist das Bild
+            # trotzdem eingetragen. Und wer vor seinem Bild angehalten wurde, hat begonnen.
+            "varianten_gescheitert_mit_bild": sum(map(_hat_bild, rote)) if reihe else None,
+            "varianten_nicht_fertig": sum(
+                1 for lauf in laeufe if lauf.get("status") == kette.STATUS_ABGEBROCHEN
+                and not lauf.get("gescheitert") and not _hat_bild(lauf)) if reihe else None,
             # DER STANDPUNKT, DEN NIEMAND BESTELLT HAT (auf-20261007-262, Befund 1): Die
             # Bibliothek sagte ihn seit dem 07.10.2026 im Rueckgabewert — und hier fiel er
             # weg. `None`, wenn ein Standpunkt bestellt war.
