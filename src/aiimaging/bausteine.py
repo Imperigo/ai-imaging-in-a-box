@@ -6,6 +6,9 @@ Netzbefehl mehr. ``install-linux.sh --bausteine`` ruft nur noch dieses Modul auf
     "$ziel/bin/python" -I -m aiimaging.bausteine            # holen
     "$ziel/bin/python" -I -m aiimaging.bausteine --zeigen   # nur sagen, was fehlt; ohne Netz
 
+«visbox --nur-bausteine» (A1341) ruft dasselbe ``main``. Die Orte des Geholten stehen in ``umgebung.sh``;
+``visbox`` liest sie bei jedem Start als Daten (``orte_lesen``) und führt die Datei nie aus.
+
 Erlaubnisliste statt Sperrliste (Entscheid Steuerung 19.12.2026, nach G-A1229 R1):
 
 * Geladen wird ausschliesslich aus der festen Tabelle ``DATEIEN`` unten (Adresse und SHA-256 je Datei).
@@ -56,6 +59,7 @@ import shutil
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tarfile
@@ -121,6 +125,9 @@ class Umweg:
 UMWEGE = (Umweg(von="ambientcg.com", von_port=443, nach="acg-download.struffelproductions.com", nach_port=443,
                 pfad="/file/ambientCG-Web/download/"),)
 PIP_INDEX = "https://pypi.org/simple"
+#: Was pip für die IFC-Umgebung lädt: die Summe der zehn Wheels aus ``IFC_ANFORDERUNGEN`` für Python 3.12, wie der
+#: Paketindex sie am 22.12.2026 nennt. Nur für die Ansage vor dem Abruf (A1341); geprüft wird je Wheel die Prüfsumme.
+IFC_GROESSE = 64_056_484
 FRIST_S = 60.0
 #: Längste Dauer eines einzelnen Versuchs eines Netzaufrufs (A1249). Danach prüft die Schleife die Abbruchmarke und
 #: versucht es weiter, bis die Frist des Aufrufs (``FRIST_S``) abgelaufen ist: Strg+C wirkt so auch im
@@ -133,7 +140,7 @@ MAX_KARTE = 200 * 1024 * 1024
 MAX_DATEI = 1024 * 1024 * 1024
 LESEPUFFER = 1 << 20
 KARTEN = ("Color", "Roughness", "NormalGL", "Displacement", "AmbientOcclusion")
-SATZ_NEU = "Nächster Schritt: Netz und freien Platz prüfen und «./install-linux.sh --nur-bausteine» erneut starten (Fertiges bleibt, ein neuer Lauf setzt fort). Stimmt die Prüfsumme auch dann nicht, hat die Quelle die Datei geändert: nichts davon verwenden und es melden."
+SATZ_NEU = "Nächster Schritt: Netz und freien Platz prüfen und «visbox --nur-bausteine» erneut starten (Fertiges bleibt, ein neuer Lauf setzt fort). Stimmt die Prüfsumme auch dann nicht, hat die Quelle die Datei geändert: nichts davon verwenden und es melden."
 
 # Tabelle. Fassung, Prüfsumme, Lizenz und Bezugsort stehen nur hier (und, für die IFC-Umgebung, in ihrer
 # Anforderungsliste); HINWEIS-LIZENZEN.txt führt dieselben Bausteine.
@@ -141,7 +148,7 @@ SATZ_NEU = "Nächster Schritt: Netz und freien Platz prüfen und «./install-lin
 BAUSTEINE = (
     Baustein('blender', 'Blender', '5.2.2', 'GPL-3.0-or-later (Binär-Release), nur als eigener Prozess', 'geholt', 'https://www.blender.org/download/', 'Blender 5.2.2 (rund 380 MB) von download.blender.org laden und entpacken.'),
     Baustein('ifc', 'IFC-Umgebung', 'IfcOpenShell 0.8.5', 'LGPL-3.0-or-later (das Wheel bindet CGAL, GPL-3.0-or-later, ein), nur im eigenen Environment', 'geholt', 'https://pypi.org/project/ifcopenshell/0.8.5/', 'IfcOpenShell 0.8.5 mit trimesh in einer eigenen Umgebung anlegen (fertige Wheels vom Paketindex, jedes mit Prüfsumme).'),
-    Baustein('himmel', 'Himmelsbilder', '8 Vorgabe-Himmel in 2k (Poly Haven, Stand 19.12.2026)', 'CC0-1.0', 'geholt', 'https://polyhaven.com/hdris', 'Acht Himmelsbilder (2k) von Poly Haven laden.'),
+    Baustein('himmel', 'Himmelsbilder', '8 Vorgabe-Himmel in 2k und 4k (Poly Haven, Stand 22.12.2026)', 'CC0-1.0', 'geholt', 'https://polyhaven.com/hdris', 'Acht Himmelsbilder von Poly Haven laden, je in 2k (Vorschau) und 4k (volles Bild).'),
     Baustein('material', 'Texturen', '11 Materialien in 1K-JPG (ambientCG, Stand 19.12.2026)', 'CC0-1.0', 'geholt', 'https://ambientcg.com', 'Elf Materialien (1K-JPG) von ambientCG laden und die Karten ablegen.'),
     Baustein('umfeld', 'Umfeld-Modelle', 'Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG Grass004', 'CC0-1.0', 'verlangt', 'https://polyhaven.com/models', 'Bäume, Büsche, Autos, Gras und Asphalt lädt Visbox beim ersten Umfeld-Knoten selbst, mit Prüfsumme, in den Ordner AIIMAGING_UMFELD_ORDNER; das Skript holt sie nicht, weil die feste Adresse des Kenney-Pakets seit dem 19.12.2026 kein Zip mehr liefert und Poly Haven nur MD5 nennt.'),
     Baustein('sprache', 'Sprachmodell', 'qwen3:14b über Ollama', 'Apache-2.0 (qwen3:14b), MIT (Ollama)', 'verlangt', 'https://ollama.com/download', 'Das Sprachmodell für «Lot» (rund 9 GB) holt das Skript nicht: Ollama von ollama.com installieren (eigenes Programm, eigener Dienst) und danach «ollama pull qwen3:14b» ausführen.'),
@@ -157,6 +164,14 @@ DATEIEN = (
     Datei('himmel', 'nebel__kloofendal_misty_morning_puresky_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_misty_morning_puresky_2k.hdr', 'a59683cd08861fb18d69ee8f3938f50ec81c6feda5381e8b8576f340d5a25bb1', 'nebel', 2958072),
     Datei('himmel', 'winter__snow_field_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/snow_field_2k.hdr', 'b805424b9703b826cf86b9b35a3935ee1fcd824af0b15b50654df028fe68780d', 'winter', 5428008),
     Datei('himmel', 'weiss__white_studio_06_2k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/white_studio_06_2k.hdr', 'bc09cfa14109c988379eda025c99d2fe83552511d8a4dd7a78289ecc0f2a6f30', 'weiss', 5567699),
+    Datei('himmel', 'morgen__kloppenheim_06_puresky_4k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/kloppenheim_06_puresky_4k.hdr', '1bebd7cbbfb5c48a642f03d93bffbabb2c42d0b109061f37a72259d1cbdb3053', 'morgen', 17385661),
+    Datei('himmel', 'mittag__kloofendal_43d_clear_puresky_4k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/kloofendal_43d_clear_puresky_4k.hdr', '1f92cbf17e46659ff37c9770d065280da226896b0f56091c4c1fca071da7fbeb', 'mittag', 18429221),
+    Datei('himmel', 'abend__belfast_sunset_puresky_4k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/belfast_sunset_puresky_4k.hdr', 'cafc52b99ce15d84bd039826a0333f5ab0259d8c1f4feb2f7faf5fafa039108a', 'abend', 17420114),
+    Datei('himmel', 'blaue-stunde__qwantani_dusk_2_puresky_4k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/qwantani_dusk_2_puresky_4k.hdr', 'dbe5f750e4753f51ef8d178553318ad8550035cac0ce5cfab058e76cf8f021d2', 'blaue-stunde', 17976514),
+    Datei('himmel', 'bedeckt__overcast_soil_puresky_4k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/overcast_soil_puresky_4k.hdr', '717958e9dfd092fcead82ff4691f3d615088803dd1888bb638ba948669021140', 'bedeckt', 16949123),
+    Datei('himmel', 'nebel__kloofendal_misty_morning_puresky_4k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/kloofendal_misty_morning_puresky_4k.hdr', '604aa1d0db357a0a786b85047f0e29f73e262afc9da13b79262d9ab5e71e7307', 'nebel', 12659983),
+    Datei('himmel', 'winter__snow_field_4k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/snow_field_4k.hdr', 'a0996251139473e919c53190017661e78061dcf8b82e324f856f6b880d02d757', 'winter', 22449870),
+    Datei('himmel', 'weiss__white_studio_06_4k.hdr', 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/white_studio_06_4k.hdr', '191a32544a6105e73f0314464db7daf1c71722252a19a45d6dcab54a10612af4', 'weiss', 23933453),
     Datei('material', 'Concrete037_1K-JPG.zip', 'https://ambientcg.com/get?file=Concrete037_1K-JPG.zip', 'fc852504651b764b586636e1239a03d061fab0796c6dc33639f6bfd6caecc7f7', 'sichtbeton-sandgestrahlt', 10341837),
     Datei('material', 'Concrete002_1K-JPG.zip', 'https://ambientcg.com/get?file=Concrete002_1K-JPG.zip', '625d804cc77136532e4211dd92ac62fc43459bbf2abb5749014d351ecb24b905', 'sichtbeton-schalungsglatt', 4165925),
     Datei('material', 'Wood096_1K-JPG.zip', 'https://ambientcg.com/get?file=Wood096_1K-JPG.zip', '3aa0d5cddd866f5993c03a1a9bb036c1f7e82695cdf40f765cbea9faf91684ef', 'fichte', 5358165),
@@ -948,6 +963,32 @@ def hole_material(lauf: Lauf) -> None:
                     _weg(teil)
 
 
+def fehlt(lauf: Lauf) -> dict[str, tuple[int, int]]:
+    """Was ein Lauf jetzt holt (A1341): ``{baustein: (dateien, bytes)}``, nur für unvollständige Bausteine."""
+    offen: dict[str, tuple[int, int]] = {}
+    for k in GEHOLT:
+        if da(lauf, k):
+            continue
+        if k == "ifc":
+            offen[k] = (0, IFC_GROESSE)
+            continue
+        d = lauf.d(k)
+        if k == "himmel":
+            d = [f for f in d if not (lauf.ordner / k / f.datei).is_file()]
+        elif k == "material":
+            d = [f for f in d if not (lauf.ordner / k / f"{f.name}__{f.datei[:-4]}_Color.jpg").is_file()]
+        offen[k] = (len(d), sum(f.groesse for f in d))
+    return offen
+
+
+def umfang(lauf: Lauf, offen: dict[str, tuple[int, int]]) -> str:
+    """«rund 713 MB: Blender 384 MB, …» (MB zu 10^6 Bytes, aufgerundet, wie der Browser sie nennt)."""
+    def mb(n: int) -> int:
+        return -(-n // 1_000_000)
+    teile = [f"{lauf.b(k).name} {mb(n)} MB" + (f" ({z} Dateien)" if z > 1 else "") for k, (z, n) in offen.items()]
+    return f"rund {mb(sum(n for _, n in offen.values()))} MB: {', '.join(teile)}"
+
+
 HOLER = {"blender": hole_blender, "ifc": hole_ifc, "himmel": hole_himmel, "material": hole_material}
 
 
@@ -963,12 +1004,13 @@ def zeigen(lauf: Lauf) -> int:
         if da(lauf, k):
             bericht(k, "vorhanden", f"{b.name} {b.fassung}")
         elif b.zustand == "geholt":
-            bericht(k, "verlangt", f"{b.name} fehlt noch. Mit «./install-linux.sh --nur-bausteine» holt Visbox "
+            bericht(k, "verlangt", f"{b.name} fehlt noch. Mit «visbox --nur-bausteine» holt Visbox "
                                    f"es von {b.bezug} ({b.fassung}, {b.lizenz}).")
         else:
             bericht(k, "verlangt", f"{b.satz} Bezugsort: {b.bezug} ({b.fassung}, {b.lizenz})")
-    print("Alle auf einmal holen (ausser Umfeld-Modellen und Sprachmodell): ./install-linux.sh --bausteine   "
-          "(rund 1 GB, Netz nur jetzt)")
+    if offen := fehlt(lauf):
+        print(f"Alle auf einmal holen (ausser Umfeld-Modellen und Sprachmodell): visbox --nur-bausteine, oder beim "
+              f"Installieren ./install-linux.sh --bausteine ({umfang(lauf, offen)}; Netz nur jetzt)")
     return 0
 
 
@@ -979,20 +1021,82 @@ def _schreibbar(p: Path) -> bool:
     return d.is_dir() and os.access(d, os.W_OK)
 
 
+#: Die Namen, unter denen Visbox die Orte liest. Nur diese fünf gelten in ``umgebung.sh``.
+ORTSNAMEN = {"blender": "AIIMAGING_BLENDER", "ifc": "AIIMAGING_IFC_PYTHON", "himmel": "AIIMAGING_HIMMEL_ORDNER",
+             "material": "AIIMAGING_MATERIAL_ORDNER", "umfeld": "AIIMAGING_UMFELD_ORDNER"}
+MAX_UMGEBUNG = 64 * 1024
+SATZ_UMGEBUNG = ("Die Datei «umgebung.sh» mit den Orten der Bausteine {}; sie gilt nicht, und nichts daraus wurde "
+                 "ausgeführt. Nächster Schritt: «visbox --nur-bausteine» schreibt sie neu, Geholtes bleibt.")
+
+
 def umgebungsdatei(lauf: Lauf) -> None:
     ziel = lauf.ordner / "umgebung.sh"
     zeilen = ["# Von Visbox geschrieben (A1206, A1229): die Orte der Bausteine.",
-              f"# Laden mit:  . {shlex.quote(str(ziel))}   (oder die Zeile in ~/.bashrc eintragen), "
-              "danach visbox starten."]
-    namen = {"blender": "AIIMAGING_BLENDER", "ifc": "AIIMAGING_IFC_PYTHON", "himmel": "AIIMAGING_HIMMEL_ORDNER",
-             "material": "AIIMAGING_MATERIAL_ORDNER"}
-    for k in GEHOLT:
-        if da(lauf, k):
-            zeilen.append(f"export {namen[k]}={shlex.quote(str(ort(lauf, k)))}")
-    zeilen.append(f"export AIIMAGING_UMFELD_ORDNER={shlex.quote(str(lauf.ordner / 'umfeld'))}")
+              "# «visbox» liest diese Datei beim Start selbst (A1341). Nur für andere Programme laden mit:",
+              f"#   . {shlex.quote(str(ziel))}"]
+    for k, name in ORTSNAMEN.items():
+        p = ort(lauf, k)
+        # Ordner mit einzelnen Bildern sind auch unvollständig brauchbar: die Vorschau braucht nur 2k.
+        if k == "umfeld" or (p.is_dir() if k in ("himmel", "material") else da(lauf, k)):
+            zeilen.append(f"export {name}={shlex.quote(str(p))}")
     teil = ziel.with_name(ziel.name + ".teil")
     teil.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
     os.replace(teil, ziel)
+
+
+def _umgebung_text(datei: Path) -> str | None:
+    """Der Text der Datei; ``None``, wenn es keine gibt. ``ValueError`` mit dem Grund, wenn sie nicht gelten darf."""
+    try:
+        fd = os.open(datei, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)   # ein Rohr hält den Start nicht an
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        raise ValueError("ist nicht lesbar") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("ist keine gewöhnliche Datei")
+        if st.st_uid != os.geteuid() or st.st_mode & stat.S_IWOTH:
+            raise ValueError("gehört einem anderen Konto oder ist für alle beschreibbar")
+        roh = b""
+        while len(roh) <= MAX_UMGEBUNG and (stueck := os.read(fd, MAX_UMGEBUNG)):
+            roh += stueck
+    except OSError:
+        raise ValueError("ist nicht lesbar") from None
+    finally:
+        os.close(fd)
+    if len(roh) > MAX_UMGEBUNG:
+        raise ValueError("ist viel zu gross")
+    try:
+        return roh.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("ist beschädigt") from None
+
+
+def orte_lesen(ordner: Path) -> tuple[dict[str, str], str | None]:
+    """Die Orte aus ``umgebung.sh`` als Daten lesen (A1341): ``(orte, satz)``.
+
+    Nichts wird ausgeführt. Es gelten nur Zeilen der Form, die ``umgebungsdatei`` schreibt: ein Name aus
+    ``ORTSNAMEN`` und ein Pfad im Ordner der Bausteine. Eine einzige andere Zeile, und die ganze Datei gilt nicht;
+    dann sagt ``satz``, was zu tun ist (ohne Pfad, Regel 3). Ein Ort, an dem nichts mehr liegt, fällt still weg:
+    der Selbsttest nennt den Baustein dann als fehlend."""
+    orte: dict[str, str] = {}
+    try:
+        text = _umgebung_text(ordner / "umgebung.sh")
+        for zeile in (text or "").split("\n"):
+            worte = shlex.split(zeile, comments=True)
+            if not worte:
+                continue
+            name, gleich, wert = worte[-1].partition("=")
+            if len(worte) != 2 or worte[0] != "export" or not gleich or name not in ORTSNAMEN.values():
+                raise ValueError("ist beschädigt oder nicht von Visbox geschrieben")
+            if "\0" in wert or ".." in Path(wert).parts or ordner not in Path(wert).parents:
+                raise ValueError("nennt einen Ort ausserhalb des Ordners der Bausteine")
+            orte[name] = wert
+    except ValueError as e:   # auch shlex: offenes Anführungszeichen
+        grund = str(e) if str(e).startswith(("ist ", "gehört ", "nennt ")) else "ist beschädigt"
+        return {}, SATZ_UMGEBUNG.format(grund)
+    return {n: w for n, w in orte.items() if os.path.exists(w)}, None
 
 
 def _halbe_weg(ordner: Path) -> None:
@@ -1017,15 +1121,19 @@ def holen(lauf: Lauf) -> int:
         d = d.parent
     if shutil.disk_usage(d).free < MIN_FREI:
         raise Abgewiesen(f"in {lauf.ordner} ist weniger als 2 GB frei; Blender und die übrigen Bausteine "
-                         "brauchen rund 1,5 GB. Nächster Schritt: Platz schaffen und das Skript mit "
-                         "--nur-bausteine erneut starten.")
+                         "brauchen zusammen rund 2 GB. Nächster Schritt: Platz schaffen und "
+                         "«visbox --nur-bausteine» erneut starten.")
     try:
         (lauf.ordner / "umfeld").mkdir(parents=True, exist_ok=True)
     except OSError:
         raise Abgewiesen(f"{lauf.ordner} liess sich nicht anlegen. Nächster Schritt: die Rechte des eigenen "
                          "Heimordners prüfen.") from None
-    print("Hole die Bausteine (das Netz wird nur jetzt gebraucht; jede Datei wird gegen ihre Prüfsumme geprüft).",
-          flush=True)
+    offen = fehlt(lauf)
+    if offen:
+        print(f"Hole die Bausteine, {umfang(lauf, offen)}. Das Netz wird nur jetzt gebraucht; jede Datei wird gegen "
+              "ihre Prüfsumme geprüft.", flush=True)
+    else:
+        print("Alle Bausteine sind da, es wird nichts geholt.", flush=True)
     status: dict[str, tuple[str, str]] = {}
     fehler = 0
     for k in GEHOLT:
@@ -1038,6 +1146,8 @@ def holen(lauf: Lauf) -> int:
         try:
             HOLER[k](lauf)
             status[k] = ("geholt", f"{b.name} {b.fassung}, {b.lizenz}")
+            with contextlib.suppress(OSError):   # gleich eintragen: ein späterer Abbruch nimmt den Ort nicht mit
+                umgebungsdatei(lauf)
         except Fehler as e:
             _pruefe()   # ein vom Wecker angehaltener Kindprozess ist ein Abbruch, kein Fehler des Bausteins
             fehler += 1
@@ -1049,7 +1159,7 @@ def holen(lauf: Lauf) -> int:
         umgebungsdatei(lauf)
     except OSError:
         print(f"Visbox-Bausteine: die Datei {lauf.ordner}/umgebung.sh liess sich nicht schreiben. Nächster "
-              "Schritt: die Rechte prüfen und das Skript erneut starten.", file=sys.stderr)
+              "Schritt: die Rechte prüfen und «visbox --nur-bausteine» erneut starten.", file=sys.stderr)
     print("Bausteine:")
     for k in GEHOLT:
         bericht(k, *status[k])
@@ -1057,7 +1167,8 @@ def holen(lauf: Lauf) -> int:
         b = lauf.b(k)
         bericht(k, "verlangt", f"{b.satz} Bezugsort: {b.bezug} ({b.fassung}, {b.lizenz})")
     if (lauf.ordner / "umgebung.sh").is_file():
-        print(f"Die Orte für Visbox stehen in {lauf.ordner}/umgebung.sh; laden mit:  "
+        print(f"Die Orte für Visbox stehen in {lauf.ordner}/umgebung.sh; «visbox» liest sie beim Start selbst, auch "
+              "in einem neuen Terminal. Nur für andere Programme laden mit:  "
               f". {shlex.quote(str(lauf.ordner / 'umgebung.sh'))}")
     return 3 if fehler else 0
 
@@ -1160,7 +1271,7 @@ def _satz_abbruch() -> None:
     sonst scheitert ihr Leeren beim Ende des Interpreters und macht daraus 120."""
     try:
         print("Visbox-Bausteine: abgebrochen (Signal). Halbe Dateien dieses Laufs sind entfernt; ein neuer Lauf "
-              "mit --nur-bausteine setzt fort.", file=sys.stderr, flush=True)
+              "mit «visbox --nur-bausteine» setzt fort.", file=sys.stderr, flush=True)
     except (OSError, ValueError):
         pass
     for name in ("stdout", "stderr"):

@@ -46,6 +46,15 @@ GEMESSEN = {
     "nebel__kloofendal_misty_morning_puresky_2k.hdr": 2958072,
     "winter__snow_field_2k.hdr": 5428008,
     "weiss__white_studio_06_2k.hdr": 5567699,
+    # die acht 4k-Himmel, gemessen am 22.12.2026 (A1341)
+    "morgen__kloppenheim_06_puresky_4k.hdr": 17385661,
+    "mittag__kloofendal_43d_clear_puresky_4k.hdr": 18429221,
+    "abend__belfast_sunset_puresky_4k.hdr": 17420114,
+    "blaue-stunde__qwantani_dusk_2_puresky_4k.hdr": 17976514,
+    "bedeckt__overcast_soil_puresky_4k.hdr": 16949123,
+    "nebel__kloofendal_misty_morning_puresky_4k.hdr": 12659983,
+    "winter__snow_field_4k.hdr": 22449870,
+    "weiss__white_studio_06_4k.hdr": 23933453,
     "Concrete037_1K-JPG.zip": 10341837,
     "Concrete002_1K-JPG.zip": 4165925,
     "Wood096_1K-JPG.zip": 5358165,
@@ -348,7 +357,7 @@ def test_satz2_jeder_holer_reicht_die_groesse_durch_und_lehnt_den_anhang_ab(serv
 def test_satz2_die_echte_tabelle_traegt_fuer_jede_zeile_ihre_gemessene_groesse():
     assert {f.datei: f.groesse for f in B.DATEIEN} == GEMESSEN
     assert all(isinstance(f.groesse, int) and 0 < f.groesse <= B.MAX_DATEI for f in B.DATEIEN)
-    assert len(B.DATEIEN) == 20 and B.MAX_DATEI >= max(GEMESSEN.values())
+    assert len(B.DATEIEN) == 28 and B.MAX_DATEI >= max(GEMESSEN.values())
 
 
 def test_satz2_die_tabelle_wird_auch_auf_die_groesse_geprueft(tmp_path):
