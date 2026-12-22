@@ -67,6 +67,7 @@ import math
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 import unicodedata
@@ -140,6 +141,11 @@ GLB_KEIN_ABDRUCK = "kein_abdruck"
 GLB_FEHLT = "fehlt"
 
 
+#: Unter diesem Namen trägt ein Bild mit Urteil den Fingerabdruck der **ganzen** Datei, zu der
+#: das Urteil gehört (A1369). Ältere Mappen führen ihn nicht; dann gilt das Urteil wie bisher.
+BILD_ABDRUCK = "bild_abdruck"
+
+
 def glb_abdruck(pfad) -> dict:
     """Der Abdruck der glb **in** der Mappe: Grösse, Änderungszeit und Summe.
 
@@ -188,6 +194,45 @@ def glb_abdruck_nachtragen(p: dict, wurzel) -> bool:
         return False
     einfuhr["glb_abdruck"] = ab
     return True
+
+
+def bild_abdruecke_nachtragen(p: dict, wurzel) -> None:
+    """Schreibt zu jedem **eben vermerkten** Urteil die Prüfsumme der Bilddatei (A1369).
+
+    :func:`vermerke_bild` kennt den Ordner nicht und lässt darum nur eine Bestellung zurück
+    (``{"lauf": n, "vorher": …}``); :func:`speichere` löst sie hier ein. Ein Eintrag ohne
+    Bestellung bleibt, wie er ist: Ein fertiger Abdruck wird nie überschrieben, und eine ältere
+    Mappe bekommt keinen, denn niemand weiss, ob ihre Datei noch die beurteilte ist.
+
+    **Ein Treffer im Zwischenspeicher misst nicht neu.** Wurde die Datei seit dem Urteil
+    ausgetauscht, und der Lauf holte dasselbe Urteil aus dem Speicher, so gehört es weiter zur
+    alten Datei. Dann bleibt der alte Abdruck stehen.
+    """
+    wurzel, laeufe = Path(wurzel), p.get("laeufe") or []
+    for eintrag in p.get("bilder") or []:
+        offen = eintrag.get(BILD_ABDRUCK) if isinstance(eintrag, dict) else None
+        if not isinstance(offen, dict) or "lauf" not in offen:
+            continue
+        del eintrag[BILD_ABDRUCK]
+        try:
+            datei = (wurzel / eintrag["bild"]).resolve()
+            if not datei.is_relative_to(wurzel.resolve()):
+                continue
+            ab = fingerabdruck(datei, voll_bis_byte=sys.maxsize)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if ab["summe"] is None:
+            continue
+        vorher, n = offen.get("vorher"), offen["lauf"]
+        aus_speicher = n < len(laeufe) and bool(laeufe[n].get("cache_treffer"))
+        eintrag[BILD_ABDRUCK] = vorher if vorher and aus_speicher else ab
+
+
+def bild_summe(eintrag) -> str | None:
+    """Die Prüfsumme der Datei, zu der das Urteil dieses Eintrags gehört, oder ``None``."""
+    ab = eintrag.get(BILD_ABDRUCK) if isinstance(eintrag, dict) else None
+    summe = ab.get("summe") if isinstance(ab, dict) else None
+    return summe if isinstance(summe, str) and summe else None
 
 
 def _zeitpunkt(ns) -> str:
@@ -873,6 +918,7 @@ def _speichere_gesperrt(projekt: dict, wurzel: Path, ziel: Path) -> Path:
     # ALTE MAPPEN BEKOMMEN IHREN ABDRUCK BEIM NAECHSTEN SPEICHERN (A0004) — nur, wenn keiner
     # da ist; ein vorhandener bleibt, sonst gaelte eine von Hand ersetzte glb ab hier als echt.
     glb_abdruck_nachtragen(projekt, wurzel)
+    bild_abdruecke_nachtragen(projekt, wurzel)
     gesaeubert, ersetzt = _saeubere_mappe(projekt, wurzel, ziel)
     gesaeubert["zuletzt_gespeichert"] = _jetzt()
     gesaeubert["regel3_ersetzt"] = ersetzt
@@ -1444,6 +1490,15 @@ def vermerke_bild(projekt: dict, *, bild: str, schicht: str, urteil=None,
         "basis": dict(basis) if basis else None,
         "herkunft": dict(herkunft or {}),
     }
+    if urteil is not None:
+        # DAS URTEIL GEHÖRT ZU DIESER DATEI (A1369). Die Prüfsumme schreibt `speichere`, denn
+        # erst dort ist der Ordner bekannt (:func:`bild_abdruecke_nachtragen`). Stimmt das
+        # Urteil samt Zahl mit dem bisherigen überein, reist der bisherige Abdruck mit.
+        alt = projekt["bilder"][vorher] if vorher is not None else {}
+        gleich = all(alt.get(f) == eintrag[f] for f in ("geometrie_bestanden", "score", "schwelle"))
+        eintrag[BILD_ABDRUCK] = {
+            "lauf": len(projekt.get("laeufe") or []),
+            "vorher": alt[BILD_ABDRUCK] if gleich and bild_summe(alt) else None}
     if vorher is not None:
         # AN DERSELBEN STELLE, nicht hinten angehaengt. Die Reihenfolge einer
         # Bilderliste ist eine Auskunft — wer sie beim Neurechnen umstellt, nimmt sie ihr.

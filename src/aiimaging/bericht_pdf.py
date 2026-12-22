@@ -52,6 +52,7 @@ import sys
 import tempfile
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 __all__ = ["BERICHTSDATEI", "SEITEN_VOR_DEN_BILDERN", "BerichtError", "baue", "erzeuge",
@@ -262,30 +263,70 @@ def _png_direkt(pfad: Path) -> dict | None:
 _GEPRUEFT: dict[str, tuple] = {}
 
 
+def bild_befund(eintrag, pfad) -> str | None:
+    """Was dem Urteil dieses Eintrags an seiner Datei im Weg steht (A1369).
+
+    ``"unlesbar"``: kein heiles Bild. ``"geaendert"``: heil, aber nicht die Datei, zu der das
+    Urteil gehört. ``None``: nichts, auch wenn die Mappe keine Prüfsumme führt.
+    """
+    from aiimaging import projekt as mappe  # noqa: PLC0415
+
+    soll = mappe.bild_summe(eintrag)
+    mangel, summe = _bild_stand(pfad, soll)
+    if mangel is not None:
+        return "unlesbar"
+    return "geaendert" if soll is not None and summe != soll else None
+
+
+def bilder_vorauslesen(bilder, wurzel) -> None:
+    """Liest die Bilder einer Mappe zu viert nebeneinander, damit das erste Öffnen trotz
+    Prüfsumme nicht länger dauert (A1369). Das Ergebnis merkt sich :func:`_bild_stand`."""
+    from aiimaging import projekt as mappe  # noqa: PLC0415
+
+    wege = [((Path(wurzel) / b["bild"]).resolve(), mappe.bild_summe(b)) for b in bilder or []
+            if isinstance(b, dict) and _bild_fehlt(Path(wurzel), b.get("bild")) is None]
+    if len(wege) > 1:
+        with ThreadPoolExecutor(max_workers=4) as gruppe:
+            list(gruppe.map(lambda w: _bild_stand(*w), wege))
+
+
 def bild_mangel(pfad) -> str | None:
     """Warum diese Datei kein heiles Bild ist, oder ``None`` (A1374).
 
     Erkannt wird am Inhalt, nicht an der Endung. PNG: Kopf, Bilddaten, Schlussblock und die
     Prüfsumme jedes tragenden Blocks; das fängt leere, abgeschnittene und beschädigte Dateien.
-    JPEG und WebP: Anfang und Ende. Entpackt wird nicht, damit eine Mappe mit vielen Bildern
-    schnell aufgeht. Aus demselben Grund gilt ein Ergebnis, solange sich die Datei nicht ändert.
+    JPEG und WebP: Aufbau, Ende und Löcher aus Nullen (A1369). Entpackt wird nur im Zweifel,
+    damit eine Mappe mit vielen Bildern schnell aufgeht. Aus demselben Grund gilt ein Ergebnis,
+    solange sich die Datei nicht ändert.
     """
+    return _bild_stand(pfad)[0]
+
+
+def _bild_stand(pfad, soll: str | None = None) -> tuple[str | None, str | None]:
+    """``(mangel, summe)``. Ist die Datei die beurteilte (``soll``), war sie als Bild lesbar;
+    ein JPEG oder WebP wird dann nicht noch einmal angezweifelt."""
     try:
         s = os.stat(pfad)
         stand = (s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino)
         alt = _GEPRUEFT.get(str(pfad))
         if alt is not None and alt[0] == stand:
-            return alt[1]
-        mangel = _inhalt_mangel(Path(pfad).read_bytes())
+            return alt[1:]
+        daten = Path(pfad).read_bytes()
     except OSError:
-        return "die Datei lässt sich nicht lesen"
+        return "die Datei lässt sich nicht lesen", None
+    # Gerechnet wie in `projekt.fingerabdruck`, aber ohne die Datei ein zweites Mal zu lesen.
+    summe = hashlib.sha256(daten)
+    summe.update(str(len(daten)).encode("ascii"))
+    summe = summe.hexdigest()
+    fremd = daten[:2] == b"\xff\xd8" or daten[:4] == b"RIFF"
+    mangel = None if fremd and summe == soll else _inhalt_mangel(daten)
     # EINE EBEN GESCHRIEBENE Datei wird nicht gemerkt: Sie kann sich im selben Takt der Uhr
     # noch einmal ändern, und Grösse und Zeit sähen gleich aus.
     if abs(time.time_ns() - max(s.st_mtime_ns, s.st_ctime_ns)) > 2_000_000_000:
         if len(_GEPRUEFT) >= 5000:
             _GEPRUEFT.clear()
-        _GEPRUEFT[str(pfad)] = (stand, mangel)
-    return mangel
+        _GEPRUEFT[str(pfad)] = (stand, mangel, summe)
+    return mangel, summe
 
 
 def _inhalt_mangel(daten: bytes, *, entpacken: bool = False) -> str | None:
@@ -294,10 +335,11 @@ def _inhalt_mangel(daten: bytes, *, entpacken: bool = False) -> str | None:
     kaputt = "die Datei ist abgeschnitten oder beschädigt"
     if not daten:
         return "die Datei ist leer"
-    if daten[:2] == b"\xff\xd8":                       # JPEG: nach den Bilddaten das Ende
-        return None if daten.rfind(b"\xff\xd9") > daten.rfind(b"\xff\xda") > 0 else kaputt
+    if daten[:2] == b"\xff\xd8":
+        return None if _jpeg_ganz(daten) else kaputt
     if daten[:4] == b"RIFF" and daten[8:12] == b"WEBP":
-        return None if len(daten) >= 8 + int.from_bytes(daten[4:8], "little") else kaputt
+        ende = 8 + int.from_bytes(daten[4:8], "little")
+        return None if len(daten) >= ende and not _webp_loch(daten, 12, ende) else kaputt
     if daten[:8] != bildlesen.PNG_SIGNATUR:
         return kaputt if bildlesen.PNG_SIGNATUR.startswith(daten[:8]) else "die Datei ist kein Bild"
     sicht, p, gesehen, idat = memoryview(daten), 8, set(), bytearray()
@@ -323,6 +365,174 @@ def _inhalt_mangel(daten: bytes, *, entpacken: bool = False) -> str | None:
     return kaputt
 
 
+#: Eine Marke im Datenstrom eines JPEG: ``FF`` und etwas anderes als Füllung oder Neustart.
+_JPEG_MARKE = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]")
+#: So viele Nullen am Stück machen misstrauisch.
+_LOCH = bytes(512)
+#: Darüber wird ein JPEG nicht mehr nachgerechnet (rund eine Sekunde je MB).
+_JPEG_NACHRECHNEN_BIS = 16 * 1024 * 1024
+
+
+def _webp_loch(daten: bytes, p: int, ende: int) -> bool:
+    """Ob in den Bilddaten eines verlustbehafteten WebP ein Loch aus Nullen klafft (A1369).
+
+    Eine leere weisse Fläche ergibt auch in einer heilen Datei Nullen, gemessen höchstens ein Byte
+    je 40 Bildfelder zu 16x16. Erst was darüber hinausgeht, ist ein Loch. Verlustfrei (``VP8L``)
+    kommen beliebig lange Nullfolgen in heilen Zeichnungen vor, dort wird nichts behauptet.
+    """
+    while p + 8 <= ende:
+        typ, n = daten[p:p + 4], int.from_bytes(daten[p + 4:p + 8], "little")
+        bis = min(ende, p + 8 + n)
+        if typ == b"VP8 ":
+            breite, hoehe = (int.from_bytes(daten[p + i:p + i + 2], "little") & 0x3FFF
+                             for i in (14, 16))
+            felder = -(-breite // 16) * -(-hoehe // 16)
+            if daten.find(bytes(64 + felder // 32), p + 8, bis) >= 0:
+                return True
+        if typ == b"ANMF" and _webp_loch(daten, p + 24, bis):
+            return True
+        p += 8 + n + (n & 1)
+    return False
+
+
+def _jpeg_ganz(daten: bytes) -> bool:
+    """Ob ein JPEG bis zu seinem Ende da ist (A1369).
+
+    Gegangen wird von Block zu Block bis zur Endmarke; was dahinter hängt, etwa der Film eines
+    Handyfotos, gehört nicht zum Bild. Fehlt die Endmarke, oder stehen im Datenstrom auffällig
+    viele Nullen, entscheidet das Nachzählen der Bildblöcke (:func:`_jpeg_strom_ganz`). Geht das
+    nicht (stufenweise aufgebautes Bild), gilt es im Zweifel als beschädigt.
+    """
+    p, tafeln, rahmen, neustart, gesehen = 2, {}, None, 0, set()
+    while True:
+        p = daten.find(b"\xff", p)
+        while p >= 0 and daten[p + 1:p + 2] == b"\xff":
+            p += 1
+        if p < 0 or p + 4 > len(daten):
+            return bool(gesehen) and p >= 0 and daten[p:p + 2] == b"\xff\xd9"
+        marke = daten[p + 1]
+        if marke == 0xD9:
+            return bool(gesehen)
+        if marke == 0 or 0xD0 <= marke <= 0xD8 or marke == 1:
+            p += 2
+            continue
+        laenge = int.from_bytes(daten[p + 2:p + 4], "big")
+        block = daten[p + 4:p + 2 + laenge]
+        if len(block) != laenge - 2:
+            return False
+        p += 2 + laenge
+        try:
+            if marke == 0xC4:
+                _jpeg_tafeln(block, tafeln)
+            elif marke == 0xDD:
+                neustart = int.from_bytes(block[:2], "big")
+            elif 0xC0 <= marke <= 0xCF and marke != 0xC8 and marke != 0xCC:
+                rahmen = (marke, int.from_bytes(block[1:3], "big"),
+                          int.from_bytes(block[3:5], "big"),
+                          {block[i]: (block[i + 1] >> 4, block[i + 1] & 15)
+                           for i in range(6, 6 + 3 * block[5], 3)})
+        except (IndexError, ValueError):
+            return False
+        if marke != 0xDA:
+            continue
+        gesehen |= set(block[1:1 + 2 * block[0]:2]) if block else set()
+        naechste = _JPEG_MARKE.search(daten, p)
+        bis = naechste.start() if naechste else len(daten)
+        loch = daten.find(_LOCH, p, bis)
+        if naechste is None or loch >= 0:
+            if bis - p > _JPEG_NACHRECHNEN_BIS:
+                return False
+            ganz = _jpeg_strom_ganz(daten[p:bis], block, rahmen, tafeln, neustart,
+                                    loch - p if loch >= 0 else None)
+            if not ganz:
+                return False
+            if naechste is None:
+                return gesehen >= set(rahmen[3])        # ohne Endmarke: alle Farben da?
+        p = bis
+
+
+def _jpeg_tafeln(block: bytes, tafeln: dict) -> None:
+    """Die Codetafeln eines ``DHT``-Blocks als Nachschlageliste über 16 Bit: Codelänge, Zeichen."""
+    i = 0
+    while i < len(block):
+        zahl = block[i + 1:i + 17]
+        werte = block[i + 17:i + 17 + sum(zahl)]
+        liste, n = [], 0
+        for laenge, wieviele in enumerate(zahl, 1):
+            for _ in range(wieviele):
+                liste += [(laenge, werte[n])] * (1 << (16 - laenge))
+                n += 1
+        if len(liste) > 65536:
+            raise ValueError("Codetafel zu gross")
+        tafeln[block[i]] = liste + [None] * (65536 - len(liste))
+        i += 17 + n
+
+
+def _jpeg_strom_ganz(strom: bytes, kopf: bytes, rahmen, tafeln: dict, neustart: int,
+                     loch: int | None) -> bool:
+    """Ob der Datenstrom genau die Bildblöcke hergibt, die der Kopf verspricht.
+
+    Gezählt wird, gerechnet nicht: Ein Loch verschiebt die Codes, und dann bleiben Daten übrig
+    oder sie reichen nicht. Nullen, die erst nach dem letzten Bildblock stehen, sind Füllung.
+    """
+    if rahmen is None or rahmen[0] not in (0xC0, 0xC1):
+        return False
+    _, hoehe, breite, farben = rahmen
+    try:
+        teile = [(farben[kopf[i]], tafeln[kopf[i + 1] >> 4], tafeln[16 + (kopf[i + 1] & 15)])
+                 for i in range(1, 1 + 2 * kopf[0], 2)]
+        h, v = (max(f[k] for f in farben.values()) for k in (0, 1))
+        if len(teile) == 1:                    # allein liegt eine Farbe ohne Auffüllung
+            (fh, fv), dc, ac = teile[0]
+            einheiten = -(-breite * fh // (8 * h)) * -(-hoehe * fv // (8 * v))
+            folge = [(dc, ac)]
+        else:
+            einheiten = -(-breite // (8 * h)) * -(-hoehe // (8 * v))
+            folge = [(dc, ac) for (fh, fv), dc, ac in teile for _ in range(fh * fv)]
+    except (KeyError, IndexError, ZeroDivisionError):
+        return False
+    if einheiten <= 0:
+        return False
+    stelle = 0
+    for stueck in re.split(rb"\xff+[\xd0-\xd7]", strom):
+        roh = stueck.replace(b"\xff\x00", b"\xff")
+        grenze, bit, puffer = 8 * len(roh), 0, roh + b"\xff\xff\xff\xff"
+        soll = min(neustart, einheiten) if neustart else einheiten
+        for _ in range(soll):
+            for dc, ac in folge:
+                k, tafel = 0, dc
+                while k < 64:
+                    i = bit >> 3
+                    code = tafel[((puffer[i] << 16 | puffer[i + 1] << 8 | puffer[i + 2])
+                                  >> (8 - (bit & 7))) & 0xFFFF] if bit < grenze else None
+                    if code is None:
+                        return False
+                    laenge, z = code
+                    bit += laenge + (z & 15)
+                    if k == 0:
+                        k, tafel = 1, ac
+                    elif z & 15:
+                        k += (z >> 4) + 1
+                    elif z == 0xF0:
+                        k += 16
+                    else:
+                        break
+                if k > 64 or bit > grenze:
+                    return False
+        einheiten -= soll
+        if einheiten == 0:
+            if loch is None:
+                return True
+            if grenze - bit < 16:
+                return True                    # auf das Byte genau aufgegangen
+            # Wo der letzte Bildblock im Strom endet, die gestopften Nullen mitgezählt.
+            ende = (bit + 7) >> 3
+            ende += roh[:ende].count(b"\xff")
+            return loch >= stelle + ende - 1
+        stelle += len(stueck) + 2
+    return False
+
+
 def _strom_ganz(daten: bytes, idat) -> bool:
     """Ob der gepackte Strom eines PNG aufgeht und so viele Zeilen gibt, wie der Kopf sagt."""
     breite, hoehe, bit, farbtyp, _k, _f, verschraenkt = struct.unpack(">IIBBBBB", daten[16:29])
@@ -343,11 +553,14 @@ def _strom_ganz(daten: bytes, idat) -> bool:
         bool(verschraenkt) or max(roh[:erwartet:zeile]) <= 4)
 
 
-def _ist_kaputt(pfad: Path) -> bool:
+def _ist_kaputt(eintrag: dict, pfad: Path) -> bool:
     """Ob ein Bild, das der Bericht nicht setzen konnte, wirklich kaputt ist. Ein heiles, das er
     bloss nicht setzen kann (Palette, JPEG), behält sein Urteil."""
+    if bild_befund(eintrag, pfad) == "unlesbar":
+        return True
     try:
-        return _inhalt_mangel(pfad.read_bytes(), entpacken=True) is not None
+        daten = pfad.read_bytes()
+        return daten[:1] == b"\x89" and _inhalt_mangel(daten, entpacken=True) is not None
     except OSError:
         return True
 
@@ -487,12 +700,14 @@ def _bilder(projekt: dict) -> list:
 
 
 def _deckblatt(projekt: dict, ohne: list) -> _Seite:
-    """``ohne`` sagt je Bild, was :func:`_bildseite` fand: ``"fehlt"``, ``"unlesbar"``, ``None``."""
+    """``ohne`` sagt je Bild, was :func:`_bildseite` fand: ``"fehlt"``, ``"unlesbar"``,
+    ``"geaendert"`` oder ``None``."""
     from aiimaging import __version__  # noqa: PLC0415
 
     bilder = _bilder(projekt)
     zahl = {"bestanden": 0, "nicht bestanden": 0}
     fehlen, unlesbar = ohne.count("fehlt"), ohne.count("unlesbar")
+    geaendert = ohne.count("geaendert")
     for eintrag, mangel in zip(bilder, ohne):
         # OHNE BILD KEIN URTEIL (A1361, A1374): Es zählt in keiner der beiden Zahlen.
         if mangel:
@@ -500,7 +715,7 @@ def _deckblatt(projekt: dict, ohne: list) -> _Seite:
         wort = _urteil(eintrag) if isinstance(eintrag, dict) else ""
         if wort in zahl:
             zahl[wort] += 1
-    rest = len(bilder) - zahl["bestanden"] - zahl["nicht bestanden"] - fehlen - unlesbar
+    rest = len(bilder) - zahl["bestanden"] - zahl["nicht bestanden"] - fehlen - unlesbar - geaendert
     seite = _Seite()
     seite.zeile(_kodiere("Prüfbericht"), fett=True, groesse=20, abstand=22)
     seite.luecke(10)
@@ -511,6 +726,7 @@ def _deckblatt(projekt: dict, ohne: list) -> _Seite:
                  f"{rest} ohne Urteil"
                  + (f", {fehlen} ohne Bilddatei (Bild fehlt)" if fehlen else "")
                  + (f", {unlesbar} mit unlesbarer Bilddatei (Bild nicht lesbar)" if unlesbar else "")
+                 + (f", {geaendert} mit geändertem Bild (Urteil gilt nicht)" if geaendert else "")
                  + ".")
     nummer = (projekt.get("modell") or {}).get("fassung")
     seite.absatz(f"Modellfassung der Mappe: "
@@ -548,12 +764,18 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
         seite.absatz(f"Bild nicht lesbar: {warum}.", hoechstens=2)
         if fehlt:
             seite.ohne = "fehlt"
-        elif _ist_kaputt(wurzel / name):
+        elif _ist_kaputt(eintrag, wurzel / name):
             seite.ohne = "unlesbar"
+    if seite.ohne is None and bild_befund(eintrag, wurzel / name) == "geaendert":
+        seite.ohne = "geaendert"
     seite.luecke(8)
 
     urteil, grund = _urteil(eintrag), _angabe(herkunft.get("grund"))
-    if seite.ohne and urteil in ("bestanden", "nicht bestanden"):
+    if seite.ohne == "geaendert":
+        urteil = "Bild geändert, Urteil gilt nicht"
+        grund = ("Die Datei ist nicht mehr dieselbe wie beim Urteil. Liegt die ursprüngliche "
+                 "wieder an ihrem Ort, steht hier wieder das Urteil.")
+    elif seite.ohne and urteil in ("bestanden", "nicht bestanden"):
         # Ohne Bild kein Urteil (A1361). «nicht gemessen» und «Entwurf» behaupten keines.
         urteil = "Bild fehlt" if fehlt else "Bild nicht lesbar"
         grund = "Liegt die Datei wieder an ihrem Ort, steht hier das frühere Urteil."
