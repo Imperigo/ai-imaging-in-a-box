@@ -1301,7 +1301,8 @@ def lade_modell(backbone_name: str, modell_wurzel=None, *, schrittzaehler=None,
     if eintrag.konditionierung == KOND_DEPTH_CONTROLNET and eintrag.controlnet_id:
         pipeline, weg = _lade_mit_controlnet(eintrag, wurzel, torch)
     else:
-        pipeline = DiffusionPipeline.from_pretrained(str(wurzel), torch_dtype=torch.bfloat16)
+        pipeline = DiffusionPipeline.from_pretrained(str(wurzel), torch_dtype=torch.bfloat16,
+                                                     local_files_only=True)
         weg = None
 
     if bildeingang_bericht is not None and bildeingang_bericht["reicht"] is True:
@@ -1331,6 +1332,85 @@ def lade_modell(backbone_name: str, modell_wurzel=None, *, schrittzaehler=None,
     if weg:
         modell.ladeweg = weg
     return modell
+
+
+#: Zahl der Steuerblöcke in der Gewichtsdatei → an welchen Schichten des Transformers sie ansetzen. Das
+#: Einzige am Bauplan, was die Datei nicht selbst sagt. Quelle: ``config/z_image/z_image_control.yaml`` und
+#: ``z_image_control_2.1.yaml`` im Repo VideoX-Fun der Urheber (Apache-2.0), gelesen am 22.12.2026.
+Z_IMAGE_STEUERSCHICHTEN = {6: tuple(range(0, 30, 5)), 15: tuple(range(0, 30, 2))}
+
+
+def _z_image_controlnet_bauplan(datei) -> dict | None:
+    """Der Bauplan eines Z-Image-ControlNet, gelesen aus dem Kopf der Gewichtsdatei.
+
+    **Der Anlass (A1371, G-A1347 B1):** Ohne Bauplan fragt ``from_single_file`` bei einer fremden Ablage
+    auf Hugging Face nach einer ``config.json``, ohne feste Fassung und ohne Lizenzangabe. Ohne Netz
+    scheiterte das Laden, obwohl alle Gewichte da waren. Alle Masse stehen aber in der Datei selbst.
+
+    ``None`` heisst: kein bekannter Aufbau. Dann entscheidet ``diffusers``, ebenfalls ohne Netz.
+    """
+    import struct
+
+    try:
+        with open(datei, "rb") as f:
+            laenge = struct.unpack("<Q", f.read(8))[0]
+            if laenge > 50_000_000:
+                return None
+            kopf = json.loads(f.read(laenge))
+            form = {name: teil["shape"] for name, teil in kopf.items() if name != "__metadata__"}
+            bloecke = {name.split(".")[1] for name in form if name.startswith("control_layers.")}
+            verfeiner = {name.split(".")[1] for name in form if name.startswith("control_noise_refiner.")}
+            schichten = Z_IMAGE_STEUERSCHICHTEN.get(len(bloecke))
+            if schichten is None:
+                return None
+            breite, eingang = form["control_all_x_embedder.2-1.weight"]
+            kopfbreite = form["control_layers.0.attention.norm_q.weight"][0]
+            schluesselbreite = form["control_layers.0.attention.to_k.weight"][0]
+            art = None
+            if len(bloecke) == 15:
+                # 2.0 und 2.1 haben denselben Aufbau. In 2.0 ist dieser Teil leer oder fehlt.
+                teil = kopf.get("control_noise_refiner.0.before_proj.weight")
+                art = "control_layers"
+                if teil is not None:
+                    von, bis = teil["data_offsets"]
+                    f.seek(8 + laenge + von)
+                    if any(f.read(bis - von)):
+                        art = "control_noise_refiner"
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, struct.error):
+        return None
+    return {
+        "_class_name": "ZImageControlNetModel",
+        "control_layers_places": list(schichten),
+        "control_refiner_layers_places": [0, 1] if art else None,
+        "add_control_noise_refiner": art,
+        "control_in_dim": eingang // 4,
+        "all_patch_size": [2], "all_f_patch_size": [1],
+        "dim": breite, "n_refiner_layers": len(verfeiner) or 2,
+        "n_heads": breite // kopfbreite, "n_kv_heads": schluesselbreite // kopfbreite,
+        "norm_eps": 1e-05, "qk_norm": True,
+    }
+
+
+def _lade_controlnet_ohne_netz(klasse, eintrag, datei, torch):
+    """``from_single_file`` mit eigenem Bauplan und gesperrtem Netz (A1371)."""
+    import tempfile
+
+    bauplan = _z_image_controlnet_bauplan(datei) if eintrag.controlnet_familie == "z-image" else None
+    with tempfile.TemporaryDirectory(prefix="visbox-bauplan-") as ordner:
+        angaben = {}
+        if bauplan is not None:
+            (Path(ordner) / "config.json").write_text(json.dumps(bauplan), encoding="utf-8")
+            angaben["config"] = ordner
+        try:
+            return klasse.from_single_file(str(datei), torch_dtype=torch.bfloat16,
+                                           local_files_only=True, **angaben)
+        except OSError as fehler:
+            if bauplan is not None:
+                raise
+            raise RenderError(
+                f"Die Visbox kennt den Aufbau von {datei.name} nicht und fragt dafür nicht im Netz "
+                f"nach. Nächster Schritt: das ControlNet für {eintrag.name} mit dem Abruf der Visbox "
+                f"neu holen.") from fehler
 
 
 def _lade_mit_controlnet(eintrag, wurzel, torch):
@@ -1401,10 +1481,10 @@ def _lade_mit_controlnet(eintrag, wurzel, torch):
     ControlNetModell = getattr(diffusers, modell_klasse)
     ControlNetPipeline = getattr(diffusers, pipeline_klasse)
 
-    controlnet = ControlNetModell.from_single_file(str(dateien[0]),
-                                                  torch_dtype=torch.bfloat16)
+    controlnet = _lade_controlnet_ohne_netz(ControlNetModell, eintrag, dateien[0], torch)
     pipeline = ControlNetPipeline.from_pretrained(str(wurzel), controlnet=controlnet,
-                                                  torch_dtype=torch.bfloat16)
+                                                  torch_dtype=torch.bfloat16,
+                                                  local_files_only=True)
     return pipeline, f"{pipeline_klasse} + from_single_file({dateien[0].name})"
 
 
