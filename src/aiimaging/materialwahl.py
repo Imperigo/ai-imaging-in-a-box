@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 __all__ = ["MATERIAL_ORDNER_ENV", "ARTEN", "ART_GELAENDE", "ART_UEBRIGE", "BIBLIOTHEK",
@@ -272,6 +273,14 @@ def material_ordner(umgebung=None) -> Path | None:
     return Path(wert) if wert else None
 
 
+def _schritt(material_id: str, groesse: str, wurzel: Path | None) -> str:
+    """Der Befehl, der diese Textur holt, sofern er sie holt (A1364)."""
+    if not sys.platform.startswith("linux") or material_id not in BIBLIOTHEK:
+        return ""
+    from aiimaging import bausteine
+    return bausteine.naechster_schritt("material", f"{BIBLIOTHEK[material_id]['asset']}_{groesse}-JPG.zip", wurzel)
+
+
 def texturen(material_id: str, *, guete=None, ordner=None) -> dict:
     """Die Karten einer Bibliotheks-id am Rechner — ``{karten, groesse, asset, satz}``.
 
@@ -285,7 +294,8 @@ def texturen(material_id: str, *, guete=None, ordner=None) -> dict:
     antwort = {"karten": {}, "groesse": groesse, "asset": None, "satz": None}
     if wurzel is None:
         antwort["satz"] = (f"Textur '{material_id}' ({groesse}) fehlt am Rechner: Der Ordner "
-                           f"der Texturen ist nicht eingestellt ({MATERIAL_ORDNER_ENV}).")
+                           f"der Texturen ist nicht eingestellt ({MATERIAL_ORDNER_ENV})."
+                           + _schritt(material_id, groesse, None))
         return antwort
     assets = sorted({p.name.split("__", 1)[1].rsplit(f"_{groesse}-JPG_", 1)[0]
                      for p in wurzel.glob(f"{material_id}__*_{groesse}-JPG_*.jpg")})
@@ -302,7 +312,7 @@ def texturen(material_id: str, *, guete=None, ordner=None) -> dict:
         k for k in KARTEN_PFLICHT
         if not (wurzel / f"{material_id}__{assets[0]}_{groesse}-JPG_{k}.jpg").is_file()]
     antwort["satz"] = (f"Textur '{material_id}' ({groesse}, {', '.join(fehlend)}) fehlt am "
-                       f"Rechner.")
+                       f"Rechner." + _schritt(material_id, groesse, wurzel))
     return antwort
 
 

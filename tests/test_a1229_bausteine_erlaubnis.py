@@ -350,7 +350,7 @@ def test_ohne_installierte_umgebung_weist_das_skript_die_bausteine_mit_satz_ab(t
 
 def test_die_tabelle_ist_fest_https_und_mit_pruefsumme():
     assert tuple(b.schluessel for b in B.BAUSTEINE) == B.ORDNUNG
-    assert len(B.DATEIEN) == 1 + 16 + 11
+    assert len(B.DATEIEN) == 1 + 16 + 22
     for f in B.DATEIEN:
         B.adresse_pruefen(f.adresse, B.ABRUF_HOSTS)          # wirft bei fremdem Host oder Schema
         assert len(f.sha256) == 64 and int(f.sha256, 16) >= 0

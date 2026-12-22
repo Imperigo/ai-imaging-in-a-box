@@ -185,8 +185,8 @@ bricht nur dieser Baustein mit einem Satz ab; die Quelle hat dann die Datei geä
   Bezugsort https://pypi.org/project/ifcopenshell/0.8.5/
 - Himmelsbilder · Fassung 8 Vorgabe-Himmel in 2k und 4k (Poly Haven, Stand 22.12.2026) · Lizenz
   CC0-1.0 · geholt von Visbox (mit --bausteine) · Bezugsort https://polyhaven.com/hdris
-- Texturen · Fassung 11 Materialien in 1K-JPG (ambientCG, Stand 19.12.2026) · Lizenz CC0-1.0 ·
-  geholt von Visbox (mit --bausteine) · Bezugsort https://ambientcg.com
+- Texturen · Fassung 11 Materialien in 1K-JPG und 2K-JPG (ambientCG, Stand 22.12.2026) · Lizenz
+  CC0-1.0 · geholt von Visbox (mit --bausteine) · Bezugsort https://ambientcg.com
 - Umfeld-Modelle · Fassung Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG
   Grass004 · Lizenz CC0-1.0 · vom Nutzer zu holen · Bezugsort https://polyhaven.com/models
 - Sprachmodell · Fassung qwen3:14b über Ollama · Lizenz Apache-2.0 (qwen3:14b), MIT (Ollama) · vom
@@ -215,10 +215,12 @@ nebel kloofendal_misty_morning_puresky, winter snow_field, weiss white_studio_06
 unverändert, CC0-1.0 (Owner-Entscheid 107, 20.10.2026; Lizenzseite https://polyhaven.com/license,
 für die 4k-Fassungen gelesen am 22.12.2026).
 
-Texturen: elf Materialien von ambientCG in 1K-JPG (Concrete037, Concrete002, Wood096, Bricks101,
-Bricks054, Rock004, Ground104, Plaster002, Plaster003, Planks021, Wood090A); aus jedem Zip legt
-Visbox die Karten Color, Roughness, NormalGL, Displacement und AmbientOcclusion unverändert als
-<id>__<asset>_1K-JPG_<Karte>.jpg ab. CC0-1.0, nur Bilddaten.
+Texturen: elf Materialien von ambientCG (Concrete037, Concrete002, Wood096, Bricks101, Bricks054,
+Rock004, Ground104, Plaster002, Plaster003, Planks021, Wood090A), je in 1K-JPG für die Vorschau und
+in 2K-JPG für das volle Bild; aus jedem Zip legt Visbox die Karten Color, Roughness, NormalGL,
+Displacement und AmbientOcclusion unverändert als
+<id>__<asset>_1K-JPG_<Karte>.jpg und _2K-JPG_<Karte>.jpg ab. CC0-1.0, nur Bilddaten (Lizenzseite
+https://docs.ambientcg.com/license/, für die 2K-Fassungen gelesen am 22.12.2026).
 
 Umfeld-Modelle: Bäume, Büsche, Autos, Gras und Asphalt (Poly Haven, Kenney Car Kit 3.1 und
 ambientCG Grass004, alle CC0-1.0) lädt Visbox beim ersten Umfeld-Knoten selbst, mit Prüfsumme, in

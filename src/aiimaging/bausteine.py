@@ -53,6 +53,7 @@ import errno
 import hashlib
 import http.client
 import os
+import platform
 import select
 import shlex
 import shutil
@@ -70,6 +71,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -140,6 +142,7 @@ MAX_KARTE = 200 * 1024 * 1024
 MAX_DATEI = 1024 * 1024 * 1024
 LESEPUFFER = 1 << 20
 KARTEN = ("Color", "Roughness", "NormalGL", "Displacement", "AmbientOcclusion")
+KARTEN_PFLICHT = ("Color", "Roughness", "Displacement")   # wie materialwahl.KARTEN_PFLICHT
 SATZ_NEU = "Nächster Schritt: Netz und freien Platz prüfen und «visbox --nur-bausteine» erneut starten (Fertiges bleibt, ein neuer Lauf setzt fort). Stimmt die Prüfsumme auch dann nicht, hat die Quelle die Datei geändert: nichts davon verwenden und es melden."
 
 # Tabelle. Fassung, Prüfsumme, Lizenz und Bezugsort stehen nur hier (und, für die IFC-Umgebung, in ihrer
@@ -149,7 +152,7 @@ BAUSTEINE = (
     Baustein('blender', 'Blender', '5.2.2', 'GPL-3.0-or-later (Binär-Release), nur als eigener Prozess', 'geholt', 'https://www.blender.org/download/', 'Blender 5.2.2 (rund 380 MB) von download.blender.org laden und entpacken.'),
     Baustein('ifc', 'IFC-Umgebung', 'IfcOpenShell 0.8.5', 'LGPL-3.0-or-later (das Wheel bindet CGAL, GPL-3.0-or-later, ein), nur im eigenen Environment', 'geholt', 'https://pypi.org/project/ifcopenshell/0.8.5/', 'IfcOpenShell 0.8.5 mit trimesh in einer eigenen Umgebung anlegen (fertige Wheels vom Paketindex, jedes mit Prüfsumme).'),
     Baustein('himmel', 'Himmelsbilder', '8 Vorgabe-Himmel in 2k und 4k (Poly Haven, Stand 22.12.2026)', 'CC0-1.0', 'geholt', 'https://polyhaven.com/hdris', 'Acht Himmelsbilder von Poly Haven laden, je in 2k (Vorschau) und 4k (volles Bild).'),
-    Baustein('material', 'Texturen', '11 Materialien in 1K-JPG (ambientCG, Stand 19.12.2026)', 'CC0-1.0', 'geholt', 'https://ambientcg.com', 'Elf Materialien (1K-JPG) von ambientCG laden und die Karten ablegen.'),
+    Baustein('material', 'Texturen', '11 Materialien in 1K-JPG und 2K-JPG (ambientCG, Stand 22.12.2026)', 'CC0-1.0', 'geholt', 'https://ambientcg.com', 'Elf Materialien von ambientCG laden, je in 1K (Vorschau) und 2K (volles Bild), und die Karten ablegen.'),
     Baustein('umfeld', 'Umfeld-Modelle', 'Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG Grass004', 'CC0-1.0', 'verlangt', 'https://polyhaven.com/models', 'Bäume, Büsche, Autos, Gras und Asphalt lädt Visbox beim ersten Umfeld-Knoten selbst, mit Prüfsumme, in den Ordner AIIMAGING_UMFELD_ORDNER; das Skript holt sie nicht, weil die feste Adresse des Kenney-Pakets seit dem 19.12.2026 kein Zip mehr liefert und Poly Haven nur MD5 nennt.'),
     Baustein('sprache', 'Sprachmodell', 'qwen3:14b über Ollama', 'Apache-2.0 (qwen3:14b), MIT (Ollama)', 'verlangt', 'https://ollama.com/download', 'Das Sprachmodell für «Lot» (rund 9 GB) holt das Skript nicht: Ollama von ollama.com installieren (eigenes Programm, eigener Dienst) und danach «ollama pull qwen3:14b» ausführen.'),
 )
@@ -183,6 +186,17 @@ DATEIEN = (
     Datei('material', 'Plaster003_1K-JPG.zip', 'https://ambientcg.com/get?file=Plaster003_1K-JPG.zip', '3a47249643273c82c53d8d31c9caef43aec940a4c926cf0c74858a8e96631bf1', 'verputz-weiss-rau', 7879772),
     Datei('material', 'Planks021_1K-JPG.zip', 'https://ambientcg.com/get?file=Planks021_1K-JPG.zip', '9a593ffe4194132bd8c881558b47107f2c3c739018bbdad12fca5d877c90746a', 'holzlattung-fichte', 7052612),
     Datei('material', 'Wood090A_1K-JPG.zip', 'https://ambientcg.com/get?file=Wood090A_1K-JPG.zip', 'bb01c66af32d6b189aea56d6c4e533555038032c335f784241adca656138e245', 'dreischichtplatte', 4606245),
+    Datei('material', 'Concrete037_2K-JPG.zip', 'https://ambientcg.com/get?file=Concrete037_2K-JPG.zip', '4f4fe9e6609f691f57ad470a1206eb37233ad58abc71e27e4df0f1f9b107d8ee', 'sichtbeton-sandgestrahlt', 36025227),
+    Datei('material', 'Concrete002_2K-JPG.zip', 'https://ambientcg.com/get?file=Concrete002_2K-JPG.zip', 'f87262ab70a0862ada35b2b6390a9b2a62c83c4ac8b223c0b2d7b3e4c22076e0', 'sichtbeton-schalungsglatt', 11724528),
+    Datei('material', 'Wood096_2K-JPG.zip', 'https://ambientcg.com/get?file=Wood096_2K-JPG.zip', '2082aa6b88ed87e3d056970249e0bb2785e76e80e680f4f9351385969fed7d9d', 'fichte', 19620619),
+    Datei('material', 'Bricks101_2K-JPG.zip', 'https://ambientcg.com/get?file=Bricks101_2K-JPG.zip', '274f9ffee6b30228717a9957d0db299b52344508a247dce3e62201445d26e2ba', 'backstein', 26589822),
+    Datei('material', 'Bricks054_2K-JPG.zip', 'https://ambientcg.com/get?file=Bricks054_2K-JPG.zip', 'ff3361f036c4f8714c2253dfc5fc6bb1b68b5fadc4d8e1342254387fbd71dbbc', 'klinker', 27745852),
+    Datei('material', 'Rock004_2K-JPG.zip', 'https://ambientcg.com/get?file=Rock004_2K-JPG.zip', 'a51dd2d1af85db03e29671f3c70784270f1ee9e0a9fa84f958ee6fba71007354', 'sandstein', 29125502),
+    Datei('material', 'Ground104_2K-JPG.zip', 'https://ambientcg.com/get?file=Ground104_2K-JPG.zip', 'b2b8a8ed41edf6b76569d998f8034a2244fac2be1c43a9b4e507d48ecfaf8e73', 'stampflehm', 34413602),
+    Datei('material', 'Plaster002_2K-JPG.zip', 'https://ambientcg.com/get?file=Plaster002_2K-JPG.zip', 'c364e72a39ea894c6455cdb2c6b584f9b94f90cd48286578427acd1be0cd489f', 'verputz-weiss-glatt', 25963880),
+    Datei('material', 'Plaster003_2K-JPG.zip', 'https://ambientcg.com/get?file=Plaster003_2K-JPG.zip', '7088106ca868dab12f702c1bac8dc012f445f572a3e02d5377b42ed497be1fd8', 'verputz-weiss-rau', 28188021),
+    Datei('material', 'Planks021_2K-JPG.zip', 'https://ambientcg.com/get?file=Planks021_2K-JPG.zip', '1144764c2d14b55f7f65d21c50febeaf68ae873a7d6bfcaeffa62eaaf3552735', 'holzlattung-fichte', 24271542),
+    Datei('material', 'Wood090A_2K-JPG.zip', 'https://ambientcg.com/get?file=Wood090A_2K-JPG.zip', '4e12abb55ef36843ace29ae0211f2c90b49625cdbf6e2f43210b226bde2dc205', 'dreischichtplatte', 16878767),
 )
 
 IFC_ANFORDERUNGEN = """\
@@ -594,6 +608,8 @@ def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, sch
             raise
         if isinstance(e, urllib.error.HTTPError):
             raise Fehler(f"die Quelle antwortet mit Zustand {e.code} ({e.msg})") from None
+        if _voll(e):
+            raise Fehler(SATZ_VOLL) from None
         if isinstance(e, TimeoutError) or "timed out" in str(e):
             raise Fehler(f"die Quelle antwortet nicht innerhalb von {frist:.0f} s") from None
         if isinstance(e, Exception):
@@ -721,6 +737,13 @@ def _gesperrt():
         signal.pthread_sigmask(signal.SIG_SETMASK, alt)
 
 
+def _voll(e: BaseException) -> bool:
+    return isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
+SATZ_VOLL = "auf der Platte ist kein Platz mehr; zuerst Platz schaffen"
+
+
 def _weg(p: Path) -> None:
     with _gesperrt():
         try:
@@ -734,6 +757,20 @@ def _weg(p: Path) -> None:
 def name_ok(n: str) -> bool:
     return bool(n) and n.isascii() and (n[0].isalnum()) and all(c.isalnum() or c in "._-" for c in n) \
         and ".." not in n
+
+
+def naechster_schritt(schluessel: str, datei: str, ordner: Path | None) -> str:
+    """« Nächster Schritt: …» für ein fehlendes Bild (A1364), oder leer, wenn der Befehl es nicht brächte.
+
+    Er bringt es nur, wenn die Datei in der Tabelle steht und Visbox im eigenen Ordner sucht (``ordner``) oder noch
+    keinen kennt (``None``); dann gilt der neue Ort erst nach einem Neustart."""
+    if platform.machine() not in ("x86_64", "AMD64") or not any(f.schluessel == schluessel and f.datei == datei for f in DATEIEN):
+        return ""
+    if ordner is None:
+        return " Nächster Schritt: «visbox --nur-bausteine», danach Visbox neu starten."
+    if ordner != datenordner() / "visbox" / "bausteine" / schluessel:
+        return ""
+    return " Nächster Schritt: «visbox --nur-bausteine»."
 
 
 def datenordner() -> Path:
@@ -812,6 +849,26 @@ def pip_umgebung() -> dict:
     return {**_sauber_env(), "PIP_CONFIG_FILE": os.devnull, "NETRC": os.devnull}
 
 
+def _karten_da(lauf: Lauf, f: Datei) -> bool:
+    """Ob ein Material fertig abgelegt ist (A1364): jede Karte seines Zips, in voller Grösse.
+
+    Ein Abbruch oder eine volle Platte beim Ablegen lässt einen halben Satz liegen. Ohne Zip zählen die Karten, ohne die
+    ``materialwahl`` die Textur abweist. Eine Karte, die schon im Zip fehlt, brächte auch ein zweiter Abruf nicht."""
+    basis, ordner = f.datei.removesuffix(".zip"), lauf.ordner / "material"
+    da = {}
+    for k in KARTEN:
+        with contextlib.suppress(OSError):
+            da[f"{basis}_{k}.jpg"] = (ordner / f"{f.name}__{basis}_{k}.jpg").stat().st_size
+    if f"{basis}_Color.jpg" not in da:
+        return False
+    try:
+        with zipfile.ZipFile(ordner / "_zips" / f.datei) as z:
+            soll = {i.filename: i.file_size for i in z.infolist()}
+        return all(da.get(m) == soll[m] for m in (f"{basis}_{k}.jpg" for k in KARTEN) if m in soll)
+    except (zipfile.BadZipFile, OSError):
+        return all(f"{basis}_{k}.jpg" in da for k in KARTEN_PFLICHT)
+
+
 def da(lauf: Lauf, k: str) -> bool:
     if k == "blender":
         p = _blender_pfad(lauf)
@@ -830,8 +887,7 @@ def da(lauf: Lauf, k: str) -> bool:
         return bool(d) and all((lauf.ordner / "himmel" / f.datei).is_file() for f in d)
     if k == "material":
         d = lauf.d("material")
-        return bool(d) and all((lauf.ordner / "material" / f"{f.name}__{f.datei[:-4]}_Color.jpg").is_file()
-                               for f in d)
+        return bool(d) and all(_karten_da(lauf, f) for f in d)
     if k == "sprache":
         ollama = shutil.which("ollama", path="/usr/local/bin:/usr/bin:/bin")
         if not ollama:
@@ -870,8 +926,8 @@ def hole_blender(lauf: Lauf) -> None:
     try:
         try:
             _entpacke_tar(archiv, roh)
-        except (tarfile.TarError, OSError, EOFError, ValueError):
-            raise Fehler(f"das Archiv {f.datei} liess sich nicht entpacken") from None
+        except (tarfile.TarError, OSError, EOFError, ValueError) as e:
+            raise Fehler(SATZ_VOLL if _voll(e) else f"das Archiv {f.datei} liess sich nicht entpacken") from None
         binar = roh / top / "blender"
         if not binar.is_file():
             raise Fehler(f"im Archiv {f.datei} fehlt {top}/blender")
@@ -932,7 +988,7 @@ def hole_himmel(lauf: Lauf) -> None:
 def hole_material(lauf: Lauf) -> None:
     for f in lauf.d("material"):
         basis = f.datei[:-4] if f.datei.endswith(".zip") else f.datei
-        if (lauf.ordner / "material" / f"{f.name}__{basis}_Color.jpg").is_file():
+        if _karten_da(lauf, f):
             continue
         print(f"  lade {f.datei}", flush=True)
         zipp = lauf.ordner / "material" / "_zips" / f.datei
@@ -952,13 +1008,15 @@ def hole_material(lauf: Lauf) -> None:
             for m in karten:   # erst alle prüfen, dann ablegen: kein halber Satz Karten
                 if z.getinfo(m).file_size > MAX_KARTE:
                     raise Fehler(f"{f.datei}: {m} ist grösser als 200 MB")
-            for m in karten:
+            for m in reversed(karten):   # die Farbe zuletzt: Liegt sie da, ist der Satz auch ohne Zip vollständig
                 _pruefe()   # sichere Stelle: zwischen zwei Karten (A1239 R2)
                 aus = lauf.ordner / "material" / f"{f.name}__{m}"
                 teil = aus.with_name(aus.name + ".teil")
                 try:
                     teil.write_bytes(z.read(m))
                     os.replace(teil, aus)
+                except (zipfile.BadZipFile, zlib.error):
+                    raise Fehler(f"{f.datei}: das Zip ist beschädigt") from None
                 finally:
                     _weg(teil)
 
@@ -976,9 +1034,23 @@ def fehlt(lauf: Lauf) -> dict[str, tuple[int, int]]:
         if k == "himmel":
             d = [f for f in d if not (lauf.ordner / k / f.datei).is_file()]
         elif k == "material":
-            d = [f for f in d if not (lauf.ordner / k / f"{f.name}__{f.datei[:-4]}_Color.jpg").is_file()]
+            d = [f for f in d if not _karten_da(lauf, f)]
         offen[k] = (len(d), sum(f.groesse for f in d))
     return offen
+
+
+#: Was ein Baustein auf der Platte belegt, als Vielfaches des Geladenen (gemessen 22.12.2026). Die Archive bleiben
+#: liegen: Blender 383 MB als Archiv und 1243 MB entpackt, Texturen im Zip und noch einmal als Karten.
+PLATZ_FAKTOR = {"blender": 4.3, "ifc": 4.3, "himmel": 1.0, "material": 1.7}
+
+
+def platzbedarf(lauf: Lauf, offen: dict[str, tuple[int, int]]) -> int:
+    """Bytes, die der Lauf auf der Platte braucht (A1364)."""
+    return sum(round(n * PLATZ_FAKTOR[k]) for k, (_, n) in offen.items())
+
+
+def _gb(n: int, auf: bool = True) -> str:
+    return f"{(-(-n // 10**8) if auf else n // 10**8) / 10:.1f}".replace(".", ",")
 
 
 def umfang(lauf: Lauf, offen: dict[str, tuple[int, int]]) -> str:
@@ -1040,8 +1112,11 @@ def umgebungsdatei(lauf: Lauf) -> None:
         if k == "umfeld" or (p.is_dir() if k in ("himmel", "material") else da(lauf, k)):
             zeilen.append(f"export {name}={shlex.quote(str(p))}")
     teil = ziel.with_name(ziel.name + ".teil")
-    teil.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
-    os.replace(teil, ziel)
+    try:
+        teil.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+        os.replace(teil, ziel)
+    finally:
+        _weg(teil)
 
 
 def _umgebung_text(datei: Path) -> str | None:
@@ -1119,16 +1194,21 @@ def holen(lauf: Lauf) -> int:
     d = lauf.ordner
     while not d.exists():
         d = d.parent
-    if shutil.disk_usage(d).free < MIN_FREI:
+    offen = fehlt(lauf)
+    if "blender" in offen and shutil.disk_usage(d).free < MIN_FREI:   # wer nur Kleines holt, braucht keine 2 GB
         raise Abgewiesen(f"in {lauf.ordner} ist weniger als 2 GB frei; Blender und die übrigen Bausteine "
                          "brauchen zusammen rund 2 GB. Nächster Schritt: Platz schaffen und "
+                         "«visbox --nur-bausteine» erneut starten.")
+    platz = platzbedarf(lauf, offen)
+    if shutil.disk_usage(d).free < platz:
+        raise Abgewiesen(f"für das, was noch fehlt, braucht es {_gb(platz)} GB, frei sind "
+                         f"{_gb(shutil.disk_usage(d).free, auf=False)} GB. Nächster Schritt: Platz schaffen und "
                          "«visbox --nur-bausteine» erneut starten.")
     try:
         (lauf.ordner / "umfeld").mkdir(parents=True, exist_ok=True)
     except OSError:
         raise Abgewiesen(f"{lauf.ordner} liess sich nicht anlegen. Nächster Schritt: die Rechte des eigenen "
                          "Heimordners prüfen.") from None
-    offen = fehlt(lauf)
     if offen:
         print(f"Hole die Bausteine, {umfang(lauf, offen)}. Das Netz wird nur jetzt gebraucht; jede Datei wird gegen "
               "ihre Prüfsumme geprüft.", flush=True)
@@ -1144,7 +1224,11 @@ def holen(lauf: Lauf) -> int:
             continue
         print(f"{b.name} ...", flush=True)
         try:
-            HOLER[k](lauf)
+            try:
+                HOLER[k](lauf)
+            except OSError as e:   # die Platte, nicht die Quelle: ein Satz statt eines Python-Fehlers (A1364)
+                raise Fehler(SATZ_VOLL if _voll(e) else
+                             f"der Zugriff auf eine Datei scheiterte ({type(e).__name__})") from None
             status[k] = ("geholt", f"{b.name} {b.fassung}, {b.lizenz}")
             with contextlib.suppress(OSError):   # gleich eintragen: ein späterer Abbruch nimmt den Ort nicht mit
                 umgebungsdatei(lauf)
@@ -1157,9 +1241,9 @@ def holen(lauf: Lauf) -> int:
             _halbe_weg(lauf.ordner)
     try:
         umgebungsdatei(lauf)
-    except OSError:
+    except OSError as e:
         print(f"Visbox-Bausteine: die Datei {lauf.ordner}/umgebung.sh liess sich nicht schreiben. Nächster "
-              "Schritt: die Rechte prüfen und «visbox --nur-bausteine» erneut starten.", file=sys.stderr)
+              f"Schritt: {'Platz schaffen' if _voll(e) else 'die Rechte prüfen'} und «visbox --nur-bausteine» erneut starten.", file=sys.stderr)
     print("Bausteine:")
     for k in GEHOLT:
         bericht(k, *status[k])

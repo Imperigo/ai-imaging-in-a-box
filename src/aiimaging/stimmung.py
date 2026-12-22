@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import sys
 from pathlib import Path
 
 __all__ = ["HIMMEL_ORDNER_ENV", "PRESETS", "STIMMUNGEN", "HDRI_MUSTER", "HERKUNFT",
@@ -1123,6 +1124,14 @@ def himmel_ordner(umgebung=None) -> Path | None:
     return Path(wert) if wert else None
 
 
+def _schritt(name: str, wurzel: Path | None) -> str:
+    """Der Befehl, der dieses Himmelsbild holt, sofern er es holt (A1364)."""
+    if not sys.platform.startswith("linux"):
+        return ""
+    from aiimaging import bausteine
+    return bausteine.naechster_schritt("himmel", name, wurzel)
+
+
 def himmel_datei(preset: str, hdri: str, *, guete=None, ordner=None) -> dict:
     """Das Himmelsbild am Rechner — ``{pfad, datei, aufloesung, satz}``.
 
@@ -1136,11 +1145,12 @@ def himmel_datei(preset: str, hdri: str, *, guete=None, ordner=None) -> dict:
     if wurzel is None:
         return {"pfad": None, "datei": name, "aufloesung": aufl,
                 "satz": (f"Himmelsbild '{hdri}' ({aufl}) fehlt am Rechner: Der Ordner der "
-                         f"Himmelsbilder ist nicht eingestellt ({HIMMEL_ORDNER_ENV}).")}
+                         f"Himmelsbilder ist nicht eingestellt ({HIMMEL_ORDNER_ENV})."
+                         + _schritt(name, None))}
     pfad = wurzel / name
     if not pfad.is_file():
         return {"pfad": None, "datei": name, "aufloesung": aufl,
-                "satz": f"Himmelsbild '{hdri}' ({aufl}) fehlt am Rechner."}
+                "satz": f"Himmelsbild '{hdri}' ({aufl}) fehlt am Rechner." + _schritt(name, wurzel)}
     return {"pfad": pfad, "datei": name, "aufloesung": aufl, "satz": None}
 
 
