@@ -2,7 +2,8 @@
 
 Der Bau der Knotenansicht (``kosmovis/apps/visbox-knoten/dist/``) reist im Rad und im Linux-Archiv mit.
 Seine Bibliotheken stehen unter MIT, und MIT verlangt Urhebervermerk und Lizenztext bei jeder Weitergabe.
-Beides steht im ``NOTICE``, das im Rad unter ``dist-info/licenses/`` liegt.
+Beides steht im ``NOTICE``, das im Rad unter ``dist-info/licenses/`` liegt. Dort steht auch, was diese
+Bibliotheken ihrerseits von anderen übernommen haben (Runde 2).
 
 **Woran die Liste gemessen wird.** Ein verkleinertes Bündel nennt seine Pakete nicht. Darum drei Blicke:
 
@@ -11,6 +12,10 @@ Beides steht im ``NOTICE``, das im Rad unter ``dist-info/licenses/`` liegt.
 * ein Kennzeichen je Eintrag in den Dateien von ``dist/assets/``;
 * wo ``node_modules`` eingerichtet ist (dort, wo neu gebaut wird): der echte Bau mit Quellkarte, Byte für
   Byte gegen ``dist/``. Ohne ``node_modules`` wird dieser Fall übersprungen.
+
+**Übernommener Code** verrät sich nur in Kommentaren der Quelle. Wo ``node_modules`` liegt, sammelt eine
+Probe diese Hinweise und verlangt zu jedem ein Urteil (``BEURTEILT``). Ohne ``node_modules`` hält die
+Bindung an die Fassung: Ein neues three, zod, html-to-image oder vite macht die Liste rot.
 """
 from __future__ import annotations
 
@@ -32,9 +37,9 @@ KOSMOVIS = WURZEL / "kosmovis"
 APP = Path("apps") / "visbox-knoten"
 ASSETS = KOSMOVIS / APP / "dist" / "assets"
 
-#: Hilfscode des Bauwerkzeugs. Vite setzt ihn beim Bauen ein; er kommt in keinem Import vor, und auch die
-#: Quellkarte nennt ihn nicht.
-BAUHILFE = {"vite", "@rollup/plugin-commonjs"}
+#: Das Bauwerkzeug setzt beim Bauen Hilfscode ein; er kommt in keinem Import vor, und auch die Quellkarte
+#: nennt ihn nicht.
+BAUHILFE = {"vite"}
 
 #: Woran ein Eintrag im Bündel zu erkennen ist. Wo die Fassung im Code steht, gehört sie dazu.
 KENNZEICHEN = {
@@ -45,8 +50,42 @@ KENNZEICHEN = {
     "zustand": ",getInitialState:()=>",
     "three": 'revision:"{1}"',
     "html-to-image": "fontEmbedCSS",
-    "vite": """document.querySelectorAll('link[rel="modulepreload"]')""",
-    "@rollup/plugin-commonjs": '.__esModule&&Object.prototype.hasOwnProperty.call(',
+    "vite": '="modulepreload",',
+}
+
+#: Name → (Träger, Zusatz im NOTICE, Vermerk als ganze Zeilen, Kennzeichen im Bündel).
+UEBERNOMMEN = {
+    "@rollup/plugin-commonjs": (
+        "vite", "", ("Copyright (c) 2019 RollupJS Plugin Contributors "
+                     "(https://github.com/rollup/plugins/graphs/contributors)",),
+        ('.__esModule&&Object.prototype.hasOwnProperty.call(',)),
+    "es-module-shims": (
+        "vite", "", ("Copyright (C) 2018-2021 Guy Bedford",),
+        ("""document.querySelectorAll('link[rel="modulepreload"]')""",)),
+    "gl-matrix": (
+        "three", "", ("Copyright (c) 2015-2025, Brandon Jones, Colin MacKenzie IV.",),
+        ("p=e[15],S=t*o-n*a,",)),
+    "dom-to-image": (
+        "html-to-image", "", ("Copyright 2015 Anatolii Saienko, https://github.com/tsayen",
+                              "Copyright 2012 Paul Bakaus, http://paulbakaus.com/"),
+        ("document.implementation.createHTMLDocument()", '"application/font-woff"')),
+    "model-viewer": (
+        "three", ", RoomEnvironment", ("Copyright 2021 Google LLC. All Rights Reserved.",),
+        ('this.name="RoomEnvironment"',)),
+    "Filament": (
+        "three", ", Shader", ("https://github.com/google/filament",),
+        ("float D_Charlie(", "vec3 AgXToneMapping(")),
+    "glTF-Sample-Viewer": (
+        "three", ", Shader", ("https://github.com/KhronosGroup/glTF-Sample-Viewer",),
+        ("getIBLVolumeRefraction(",)),
+    "GeometricTools": (
+        "three", "", ("David Eberly, Geometric Tools, Redmond WA 98052", "Copyright (c) 1998-2018",
+                      "Distributed under the Boost Software License, Version 1.0."),
+        ("distanceSqToSegment(", "intersectTriangle(")),
+    "ltc_code": (
+        "three", ", Shader", ("Copyright (c) 2017, Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt.",
+                              "All rights reserved."),
+        ("vec2 LTC_Uv(", "vec3 LTC_Evaluate(", "vec3 RRTAndODTFit(")),
 }
 
 #: Prüfsumme des MIT-Texts («Permission is hereby granted» bis «IN THE SOFTWARE.») aus den LICENSE-Dateien
@@ -63,30 +102,49 @@ VERMERK = {
     "three": "Copyright © 2010-2026 three.js authors",
     "html-to-image": "Copyright (c) 2017-2025 W.Y.",
     "vite": "Copyright (c) 2019-present, VoidZero Inc. and Vite contributors",
-    "@rollup/plugin-commonjs": "Copyright (c) 2019 RollupJS Plugin Contributors",
 }
 
-#: «name fassung: Vermerk» oder, für das in Vite eingebaute Teil, «name (in vite fassung): Vermerk».
-ZEILE = re.compile(r"^  (@?[a-z][\w./-]*) (?:\(in vite )?(\d+\.\d+\.\d+)\)?: (Copyright \S.*)$", re.M)
+#: «name fassung: Vermerk» und, für Übernommenes, «name (in träger fassung, stelle): Vermerk».
+ZEILE = re.compile(r"^  (@?[a-z][\w./-]*) (\d+\.\d+\.\d+): (Copyright \S.*)$", re.M)
+ZEILE_UEBERNOMMEN = re.compile(r"^  (@?[\w./-]+) \(in ([a-z-]+) (\d+\.\d+\.\d+)(?:, [^)]*)?\): ", re.M)
+
+#: Prüfsumme der Boost Software License 1.0 («Boost Software License - Version 1.0» bis zum Schluss).
+BOOST_SUMME = "a796d5730b60337084397744dbaaad751d2995d421f96e8842e4a22007ee284f"
+
+
+def _abschnitt(notice: str) -> str:
+    return notice.split("Die Knotenansicht im Browser (kosmovis/)", 1)[1].split("\n" + "-" * 80, 1)[0]
 
 
 def _liste(notice: str) -> dict[str, tuple[str, str]]:
     """Name → (Fassung, Vermerk) aus dem Abschnitt der Knotenansicht."""
-    abschnitt = notice.split("Die Knotenansicht im Browser (kosmovis/)", 1)[1].split("\n" + "-" * 80, 1)[0]
-    zeilen = ZEILE.findall(abschnitt)
+    zeilen = ZEILE.findall(_abschnitt(notice))
     assert len({z[0] for z in zeilen}) == len(zeilen), "Eine Bibliothek steht zweimal im NOTICE."
     return {name: (fassung, vermerk) for name, fassung, vermerk in zeilen}
 
 
+def _textsumme(notice: str, anfang: str, ende: str = "DEALINGS IN THE SOFTWARE.") -> str:
+    text = " ".join(_abschnitt(notice).split())
+    assert anfang in text, f"Im NOTICE fehlt der Lizenztext, der mit «{anfang}» beginnt."
+    i = text.index(anfang)
+    return hashlib.sha256(text[i:text.index(ende, i) + len(ende)].encode()).hexdigest()
+
+
 def _pruefe_text(notice: str) -> None:
-    """Jeder Eintrag trägt seinen Vermerk, und der ganze MIT-Text steht dabei."""
-    assert {n: v for n, (_, v) in _liste(notice).items()} == VERMERK
-    text = " ".join(notice.split())
-    assert "Permission is hereby granted, free of charge" in text, "Der MIT-Text fehlt im NOTICE."
-    anfang = text.index("Permission is hereby granted, free of charge")
-    schluss = "DEALINGS IN THE SOFTWARE."
-    ende = text.index(schluss, anfang) + len(schluss)
-    assert hashlib.sha256(text[anfang:ende].encode()).hexdigest() == MIT_SUMME, "Der MIT-Text ist verändert."
+    """Jeder Eintrag trägt seinen Vermerk, und die Lizenztexte stehen dabei."""
+    liste = _liste(notice)
+    assert {n: v for n, (_, v) in liste.items()} == VERMERK
+    assert _textsumme(notice, "Permission is hereby granted, free of charge, to any person obtaining a copy of this") \
+        == MIT_SUMME, "Der MIT-Text ist verändert."
+    assert {z[0] for z in ZEILE_UEBERNOMMEN.findall(_abschnitt(notice))} == set(UEBERNOMMEN)
+    zeilen = notice.splitlines()
+    for name, (traeger, zusatz, vermerk, _) in UEBERNOMMEN.items():
+        kopf = f"  {name} (in {traeger} {liste[traeger][0]}{zusatz}): "
+        block = [kopf + vermerk[0], *(" " * len(kopf) + v for v in vermerk[1:])]
+        assert any(zeilen[i:i + len(block)] == block for i in range(len(zeilen))), (
+            f"NOTICE: Der Vermerk von {name} fehlt, ist verändert oder nennt nicht die gelieferte Fassung "
+            f"von {traeger}. Erwartet:\n" + "\n".join(block))
+    assert _textsumme(notice, "Boost Software License - Version 1.0") == BOOST_SUMME, "Der Boost-Text ist verändert."
 
 
 # ==================================================================== Was wirklich mitreist
@@ -180,12 +238,27 @@ def test_eine_neue_bibliothek_faellt_auf(tmp_path):
     assert _ausgeliefert(kopie) == {**vorher, "neue-bibliothek": "1.2.3", "ihr-anhang": "4.5.6"}
 
 
-def test_die_bauhilfe_steht_in_der_fassung_der_sperrdatei():
-    """Vite bringt das Rollup-Teil fertig eingebaut mit; darum gilt für beide seine Fassung."""
+def test_das_bauwerkzeug_steht_in_der_fassung_der_sperrdatei():
     sperre = json.loads((KOSMOVIS / "package-lock.json").read_text(encoding="utf-8"))["packages"]
     liste = _liste(_notice())
     assert BAUHILFE <= set(liste), "Der Hilfscode des Bauwerkzeugs fehlt im NOTICE."
-    assert {liste[n][0] for n in BAUHILFE} == {sperre["node_modules/vite"]["version"]}
+    assert {n: liste[n][0] for n in BAUHILFE} == {n: sperre[f"node_modules/{n}"]["version"] for n in BAUHILFE}
+
+
+def test_uebernommener_code_traegt_seinen_vermerk():
+    _pruefe_text(_notice())
+
+
+def test_der_lizenztext_von_ltc_code_liegt_bei():
+    """BSD-3-Clause verlangt Bedingungen und Haftungsausschluss auch in gebauter Form, ltc_code dazu die
+    Nennung des Aufsatzes. Rot, solange im NOTICE nur der Vermerk steht."""
+    text = " ".join(_abschnitt(_notice()).split())
+    teil = text[text.index("ltc_code (in three"):]
+    for stueck in ("Redistribution and use in source and binary forms",
+                   "Real-Time Polygonal-Light Shading with Linearly Transformed Cosines",
+                   "EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."):
+        assert stueck in teil, f"Der Lizenztext von ltc_code fehlt im NOTICE («{stueck}»)."
+    assert "OFFEN:" not in teil
 
 
 def test_jeder_eintrag_ist_im_buendel_zu_finden():
@@ -198,30 +271,95 @@ def test_jeder_eintrag_ist_im_buendel_zu_finden():
             zeichen = zeichen.format(*fassung.split("."))
         zeichen = zeichen.replace("{fassung}", fassung)
         assert zeichen in code, f"{name} {fassung}: {zeichen!r} steht nicht in dist/assets."
+    for name, (_, _, _, kennzeichen) in UEBERNOMMEN.items():
+        for zeichen in kennzeichen:
+            assert zeichen in code, f"{name}: {zeichen!r} steht nicht in dist/assets. Reist der Code noch mit?"
 
 
-@pytest.mark.skipif(not (KOSMOVIS / "node_modules" / "vite").is_dir() or not shutil.which("node"),
-                    reason="kosmovis/node_modules ist nicht eingerichtet (npm ci)")
-def test_der_echte_bau_enthaelt_genau_die_liste(tmp_path):
+@pytest.fixture(scope="module")
+def echter_bau(tmp_path_factory) -> Path:
+    """Die Knotenansicht mit Quellkarte gebaut, wo ``npm ci`` gelaufen ist."""
     vite = KOSMOVIS / "node_modules" / "vite" / "bin" / "vite.js"
-    r = subprocess.run(["node", str(vite), "build", "--sourcemap", "hidden", "--emptyOutDir",
-                        "--outDir", str(tmp_path / "bau")],
+    if not vite.is_file() or not shutil.which("node"):
+        pytest.skip("kosmovis/node_modules ist nicht eingerichtet (npm ci)")
+    bau = tmp_path_factory.mktemp("knoten") / "bau"
+    r = subprocess.run(["node", str(vite), "build", "--sourcemap", "hidden", "--emptyOutDir", "--outDir", str(bau)],
                        cwd=KOSMOVIS / APP, capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr[-1500:]
-    neu = tmp_path / "bau" / "assets"
-    abdruck = lambda ordner: {p.name: hashlib.sha256(p.read_bytes()).hexdigest()  # noqa: E731
-                              for p in ordner.iterdir() if p.suffix in (".js", ".css")}
-    assert abdruck(neu) == abdruck(ASSETS), "dist/ ist nicht der Bau dieser Quelle."
-    pakete = set()
-    for karte in neu.glob("*.map"):
-        for quelle in json.loads(karte.read_text(encoding="utf-8"))["sources"]:
-            pakete |= set(re.findall(r".*node_modules/((?:@[^/]+/)?[^/]+)/", quelle or ""))
+    return bau / "assets"
+
+
+def _npm_quellen(bau: Path) -> dict[str, str]:
+    """«paket/datei» → Text, für jede npm-Datei, aus der etwas im Bündel liegt."""
+    quellen = {}
+    for karte in bau.glob("*.map"):
+        d = json.loads(karte.read_text(encoding="utf-8"))
+        for name, text in zip(d["sources"], d["sourcesContent"]):
+            if "node_modules/" in (name or ""):
+                quellen[name.rsplit("node_modules/", 1)[1]] = text or ""
+    return quellen
+
+
+def test_der_echte_bau_enthaelt_genau_die_liste(echter_bau):
+    def abdruck(ordner: Path) -> dict[str, str]:
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in ordner.iterdir() if p.suffix in (".js", ".css")}
+
+    assert abdruck(echter_bau) == abdruck(ASSETS), "dist/ ist nicht der Bau dieser Quelle."
     liste = _liste(_notice())
-    assert pakete == set(liste) - BAUHILFE
+    assert {re.match(r"(?:@[^/]+/)?[^/]+", q)[0] for q in _npm_quellen(echter_bau)} == set(liste) - BAUHILFE
     for name, (_, vermerk) in liste.items():
-        ordner = KOSMOVIS / "node_modules" / ("vite" if name in BAUHILFE else name)
+        ordner = KOSMOVIS / "node_modules" / name
         (lizenz,) = [p for p in ordner.iterdir() if re.fullmatch(r"licen[cs]e(\.\w+)?", p.name, re.I)]
-        assert vermerk in lizenz.read_text(encoding="utf-8"), f"{name}: anderer Vermerk in {lizenz.name}"
+        assert vermerk in lizenz.read_text(encoding="utf-8").splitlines(), f"{name}: anderer Vermerk in {lizenz.name}"
+
+
+#: Hinweise auf fremden Code in den Kommentaren der mitgelieferten Pakete, jeder mit Urteil.
+BEURTEILT = {
+    "github.com/toji/gl-matrix": "im NOTICE",
+    "github.com/pmjoniak/GeometricTools": "im NOTICE",
+    "github.com/google/model-viewer": "im NOTICE",
+    "github.com/google/filament": "im NOTICE",
+    "github.com/selfshadow/ltc_code": "im NOTICE",
+    "github.com/KhronosGroup/glTF-Sample-Viewer": "im NOTICE",
+    "github.com/tsayen/dom-to-image": "im NOTICE",
+    "(c) 2005 Elsevier": "Ericson, Real-Time Collision Detection: Buch im NOTICE genannt",
+    "github.com/mapbox/earcut": "nicht im Bündel (Quellkarte: 0 Zeilen)",
+    "github.com/evanw/lightgl.js": "nicht im Bündel (Quellkarte: 0 Zeilen)",
+    "Adapted from valibot": "nicht im Bündel (Quellkarte: 0 Zeilen)",
+    "github.com/mrdoob/eventdispatcher.js": "vom Urheber von three",
+    "github.com/mrdoob/three.js": "three selbst",
+    "github.com/KhronosGroup/glTF": "Verweis auf die Formatbeschreibung",
+    "github.com/takahirox/three-gltf-extensions": "Verweis auf eine Erweiterung, nicht eingebunden",
+    "github.com/needle-tools/three-animation-pointer": "Verweis auf eine Erweiterung, nicht eingebunden",
+    "github.com/needle-tools/gltf-progressive": "Verweis auf eine Erweiterung, nicht eingebunden",
+    "github.com/cloudflare/workerd": "Verweis auf eine Fehlermeldung",
+    "github.com/paralleldrive/cuid": "Verweis auf eine Formatbeschreibung",
+    "Adapted from https://stackoverflow.com": "einzelner Ausdruck aus einem Forum, nicht einzeln beurteilt",
+    "Copied from Object3D.toJSON": "three selbst",
+}
+HINWEIS = re.compile(r"github\.com/[\w.-]+/[\w-]+(?:\.js)?|\(c\) (?:19|20)\d\d \w+"
+                     r"|\b(?:adapted|ported|copied|borrowed|taken) from (?:https?://[\w.-]+|[\w.]+)", re.I)
+
+
+def test_jeder_hinweis_auf_fremden_code_ist_beurteilt(echter_bau):
+    """Sieht nur, was die Quellen selbst nennen. Der Hilfscode von vite trägt im npm-Paket keinen Hinweis."""
+    quellen = _npm_quellen(echter_bau)
+    module = KOSMOVIS / "node_modules"
+    # Die Shader liegen im Bündel als Text; ihre Kommentare fehlen im npm-Bau und stehen nur in src/.
+    for datei in (module / "three" / "src" / "renderers" / "shaders").rglob("*.js"):
+        quellen[str(datei.relative_to(module))] = datei.read_text(encoding="utf-8")
+    # Eine Abspaltung sagt es im README.
+    for name in _liste(_notice()):
+        text = (module / name / "README.md").read_text(encoding="utf-8")
+        quellen[f"{name}/README.md"] = "\n".join(
+            z for z in text.splitlines() if re.search(r"\bfork(ed)? (from|of)\b", z, re.I))
+    bekannt = {b.lower() for b in BEURTEILT}
+    offen = {h: q for q, text in quellen.items() for h in HINWEIS.findall(text) if h.lower() not in bekannt}
+    assert not offen, (f"Hinweise auf fremden Code ohne Urteil: {offen}. Lizenz lesen, dann NOTICE und "
+                       "BEURTEILT nachführen.")
+    assert "github.com/toji/gl-matrix" in HINWEIS.findall(quellen["three/build/three.core.js"]), (
+        "Die Suche greift nicht mehr.")
 
 
 # ==================================================================== Das gebaute Archiv und das Rad
@@ -254,6 +392,7 @@ def test_das_rad_im_archiv_traegt_name_fassung_vermerk_und_lizenztext(archive):
     assert {n: f for n, (f, _) in liste.items() if n not in BAUHILFE} == _ausgeliefert(KOSMOVIS)
     assert BAUHILFE <= set(liste)
     _pruefe_text(notice)
+    assert notice == _notice(), "Das Rad trägt ein anderes NOTICE als das Repo."
 
 
 def test_zwei_bauten_ergeben_dieselbe_pruefsumme(archive):
