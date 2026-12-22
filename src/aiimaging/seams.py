@@ -1256,11 +1256,19 @@ def _starte_beaufsichtigt(cmd: list[str], timeout, *, _uhr=time.monotonic) -> su
                 letzter[:] = [stand]
 
     faeden = [threading.Thread(target=f, daemon=True) for f in (lies_aus, lies_fehler)]
+    gesehen = None
+
+    def melde_weiter(stand: dict) -> None:
+        if melder is not None:
+            try:
+                melder(dict(stand))
+            except Exception:              # noqa: BLE001 — ein Melder hält nichts an
+                pass
+
     try:
         for faden in faeden:
             faden.start()
         beginn = seit = _uhr()
-        gesehen = None
         while True:
             try:
                 prozess.wait(timeout=AUFSICHT_TAKT_S)
@@ -1271,11 +1279,7 @@ def _starte_beaufsichtigt(cmd: list[str], timeout, *, _uhr=time.monotonic) -> su
             stand = letzter[0] if letzter else None
             if stand != gesehen:
                 gesehen, seit = stand, jetzt
-                if melder is not None:
-                    try:
-                        melder(dict(stand))
-                    except Exception:      # noqa: BLE001 — ein Melder hält nichts an
-                        pass
+                melde_weiter(stand)
             still = schritt_s if stand and stand["phase"] in ("oeffnen", "schreiben") else stille_s
             if jetzt - seit > still:
                 raise IfcStillstand(_satz_stillstand(jetzt - seit, stand))
@@ -1290,6 +1294,8 @@ def _starte_beaufsichtigt(cmd: list[str], timeout, *, _uhr=time.monotonic) -> su
         for faden in faeden:
             if faden.ident is not None:
                 faden.join(timeout=5)
+    if letzter and letzter[0] != gesehen:        # was zwischen zwei Blicken noch kam (A1406)
+        melde_weiter(letzter[0])
     return subprocess.CompletedProcess(
         cmd, prozess.returncode, b"".join(aus).decode("utf-8", errors="replace"),
         "".join(fehler))

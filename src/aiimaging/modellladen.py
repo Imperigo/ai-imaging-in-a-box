@@ -46,8 +46,9 @@ from __future__ import annotations
 import errno
 import json
 import logging
+import os
 import re
-import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -55,6 +56,11 @@ import unicodedata
 from pathlib import Path
 
 from aiimaging import arbeitsgang, importeur, projekt, seams
+
+try:
+    import fcntl                        # POSIX: Heim-PC und Mac
+except ImportError:
+    fcntl = None
 
 __all__ = [
     "GESCHLOSSENE_FORMATE", "angefangen", "GROESSTE_DATEI_BYTE", "ModellLadenError", "NEUE_FASSUNG",
@@ -87,13 +93,20 @@ MAPPEN_ORDNER_NAME = "Visbox-Mappen"
 
 def mappen_ordner() -> Path:
     """Der Rückfall-Ordner: :data:`MAPPEN_ORDNER_ENV`, sonst ``~/Visbox-Mappen``."""
-    import os                                                  # noqa: PLC0415
     gesetzt = os.environ.get(MAPPEN_ORDNER_ENV, "").strip()
     return Path(gesetzt).expanduser() if gesetzt else Path.home() / MAPPEN_ORDNER_NAME
 
 #: So heisst eine Quelldatei, solange sie geschrieben wird: Bricht das ab, ist zu sehen, dass sie
 #: nicht ganz ist (A1406).
 _TEIL = ".teil"
+
+
+def _teilname(dateiname: str) -> str:
+    """``dateiname`` samt :data:`_TEIL`. Mehr als 255 Byte nimmt kaum eine Platte an; dann fehlt so viel vom
+    Stamm, dass es passt, und die Endung bleibt lesbar."""
+    ende = Path(dateiname).suffix + _TEIL
+    stamm = Path(dateiname).stem.encode("utf-8")[:255 - len(ende.encode("utf-8"))]
+    return stamm.decode("utf-8", "ignore") + ende
 
 #: Höchstens so viele Zeichen hat ein Mappenname — ein Dateiname kann beliebig lang sein,
 #: ein Ordnername auf manchen Platten nicht.
@@ -241,6 +254,90 @@ _IM_GANG: set[Path] = set()
 #: Was ein Laden ausser der Quelldatei in eine neue Mappe legt, bevor die Projektdatei steht.
 _BEIM_LADEN = re.compile(r"modell\.glb(?:\.teil)?|modell_import\.json|tmp\w{8}\.tmp")
 
+#: Was der Dateimanager beim blossen Ansehen in einen Ordner legt. Es zählt nicht als fremder Inhalt und wird
+#: nie gelöscht.
+_VOM_DATEIMANAGER = (".DS_Store", ".directory")
+
+
+def _inhalt(ordner: Path) -> list[Path]:
+    return [p for p in ordner.iterdir() if p.name not in _VOM_DATEIMANAGER]
+
+
+def _halte(ordner: Path) -> int | bool | None:
+    """Den Quellordner einer Mappe für dieses Laden halten: So sieht eine zweite Visbox, dass es noch läuft.
+    Das Betriebssystem gibt ihn frei, wenn der Prozess endet, auch hart. ``False``: Ein anderes Laden hält
+    ihn. ``None``: Hier lässt sich nichts halten (Windows, manche Netzlaufwerke)."""
+    if fcntl is None:
+        return None
+    griff = None
+    try:
+        griff = os.open(ordner, os.O_RDONLY)
+        for _ in range(20):                 # wer nur nachsieht (:func:`_wird_geladen`), hält ihn kurz
+            try:
+                fcntl.flock(griff, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return griff
+            except BlockingIOError:
+                time.sleep(0.05)
+        os.close(griff)
+        return False
+    except OSError:
+        if griff is not None:
+            os.close(griff)
+        return None
+
+
+def _wird_geladen(ordner: Path) -> bool:
+    if fcntl is None:
+        return False
+    griff = os.open(ordner, os.O_RDONLY)
+    try:
+        fcntl.flock(griff, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    finally:
+        os.close(griff)
+    return False
+
+
+def _spur(datei: Path) -> tuple | None:
+    """Woran sich zeigt, ob eine Datei noch dieselbe ist. ``ctime`` lässt sich nicht mitkopieren."""
+    try:
+        s = datei.lstat()
+    except OSError:
+        return None
+    return (s.st_ino, s.st_ctime_ns, s.st_size) if stat.S_ISREG(s.st_mode) else None
+
+
+def _vom_umwandler(mappe: Path, vorher: dict, fremd: list) -> list[Path]:
+    """Was der Umwandler in diesem Versuch geschrieben hat, belegt und nicht am Namen erkannt: sein Bericht,
+    die glb, die der Bericht nennt, und eine, die mitten im Schreiben abbrach. Der IFC-Umwandler legt keinen
+    Bericht ab, meldet aber, wann er schreibt; ``fremd`` hält fest, was dann schon dalag (leer: nie gemeldet)."""
+    glb, bericht = mappe / "modell.glb", mappe / "modell_import.json"
+    spur_glb, spur_bericht = _spur(glb), _spur(bericht)
+    eigene, nennt_glb = [], False
+    try:
+        if spur_bericht and spur_bericht != vorher.get(bericht.name):
+            text = bericht.read_text(encoding="utf-8")
+            inhalt = json.loads(text) if text.strip() else {"status": None, "glb_path": None}
+            if isinstance(inhalt, dict) and {"status", "glb_path"} <= inhalt.keys():
+                eigene.append(bericht)
+                # Der Bericht entsteht nach der glb. Eine jüngere hat jemand anderes hingelegt.
+                nennt_glb = inhalt["glb_path"] == str(glb) and spur_glb and spur_glb[1] <= spur_bericht[1]
+    except (OSError, ValueError):
+        pass
+    try:
+        if spur_glb and spur_glb != vorher.get(glb.name):
+            with glb.open("rb") as datei:
+                kopf = datei.read(12)
+            halb = not kopf or (kopf[:4] == b"glTF" and int.from_bytes(kopf[8:12], "little") != spur_glb[2])
+            if nennt_glb or halb or (fremd and spur_glb not in fremd):
+                eigene.append(glb)
+    except OSError:
+        pass
+    return eigene
+
 
 def angefangen(mappe) -> dict | None:
     """Eine Mappe, in der das Laden abgebrochen wurde: ``{"datei", "quelle", "satz"}``, sonst ``None``.
@@ -252,14 +349,14 @@ def angefangen(mappe) -> dict | None:
         if mappe.resolve() in _IM_GANG or (mappe / QUELLORDNER).is_symlink():
             return None
         if any(p.name != QUELLORDNER and not (_BEIM_LADEN.fullmatch(p.name) and p.is_file())
-               for p in mappe.iterdir()):
+               for p in _inhalt(mappe)):
             return None
-        (fassung,) = (mappe / QUELLORDNER).iterdir()
-        (quelle,) = fassung.iterdir()
+        (fassung,) = _inhalt(mappe / QUELLORDNER)
+        (quelle,) = _inhalt(fassung)
         ganz = not quelle.name.endswith(_TEIL)
         datei = quelle.name if ganz else quelle.name[:-len(_TEIL)]
         if (fassung.name != "f1" or fassung.is_symlink() or quelle.is_symlink() or not quelle.is_file()
-                or not importeur.kann_importieren(Path(datei).suffix.lower())):
+                or not importeur.kann_importieren(Path(datei).suffix.lower()) or _wird_geladen(fassung)):
             return None
     except (OSError, ValueError):                 # nicht genau ein Eintrag, oder nicht lesbar
         return None
@@ -276,7 +373,7 @@ def _angefangene_mappe(eltern: Path, dateiname: str, inhalt: bytes) -> Path | No
         if not mappe.exists():
             return None
         offen = angefangen(mappe)
-        if offen and offen["datei"] == dateiname:
+        if offen and offen["ablage"].name in (dateiname, _teilname(dateiname)):
             try:
                 da = offen["ablage"].read_bytes()
             except OSError:
@@ -452,6 +549,7 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         except OSError as fehler:
             return _fehler(importeur.satz_zum_fehlschlag(dateiname, fehler), herkunft=herkunft)
     mappe, ersetzen = ziel_fuer(eltern, dateiname, ersetzbar=ersetzbar)
+    gewaehlt = wieder_in
     if wieder_in is None and not ersetzen:
         wieder_in = _angefangene_mappe(eltern, dateiname, inhalt)
     gleich = False
@@ -480,24 +578,48 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             mappe, gleich = gemeint, bool(inhaltsgleich)
         if ersetzen and not gleich and antwort == NEUE_MAPPE:
             mappe, ersetzen = _freier_name(eltern, dateiname), False
+    sperre = None
     if wieder_in is not None:
-        mappe, ersetzen = Path(wieder_in), False
+        # NOCH EINMAL NACHSEHEN, jetzt mit der Sperre: Eine andere Visbox kann eben begonnen haben oder fertig sein.
+        sperre = _halte(Path(wieder_in) / QUELLORDNER / "f1")
+        if sperre is False or (Path(wieder_in) / projekt.PROJEKTDATEI).exists():
+            if sperre:
+                os.close(sperre)
+            if gewaehlt is not None:
+                return _fehler("Diese Mappe lädt gerade eine andere Visbox, oder sie ist eben fertig geworden. "
+                               "Öffne sie in ein paar Minuten noch einmal.", herkunft=herkunft)
+            wieder_in = sperre = None
+        else:
+            mappe, ersetzen = Path(wieder_in), False
     fassung = (projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1) if ersetzen else 1
     neu_angelegt = False
     ablage: Path | None = None
-    vorher = set() if wieder_in is None else {p.name for p in mappe.iterdir()}
+    vorher = {} if wieder_in is None else {p.name: _spur(p) for p in mappe.iterdir()}
+    geschrieben: dict[Path, tuple | None] = {}
+    fremd: list[tuple | None] = []
 
-    def raeume() -> None:
-        """Nur, was dieses Laden selbst angelegt hat (A1435). In einer angefangenen Mappe bleibt die
-        Quelldatei, damit sie sich noch einmal laden lässt (A1406)."""
-        if wieder_in is not None:
-            for p in mappe.iterdir():
-                if p.name not in vorher and p.is_file():
-                    p.unlink(missing_ok=True)
-        elif neu_angelegt:
-            _raeume_auf(mappe)
-        elif ablage:
-            arbeitsgang.raeume_ordner(ablage)
+    def raeume() -> str:
+        """Nur, was dieser Versuch selbst geschrieben hat (A1435, A1406), und nichts, sobald in der Mappe die
+        Projektdatei eines anderen liegt. Beim erneuten Laden bleibt die Quelldatei. Bleibt darum eine neue
+        Mappe liegen, kommt der Satz dazu zurück."""
+        weg = [d for d, spur in geschrieben.items() if spur and _spur(d) == spur]
+        if not ersetzen:
+            projektdatei = mappe / projekt.PROJEKTDATEI
+            if projektdatei.exists() and projektdatei not in weg:
+                return ""
+            weg += _vom_umwandler(mappe, vorher, fremd)
+            offen = {mappe / "modell.glb", mappe / "modell_import.json"} - set(weg)
+            if wieder_in is not None or any(d.exists() for d in offen):
+                weg = [d for d in weg if d.parent == mappe]      # die Quelldatei bleibt, es lässt sich nachholen
+        for datei in weg:
+            _still(datei.unlink)
+        if ablage and wieder_in is None:
+            for ordner in [ablage, ablage.parent, *([mappe] if neu_angelegt else [])]:
+                _still(ordner.rmdir)                             # nur, wenn sonst nichts darin liegt
+        reste = sorted(p.name for p in mappe.rglob("*") if p.is_file() and p not in geschrieben
+                       and p.name not in _VOM_DATEIMANAGER) if neu_angelegt else []
+        return (f" Die Mappe «{mappe.name}» bleibt liegen: Darin ist «{reste[0]}», und ob das von Visbox stammt, "
+                f"ist nicht sicher." if reste else "")
 
     def melde(schritt: str, satz: str, **mehr) -> None:
         if melder is not None:
@@ -516,6 +638,10 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             melde("raeume", "Die Räume der IFC werden gelesen …")
 
     def umwandlung(stand: dict) -> None:
+        if stand["phase"] == "schreiben" and not fremd:
+            # Die Meldung kommt einen Augenblick nach dem Beginn an: Eine eben entstandene glb ist die eigene.
+            spur = _spur(mappe / "modell.glb")
+            fremd.append(spur if spur and spur[1] < time.time_ns() - 10**9 else None)
         fertig, gesamt = stand["fertig"], stand["gesamt"]
         if stand["phase"] == "bauteile" and gesamt:
             melde("umwandeln", f"IFC wird umgewandelt: {fertig} von {gesamt} Bauteilen fertig.",
@@ -529,22 +655,33 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
 
     beginn = time.monotonic()
     melde("ablegen", "Die Datei wird in die Mappe gelegt …")
-    im_gang = mappe.resolve()
-    _IM_GANG.add(im_gang)
+    im_gang = None
     try:
         mappe.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            mappe.mkdir()
-            neu_angelegt = True
-        except FileExistsError:
-            pass
+        while not ersetzen and wieder_in is None and not neu_angelegt:
+            try:
+                mappe.mkdir()
+                neu_angelegt = True
+            except FileExistsError:                 # eine andere Visbox war schneller
+                frei = _freier_name(eltern, dateiname)
+                if frei == mappe:                   # ein Verweis ins Leere: Das Anlegen nennt gleich den Grund
+                    break
+                mappe = frei
         ablage = (arbeitsgang.neuer_ordner(mappe / QUELLORDNER, f"f{fassung}") if wieder_in is None
                   else mappe / QUELLORDNER / f"f{fassung}")
+        if wieder_in is None:
+            sperre = _halte(ablage)
+        im_gang = mappe.resolve()
+        _IM_GANG.add(im_gang)
         quelle = ablage / dateiname
         if wieder_in is None or not quelle.exists():
-            teil = ablage / (dateiname + _TEIL)
-            teil.write_bytes(inhalt)
+            teil = ablage / _teilname(dateiname)
+            try:
+                teil.write_bytes(inhalt)
+            finally:
+                geschrieben[teil] = _spur(teil)
             teil.replace(quelle)
+            geschrieben[quelle] = _spur(quelle)
         with seams.aufsicht(umwandlung):
             if ersetzen:
                 ergebnis = arbeitsgang.ersetze_modell(mappe, quelle, timeout=timeout,
@@ -554,40 +691,44 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
                 ergebnis = arbeitsgang.lege_an(mappe, quelle, name=mappe.name, timeout=timeout,
                                                melder=schritte, _starte=_starte)
                 angenommen = ergebnis["import_bericht"]["status"] == "ok"
+                geschrieben[mappe / projekt.PROJEKTDATEI] = _spur(mappe / projekt.PROJEKTDATEI)
+        # EIN WEG, DER «FERTIG» SAGT UND IM EIGENEN BERICHT «FEHLER»: nicht angenommen.
+        # (Nur bei einer neuen Mappe: eine ersetzte ist dann schon geschrieben, und ihr
+        # die Datei unter den Fuessen wegzuziehen, waere schlimmer.)
+        innen = (ergebnis["import_bericht"].get("bericht") or {}).get("status")
+        verworfen = angenommen and not ersetzen and innen not in (None, "ok")
+        if verworfen or not angenommen:
+            bleibt = raeume()                       # solange die Sperre noch hält
     except (arbeitsgang.ArbeitsgangError, projekt.ProjektError) as fehler:
-        raeume()
+        bleibt = raeume()
         protokolliere(fehler)
         satz = str(fehler).replace(str(mappe), f"«{mappe.name}»")
-        return _fehler(importeur.SATZ_UNERWARTET if _nennt_pfad(satz) else satz,
+        return _fehler((importeur.SATZ_UNERWARTET if _nennt_pfad(satz) else satz) + bleibt,
                        herkunft=herkunft)
     except (importeur.ImporteurError, seams.SeamError, OSError, UnicodeError,
             subprocess.SubprocessError) as fehler:
         # A1292: derselbe Satz wie bei «Anlegen» (A1196), auch bei Fristablauf (dort blieb die
         # halbe Mappe liegen). UnicodeError: eine Ausgabe des Werkzeugs, die kein UTF-8 ist.
-        raeume()
+        bleibt = raeume()
         protokolliere(fehler)
         if isinstance(fehler, OSError) and fehler.errno in (errno.ENOSPC, errno.EDQUOT):
-            return _fehler(satz_dateifehler(fehler), herkunft=herkunft)      # A1339: volle Platte
+            return _fehler(satz_dateifehler(fehler) + bleibt, herkunft=herkunft)      # A1339: volle Platte
         satz = importeur.satz_zum_fehlschlag(dateiname, fehler)
         if importeur.NEU_AUSGEBEN.split(":")[0] not in satz:
             satz = f"{satz}. {importeur.NEU_AUSGEBEN}"
-        return _fehler(satz, herkunft=herkunft)
+        return _fehler(satz + bleibt, herkunft=herkunft)
     finally:
         _IM_GANG.discard(im_gang)
+        if sperre:
+            os.close(sperre)
 
-    innen = (ergebnis["import_bericht"].get("bericht") or {}).get("status")
-    if angenommen and (neu_angelegt or wieder_in is not None) and innen not in (None, "ok"):
-        # EIN WEG, DER «FERTIG» SAGT UND IM EIGENEN BERICHT «FEHLER» — nicht angenommen.
-        # (Nur bei einer neuen Mappe: eine ersetzte ist dann schon geschrieben, und ihr
-        # die Datei unter den Fuessen wegzuziehen, waere schlimmer.)
-        raeume()
+    if verworfen:
         return _fehler(str((ergebnis["import_bericht"].get("bericht") or {}).get("error")
-                           or "Die Umwandlung hat kein Modell ergeben."), herkunft=herkunft)
+                           or "Die Umwandlung hat kein Modell ergeben.") + bleibt, herkunft=herkunft)
     if not angenommen:
         bericht = ergebnis["import_bericht"]
-        raeume()
         satz = " ".join(t for t in (bericht.get("grund"), bericht.get("naechster_schritt")) if t)
-        return _fehler(satz or "Die Datei kam nicht durch.", herkunft=herkunft)
+        return _fehler((satz or "Die Datei kam nicht durch.") + bleibt, herkunft=herkunft)
 
     # NUR DIE INHALTSGLEICHE VORIGE RAEUMEN (A1339); jede andere Fassung bleibt liegen.
     if gleich:
@@ -672,5 +813,8 @@ def _durchgereicht_untauglich(endung: str, inhalt: bytes) -> str | None:
     return None
 
 
-def _raeume_auf(ordner: Path) -> None:
-    shutil.rmtree(ordner, ignore_errors=True)
+def _still(tu) -> None:
+    try:
+        tu()
+    except OSError:
+        pass
