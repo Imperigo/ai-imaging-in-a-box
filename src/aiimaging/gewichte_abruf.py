@@ -837,9 +837,9 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
                          f"unverändert. {NEU_STARTEN}.", weiter=True)
         if ziel.is_dir():
             ziel.rmdir()           # leer, sonst wäre er oben nicht «fehlt»
-        if _fremder_ort(halb):
+        # Der ganze Ordner zieht um: nur Geprüftes darf mit, und nichts Eingehängtes.
+        if not _nur_dateien(halb, {d.pfad for d in g.dateien}):
             raise Fehler(EINGEHAENGT, weiter=True)
-        _nur_dateien(halb, {d.pfad for d in g.dateien})      # der ganze Ordner zieht um: nur Geprüftes darf mit
         if not all(_fertig(halb / d.pfad, d) for d in g.dateien):
             raise Fehler("Während des Ladens wurde das Angefangene von aussen verändert: Eine geprüfte Datei fehlt. "
                          f"Das Gewicht kam nicht in den Modellordner. {NEU_STARTEN}.", weiter=True)
@@ -858,19 +858,34 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
             _entferne(halb)
 
 
-def _nur_dateien(ordner: Path, erlaubt: set[str]) -> None:
+def _nur_dateien(ordner: Path, erlaubt: set[str], oben: Path | None = None) -> bool:
     """Alles aus ``ordner`` entfernen, was nicht unter ``erlaubt`` steht, samt den leeren Unterordnern (A1363).
 
-    Einem Verweis wird nicht gefolgt. Was sich nicht entfernen lässt, ist ein ``OSError``. Vorher muss
-    :func:`_fremder_ort` verneint sein: ``os.walk`` steigt in Eingehängtes und in Junctions ein."""
-    for ort, unterordner, dateien in os.walk(ordner, topdown=False):
-        for name in (*dateien, *unterordner):
-            p = Path(ort, name)
-            if name in unterordner and not p.is_symlink():
-                if not any(p.iterdir()):
-                    os.rmdir(p)
-            elif p.is_symlink() or not _bekannt(p, ordner, erlaubt):
+    **Der einzige Weg, auf dem der Abruf ganze Ordner räumt** (A1391). Eingehängtes und Verknüpftes betritt er
+    nicht: Es bleibt liegen, mit den Ordnern darüber, und die Antwort ist ``False``. Ein Verweis darin wird
+    entfernt, sein Ziel nicht. Was sich nicht entfernen lässt, hält das Übrige nicht auf und ist am Ende ein
+    ``OSError``."""
+    if ordner.is_symlink() or _eingehaengt(ordner):
+        return False
+    oben, sauber, fehler = oben or ordner, True, None
+    for p in list(ordner.iterdir()):
+        try:
+            if p.is_symlink():
                 os.unlink(p)
+            elif p.is_dir():
+                if not _nur_dateien(p, erlaubt, oben):
+                    sauber = False
+                elif not any(p.iterdir()):
+                    os.rmdir(p)
+            elif _eingehaengt(p):
+                sauber = False
+            elif not _bekannt(p, oben, erlaubt):
+                os.unlink(p)
+        except OSError as e:
+            fehler = fehler or e
+    if fehler:
+        raise fehler
+    return sauber
 
 
 def _bekannt(p: Path, ordner: Path, erlaubt: set[str]) -> bool:
@@ -897,7 +912,8 @@ def _eingehaengt(p: Path) -> bool:
         return True                # Windows: Junction oder eingehängtes Laufwerk; Cloud-Ordner haben das Bit nicht
     if hasattr(os, "O_PATH"):      # Linux: ismount übersieht, was vom selben Laufwerk eingehängt ist
         with contextlib.suppress(OSError):
-            return _einhaengung(p) != _einhaengung(p.parent)
+            # Der Ordner darüber darf ein Verweis sein, etwa ein Modellordner auf der grossen Platte.
+            return _einhaengung(p) != _einhaengung(p.parent.resolve())
     return os.path.ismount(p)
 
 
@@ -929,9 +945,10 @@ def _fremder_ort(ordner: Path) -> bool:
 
 
 def _entferne(ordner: Path) -> None:
-    """Einen Ordner der Werkstatt löschen; mit Eingehängtem darin bleibt er ganz (E7)."""
-    if not _fremder_ort(ordner):
-        shutil.rmtree(ordner, ignore_errors=True)
+    """Einen Ordner der Werkstatt löschen, soweit :func:`_nur_dateien` darf."""
+    with contextlib.suppress(OSError):
+        if _nur_dateien(ordner, set()):
+            ordner.rmdir()
 
 
 def _ordner_sichern(ordner: Path) -> None:
@@ -975,9 +992,10 @@ def _werkstatt(wurzel: Path, gewichte: tuple[Gewicht, ...]):
     try:
         while True:
             wurzel.mkdir(parents=True, exist_ok=True)
-            if ort.is_symlink():
+            if ort.is_symlink() or (ort.exists() and _eingehaengt(ort)):
                 raise Abgewiesen(f"Im Modellordner führt «{WERKSTATT}» an einen anderen Ort. Dorthin schreibt die "
-                                 f"Visbox nicht. Nächster Schritt: diesen Verweis entfernen und neu starten.")
+                                 "Visbox nicht. Nächster Schritt: diesen Verweis entfernen oder den Ordner aushängen, "
+                                 "dann neu starten.")
             try:
                 ort.mkdir(mode=0o700)      # kein anderes Konto tauscht hier eine geprüfte Datei aus
             except FileExistsError:
@@ -1023,18 +1041,10 @@ def _aufraeumen(ort: Path, wurzel: Path, gewichte: tuple[Gewicht, ...]) -> None:
 
     Auch in einem angefangenen Gewicht bleibt nur, was seine Tabelle kennt; eine alte Aufteilung belegte sonst Platz."""
     behalten = {g.schluessel for g in gewichte if zustand(g, wurzel) != "da" and angefangen(g, wurzel)}
-    for p in ort.iterdir():
-        if _fremder_ort(p):        # bleibt liegen; den Satz dazu sagt der Abruf
-            continue
-        if p.name in behalten:
-            pfade = [d.pfad for g in gewichte if g.schluessel == p.name for d in g.dateien]
-            with contextlib.suppress(OSError):         # vor dem Umziehen wird noch einmal streng geräumt
-                _nur_dateien(p, {pfad + endung for pfad in pfade for endung in ("", ".teil", ".stand")})
-            continue
-        if p.is_dir() and not p.is_symlink():
-            _entferne(p)
-        else:
-            p.unlink(missing_ok=True)
+    erlaubt = {f"{g.schluessel}/{d.pfad}{endung}" for g in gewichte if g.schluessel in behalten
+               for d in g.dateien for endung in ("", ".teil", ".stand")}
+    with contextlib.suppress(OSError):         # vor dem Umziehen wird noch einmal streng geräumt
+        _nur_dateien(ort, erlaubt)
 
 
 # --------------------------------------------------------------------------- zeigen und fragen
