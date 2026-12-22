@@ -453,7 +453,7 @@ def _selbsttest() -> int:
             von = len(materialwahl.BIBLIOTHEK)
             klein, gross = (sum(materialwahl.texturen(m, guete=g)["satz"] is None for m in materialwahl.BIBLIOTHEK)
                             for g in ("vorschau", "voll"))
-            return klein == von, f"Texturen für die Vorschau (1K) {klein}/{von}, für das volle Bild (2K) {gross}/{von}."
+            return klein == gross == von, f"Texturen für die Vorschau (1K) {klein}/{von}, für das volle Bild (2K) {gross}/{von}."
 
         _geprueft("Blender", blender)
         _geprueft("IFC-Umgebung", ifc)

@@ -66,6 +66,18 @@ GEMESSEN = {
     "Plaster003_1K-JPG.zip": 7879772,
     "Planks021_1K-JPG.zip": 7052612,
     "Wood090A_1K-JPG.zip": 4606245,
+    # die elf 2K-Texturen, gemessen am 22.12.2026 (A1364)
+    "Concrete037_2K-JPG.zip": 36025227,
+    "Concrete002_2K-JPG.zip": 11724528,
+    "Wood096_2K-JPG.zip": 19620619,
+    "Bricks101_2K-JPG.zip": 26589822,
+    "Bricks054_2K-JPG.zip": 27745852,
+    "Rock004_2K-JPG.zip": 29125502,
+    "Ground104_2K-JPG.zip": 34413602,
+    "Plaster002_2K-JPG.zip": 25963880,
+    "Plaster003_2K-JPG.zip": 28188021,
+    "Planks021_2K-JPG.zip": 24271542,
+    "Wood090A_2K-JPG.zip": 16878767,
 }
 
 
@@ -357,7 +369,7 @@ def test_satz2_jeder_holer_reicht_die_groesse_durch_und_lehnt_den_anhang_ab(serv
 def test_satz2_die_echte_tabelle_traegt_fuer_jede_zeile_ihre_gemessene_groesse():
     assert {f.datei: f.groesse for f in B.DATEIEN} == GEMESSEN
     assert all(isinstance(f.groesse, int) and 0 < f.groesse <= B.MAX_DATEI for f in B.DATEIEN)
-    assert len(B.DATEIEN) == 28 and B.MAX_DATEI >= max(GEMESSEN.values())
+    assert len(B.DATEIEN) == 39 and B.MAX_DATEI >= max(GEMESSEN.values())
 
 
 def test_satz2_die_tabelle_wird_auch_auf_die_groesse_geprueft(tmp_path):

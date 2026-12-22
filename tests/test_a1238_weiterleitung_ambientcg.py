@@ -64,7 +64,7 @@ def test_der_download_host_steht_in_keiner_allgemeinen_liste():
 
 def test_jede_texturadresse_der_tabelle_fuehrt_zum_paar_und_nennt_ihre_datei():
     texturen = [f for f in B.DATEIEN if f.schluessel == "material"]
-    assert len(texturen) == 11
+    assert len(texturen) == 22
     for f in texturen:
         t = urllib.parse.urlsplit(f.adresse)
         assert (t.scheme, t.hostname, t.path) == ("https", B.UMWEGE[0].von, "/get")
