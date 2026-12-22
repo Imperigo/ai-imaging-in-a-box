@@ -1133,10 +1133,38 @@ def artefakt(ablage, job_id: str, name: str) -> Path:
 #: den Abholer als systemd-Benutzertimer mit ``OnUnitInactiveSec=30s``, also 30 s nach dem
 #: Ende des vorigen Durchgangs; gemessen 30,3–30,5 s zwischen zwei Pulsen. Vier Takte
 #: lassen drei ausgefallene Durchgänge zu, bevor «steht» gemeldet wird. Ein langer Lauf
-#: ist davon nicht betroffen: Solange ein Auftrag auf ``running`` steht, heisst es
-#: «arbeitet». Bis dahin standen hier 300 s, gesetzt.
+#: ist davon nicht betroffen: Während eines Durchgangs schlägt der Puls von selbst weiter
+#: (A1303, ``abholer.HERZSCHLAG_S``). Bis dahin standen hier 300 s, gesetzt.
+#:
+#: **Seit A1303 ist das der Boden, nicht die ganze Regel.** ``visbox`` sieht alle 60 s nach,
+#: und wer ``--takt`` setzt, noch seltener. Der Puls trägt darum den gemessenen Takt, und
+#: zwischen zwei Durchgängen gelten vier davon, nie weniger als diese Zahl.
 PULS_TAKT_S = 30
 PULS_FRIST_S = 4 * PULS_TAKT_S
+
+#: Mehr als eine Woche zwischen zwei Durchgängen ist kein Takt, sondern eine kaputte Angabe.
+PULS_TAKT_MAX_S = 7 * 86400.0
+
+
+def _endliche_zahl(wert) -> float | None:
+    if isinstance(wert, bool) or not isinstance(wert, (int, float)):
+        return None
+    try:
+        wert = float(wert)
+    except OverflowError:
+        return None
+    return wert if math.isfinite(wert) else None
+
+
+def puls_sekunden(wert) -> float | None:
+    """Eine Dauer aus der Pulsdatei, oder ``None``, wenn sie keine sein kann."""
+    zahl = _endliche_zahl(wert)
+    return zahl if zahl is not None and 0 <= zahl <= PULS_TAKT_MAX_S else None
+
+
+def puls_zeit(puls) -> float | None:
+    """Wann der Puls zuletzt schlug (Sekunden seit 1970), oder ``None``."""
+    return _endliche_zahl(puls.get("zuletzt_epoch_s")) if isinstance(puls, dict) else None
 
 #: Die Zustände, die ``services.abholer.zustand`` annehmen kann.
 ABHOLER_ZUSTAENDE = ("nie_gesehen", "arbeitet", "wartet", "laeuft_leer", "steht")
@@ -1148,43 +1176,73 @@ def abholer_zustand(ablage, *, _uhr=None) -> dict:
     ================  ==========================================================
     ``nie_gesehen``   Keine Pulsdatei. Der Abholer lief nie gegen diese Ablage —
                       oder er schaut in eine andere.
-    ``arbeitet``      Ein Auftrag steht auf ``running``.
-    ``steht``         Der letzte Puls ist älter als :data:`PULS_FRIST_S`.
+    ``steht``         Der letzte Puls ist älter als die Frist (``frist_s``), auch wenn ein
+                      Auftrag auf ``running`` steht: Dann ist er mitten darin verstummt.
+    ``arbeitet``      Der Puls ist frisch, und ein Auftrag steht auf ``running``.
     ``wartet``        Er läuft und hat Aufträge gesehen, die er liegenliess — der Grund
                       steht je Auftrag in ``message``.
     ``laeuft_leer``   Er läuft und hatte nichts zu tun.
     ================  ==========================================================
+
+    ``takt_s`` (A1303) ist die gemessene Pause zwischen zwei Durchgängen, ``None``, solange
+    sie nicht bekannt ist. ``frist_s`` ist die Frist, die für diese Antwort galt:
+    :data:`PULS_FRIST_S` während eines Durchgangs, sonst vier Takte, mindestens aber
+    :data:`PULS_FRIST_S`.
     """
     if ablage is None:
         return {"zustand": "nie_gesehen", "zuletzt": None, "alter_s": None,
-                "frist_s": PULS_FRIST_S, "grund": "Keine Ablage eingestellt."}
+                "frist_s": PULS_FRIST_S, "takt_s": None, "grund": "Keine Ablage eingestellt."}
     ordner = Path(ablage)
     jetzt = (_uhr or time.time)()
     try:
         puls = json.loads((ordner / "abholer-puls.json").read_text(encoding="utf-8"))
-        zuletzt = float(puls["zuletzt_epoch_s"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, RecursionError):
+        puls = None
+    zuletzt = puls_zeit(puls)
+    if zuletzt is None:
         return {"zustand": "nie_gesehen", "zuletzt": None, "alter_s": None,
-                "frist_s": PULS_FRIST_S,
+                "frist_s": PULS_FRIST_S, "takt_s": None,
                 "grund": ("Kein Lebenszeichen des Abholers in dieser Ablage. Entweder läuft "
                           "er nicht, oder er schaut in eine andere Ablage.")}
     alter = round(max(0.0, jetzt - zuletzt), 1)
-    laeuft = bool(bruecke.offene_auftraege(ordner, nur_status=(bruecke.STATUS_RUNNING,))) \
-        if ordner.is_dir() else False
-    if laeuft:
-        zustand = "arbeitet"
-    elif alter > PULS_FRIST_S:
+    rechnend = len(bruecke.offene_auftraege(ordner, nur_status=(bruecke.STATUS_RUNNING,))) \
+        if ordner.is_dir() else 0
+    # Was beim letzten Schlag eines BEENDETEN Durchgangs schon auf `running` stand, hat ein
+    # abgestürzter Abholer liegen gelassen: `visbox` startet neu, und der neue rechnet nicht
+    # daran. Ohne diese Zahl hiesse es bis zur Waisenfrist (zwei Stunden) «arbeitet».
+    im_durchgang = puls.get("laeuft") is True
+    verlassen = 0 if im_durchgang else max(0, _endliche_zahl(puls.get("rechnend")) or 0)
+    in_arbeit = rechnend > verlassen
+    takt = puls_sekunden(puls.get("takt_s"))
+    frist = PULS_FRIST_S if im_durchgang or takt is None else max(PULS_FRIST_S, 4 * takt)
+    grund = ""
+    if alter > frist:
         zustand = "steht"
+        if in_arbeit:
+            grund = ("Der Abholer ist mitten in einem Auftrag verstummt und rechnet nicht "
+                     "weiter.")
+        elif im_durchgang:
+            grund = "Der Abholer ist mitten in einem Durchgang verstummt."
+    elif in_arbeit:
+        zustand = "arbeitet"
     elif puls.get("liegengelassen"):
         zustand = "wartet"
     else:
         zustand = "laeuft_leer"
-    return {"zustand": zustand, "zuletzt": puls.get("zuletzt"), "alter_s": alter,
-            "frist_s": PULS_FRIST_S,
-            "letzter_durchgang": {k: puls.get(k) for k in
-                                  ("gesehen", "verarbeitet", "liegengelassen", "fehler",
-                                   "waisen")},
-            "grund": ""}
+    if rechnend and not in_arbeit and zustand != "steht":
+        grund = ("Ein Auftrag steht noch auf «läuft», aber niemand rechnet daran: Der Abholer "
+                 "wurde seither neu gestartet.")
+    antwort = {"zustand": zustand, "zuletzt": puls.get("zuletzt"), "alter_s": alter,
+               "frist_s": frist, "takt_s": takt,
+               "letzter_durchgang": {k: puls.get(k) for k in
+                                     ("gesehen", "verarbeitet", "liegengelassen", "fehler",
+                                      "waisen")},
+               "grund": grund}
+    if im_durchgang and "gesehen" not in puls:
+        # Der allererste Durchgang läuft noch: Einen letzten, von dem zu erzählen wäre, gibt
+        # es nicht. Ihr Vertrag führt das Feld als freiwillig.
+        del antwort["letzter_durchgang"]
+    return antwort
 
 
 def gesundheit(ablage, *, _uhr=None) -> dict:

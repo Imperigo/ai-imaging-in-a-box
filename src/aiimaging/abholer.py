@@ -54,9 +54,13 @@ Abhängigkeiten: :mod:`aiimaging.bruecke` und stdlib. Kein ``bpy``, keine Oberfl
 """
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
+import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import bruecke, fortschritt, maske as maske_modul
@@ -67,6 +71,7 @@ from . import graph as _graph
 from . import innenlicht as _innenlicht
 from . import kameras as _kameras_modul
 from . import kette as _kette
+from . import knotenweg as _knotenweg
 from . import komposition as _komposition
 from . import kosmo_szene as _kosmo_szene
 from . import prompts, raumkamera as _raumkamera, render
@@ -2855,21 +2860,24 @@ def durchgang(store, *, verarbeite, fremde_freigabe_gilt: bool = False,
 
     ergebnisse = []
     gestartet = 0
-    for ordner in offen:
-        if hoechstens is not None and gestartet >= hoechstens:
-            break
-        antwort = hole_einen(ordner, verarbeite=verarbeite,
-                             fremde_freigabe_gilt=fremde_freigabe_gilt,
-                             darf_rechnen=darf_rechnen, wache_bauen=wache_bauen,
-                             beobachtungs_takt_s=beobachtungs_takt_s,
-                             quelle=quelle, speicher_frei=speicher_frei,
-                             bildeingang_karte=bildeingang_karte,
-                             karte_freigeben=karte_freigeben)
-        ergebnisse.append(antwort)
-        # Nur ein Lauf zaehlt gegen `hoechstens` — siehe Docstring (auf-20261001-230).
-        if antwort["tat"] != TAT_LIEGENGELASSEN:
-            gestartet += 1
-    verwaist = waisen(store, frist_s=waisenfrist_s, quelle=quelle, _uhr=_uhr)
+    # DER PULS SCHLAEGT AB HIER, nicht erst am Ende (A1303): Im ersten langen Lauf hiess es
+    # sonst «nie gesehen», waehrend der Abholer rechnete.
+    with _Herzschlag(store, _uhr=_uhr) as herz:
+        for ordner in offen:
+            if hoechstens is not None and gestartet >= hoechstens:
+                break
+            antwort = hole_einen(ordner, verarbeite=verarbeite,
+                                 fremde_freigabe_gilt=fremde_freigabe_gilt,
+                                 darf_rechnen=darf_rechnen, wache_bauen=wache_bauen,
+                                 beobachtungs_takt_s=beobachtungs_takt_s,
+                                 quelle=quelle, speicher_frei=speicher_frei,
+                                 bildeingang_karte=bildeingang_karte,
+                                 karte_freigeben=karte_freigeben)
+            ergebnisse.append(antwort)
+            # Nur ein Lauf zaehlt gegen `hoechstens` — siehe Docstring (auf-20261001-230).
+            if antwort["tat"] != TAT_LIEGENGELASSEN:
+                gestartet += 1
+        verwaist = waisen(store, frist_s=waisenfrist_s, quelle=quelle, _uhr=_uhr)
 
     bericht = {
         "gesehen": len(ergebnisse),
@@ -2881,7 +2889,8 @@ def durchgang(store, *, verarbeite, fremde_freigabe_gilt: bool = False,
         "waisen": verwaist,
         "ergebnisse": ergebnisse,
     }
-    bericht["puls"] = schreibe_puls(store, bericht, _uhr=_uhr)
+    bericht["puls"] = schreibe_puls(store, bericht, takt=herz.takt,
+                                   anderer_lebt=herz.anderer_lebt, _uhr=_uhr)
     return bericht
 
 
@@ -2889,8 +2898,95 @@ def durchgang(store, *, verarbeite, fremde_freigabe_gilt: bool = False,
 DATEI_PULS = "abholer-puls.json"
 SCHEMA_PULS = "aiimaging.abholer-puls/v1"
 
+#: Wie oft der Puls während eines Durchgangs schlägt (A1303). Eine Setzung: Die Frist des
+#: Lesers (``knotenweg.PULS_FRIST_S``, 120 s) lässt damit sieben ausgefallene Schläge zu.
+HERZSCHLAG_S = 15.0
 
-def schreibe_puls(store, bericht: dict, *, _uhr=None) -> str:
+#: Die Zählungen eines beendeten Durchgangs, wie sie in der Pulsdatei stehen.
+PULS_ZAHLEN = ("gesehen", "verarbeitet", "liegengelassen", "fehler", "waisen")
+
+#: Bis zu welcher Pause schon **ein** Abstand als Takt gilt. Darüber braucht es zwei: Sonst
+#: gälte die Nacht, in der der Rechner aus war, als Takt, und ein Absturz fiele tagelang
+#: nicht auf.
+TAKT_EINZELN_S = 600.0
+
+
+class _Herzschlag:
+    """Schreibt den Puls, solange ein Durchgang läuft: sofort und dann alle ``HERZSCHLAG_S``.
+
+    Ein eigener Faden, weil ``verarbeite`` für Minuten nicht zurückkehrt. Er endet mit dem
+    Prozess (``daemon``): Stirbt der Abholer, verstummt der Puls, und genau das ist die
+    Aussage. Die Zählungen bleiben die des letzten beendeten Durchgangs.
+
+    ``takt`` hält ``{takt_s, abstand_s}``. **Gemessen, nicht übergeben:** Der Abholer ist je
+    Durchgang ein neuer Prozess, den ``visbox``, ein systemd-Timer oder ein Mensch startet;
+    keiner davon sagt ihm seinen Takt. Der Takt ist die Pause zwischen dem Ende des vorigen
+    Durchgangs und dem Beginn dieses, und zwar die **kürzere** der letzten zwei.
+    """
+
+    def __init__(self, store, *, _uhr=None):
+        self._store, self._uhr = store, _uhr
+        self._halt = threading.Event()
+        self._faden: threading.Thread | None = None
+        vorher = _lies_puls(store)
+        self._zahlen = {k: vorher[k] for k in PULS_ZAHLEN if type(vorher.get(k)) is int}
+        jetzt = (_uhr or time.time)()
+        self.takt = _miss_takt(vorher, jetzt)
+        # Ein zweiter Abholer an derselben Ablage schlägt gerade noch: Was auf `running`
+        # steht, gehört ihm und ist nicht verlassen.
+        schlag = _knotenweg.puls_zeit(vorher)
+        self.anderer_lebt = (vorher.get("laeuft") is True and schlag is not None
+                             and jetzt - schlag <= 2 * HERZSCHLAG_S)
+
+    def __enter__(self):
+        self._schlage()
+        self._faden = threading.Thread(target=self._lauf, name="abholer-puls", daemon=True)
+        try:
+            self._faden.start()
+        except RuntimeError:            # kein Faden mehr zu haben: dann ohne Herzschlag
+            self._faden = None
+        return self
+
+    def __exit__(self, *_):
+        self._halt.set()
+        if self._faden is not None:
+            self._faden.join()          # sonst überschriebe ein später Schlag den Endpuls
+
+    def _lauf(self):
+        while not self._halt.wait(HERZSCHLAG_S):
+            self._schlage()
+
+    def _schlage(self):
+        _schreibe_pulsdatei(self._store, {"laeuft": True, **self._zahlen, **self.takt},
+                            _uhr=self._uhr)
+
+
+def _lies_puls(store) -> dict:
+    """Der letzte Puls, oder ein leeres Wörterbuch. Eine kaputte Datei ist kein Puls."""
+    try:
+        puls = json.loads((Path(store) / DATEI_PULS).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return puls if isinstance(puls, dict) else {}
+
+
+def _miss_takt(vorher: dict, jetzt: float) -> dict:
+    """``{takt_s, abstand_s}`` aus dem vorigen Puls und dem Beginn dieses Durchgangs."""
+    alt = _knotenweg.puls_sekunden(vorher.get("abstand_s"))
+    zuletzt = _knotenweg.puls_zeit(vorher)
+    if vorher.get("laeuft") or zuletzt is None:
+        # Der vorige Durchgang ist abgestürzt; wann er endete, weiss niemand.
+        return {"takt_s": _knotenweg.puls_sekunden(vorher.get("takt_s")), "abstand_s": alt}
+    neu = _knotenweg.puls_sekunden(round(jetzt - zuletzt, 1))
+    if neu is None:                                 # Uhr zurückgestellt oder Monate Pause
+        return {"takt_s": _knotenweg.puls_sekunden(vorher.get("takt_s")), "abstand_s": alt}
+    if alt is not None:
+        return {"takt_s": min(alt, neu), "abstand_s": neu}
+    return {"takt_s": neu if neu <= TAKT_EINZELN_S else None, "abstand_s": neu}
+
+
+def schreibe_puls(store, bericht: dict, *, takt: dict | None = None, anderer_lebt: bool = False,
+                  _uhr=None) -> str:
     """Nach JEDEM Durchgang ein Lebenszeichen in den Ablageort — auch nach einem leeren.
 
     **Der Anlass (B161/B8):** KosmoOrbit fragte, was der Abholer meldet, wenn er läuft,
@@ -2903,15 +2999,37 @@ def schreibe_puls(store, bericht: dict, *, _uhr=None) -> str:
     Auftragsinhalte. Gelesen wird sie von :func:`aiimaging.knotenweg.gesundheit` und —
     als Vorschlag — von ihrer Brücke.
 
+    Seit A1303 schlägt der Puls auch **während** eines Durchgangs (:class:`_Herzschlag`,
+    ``laeuft: true``); dieser hier ist der letzte Schlag. ``rechnend`` zählt die Aufträge,
+    die danach noch auf ``running`` stehen: An ihnen rechnet dieser Abholer nicht, und mit
+    ``anderer_lebt`` bleibt die Zahl null, weil ein zweiter es tut.
+
     Returns:
         ``"geschrieben"`` oder ein Satz, warum nicht. Nie eine Ausnahme: Ein Puls, der den
         Durchgang umwirft, wäre ein Lebenszeichen, das tötet.
     """
-    import json as _json  # noqa: PLC0415
-    from datetime import datetime, timezone  # noqa: PLC0415
+    try:
+        rechnend = 0 if anderer_lebt else len(
+            bruecke.offene_auftraege(store, nur_status=(bruecke.STATUS_RUNNING,)))
+    except (OSError, ValueError):
+        rechnend = 0
+    return _schreibe_pulsdatei(store, {
+        "laeuft": False,
+        **{k: bericht[k] for k in PULS_ZAHLEN if k != "waisen"},
+        "waisen": len(bericht["waisen"] or ()),
+        "rechnend": rechnend,
+        **(takt or {"takt_s": None, "abstand_s": None}),
+    }, _uhr=_uhr)
 
+
+def _schreibe_pulsdatei(store, inhalt: dict, *, _uhr=None) -> str:
+    """Schreibt die Pulsdatei in einem Zug. ``"geschrieben"`` oder ein Satz, nie eine Ausnahme."""
     ordner = Path(store)
-    if not ordner.is_dir():
+    try:
+        da = ordner.is_dir()
+    except OSError:                     # der Weg dorthin ist nicht (mehr) lesbar
+        da = False
+    if not da:
         # Den Ablageort NICHT anlegen: Ein Abholer, der in die falsche Ablage schaut, soll
         # dort keinen Puls hinterlassen, der nach «alles in Ordnung» aussieht.
         return "nicht geschrieben: Ablageort fehlt"
@@ -2921,19 +3039,21 @@ def schreibe_puls(store, bericht: dict, *, _uhr=None) -> str:
         "zuletzt": datetime.fromtimestamp(jetzt, tz=timezone.utc).isoformat(
             timespec="seconds").replace("+00:00", "Z"),
         "zuletzt_epoch_s": round(jetzt, 3),
-        "gesehen": bericht["gesehen"],
-        "verarbeitet": bericht["verarbeitet"],
-        "liegengelassen": bericht["liegengelassen"],
-        "fehler": bericht["fehler"],
-        "waisen": len(bericht["waisen"] or ()),
+        **inhalt,
     }
-    ziel = ordner / DATEI_PULS
-    zwischen = ordner / (DATEI_PULS + ".schreibt")
+    # JE PROZESS EIN EIGENER ZWISCHENNAME: Zwei Abholer an derselben Ablage schrieben sonst in
+    # dieselbe Zwischendatei, und der eine schöbe die halbe Datei des anderen an ihren Platz.
+    zwischen = ordner / f"{DATEI_PULS}.{os.getpid()}.schreibt"
     try:
-        zwischen.write_text(_json.dumps(puls, ensure_ascii=False), encoding="utf-8")
-        zwischen.replace(ziel)
+        zwischen.write_text(json.dumps(puls, ensure_ascii=False), encoding="utf-8")
+        zwischen.replace(ordner / DATEI_PULS)
     except OSError as fehler:
-        return f"nicht geschrieben: {type(fehler).__name__}: {fehler}"
+        try:
+            zwischen.unlink(missing_ok=True)
+        except OSError:
+            pass
+        # OHNE den Pfad, den ``str(fehler)`` mitbrächte (Regel 3).
+        return f"nicht geschrieben: {type(fehler).__name__}: {fehler.strerror or 'ohne Angabe'}"
     return "geschrieben"
 
 
