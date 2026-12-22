@@ -108,6 +108,7 @@ import errno
 import hashlib
 import hmac
 import html
+import http.client
 import io
 import math
 import importlib.util
@@ -197,7 +198,7 @@ KOPPELSEITE = """<!DOCTYPE html>
 <body>
 <main>
   <h1>Dieses Gerät verbinden</h1>
-  <p>Die sechsstellige Zahl steht im Fenster, in dem __NAME__ auf dem Rechner gestartet wurde.</p>
+  <p id="woher">Die sechsstellige Zahl steht im Fenster, in dem __NAME__ auf dem Rechner gestartet wurde.</p>
   <input id="zahl" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
          pattern="[0-9]*" aria-label="Sechsstellige Zahl">
   <button id="los" type="button">Verbinden</button>
@@ -213,12 +214,22 @@ KOPPELSEITE = """<!DOCTYPE html>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+// Der lange Schlüssel steht im Link hinter «#». Diesen Teil schickt der Browser nie an den Server;
+// hier kommt er auch aus der Adresszeile und dem Verlauf.
+const schluessel = location.hash.slice(1);
+// Ein neuer Link im selben Fenster ändert nur den Teil hinter «#»; von selbst lädt da nichts neu.
+addEventListener("hashchange", () => location.reload());
+if (schluessel) {
+  history.replaceState(null, "", location.pathname);
+  $("zahl").hidden = true;
+  $("woher").textContent = "Der Link enthält alles Nötige. Er gilt kurz und für ein Gerät.";
+}
 async function verbinden() {
   $("satz").className = ""; $("satz").textContent = "prüft …";
   try {
     const antwort = await fetch("/api/verbinden", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({pin: $("zahl").value}),
+      body: JSON.stringify(schluessel ? {schluessel} : {pin: $("zahl").value}),
     });
     const d = await antwort.json();
     const gut = d.verbunden === true;
@@ -824,6 +835,41 @@ def erneuere_kennwort(datei) -> None:
     except OSError as fehler:
         raise FlaechenError(f"Das Kennwort ist nicht erneuert ({fehler.strerror}). Es gilt weiter "
                             f"das alte.") from fehler
+
+
+SATZ_SCHLUESSEL_GILT_NICHT = "Das hat nicht geklappt. Hol am Heim-PC einen neuen Link."
+
+
+def hole_koppel_link(datei, anschluss: int) -> str:
+    """Den laufenden Dienst um einen Schlüssel bitten (``--koppel-link``, A1482).
+
+    Wer die Kennwortdatei lesen darf, sitzt am Heim-PC. Der Dienst selbst zeigt den Schlüssel nie an:
+    Sein Fenster ist ein Protokoll.
+    """
+    try:
+        kennwort = Path(datei).expanduser().read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as fehler:
+        raise FlaechenError(f"Die Kennwortdatei {Path(datei).name!r} fehlt oder ist nicht lesbar.") from fehler
+    wer = base64.b64encode(f"{BENUTZER}:{kennwort}".encode()).decode()
+    leitung = http.client.HTTPConnection("127.0.0.1", anschluss, timeout=10)
+    try:
+        leitung.request("POST", WEG_KOPPLUNG, json.dumps({"schluessel": True}),
+                        {"Authorization": f"Basic {wer}", "Content-Type": "application/json"})
+        antwort = leitung.getresponse()
+        code, roh = antwort.status, antwort.read()
+    except (OSError, http.client.HTTPException) as fehler:
+        raise FlaechenError(f"{NAME} antwortet nicht unter 127.0.0.1:{anschluss}. Läuft der Dienst, und dort?") from fehler
+    finally:
+        leitung.close()
+    if code == 401:
+        raise FlaechenError("Der Dienst nimmt dieses Kennwort nicht an. Ist es die Datei, mit der er "
+                            "läuft, und ist er seit dem letzten Erneuern neu gestartet?")
+    try:
+        pfad = json.loads(roh)["pfad"]
+    except (ValueError, KeyError, TypeError) as fehler:
+        raise FlaechenError(f"{NAME} gab keinen Schlüssel heraus (Antwort {code}). Läuft dort eine ältere "
+                            f"Fassung?") from fehler
+    return pfad
 
 
 def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
@@ -2446,6 +2492,10 @@ class Flaeche(BaseHTTPRequestHandler):
     kopplung_angefordert_um = None
     #: Wie viele angeforderte Zahlen seit der letzten gebrauchten kamen (``kopplung.drossel_nach``).
     kopplung_ungenutzt = 0
+    #: Wann zuletzt eine Zahl ausgegeben wurde, gleich wem (``kopplung.ungenutzt_nach``, A1482).
+    kopplung_ausgegeben_um = None
+    #: Der lange Schlüssel des Besitzers, neben der Zahl und unabhängig von ihr (A1482).
+    schluessel_offen = None
     #: Der schon gelesene Rumpf dieser Anfrage, oder ``None`` (:meth:`_lies_rumpf_voraus`).
     _rumpf = None
     #: Ob die Kopfzeilen da sind. Danach meldet eine Frist der Leitung keine halbe Anfrage mehr.
@@ -2576,7 +2626,8 @@ class Flaeche(BaseHTTPRequestHandler):
         # aber sie laesst sich auf die Breite eines Menschen bringen.*
         if (self.command == "POST"
                 and urllib.parse.urlparse(self.path).path == WEG_VERBINDEN
-                and self.kopplung_offen is not None):
+                and (self.kopplung_offen is not None
+                     or type(self).schluessel_offen is not None)):
             return True
         # DIE ZWEITE OEFFNUNG, und sie fuehrt zur ersten (Entscheid 26, 22.09.2026): die
         # Koppelseite fuer einen Browser, der das Kennwort noch nicht hat. Ohne sie haette
@@ -2589,7 +2640,8 @@ class Flaeche(BaseHTTPRequestHandler):
         # Die Seite selbst traegt keine Daten — nur ein Zahlenfeld.
         if (self.command == "GET"
                 and urllib.parse.urlparse(self.path).path == WEG_KOPPELN
-                and self._kopplung_gilt()):
+                and (self._kopplung_gilt()
+                     or kopplung.schluessel_gilt(type(self).schluessel_offen))):
             return True
         # DIE DRITTE OEFFNUNG (Entscheid 83, 13.10.2026): Der Mac fordert eine Zahl an, die
         # AM BILDSCHIRM DES HEIM-PC erscheint. Er bekommt sie nicht zurueck — wer sie kennt,
@@ -2930,7 +2982,7 @@ class Flaeche(BaseHTTPRequestHandler):
         Seite mit einem Zahlenfeld, in das keine Zahl passt, wäre ein Bedienelement ohne
         Wirkung.
         """
-        if not self._kopplung_gilt():
+        if not (self._kopplung_gilt() or kopplung.schluessel_gilt(type(self).schluessel_offen)):
             self._fehler(f"Auf dieser HomeStation ist gerade kein Verbinden offen. {NAME} "
                          f"mit --kopplung starten, dann gilt die angezeigte Zahl zehn "
                          f"Minuten.", 404)
@@ -3622,6 +3674,17 @@ class Flaeche(BaseHTTPRequestHandler):
         *Ein Weg, über den ein Geheimnis zweimal herauskommt, ist kein Austausch, sondern
         eine Ausgabestelle.*
         """
+        if not isinstance(wunsch, dict):
+            self._fehler("Zum Verbinden braucht es die Zahl oder den Schlüssel in einem JSON-Objekt.")
+            return
+        if "schluessel" in wunsch:
+            if not kopplung.pruefe_schluessel(type(self).schluessel_offen, wunsch["schluessel"]):
+                print("  Verbinden abgelehnt: Der Schlüssel gilt nicht.")
+                self._sende({"verbunden": False, "satz": SATZ_SCHLUESSEL_GILT_NICHT}, 403)
+                return
+            print("  Ein Gerät hat sich verbunden. Der Schlüssel ist damit verbraucht.")
+            self._sende_verbunden(self._geraeteart())
+            return
         offen = type(self).kopplung_offen
         if offen is None:
             # Kann nur erreicht werden, wenn zwischen Tuer und hier die Kopplung
@@ -3647,9 +3710,12 @@ class Flaeche(BaseHTTPRequestHandler):
             return
 
         print("  Ein Gerät hat sich verbunden. Die Zahl ist damit verbraucht.")
-        if type(self).kopplung_angefordert:
-            type(self).kopplung_ungenutzt = 0
-        self._vermerke_kopplung()
+        self._sende_verbunden(self._art_der_zahl())
+
+    def _sende_verbunden(self, art) -> None:
+        """Gelungen, mit Zahl oder Schlüssel: Der Zähler beginnt neu, und das Kennwort geht hinaus."""
+        type(self).kopplung_ungenutzt = 0
+        self._vermerke_kopplung(art)
         # DER SATZ SAGT NUR, WAS DER SERVER WEISS (Befund der Durchsicht D-SERVER,
         # 22.09.2026): Hier stand «Dieses Gerät merkt sich die Anmeldung». Die App legt
         # sie in den Schluesselbund, ein Browser auf der Koppelseite nicht von selbst —
@@ -3730,8 +3796,8 @@ class Flaeche(BaseHTTPRequestHandler):
             if geraetebuch.vermerke_anfrage(type(self)._buch(), art, weg=self._geraeteweg()):
                 self._schreibe_buch(art)
 
-    def _vermerke_kopplung(self) -> None:
-        """Eine angenommene Zahl vermerken — **wenn sie einem iPad galt.**
+    def _art_der_zahl(self):
+        """Welchem Gerät die Zahl galt, für das Gerätebuch: einem iPad oder ``None``.
 
         Woran das erkennbar ist: am Kopf ``X-Geraet: ipad`` (ab 0.2.12). Fehlt er (ein
         älteres iPad), galt die Zahl einem iPad, wenn der Mac sie über ``POST /api/kopplung``
@@ -3742,6 +3808,10 @@ class Flaeche(BaseHTTPRequestHandler):
         if art is None and self._kopf(KOPF_GERAET) is None:
             if type(self).kopplung_vom_mac and not type(self).kopplung_angefordert:
                 art = "ipad"
+        return art
+
+    def _vermerke_kopplung(self, art) -> None:
+        """Ein gelungenes Koppeln ins Gerätebuch, wenn es einem iPad galt."""
         if art is None:
             return
         with Flaeche.geraete_sperre:
@@ -3788,8 +3858,8 @@ class Flaeche(BaseHTTPRequestHandler):
         Eine neue Zahl ersetzt die vorige angeforderte, sonst gälten zwei zugleich.
 
         **Obergrenze** (A1470): Nach ``kopplung.UNGENUTZT_FREI`` Zahlen, die niemand brauchte,
-        wächst die Wartezeit (``kopplung.drossel_nach``), bis eine gebraucht wird oder der Server
-        neu startet. **Die Zahl des Besitzers bleibt:** Solange eine gilt, die er angemeldet
+        wächst die Wartezeit (``kopplung.drossel_nach``), bis ein Koppeln gelingt, ein Tag ohne neue
+        Zahl vergeht (``kopplung.ungenutzt_nach``) oder der Server neu startet. **Die Zahl des Besitzers bleibt:** Solange eine gilt, die er angemeldet
         (``POST /api/kopplung``) oder beim Start (``--kopplung``) holte, gibt es hier 429.
 
         **Das Fenster des Dienstes ist ein Protokoll**, und hier steht die Zahl darin —
@@ -3803,6 +3873,8 @@ class Flaeche(BaseHTTPRequestHandler):
                          f"(betrieb/README.md).")
             return
         klasse = type(self)
+        klasse.kopplung_ungenutzt = kopplung.ungenutzt_nach(klasse.kopplung_ungenutzt,
+                                                            klasse.kopplung_ausgegeben_um)
         warten = kopplung.naechste_anforderung_in(
             klasse.kopplung_angefordert_um,
             drossel_s=kopplung.drossel_nach(klasse.kopplung_ungenutzt))
@@ -3825,8 +3897,8 @@ class Flaeche(BaseHTTPRequestHandler):
                 return
             satz = f"Eine neue Zahl gibt es in {_dauer(warten)}."
             if klasse.kopplung_ungenutzt >= kopplung.UNGENUTZT_FREI:
-                satz += (f" Zu viele Zahlen blieben ungenutzt. Wer nicht warten will, kann {NAME} "
-                         f"am Heim-PC neu starten.")
+                satz += (f" Zu viele Zahlen blieben ungenutzt. Wer nicht warten will, kann am "
+                         f"Heim-PC mit --koppel-link einen Link holen oder {NAME} dort neu starten.")
             self._sende({"angezeigt": False, "warten_s": math.ceil(warten), "satz": satz}, 429)
             return
         if offen is not None:
@@ -3836,7 +3908,7 @@ class Flaeche(BaseHTTPRequestHandler):
         klasse.kopplung_offen = neu
         klasse.kopplung_vom_mac = False
         klasse.kopplung_angefordert = True
-        klasse.kopplung_angefordert_um = time.monotonic()
+        klasse.kopplung_angefordert_um = klasse.kopplung_ausgegeben_um = time.monotonic()
         klasse.kopplung_ungenutzt += 1
         (klasse.zeige_zahl or zeige_zahl_im_fenster)(neu)
         self._sende({"angezeigt": True, "neu": True, "gilt_bis": neu.gilt_bis,
@@ -3866,11 +3938,22 @@ class Flaeche(BaseHTTPRequestHandler):
 
         Ohne Kennwort am Server gäbe es nichts zu übergeben (wie in :func:`baue_server`):
         Satz statt Kopplung.
+
+        **Mit** ``{"schluessel": true}`` (A1482) gibt es statt der Zahl einen langen Schlüssel, den
+        kein Fehlversuch schliesst. Eine offene Zahl bleibt dabei, wie sie ist.
         """
         if not self.kennwort:
             self._fehler(f"{NAME} läuft ohne Kennwort — es gibt nichts, was eine Zahl "
                          f"übergeben könnte. Mit --kennwort-datei oder --kennwort-erzeugen "
                          f"starten, dann gibt es hier eine Zahl.")
+            return
+        if isinstance(wunsch, dict) and wunsch.get("schluessel") is True:
+            neu = kopplung.eroeffne_schluessel()
+            type(self).schluessel_offen = neu
+            self._sende({"schluessel": neu.wert, "pfad": f"{WEG_KOPPELN}#{neu.wert}",
+                         "gilt_noch_s": int(kopplung.FRIST_SCHLUESSEL_S),
+                         "satz": f"Der Schlüssel gilt {_dauer(kopplung.FRIST_SCHLUESSEL_S)} für EIN "
+                                 f"Gerät. Ein neuer ersetzt ihn."})
             return
         alt = type(self).kopplung_offen
         if alt is not None:
@@ -3879,6 +3962,7 @@ class Flaeche(BaseHTTPRequestHandler):
         type(self).kopplung_offen = neu
         type(self).kopplung_vom_mac = True
         type(self).kopplung_angefordert = False
+        type(self).kopplung_ausgegeben_um = time.monotonic()
         minuten = int(kopplung.FRIST_S // 60)
         self._sende({"zahl": neu.pin, "gilt_noch_s": int(kopplung.FRIST_S),
                      "satz": f"Diese Zahl gilt {minuten} Minuten für EIN Gerät: auf dem "
@@ -4892,7 +4976,9 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
                    # EIGENE DROSSEL UND KOPPLUNGSART JE SERVER, nicht die der Grundklasse.
                    "kopplung_angefordert": False,
                    "kopplung_angefordert_um": None,
-                   "kopplung_ungenutzt": 0})
+                   "kopplung_ungenutzt": 0,
+                   "kopplung_ausgegeben_um": None,
+                   "schluessel_offen": None})
     # JEDE ANFRAGE IN EINEM EIGENEN FADEN (01.10.2026) — damit eine Frage an den
     # Assistenten den Server nicht festhaelt. Hintereinander laeuft trotzdem alles ausser
     # `WEGE_NEBENHER`, unter `Flaeche.reihe`. Die Faeden sind Daemonen: Ein Strg-C wartet
@@ -5162,6 +5248,10 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
                          "Kennwort schreiben und aufhören. Danach den Dienst neu starten, dann "
                          "ist jedes Gerät ausgesperrt, bis es neu gekoppelt ist. Siehe "
                          "betrieb/README.md, «Gerät verloren?».")
+    ap.add_argument("--koppel-link", action="store_true",
+                    help="Am Heim-PC, während der Dienst läuft: einen Link zum Koppeln anzeigen und "
+                         "aufhören. Er geht auch, wenn ein fremdes Gerät die Zahlen verbraucht. "
+                         "Verlangt --kennwort-datei.")
     ap.add_argument("--kopplung", action="store_true",
                     help="Eine sechsstellige Zahl anzeigen, mit der sich ein Gerät "
                          "EINMAL verbinden darf. Sie gilt zwei Minuten.")
@@ -5211,6 +5301,22 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
         print("Das Kennwort ist erneuert. Es gilt erst, wenn der Dienst neu startet. Jetzt neu starten:\n"
               "    systemctl --user restart visbox-flaeche\n"
               "Danach ist jedes Gerät ausgesperrt. Kopple die, die du noch hast, mit einer neuen Zahl.")
+        return 0
+    if a.koppel_link:
+        if not a.kennwort_datei:
+            print("--koppel-link verlangt --kennwort-datei mit der Datei, die der Dienst benutzt.")
+            return 2
+        if not sys.stdout.isatty():
+            print("Den Link gibt es nur am Bildschirm, nicht in einer Datei oder einem Protokoll.")
+            return 2
+        try:
+            pfad = hole_koppel_link(a.kennwort_datei, a.anschluss)
+        except FlaechenError as fehler:
+            print(str(fehler))
+            return 2
+        print(f"Öffne am neuen Gerät die Adresse, unter der es {NAME} erreicht, und häng das an:\n"
+              f"    {pfad}\n"
+              f"Der Link gilt {_dauer(kopplung.FRIST_SCHLUESSEL_S)} und für ein Gerät.")
         return 0
     kennwort = a.kennwort
     kennwort_aus_datei = None
