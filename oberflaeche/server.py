@@ -1599,12 +1599,14 @@ def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
     grosse Wand ohne Gelände täuscht die Messung nämlich, und das sagt der Satz dazu.
 
     Returns:
-        ``None``, wenn es nichts zu fragen gibt (keine Geometrie, oder die Achse steht in der
-        Datei fest). Sonst ``{achse, vorschlag, satz, knoepfe}``: ``achse`` ist die angegebene,
+        ``None``, wenn es nichts zu fragen gibt: keine Geometrie, oder die Achse steht durch die
+        Umwandlung fest und es wird auch mit ihr gerechnet (A1387). Sonst ``{achse, vorschlag, satz, knoepfe}``: ``achse`` ist die angegebene,
         ``vorschlag`` die gemessene, wenn noch keine angegeben ist, ``knoepfe`` eine Liste aus
         ``{achse, text}``.
     """
-    if not glb or einfuhr.get("hochachse_steht_fest"):
+    achse = _achse_der_mappe(einfuhr, einstellungen)
+    fest = _achse_der_mappe(einfuhr, {})
+    if not glb or (fest and achse == fest):
         return None
     try:
         befund = hochachse.hochachse_aus_geometrie(glb)
@@ -1612,10 +1614,20 @@ def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
         warum = SAETZE_NICHT_MESSBAR.get(befund["grund"], "")
     except (glbbox.GlbError, OSError):
         gemessen, warum = None, SATZ_NICHT_LESBAR
-    achse = _achse_der_mappe(einfuhr, einstellungen)
 
     if achse:
         andere = "Z" if achse == "Y" else "Y"
+        if fest:
+            # DIE ANGABE WEICHT VON DER UMWANDLUNG AB (A1387) und gilt trotzdem: Sie ist der
+            # einzige Weg, wenn schon der Export die Achse falsch nannte. Darum steht sie da.
+            saetze = [f"Gerechnet wird mit {achse} oben, wie angegeben. Beim Umwandeln wurde das "
+                      f"Modell mit {fest} oben gespeichert.",
+                      "Die Messung am Gelände spricht für deine Angabe." if gemessen == achse else
+                      f"Hast du {achse} nicht bewusst gewählt, wechsle zu {fest} oben: "
+                      "Sonst liegt das Haus im Bild auf der Seite."]
+            return {"achse": achse, "vorschlag": None, "satz": " ".join(saetze),
+                    "warnung": gemessen != achse,
+                    "knoepfe": [{"achse": fest, "text": f"Zu {fest} oben wechseln"}]}
         saetze = [f"Gerechnet wird mit {achse} oben, wie angegeben."]
         if gemessen == achse:
             saetze.append("Die Messung am Gelände sagt dasselbe.")
@@ -1737,7 +1749,7 @@ def sicht(ordner) -> dict:
         "einstellungen": p.get("einstellungen") or {},
         "knotenbaum": baum,
         "knotenbaum_fehler": baum_fehler,
-        "bedienfelder": [{**f, "achse": achse} if f["name"] == "up_axis" else f
+        "bedienfelder": [{**f, "achse": achse, "fest": _achse_der_mappe(einfuhr, {})} if f["name"] == "up_axis" else f
                          for f in bedienfelder(p.get("einstellungen") or {}, graph, glb=glb)],
         # DIE FASSUNG AN JEDEM BILD (A1339): Ein Urteil gilt für das Modell, gegen das geprüft
         # wurde. `zeichen` bleibt, wie es ist; ob es zum heutigen Modell gehört, steht daneben.

@@ -532,7 +532,7 @@ function zahlText(score, schwelle) {
 /** WAS IST OBEN? (A1198) Satz und Knoepfe kommen fertig vom Server; erst ein Klick macht aus
  *  dem Vorschlag eine Angabe, auf demselben Weg wie jede andere Einstellung. */
 function zeigeOben(oben) {
-  const block = feld("div", oben.achse ? "satz" : "meldung");
+  const block = feld("div", oben.achse && !oben.warnung ? "satz" : "meldung");
   block.id = "oben";
   block.append(feld("div", null, oben.satz));
   if (oben.knoepfe.length) {
@@ -560,7 +560,9 @@ function zeigeModell(d) {
     ["Fassung", d.modell.fassung],
     ["Format", d.modell.einlass.format || d["import"].format],
     ["Weg herein", d["import"].weg],
-    ["Hochachse", d["import"].hochachse_steht_fest
+    // `oben` fehlt, wenn mit der Achse aus der Umwandlung gerechnet wird (A1387). Ist es da,
+    // gilt, was darin steht: Eine Angabe geht der Umwandlung vor.
+    ["Hochachse", !d.oben && d["import"].hochachse_steht_fest
        ? d["import"].hochachse + " oben"
        : (d.oben && d.oben.achse ? d.oben.achse + " oben (angegeben)" : "noch nicht gewählt")],
   ]));
@@ -608,7 +610,10 @@ function eingabe(f) {
 function achsenwahl(f) {
   const e = feld("select");
   e.dataset.name = f.name;
-  for (const [wert, text] of [["", "nicht angegeben"], ["Y", "Y oben"], ["Z", "Z oben"]]) {
+  // Steht die Achse durch die Umwandlung fest, heisst «nichts angegeben» genau diese Achse
+  // (A1387). Kann der Server die Angabe nicht deuten, gilt auch das nicht.
+  const ohne = f.fest && f.achse ? f.fest + " oben, aus der Umwandlung" : "nicht angegeben";
+  for (const [wert, text] of [["", ohne], ["Y", "Y oben"], ["Z", "Z oben"]]) {
     const o = feld("option", null, text);
     o.value = wert;
     e.append(o);
