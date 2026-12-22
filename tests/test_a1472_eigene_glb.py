@@ -175,7 +175,7 @@ def _reste(fertig: bytes, mappe) -> dict:
             "halbe Zwischendatei": ("modell.glb.teil", fertig[:60]),
             "Bericht": ("modell_import.json", bericht), "leerer Bericht": ("modell_import.json", b""),
             "halber Bericht": ("modell_import.json", bericht[:30]),
-            "Bericht einer Absage": ("modell_import.json", b'{"status": "error", "glb_path": null}'),
+            "Bericht einer Absage": ("modell_import.json", b'{"status": "error", "glb_path": null, "error": "zu"}'),
             "halbe Projektdatei": ("tmpab_1cd2e.tmp", b'{\n  "schema": "visbox.projekt/v1",\n  "na'),
             "leere Projektdatei": ("tmpab_1cd2e.tmp", b"")}
 
@@ -205,6 +205,27 @@ def test_wo_auch_immer_das_schreiben_abbrach_es_ist_der_eigene_rest(fertig, tmp_
             assert modellladen._eigener_rest(datei, "modell.glb", tmp_path), (laenge, ganz[:laenge][-30:])
 
 
+def _erst_beim_nachtragen(zuerst: dict) -> dict:
+    """Was der Umwandler erst mit den Merkmalen setzt oder wegnimmt (Gegenlesung R1). Steht es schon vorher
+    anders da, war es jemand anderes; bis R1 galt die Datei als eigener Rest und wurde gelöscht."""
+    def anders(nummer=0, benutzt=None, **felder):
+        neu = json.loads(json.dumps(zuerst))
+        neu["materials"][nummer].update(felder)
+        return _glb(neu | ({"extensionsUsed": [benutzt]} if benutzt else {}))
+    glas, lack = "KHR_materials_transmission", "KHR_materials_clearcoat"
+    rauh = {"pbrMetallicRoughness": {"roughnessFactor": 0.15}}
+    ohne = json.loads(json.dumps(zuerst))
+    del ohne["nodes"][0]["mesh"]
+    return {"Rauheit": anders(**rauh), "Rauheit am zweiten": anders(1, **rauh),
+            "Rauheit, halber Kopf": anders(**rauh)[:-40],
+            "eigenes Glas": anders(benutzt=glas, extensions={glas: {"transmissionFactor": 0.9}}),
+            "Lack": anders(benutzt=lack, extensions={lack: {"clearcoatFactor": 1}}),
+            "Erweiterung nur genannt": anders(benutzt=lack), "durchsichtig": anders(alphaMode="BLEND"),
+            "Notiz hinter dem Nullzeichen": anders(1, name="Glas\0" "1 meine Notiz"),
+            "eigene Merkmale": anders(extras={"meins": 1}),
+            "etwas weggenommen, halber Kopf": _glb(ohne)[:-40]}
+
+
 def _anders(fertig: bytes) -> dict:
     """Dem eigenen Rest zum Verwechseln ähnlich, und doch von jemandem bearbeitet."""
     kopf = json.loads(fertig[20:20 + int.from_bytes(fertig[12:16], "little")])
@@ -216,10 +237,11 @@ def _anders(fertig: bytes) -> dict:
     umbenannt, stoff = json.loads(json.dumps(zuerst)), json.loads(json.dumps(zuerst))
     umbenannt["nodes"][0]["name"] = "Meine Wand"
     stoff["materials"][1]["name"] = "Eiche geölt"
-    return {"andere Geometrie": _glb(kopf, b"geometrie..!"), "eigenes Material": _glb(eigenes), "matt": _glb(matt),
+    return _erst_beim_nachtragen(zuerst) | {
+            "andere Geometrie": _glb(kopf, b"geometrie..!"), "eigenes Material": _glb(eigenes), "matt": _glb(matt),
             "andere Geometrie, ohne Merkmale": _glb(zuerst, b"geometrie..!"),
             "umbenannt, halber Kopf": _glb(umbenannt)[:ZUERST.index(b'"Glas\\u') + 12],
-            "mehr Knoten, halber Kopf": _glb({**zuerst, "nodes": zuerst["nodes"] * 2})[:180],
+            "mehr Knoten, halber Kopf": _glb({**zuerst, "nodes": zuerst["nodes"] * 2})[:150],
             "eigenes Material, ohne Merkmale": _glb(stoff), "umbenannt": _glb(umbenannt), "angehängt": fertig + b"mein",
             "anderer Anfang": b"mein" + fertig[4:-5], "kein Bild": b"mein",
             "tief verschachtelt": struct.pack("<4sIIII", b"glTF", 2, 400020, 400000, 0x4E4F534A) + b"[" * 200000
@@ -230,7 +252,7 @@ def _anders(fertig: bytes) -> dict:
                                   "andere Geometrie, ohne Merkmale", "eigenes Material, ohne Merkmale",
                                   "umbenannt, halber Kopf", "mehr Knoten, halber Kopf",
                                   "anderer Anfang", "kein Bild", "tief verschachtelt",
-                                  "Kopf ohne Inhalt"])
+                                  "Kopf ohne Inhalt", *_erst_beim_nachtragen({"nodes": [{"mesh": 0}], "materials": [{}, {}]})])
 def test_im_zweifel_bleibt_die_datei(fertig, ort, fall):  # noqa: F811
     mappe = _angefangen(ort)
     inhalt = _anders(fertig)[fall]
@@ -243,6 +265,18 @@ def test_der_bericht_zu_einer_anderen_mappe_bleibt(blender, ort):  # noqa: F811
     blender()
     mappe = _angefangen(ort, OBJ, "haus.obj")
     bericht = json.dumps(FERTIG | {"glb_path": str(ort / "turm" / "modell.glb")}).encode()
+    (mappe / "modell_import.json").write_bytes(bericht)
+    assert LIEGT.format("modell_import.json", "modell_import-beiseite.json") in _noch_einmal(ort, "haus.obj", OBJ)["satz"]
+    assert (mappe / "modell_import-beiseite.json").read_bytes() == bericht
+
+
+@pytest.mark.parametrize("dazu", [{"meins": "Dach fehlt noch"}, {"warnungen": ["Dach fehlt noch"]},
+                                  {"status": "error", "glb_path": None, "error": "zu", "meins": 1}],
+                         ids=["dazugeschrieben", "geändert", "Absage mit Zusatz"])
+def test_ein_bericht_mit_fremdem_zusatz_bleibt(blender, ort, dazu):  # noqa: F811
+    blender()
+    mappe = _angefangen(ort, OBJ, "haus.obj")
+    bericht = json.dumps(dazu if "status" in dazu else FERTIG | {"glb_path": str(mappe / "modell.glb")} | dazu).encode()
     (mappe / "modell_import.json").write_bytes(bericht)
     assert LIEGT.format("modell_import.json", "modell_import-beiseite.json") in _noch_einmal(ort, "haus.obj", OBJ)["satz"]
     assert (mappe / "modell_import-beiseite.json").read_bytes() == bericht
