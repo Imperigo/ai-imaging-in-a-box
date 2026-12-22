@@ -1,0 +1,40 @@
+Visbox für den Mac: Vorabversion zum Ansehen
+============================================
+Voraussetzung: Mac mit Apple-Chip (M1 oder neuer) und Python 3.11 oder neuer von python.org.
+Geprüft auf macOS 15 mit Python 3.11 und 3.15. «python3 --version» nennt deine Fassung.
+
+Drei Befehle
+------------
+Im Terminal «cd » tippen, den Ordner mit diesem Blatt ins Fenster ziehen, Eingabetaste. Dann:
+
+    python3 -m venv --clear ~/visbox-mac
+    ~/visbox-mac/bin/pip install --no-index visbox-*.whl
+    ~/visbox-mac/bin/visbox --ohne-abholer
+
+Danach im Browser http://127.0.0.1:8731 öffnen. Im Prüflauf brauchte der erste Start rund 36
+Sekunden; bis dahin meldet der Browser einen Verbindungsfehler. Beenden: Strg+C im Terminal. Später
+genügt der dritte Befehl. Aus dem Netz wird nichts geladen. Der erste Befehl leert den Ordner
+visbox-mac im Benutzerordner und legt ihn neu an; lege dort nichts Eigenes ab.
+
+Was am Mac geht
+---------------
+- Die Fläche ansehen: die Startseite, und unter http://127.0.0.1:8731/knoten die Knotenansicht.
+- Mappen vom Heim-PC öffnen: den ganzen Ordner der Mappe auf den Mac kopieren, seinen vollen Pfad
+  oben ins Feld «Projektordner» setzen und «Öffnen» drücken. Die Bilder sind da. Das Gebäudemodell
+  liegt oft neben der Mappe; ohne es steht dort, dass die Datei fehlt.
+- Den Prüfbericht einer Mappe als PDF laden: «Bericht herunterladen».
+
+Was noch nicht geht
+-------------------
+- Rechnen: Auf dem Mac entstehen keine Bilder. Der Knopf «Rechnen» endet mit «Lauf fehlgeschlagen».
+- Modelle holen: Ohne Rechnen nützen die Bildmodelle auf dem Mac nichts.
+- IFC umwandeln, ausser du hast Blender und die IFC-Umgebung selbst eingerichtet.
+- «visbox --selbsttest» meldet fast alles als fehlend. Sein «./install-linux.sh» gilt am Mac nicht.
+
+So rechnest du heute vom Mac aus
+--------------------------------
+Öffne im Browser die Fläche des Heim-PCs, dort wird gerechnet; Zugang über Tailscale und Kennwort.
+Einrichtung: Repo Imperigo/ai-imaging-in-a-box, betrieb/README.md, «Die Visbox-Fläche als Dienst».
+
+Entfernen: den Ordner visbox-mac im Benutzerordner löschen. Aufträge und Bilder der Visbox liegen in
+~/Library/Application Support/Visbox; lösche auch diesen Ordner, wenn du sie nicht mehr brauchst.
