@@ -31,7 +31,7 @@ from pathlib import Path
 
 from aiimaging import (abholer, arbeitsgang, assistent, auftrag, bericht_pdf, kette, knotenweg, kosmo_szene,
                        projekt)
-from aiimaging.graph import ArtefaktCache
+from aiimaging.graph import ArtefaktCache, GraphError
 
 PROTOKOLLDATEI = "kettenprotokoll.txt"
 VORGABE_VARIANTEN = 3
@@ -165,9 +165,12 @@ def standpunkte(p: dict, wurzel) -> tuple[str, list[dict]]:
         if any(e.get(f) for f in arbeitsgang.STANDPUNKT_ANGABEN):
             funde.append({f: e.get(f) for f in _FELDER})
         blicke = knotenweg.blicke_der_mappe(p, hoechstens=len(p.get("bilder") or []))
+        # Der Blick eines Bildes nennt nur Auge, Ziel und Brennweite. Trägt der Standpunkt der Einstellungen
+        # mehr (Objektiv-Shift), sähe er sonst nach dem ersten Lauf wie ein zweiter Standpunkt aus.
+        eigene = {_marke(_nur_blick(f)) for f in funde}
         # Der älteste zuerst: Die Bilder dieses Laufs sind immer die jüngsten.
-        funde += [{"auge": b["auge"], "blick_auf": b["blick_auf"], "brennweite": b["brennweite_mm"]}
-                  for b in reversed(blicke)]
+        funde += [f for f in ({"auge": b["auge"], "blick_auf": b["blick_auf"], "brennweite": b["brennweite_mm"]}
+                              for b in reversed(blicke)) if _marke(_nur_blick(f)) not in eigene]
     if not funde:
         woher = "keiner gesetzt, darum die drei Richtungen der Vorgabe"
         funde = [{"kamera": r} for r in abholer.AUTO_RICHTUNGEN]
@@ -181,6 +184,10 @@ def standpunkte(p: dict, wurzel) -> tuple[str, list[dict]]:
         aus.append({"name": _richtung(angaben["kamera"]) if angaben["kamera"] else
                     "innen" if angaben["innenraum"] else "von Hand gesetzt", "angaben": angaben})
     return woher, aus
+
+
+def _nur_blick(fund: dict) -> dict:
+    return {n: fund.get(n) if n in ("auge", "blick_auf", "brennweite") else None for n in _FELDER}
 
 
 def _marke(angaben: dict) -> str:
@@ -264,6 +271,36 @@ def _mehrzahl(n: int, eins: str, viele: str) -> str:
     return f"{n} {eins if n == 1 else viele}"
 
 
+class _NeuerSpeicher(ArtefaktCache):
+    """Der Speicher für ``--neu``: Er kennt nur, was dieser Lauf rechnete, und führt den der Mappe nach.
+
+    Die Rechnung überschreibt die Bilddateien der Mappe. Darum fällt dort jedes Bild weg, bevor es neu
+    entsteht, und jedes Urteil schon zu Beginn: Bricht der Lauf zwischen Bild und Urteil ab, bekäme das
+    neue Bild sonst beim nächsten Mal das alte Urteil. Neu urteilen kostet Sekunden, neu rechnen Minuten.
+    """
+
+    def __init__(self, leer, mappe: ArtefaktCache):
+        super().__init__(leer)
+        self.mappe = mappe
+        for schluessel in mappe.schluessel():
+            try:
+                urteil = (mappe.hole(schluessel) or {}).get("art") == kette.ART_QA
+            except (GraphError, AttributeError):    # unlesbar oder fremd: gehört niemandem, wird neu gerechnet
+                urteil = True
+            if urteil:
+                mappe.verwirf(schluessel)
+
+    def hole(self, schluessel):
+        eintrag = super().hole(schluessel)
+        if eintrag is None:
+            self.mappe.verwirf(schluessel)
+        return eintrag
+
+    def lege_ab(self, schluessel, ergebnis, *, zusagen=()):
+        self.mappe.lege_ab(schluessel, ergebnis, zusagen=zusagen)
+        return super().lege_ab(schluessel, ergebnis, zusagen=zusagen)
+
+
 class _Lauf:
     """Ein Lauf der Kette: zählt Schritte und Bilder und schreibt sie auf."""
 
@@ -273,6 +310,7 @@ class _Lauf:
         self.bilder: list[dict] = []                # die Einträge der Mappe, die dieser Lauf rechnete
         self.beginn, self.uhr = datetime.now(timezone.utc), time.monotonic()
         self.bericht = False
+        self.stand, self.geaendert = "", False
 
     def schritt(self, was: str) -> None:
         self.nr += 1
@@ -307,11 +345,25 @@ class _Lauf:
         if not isinstance(prompt, str) or not prompt.strip():
             raise KettenlaufError("In den Einstellungen dieser Mappe steht kein Prompt, also nicht, wie das Bild "
                                   "aussehen soll. Nächster Schritt: ihn auf der Fläche unter «Einstellungen» eintragen.")
+        self.stand = self._stand(p)
         woher, plan = standpunkte(p, self.wurzel)
         self.von = len(plan) + 3
         self.fertig(f"Modell geöffnet, {_mehrzahl(len(plan), 'Standpunkt', 'Standpunkte')} ({woher}), "
                     f"je {self.varianten} Bilder")
         return plan
+
+    @staticmethod
+    def _stand(p: dict) -> str:
+        """Wovon jedes Bild abhängt und was die Fläche während des Laufs ändern kann."""
+        return json.dumps([p.get("einstellungen"), p.get("import")], sort_keys=True, default=str)
+
+    def _unveraendert(self, p: dict) -> None:
+        """``arbeitsgang.rechne`` liest die Mappe je Standpunkt neu; der Bericht soll nicht zwei Stände mischen."""
+        if self._stand(p) != self.stand:
+            self.geaendert = True
+            raise KettenlaufError("Die Einstellungen dieser Mappe wurden während des Laufs geändert, die Bilder "
+                                  "passen darum nicht mehr zusammen. Nächster Schritt: denselben Befehl noch einmal "
+                                  "fahren und die Mappe so lange nicht ändern.")
 
     def _standpunkt(self, i: int, n: int, s: dict, cache) -> None:
         wer = f"Standpunkt {i} von {n} ({s['name']})"
@@ -333,6 +385,8 @@ class _Lauf:
         zusatz = {} if cache is None else {"cache": cache}
         r = arbeitsgang.rechne(self.wurzel, varianten=self.varianten, melder=melder,
                                abbrechen=lambda: bool(gescheitert), qa=True, **zusatz, **s["angaben"])
+        self.was = wer
+        self._unveraendert(r["projekt"])
         # Aus der Mappe und nicht aus dem Rückgabewert der Rechnung: Der Bericht liest dieselben Einträge.
         gruppe = {b["variantengruppe"]["nummer"]: b for b in r["projekt"]["bilder"]
                   if (b.get("variantengruppe") or {}).get("id") == r["variantengruppe"]}
@@ -364,11 +418,18 @@ class _Lauf:
     def _bericht(self) -> None:
         self.schritt("Bericht schreiben")
         p = projekt.oeffne(self.wurzel)["projekt"]
+        self._unveraendert(p)
         da = {b.get("bild") for b in p.get("bilder") or [] if isinstance(b, dict)}
         fehlen = [b["bild"] for b in self.bilder if b["bild"] not in da]
         if fehlen:
             raise KettenlaufError(f"{len(fehlen)} Bilder dieses Laufs stehen nicht mehr in der Mappe; ein anderes "
-                                  "Programm hat sie während des Laufs geändert.")
+                                  "Programm hat sie während des Laufs geändert. Nächster Schritt: denselben Befehl "
+                                  "noch einmal fahren.")
+        for b in self.bilder:
+            mangel = bericht_pdf._bild_lesen(self.wurzel, b["bild"])[1]
+            if mangel:
+                raise KettenlaufError(f"Ein Bild dieses Laufs ist nicht mehr brauchbar: {mangel}. Nächster Schritt: "
+                                      "denselben Befehl noch einmal fahren, hilft das nicht, mit --neu.")
         ziel = bericht_pdf.erzeuge(self.wurzel)
         self.bericht = True
         self.fertig(f"Bericht geschrieben: {ziel.name}, {bericht_pdf.seitenzahl(p)} Seiten")
@@ -391,11 +452,14 @@ def fahre(mappe, *, varianten: int | None = None, neu: bool = False) -> int:
         mappe: Der Projektordner.
         varianten: Bilder je Standpunkt (2 bis :data:`arbeitsgang.VARIANTEN_HOECHSTENS`).
         neu: Alles neu rechnen, statt schon Gerechnetes aus dem Speicher der Mappe zu nehmen. Der Speicher
-            der Mappe bleibt dabei unberührt.
+            der Mappe bekommt die neuen Ergebnisse.
     """
     wurzel = Path(mappe).expanduser()
     varianten = VORGABE_VARIANTEN if varianten is None else varianten
     try:
+        if isinstance(varianten, int) and not 2 <= varianten <= arbeitsgang.VARIANTEN_HOECHSTENS:
+            raise KettenlaufError(f"Eine Reihe hat 2 bis {arbeitsgang.VARIANTEN_HOECHSTENS} Bilder je Standpunkt, "
+                                  f"bestellt waren {varianten}. Nächster Schritt: --varianten 3 angeben.")
         arbeitsgang.pruefe_varianten(varianten, arbeitsgang.VARIANTEN_STARTWERTE)
         if not (wurzel / projekt.PROJEKTDATEI).is_file():
             raise KettenlaufError(
@@ -421,7 +485,7 @@ def fahre(mappe, *, varianten: int | None = None, neu: bool = False) -> int:
         assistent.gib_karte_frei()
         if neu:
             with tempfile.TemporaryDirectory(prefix="visbox-kette-") as leer:
-                lauf.alles(ArtefaktCache(leer))
+                lauf.alles(_NeuerSpeicher(leer, ArtefaktCache(wurzel / arbeitsgang.SPEICHERORDNER)))
         else:
             lauf.alles(None)
         lauf.abschluss(art, lauf.bilanz())
@@ -446,7 +510,9 @@ def fahre(mappe, *, varianten: int | None = None, neu: bool = False) -> int:
             _sag("Dieser Lauf hat keinen Bericht geschrieben." + (
                 f" {bericht_pdf.BERICHTSDATEI} in der Mappe ist von früher." if bericht_da else ""))
         if lauf.bilder and not lauf.bericht:
-            _sag("Fertige Bilder bleiben in der Mappe" + ("." if neu else "; derselbe Befehl nimmt sie wieder auf."))
+            _sag("Fertige Bilder bleiben in der Mappe" + (
+                "." if lauf.geaendert else "; ohne --neu nimmt derselbe Befehl sie wieder auf." if neu else
+                "; derselbe Befehl nimmt sie wieder auf."))
     else:
         _sag(f"Fertig nach {time.monotonic() - lauf.uhr:.0f} s: {lauf.bilanz()}. "
              f"Bericht: {bericht_pdf.BERICHTSDATEI} in der Mappe.")

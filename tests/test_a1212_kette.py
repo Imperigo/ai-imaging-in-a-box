@@ -29,13 +29,13 @@ KIND = """
 import json, os, signal, sys, time
 from pathlib import Path
 from aiimaging import kette, start
-from test_mappe_fuer_die_app import Werkbank
+from test_mappe_fuer_die_app import Werkbank, _png
 a = json.loads(sys.argv[1])
 # Wie an einem frischen Terminal, auch wenn die Sammlung selbst unter nohup läuft.
 signal.signal(signal.SIGINT, signal.default_int_handler)
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
 signal.signal(signal.SIGHUP, signal.SIG_IGN if a["fall"] == "nohup" else signal.SIG_DFL)
-bank, spur, zahl = Werkbank(), Path(a["spur"]), {"render": 0, "qa": 0}
+bank, spur, zahl, fertig = Werkbank(), Path(a["spur"]), {"render": 0, "qa": 0}, []
 
 def multipass(*, knoten, eingaben, out_dir):
     p = {k: v for k, v in knoten.params.items() if v is not None}
@@ -58,6 +58,14 @@ def render(*, knoten, eingaben, out_dir):
     if a["fall"] == "meldet" and zahl["render"] == a["bei"]:
         return {"status": "fehler", "error": "Die Karte ist voll."}
     r = bank.render(knoten=knoten, eingaben=eingaben, out_dir=out_dir)
+    if a["anders"]:                    # dieselbe Bestellung, anderes Bild (andere Karte, neues Modell)
+        _png(Path(r["bild_png"]), (9, 9, 9, 9))
+    if a["fall"] == "haengt_danach" and zahl["render"] == a["bei"]:
+        Path(str(spur) + ".haengt").write_text("da")
+        time.sleep(60)
+    if a["fall"] == "loescht" and zahl["render"] == a["bei"]:
+        Path(fertig[0]).unlink()
+    fertig.append(r["bild_png"])
     if a["fall"] == "kaputt" and zahl["render"] == a["bei"]:
         Path(r["bild_png"]).write_bytes(b"kein Bild")
     return r
@@ -65,6 +73,8 @@ def render(*, knoten, eingaben, out_dir):
 def qa(*, knoten, eingaben, out_dir):
     zahl["qa"] += 1
     r = bank.qa(knoten=knoten, eingaben=eingaben, out_dir=out_dir)
+    if a["anders"]:
+        r["bestanden"] = False
     if a["fall"] == "urteile":
         r["bestanden"] = [True, False, None][(zahl["qa"] - 1) % 3]
     return r
@@ -76,14 +86,35 @@ if a["fall"] == "bericht":
     def kein_bericht(*_a, **_k):
         raise bericht_pdf.BerichtError("Kein Platz auf der Platte.")
     bericht_pdf.erzeuge = kein_bericht
+from aiimaging import arbeitsgang, assistent, vorfuehrkette
+frei = assistent.gib_karte_frei
+def gib_frei(*x, **k):
+    Path(str(spur) + ".frei").write_text(str(zahl["render"]))
+    return frei(*x, **k)
+assistent.gib_karte_frei = gib_frei
+if a["fall"] == "vergisst":
+    bericht = vorfuehrkette._Lauf._bericht
+    def vergesslich(lauf):
+        datei = lauf.wurzel / "projekt.json"
+        d = json.loads(datei.read_text(encoding="utf-8"))
+        d["bilder"].pop()
+        datei.write_text(json.dumps(d), encoding="utf-8")
+        return bericht(lauf)
+    vorfuehrkette._Lauf._bericht = vergesslich
+if a["fall"] == "halbe_reihe":
+    rechne = arbeitsgang.rechne
+    def halb(*x, **k):
+        r = rechne(*x, **k)
+        return {**r, "laeufe": r["laeufe"][:-1]}
+    arbeitsgang.rechne = halb
 sys.exit(start.main(a["argv"]))
 """
 
 
-def _starte(mappe, *argv, fall="", bei=1, spur="spur"):
+def _starte(mappe, *argv, fall="", bei=1, spur="spur", anders=False):
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(SRC), str(Path(__file__).parent)]),
            "AIIMAGING_OLLAMA": "http://127.0.0.1:9", "PYTHONDONTWRITEBYTECODE": "1"}
-    plan = {"argv": ["--kette", str(mappe), *argv], "fall": fall, "bei": bei, "spur": str(mappe.parent / spur)}
+    plan = {"argv": ["--kette", str(mappe), *argv], "fall": fall, "bei": bei, "anders": anders, "spur": str(mappe.parent / spur)}
     return subprocess.Popen([sys.executable, "-c", KIND, json.dumps(plan)], env=env, text=True,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
@@ -370,20 +401,128 @@ def test_ein_beende_signal_endet_mit_satz_und_gibt_die_mappe_frei(zwei, nr):
     assert _fahre(zwei)[0] == 0                                # Sperre und Protokoll sind frei
 
 
+# --------------------------------------------------- Runde 2: Der Bericht passt zur Rechnung
+
+def _urteile(wurzel):
+    return [b["geometrie_bestanden"] for b in projekt.oeffne(wurzel)["projekt"]["bilder"]]
+
+
+def _einstellen(wurzel, **neu):
+    """Wie «Speichern» unter «Einstellungen» auf der Fläche."""
+    p = projekt.oeffne(wurzel)["projekt"]
+    p["einstellungen"] = {**p["einstellungen"], **neu}
+    projekt.speichere(p, wurzel)
+
+
+def test_r2_nach_neu_gilt_das_neue_urteil_auch_im_naechsten_lauf(zwei):
+    assert "6 bestanden" in _fahre(zwei)[1]
+    rc, aus = _fahre(zwei, "--neu", anders=True)
+    assert rc == 0 and "0 bestanden, 6 nicht bestanden" in aus, aus
+    rc, aus = _fahre(zwei, spur="c")
+    assert rc == 0 and "0 bestanden, 6 nicht bestanden" in aus, aus
+    assert _urteile(zwei) == [False] * 6 and not (zwei.parent / "c.render").exists(), "die Bilder aus --neu gelten"
+
+
+@pytest.mark.parametrize("fall", ["haengt", "haengt_danach"])
+def test_r2_nach_abgebrochenem_neu_bekommt_kein_neues_bild_ein_altes_urteil(zwei, fall):
+    """«haengt_danach»: Das dritte Bild ist schon überschrieben, sein Urteil steht noch aus."""
+    assert _fahre(zwei, spur="a")[0] == 0
+    p = _starte(zwei, "--neu", fall=fall, bei=3, anders=True)
+    try:
+        _bis_sie_rechnet(zwei, p)
+        p.send_signal(signal.SIGINT)
+        aus = p.communicate(timeout=60)[0]
+    finally:
+        p.kill()
+    assert p.returncode == 130, aus
+    rc, aus = _fahre(zwei, spur="c", anders=True)
+    assert rc == 0 and _urteile(zwei) == [False] * 6, aus
+    # Zwei kommen aus dem abgebrochenen --neu, das dritte wird gerechnet, die übrigen sind die alten, neu beurteilt.
+    assert len((zwei.parent / "c.render").read_text().split()) == 1
+
+
+def test_r2_ein_unlesbarer_eintrag_im_speicher_haelt_neu_nicht_auf(zwei):
+    assert _fahre(zwei)[0] == 0
+    for name, inhalt in (("halb", "{halb"), ("liste", "[]")):
+        (zwei / arbeitsgang.SPEICHERORDNER / f"{name}.json").write_text(inhalt, encoding="utf-8")
+    rc, aus = _fahre(zwei, "--neu", spur="b")
+    assert rc == 0 and "6 bestanden" in aus, aus
+
+
+@pytest.mark.parametrize("neu", [{"prompt": "Mitternacht im Regen"}, {"qa_schwelle": 0.1}, {"backbone": "sdxl"}])
+@pytest.mark.parametrize("bei", [2, 5])
+def test_r2_geaenderte_einstellungen_beenden_den_lauf_statt_den_bericht_zu_mischen(zwei, neu, bei):
+    p = _starte(zwei, fall="nohup", bei=bei)
+    try:
+        _bis_sie_rechnet(zwei, p)
+        _einstellen(zwei, **neu)
+        aus = p.communicate(timeout=60)[0]
+    finally:
+        p.kill()
+    assert p.returncode == 1 and "Einstellungen dieser Mappe wurden während des Laufs geändert" in aus, aus
+    assert "Nächster Schritt" in aus and "nimmt sie wieder auf" not in aus
+    assert not (zwei / "pruefbericht.pdf").exists() and "Fertig nach" not in aus
+    # Angehalten wird nach dem laufenden Standpunkt, nicht erst vor dem Bericht.
+    assert len((zwei.parent / "spur.render").read_text().split()) == (3 if bei == 2 else 6)
+    assert _fahre(zwei, spur="b")[0] == 0
+
+
+def test_r2_fehlt_am_ende_ein_bild_heisst_es_nicht_fertig(zwei):
+    rc, aus = _fahre(zwei, fall="loescht", bei=5)
+    assert rc == 1 and "gescheitert in Schritt 4 von 5, Bericht schreiben: " in aus, aus
+    assert "fehlt in der Mappe" in aus and "Nächster Schritt" in aus and "Fertig nach" not in aus
+    assert not (zwei / "pruefbericht.pdf").exists()
+    rc, aus = _fahre(zwei, spur="b")                  # der genannte Schritt hilft
+    assert rc == 0 and len((zwei.parent / "b.render").read_text().split()) == 1, aus
+
+
+@pytest.mark.parametrize("zusatz", [{"shift_y": 0.1}, {"shift_y": 0.1, "brennweite": 24}])
+def test_r2_mit_objektiv_shift_bleibt_es_bei_einem_standpunkt(tmp_path, glb, zusatz):  # noqa: F811
+    wurzel = tmp_path / "projekt"
+    arbeitsgang.lege_an(wurzel, glb, name="Probehaus", einstellungen={
+        "prompt": "Abendlicht", "seed": 7, "up_axis": "Y", "auge": [10, -12, 1.6], "blick_auf": [4, -2, 1.6], **zusatz})
+    for spur in "abc":
+        rc, aus = _fahre(wurzel, "--varianten", "2", spur=spur)
+        assert rc == 0 and "1 Standpunkt (" in aus and "2 Bilder, davon 2 bestanden" in aus, aus
+    assert len(projekt.oeffne(wurzel)["projekt"]["bilder"]) == 2
+
+
+def test_r2_zweimal_derselbe_standpunkt_am_knoten_wird_einmal_gerechnet(mappe):  # noqa: F811
+    _knoten(mappe, art="manuell", kameras=json.dumps([ZWEI[0], ZWEI[1], {**ZWEI[0], "name": "C"}]))
+    assert len(_nur_standpunkte(mappe)[1]) == 2
+
+
+def test_r2_geurteilt_wird_auch_wo_die_mappe_es_abgestellt_hat(zwei):
+    _einstellen(zwei, qa=False)
+    rc, aus = _fahre(zwei)
+    assert rc == 0 and "6 bestanden" in aus and _urteile(zwei) == [True] * 6, aus
+
+
+@pytest.mark.parametrize("fall, satz", [("vergisst", "stehen nicht mehr in der Mappe"),
+                                        ("halbe_reihe", "2 von 3 Bildern")])
+def test_r2_ein_unvollstaendiger_lauf_ist_nie_fertig(zwei, fall, satz):
+    rc, aus = _fahre(zwei, fall=fall)
+    assert rc == 1 and satz in aus and "Fertig nach" not in aus, aus
+
+
+def test_r2_die_karte_wird_vor_dem_ersten_bild_frei(zwei):
+    assert _fahre(zwei)[0] == 0 and (zwei.parent / "spur.frei").read_text() == "0"
+
+
 # ----------------------------------------------------------------------------- Falsche Angaben
 
 @pytest.mark.parametrize("was, satz", [
     ("fehlt", "liegt kein Projekt"), ("datei", "eine Datei und kein Projektordner"),
-    ("neun", "2 bis 8"), ("leer", "kein Prompt")])
+    ("neun", "2 bis 8"), ("eins", "2 bis 8"), ("leer", "kein Prompt")])
 def test_falsche_angaben_enden_mit_einem_satz(tmp_path, mappe, glb, was, satz):  # noqa: F811
-    argv = ["--varianten", "9"] if was == "neun" else []
+    argv = ["--varianten", {"neun": "9", "eins": "1"}[was]] if was in ("neun", "eins") else []
     ziel = {"fehlt": tmp_path / "nichts", "datei": glb}.get(was, mappe)
     if was == "leer":
         d = json.loads((mappe / "projekt.json").read_text())
         d["einstellungen"]["prompt"] = " "
         (mappe / "projekt.json").write_text(json.dumps(d))
     rc, aus = _fahre(ziel, *argv)
-    assert rc == 1 and satz in aus and str(tmp_path) not in aus
+    assert rc == 1 and satz in aus and str(tmp_path) not in aus and "None" not in aus
 
 
 def test_die_schalter_der_kette_gelten_nicht_allein(capsys, monkeypatch):
