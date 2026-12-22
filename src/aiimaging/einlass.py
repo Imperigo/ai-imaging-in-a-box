@@ -42,8 +42,11 @@ eine Oberfläche, ein fremdes Environment oder eine Grafikkarte da sein muss.
 """
 from __future__ import annotations
 
+import json
 import math
+import struct
 from pathlib import Path
+from urllib.parse import unquote
 
 from aiimaging import herkunft
 
@@ -378,6 +381,132 @@ def _lies_anfang(pfad: Path) -> bytes:
         ) from fehler
 
 
+# ── Ist die Datei ganz angekommen? (A1342) ───────────────────────────────────────────
+#
+# Der Kopf einer Datei sieht auch dann gut aus, wenn die zweite Hälfte fehlt: Aus einer beim
+# Kopieren abgebrochenen IFC wurden 3 statt 8 Bauteile, mit dem Satz «Damit lässt sich
+# rechnen» (Suche vom 22.12.2026). Geprüft wird nur, was das Format selbst über sein Ende sagt,
+# und abgewiesen nur, was danach sicher fehlt: Eine ganze Datei wegzuschicken wäre schlimmer.
+#
+#   IFC    die Schlusszeile END-ISO-10303-21 (ISO 10303-21)
+#   glb    die Gesamtlänge im Kopf
+#   glTF   ``byteLength`` jeder Nebendatei; der Text selbst ist abgeschnitten kein JSON mehr
+#   FBX    jeder oberste Knoten nennt sein Ende (binäre Fassung)
+#   OBJ    trägt weder Länge noch Ende: das steht als Hinweis da (:data:`OBJ_OHNE_ENDE`)
+
+#: Wie weit vor dem letzten Zeichen die Schlusszeile gesucht wird, in zwei Schritten. Danach
+#: dürfen nach der Norm noch Kommentare und Signaturen stehen. GESETZT; an rund 60 echten
+#: Exporten stand sie immer in den letzten 20 Byte.
+IFC_ENDE_FENSTER_BYTE = (64 * 1024, 4 * 1024 * 1024)
+
+#: Bis zu dieser Grösse wird der Text einer .gltf auf Nebendateien angesehen. GESETZT.
+GLTF_TEXT_HOECHSTENS_BYTE = 32 * 1024 * 1024
+
+OBJ_OHNE_ENDE = (
+    "Eine OBJ trägt weder Länge noch Schlusszeile: Ob sie vollständig übertragen ist, lässt "
+    "sich hier nicht feststellen. Fehlen im Bild Teile, die Dateigrösse mit dem Original "
+    "vergleichen.")
+
+UNVOLLSTAENDIG_SCHRITT = (
+    "Die Datei ist vermutlich unvollständig übertragen oder beim Export abgebrochen: noch "
+    "einmal kopieren oder herunterladen, sonst noch einmal ausgeben lassen.")
+
+
+def _ist_abgeschnitten(pfad: Path, art: str) -> str | None:
+    """Was der Datei am Ende fehlt, als Satz; ``None``, wenn nichts **sicher** fehlt."""
+    try:
+        with pfad.open("rb") as datei:
+            groesse = datei.seek(0, 2)
+            if art == "IFC":
+                return _ifc_ohne_schlusszeile(datei, groesse, pfad.name)
+            if art == "FBX":
+                return _fbx_zu_kurz(datei, groesse, pfad.name)
+            datei.seek(0)
+            kopf = datei.read(12)
+            if kopf[:4] == b"glTF":
+                # Nur Fassung 2: die alte Fassung 1 bekommt beim Kopf ihren eigenen Satz.
+                fassung, soll = struct.unpack("<II", kopf[4:]) if len(kopf) == 12 else (0, 0)
+                if fassung == 2 and soll > groesse:
+                    return (f"{pfad.name} fängt an wie eine glb, ist aber zu kurz: Im Kopf "
+                            f"stehen {soll} Byte, da sind {groesse}.")
+                return None
+            if groesse > GLTF_TEXT_HOECHSTENS_BYTE:
+                return None
+            datei.seek(0)
+            text = datei.read()
+    except OSError as fehler:
+        raise EinlassError(
+            f"{pfad.name} lässt sich nicht lesen: {fehler}. Das ist kein Urteil über die "
+            f"Datei, sondern über den Zugriff darauf.") from fehler
+    return _gltf_nebendatei_zu_kurz(text, pfad)
+
+
+def _ifc_ohne_schlusszeile(datei, groesse: int, name: str) -> str | None:
+    # Leerraum und Nullen am Schluss zählen nicht: Manche Kopierprogramme reservieren den
+    # Platz zuerst und füllen ihn dann; bricht das ab, steht dort eine lange Reihe Nullen.
+    leer, block = b" \t\r\n\v\f\0\x1a", 1024 * 1024
+    nullen, ende = bytes(block), groesse
+    while ende > 0:
+        anfang = max(0, ende - block)
+        datei.seek(anfang)
+        stueck = datei.read(ende - anfang)
+        if stueck != nullen and stueck.strip(leer):
+            break
+        ende = anfang
+    for fenster in IFC_ENDE_FENSTER_BYTE:
+        datei.seek(max(0, ende - fenster))
+        if b"END-ISO-10303-21" in datei.read(min(ende, fenster)).upper():
+            return None
+    return f"{name} fängt an wie eine IFC, aber die Schlusszeile «END-ISO-10303-21;» fehlt."
+
+
+def _fbx_zu_kurz(datei, groesse: int, name: str) -> str | None:
+    """Von Knoten zu Knoten springen; gelesen werden nur deren Köpfe (meist rund zehn)."""
+    datei.seek(0)
+    kopf = datei.read(27)
+    fassung = struct.unpack("<I", kopf[23:27])[0] if len(kopf) == 27 else 0
+    if kopf[21:23] != b"\x1a\0" or not 6000 <= fassung < 9000:
+        return None                       # kein Aufbau, den wir kennen: kein Urteil
+    form = "<Q" if fassung >= 7500 else "<I"
+    breite = struct.calcsize(form)
+    kopflaenge, stelle = 3 * breite + 1, 27
+    for _ in range(10_000):
+        if stelle == groesse:
+            return None                   # an einer Knotengrenze zu Ende: nicht entscheidbar
+        datei.seek(stelle)
+        stueck = datei.read(kopflaenge)
+        ende = struct.unpack(form, stueck[:breite])[0] if len(stueck) == kopflaenge else groesse + 1
+        if ende > groesse:
+            return (f"{name} fängt an wie eine FBX, hört aber mitten in einem Abschnitt auf "
+                    f"(da sind {groesse} Byte).")
+        if ende <= stelle:
+            return None                   # der leere Knoten am Schluss, oder kein Aufbau
+        stelle = ende
+    return None
+
+
+def _gltf_nebendatei_zu_kurz(text: bytes, pfad: Path) -> str | None:
+    try:
+        puffer = json.loads(text.decode("utf-8")).get("buffers")
+    except (ValueError, AttributeError, RecursionError):
+        return None                       # das Urteil darüber fällt beim Lesen des Kopfs
+    for eintrag in puffer if isinstance(puffer, list) else ():
+        if not isinstance(eintrag, dict):
+            continue
+        uri, soll = eintrag.get("uri"), eintrag.get("byteLength")
+        if not isinstance(uri, str) or type(soll) is not int or ":" in uri:
+            continue
+        nebendatei = pfad.parent / unquote(uri)
+        try:
+            ist = nebendatei.stat().st_size if nebendatei.is_file() else None
+        except (OSError, ValueError):
+            continue
+        if ist is not None and ist < soll:
+            return (f"Zu {pfad.name} gehört {nebendatei.name}, und die ist zu kurz: "
+                    f"angegeben sind {soll} Byte, da sind {ist}.")
+    return None
+
+
 def sichte(pfad) -> dict:
     """Eine Modelldatei ansehen und sagen, ob mit ihr zu rechnen ist.
 
@@ -490,6 +619,10 @@ def sichte(pfad) -> dict:
     # Rat gegeben, sie doch selbst zu exportieren.
     eigene = _eigene_umwandlung(anfang, pfad.suffix.lower())
     if eigene is not None:
+        fehlt = _ist_abgeschnitten(pfad, "FBX") if eigene == "Autodesk FBX" else None
+        if fehlt:
+            return _befund(brauchbar=False, format=eigene, groesse_byte=groesse, grund=fehlt,
+                           naechster_schritt=UNVOLLSTAENDIG_SCHRITT, hinweise=hinweise)
         # DIE ZUSAGE HAENGT AN EINER FREMDEN FASSUNG, und seit dem 21.09.2026 steht das
         # dabei: Blender 5.2.1 hat Collada und X3D ENTFERNT (gemessen, `auf-20260921-126`).
         # Wer hier «wird umgewandelt» liest und dann eine Fehlermeldung bekommt, ist
@@ -554,6 +687,7 @@ def sichte(pfad) -> dict:
     # und Flächen da heisst brauchbar, keine Fläche heisst sicher falsch.
     if endung_klein == ".obj" and not (ist_ifc or ist_gltf):
         kopf = _lies_obj(pfad, anfang)
+        hinweise.append(OBJ_OHNE_ENDE)
         if kopf["teilweise_gelesen"] and (kopf["n_eckpunkte"] == 0 or kopf["n_flaechen"] == 0):
             # NICHT ENTSCHEIDBAR, nicht «keine Fläche»: Manche Exporter schreiben erst alle
             # Eckpunkte und danach alle Flächen. Fehlt im ersten Fenster das eine, sagt das
@@ -604,6 +738,13 @@ def sichte(pfad) -> dict:
                   f"Werkzeug beim Namen nennen kann.",
             naechster_schritt=exportweg_fuer_endung(pfad.suffix),
             hinweise=hinweise)
+
+    # ── Ist sie ganz angekommen? Vor dem Kopf, denn der sieht auch halb gut aus (A1342) ──
+    fehlt = _ist_abgeschnitten(pfad, "IFC" if ist_ifc else "glTF")
+    if fehlt:
+        return _befund(brauchbar=False, format="IFC" if ist_ifc else "glTF",
+                       groesse_byte=groesse, grund=fehlt,
+                       naechster_schritt=UNVOLLSTAENDIG_SCHRITT, hinweise=hinweise)
 
     # ── Der Kopf, über das Modul, das es schon kann ──────────────────────────────────
     try:
