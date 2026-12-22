@@ -10,6 +10,7 @@ Gefahren über den Weg des Produkts: ``arbeitsgang.rechne`` schreibt die Mappe, 
 import base64
 import hashlib
 import json
+import zlib
 
 import pytest
 
@@ -51,6 +52,29 @@ h60NZdaC5gJW0N/N+vRhoKcYHJQNFk9BkmVqs9ZUrwFGEPvWDLJFtMMPl/yEU5saZtHe62tSqCyaefT4
 4LbBbWBKw5YZ6SPFxIgl1STv2YnrZTCYFHuF5gNRttaLQkF40OOBW4oWJyyDwYu/T2WvzWiCJK9LCQLyaupWmM2FCd7dfM+Z46
 Pe2OvhR6udZsQD4019/VTRfm+QeR+fW6pUB2uo8+Dg+Rl3YFzUENM1w4+b558OlFdEU0Q/i+mp+AAAA=
 """)
+
+#: Stufenweise aufgebaut, 800x800, fast ganz weiss: heil, und doch über 512 Nullen am Stück.
+STUFENWEISE = zlib.decompress(base64.b64decode("""
+eNr7f+P/AwYBLzdPNwZGRgYGRiBk+H+bwZmBl5OLm4uDl5uLm4+Pl19YQVRYSEhYXUZOXEFP09BAT1NXx9jKy87YzM1cR9ch3NHN
+xy8oOMjILioxKiDBKzDIH2QIIx8fn7CgsJqoqJq/qa6pP8ng/yEGQQ5mBSBkVGJgEmRkFmT8f4RBAuhURpBrEYCNiZEZKCOCKgoC
+/28x8DAzMjAJMAsAvbecYRSMglEwCkbBKBhqQI2r5J5XyoaVfheJUDx30Qzr6e7Wk6cGizwgrFr1lap/vE3OBZHPxKlm2b9UYfLX
+5cImBwirlgfWzPICDExMzAxABAOMTAyCQooJSkZOBReAlTQHsOpmZGX64xq+vHvLwr5IzSC18PO9W6K2BKUu0F58XiAsvSn12eG0
+U01bz0d7Z5zjNjzBFNmw+bz6Cp2DrEdW5DGE7ny4oExCUFpttvHTb/ygtoAgeltgA9gaZkZGe0YZfzwqmOAqtAUYGJmZmZmYOeGu
+ZhBUZDJ0FApMSCxUSrooDHR948SNFz5CfcBmz/RXad0K1ii5g0Gstnf0nksGRX66GbLlanuffTRXbfCJbBHWo1s2WXWXH8pPczSz
+WzVxyc0lx+UnXN4kEr9aKbVN1ob9ZWr1F81ba3f8Z2hQvPJm1tmnp7oWf9gn/ulQUsn+z/29DpZ8TFk690tFawNVzmcv0uT5ZtK9
+4Nac3Dx71uqWOTwLvkqcjszc687PVROaamJ332A/0BsaAsCwZWZiZYEHP6Mgg6KhY2JgYePCDwkbDz6ceLEA7gdGe8V/E8OC2s9+
+vcGb+/n6FLNZ92N3XdQ03DVzf1WCcEmH84G047MCXOee+juvYNkjjgVn/PP9JzDJSUo/nutxRiUlUbXfbKWk4Aulbwo1vbd2HFY0
+kHCuzr+2ju2S0sE7v9PWc8oxHLu42LqqVpktwUhd/LLE30tqoRYOv7uOdD7cuub259umYkGv1WUrHm1ondrTx3n53bwEtYC4+PWf
+L7+e7lZYuG9buvtanwNBFxfy39/Kqnso6Wvx4oglB9IbZj8/V/aIs9b7+++zIkpPpu9e8ODgyw9LzjTyHxQ5dmj2ft/qokUXWTSe
+XTDTnjL5wO5L+obB3exSB455Oc9efnz5OzXRGYZ2v8pXb4jdKKRz//76qL35sVNv/Ak9PCVVZnHby2tLRZ7sOfp0rm6wQZfQIZvX
+efNPxMNalgygQBUYLZ1GwSgYBaNgFAw9cIiDsBpGjQlEmOTAT4RRDAoORCgi0IgTINiIg6hQFACPFiG1PhkFFQ0ZHIFNuILChRvh
+jU97gf8MHatMJjIHXWb0X1e23CY4slPER61h+5dDXm9eTY2IlLulvL7gUoXCwQ22txzmSrLMftg6McMrqGvf6pKEzQcyw0oY5IN6
+ZrBl/K3ZcJvna5XTtv1CtlEPhBgOtCxo+pdsW3GkwphBn8Fj240aQQ3pIu5Apx1SevMsEwtl/UsSld82nGfU+xClwdl0yvxP/3rZ
+Vt4KDbdsh+IpcSze2QluBzz63CJdPqqcOtJxaMIRz+7drB++TyzQletsKWiYvE9Ed922Kd0eq5ctTPOObjGcfqD/kcvDXz9FplX7
+M3H9qt+4i3PBzCcKgiwLix1XHE7Uz+jVVXNmc2TXOBe+pWGCkJbYn6IfHQK7E10kls/x2OggfeCodywXu3zF99dfL6u+Sdfl9Oj4
+9bzR6+4KvmoDbr7X7mw5Lc5ctlrnagKKWNrfLgxnWKTWn55Q0WnkmXJR063q6zSGcxx8KrGcATqN1/OvX+zWXZZo9kHyXIEiC0uy
+wmmVaWal4ocW3gxkOco0qWCzYYlk4QrBBXPZWg7+DGl+YRXBXJ8k//powp0nuReffrsmsKResf7/TQCFnT7l
+"""))
 
 GEAENDERT = "Bild geändert, Urteil gilt nicht"
 
@@ -121,14 +145,13 @@ def test_speichern_und_benennen_schreiben_die_pruefsumme_nicht_neu(mappe):
     assert [b["bild_abdruck"] for b in _eintraege(mappe)] == vorher
 
 
-def test_eine_datei_ausserhalb_der_mappe_wird_nicht_gelesen(tmp_path):
+def test_ohne_pruefsumme_der_pruefung_wird_keine_gebildet(tmp_path):
     wurzel = _mappe(tmp_path, _glb(tmp_path))
-    (wurzel.parent / "fremd.png").write_bytes(_mini_png(4, 4))
+    (wurzel / "a.png").write_bytes(_mini_png(4, 4))
     p = projekt.oeffne(wurzel)["projekt"]
-    projekt.vermerke_bild(p, bild="../fremd.png", schicht="geometrielayer", urteil=True)
-    projekt.vermerke_bild(p, bild="fehlt.png", schicht="geometrielayer", urteil=True)
+    projekt.vermerke_bild(p, bild="a.png", schicht="geometrielayer", urteil=True)
     projekt.speichere(p, wurzel)
-    assert [b.get("bild_abdruck") for b in _eintraege(wurzel)] == [None, None]
+    assert ["bild_abdruck" in b for b in _eintraege(wurzel)] == [False]
 
 
 # ------------------------------------------------------------------ Fläche und Bericht
@@ -219,7 +242,73 @@ def test_neu_gerechnet_und_neu_gemessen_gilt_das_neue_urteil(server_modul, mappe
     assert _zeichen(server_modul, mappe) == ["bestanden"] * 3
 
 
+class Auge(Bank):
+    """Die Prüfung sieht die Datei wirklich an: Das fremde Bild fällt durch."""
+
+    def qa(self, *, knoten, eingaben, out_dir):
+        antwort = super().qa(knoten=knoten, eingaben=eingaben, out_dir=out_dir)
+        with open(eingaben[1]["bild_png"], "rb") as datei:
+            fremd = datei.read(20)[16:] != (64).to_bytes(4, "big")
+        return {**antwort, "score": 0.31 if fremd else 0.91, "bestanden": not fremd}
+
+
+def test_schwelle_verstellt_und_zurueck_das_alte_urteil_bleibt_beim_alten_bild(server_modul, mappe):  # noqa: F811
+    """M1 b der Gegenlesung: Das zweite Urteil kommt aus dem Speicher und gehört zum alten Bild."""
+    def rechne(**mehr):
+        arbeitsgang.rechne(mappe, ausfuehrer=Auge().tabelle(), varianten=3, **mehr)
+        return _zeichen(server_modul, mappe)
+    datei, alt = _tausche(mappe)
+    assert rechne(qa_schwelle=0.8) == ["bestanden", "durchgefallen", "bestanden"]
+    assert rechne() == ["bestanden", "nicht-gemessen", "bestanden"]
+    datei.write_bytes(alt)
+    assert _zeichen(server_modul, mappe) == ["bestanden"] * 3
+
+
+def test_neu_gemessen_gilt_auch_wenn_das_modell_aus_dem_speicher_kommt(server_modul, mappe):  # noqa: F811
+    """Dieselbe Zahl wie vorher, aber frisch gemessen: Dann gehört das Urteil zur Datei, die da liegt."""
+    _tausche(mappe)
+    for eintrag in (mappe / arbeitsgang.SPEICHERORDNER).rglob("*.json"):
+        if json.loads(eintrag.read_text(encoding="utf-8")).get("art") == "qa":
+            eintrag.unlink()
+    lauf = arbeitsgang.rechne(mappe, ausfuehrer=Bank().tabelle(), varianten=3)
+    assert all(x["cache_treffer"] and x["gerechnet"] for x in lauf["laeufe"])
+    assert _zeichen(server_modul, mappe) == ["bestanden"] * 3
+
+
+def test_waehrend_der_pruefung_getauscht_gibt_es_kein_urteil(server_modul, tmp_path):  # noqa: F811
+    class Dieb(Bank):
+        def qa(self, *, knoten, eingaben, out_dir):
+            with open(eingaben[1]["bild_png"], "wb") as datei:
+                datei.write(_mini_png(300, 200))
+            return super().qa(knoten=knoten, eingaben=eingaben, out_dir=out_dir)
+    wurzel = _mappe(tmp_path, _glb(tmp_path))
+    arbeitsgang.rechne(wurzel, ausfuehrer=Dieb().tabelle())
+    (b,) = _eintraege(wurzel)
+    assert b["geometrie_bestanden"] is None and "bild_abdruck" not in b
+    arbeitsgang.rechne(wurzel, ausfuehrer=Auge().tabelle())
+    assert _zeichen(server_modul, wurzel) == ["durchgefallen"], "gemessen, was jetzt da liegt"
+
+
 # ------------------------------------------------------------------ ältere Mappen
+
+def test_eine_aeltere_mappe_bekommt_auch_beim_rechnen_nichts(server_modul, mappe):  # noqa: F811
+    """M1 a der Gegenlesung: Ihre Urteile im Speicher tragen keine Prüfsumme, also schreibt niemand eine."""
+    for eintrag in (mappe / arbeitsgang.SPEICHERORDNER).rglob("*.json"):
+        inhalt = json.loads(eintrag.read_text(encoding="utf-8"))
+        if inhalt.get("art") == "qa":
+            del inhalt["ausgaben"]["bild_abdruck"]
+        eintrag.write_text(json.dumps(inhalt), encoding="utf-8")
+    p = projekt.oeffne(mappe)["projekt"]
+    for b in p["bilder"]:
+        b.pop("bild_abdruck", None)
+    projekt.speichere(p, mappe)
+    datei, alt = _tausche(mappe)
+    lauf = arbeitsgang.rechne(mappe, ausfuehrer=Bank().tabelle(), varianten=3)
+    assert not any(x["gerechnet"] for x in lauf["laeufe"]), "sie rechnet deswegen nicht neu"
+    assert all("bild_abdruck" not in b for b in _eintraege(mappe))
+    datei.write_bytes(alt)
+    assert _zeichen(server_modul, mappe) == ["bestanden"] * 3
+
 
 def test_eine_aeltere_mappe_gilt_wie_bisher(server_modul, mappe):  # noqa: F811
     p = projekt.oeffne(mappe)["projekt"]
@@ -241,12 +330,14 @@ def _loch(daten, von, laenge):
 FILM = b"\0\0\0\x18ftypmp42" + bytes(range(256)) * 4 + b"\xff\xda\xff\xd8 Film"
 HEIL = {
     "JPEG": JPEG, "JPEG ohne Endmarke": JPEG[:-2], "JPEG mit Film": JPEG + FILM, "WebP": WEBP,
+    "JPEG stufenweise, weisser Himmel": STUFENWEISE,
 }
 KAPUTT = {
     "JPEG halb": JPEG[:len(JPEG) // 2],
     "JPEG kurz vor dem Ende": JPEG[:-40],
     "JPEG zweite Hälfte Nullen": _loch(JPEG, len(JPEG) // 2, len(JPEG) - len(JPEG) // 2),
     "JPEG Loch in der Mitte": _loch(JPEG, len(JPEG) // 2, 520),
+    "JPEG stufenweise, abgeschnitten": STUFENWEISE[:len(STUFENWEISE) // 2],
     "WebP zweite Hälfte Nullen": _loch(WEBP, len(WEBP) // 2, len(WEBP) - len(WEBP) // 2),
     "WebP Loch in der Mitte": _loch(WEBP, len(WEBP) // 2, 100),
 }
@@ -270,7 +361,8 @@ def test_ein_beurteiltes_jpeg_wird_nicht_noch_einmal_angezweifelt(tmp_path, monk
     datei = wurzel / "a.jpg"
     datei.write_bytes(JPEG)
     p = projekt.oeffne(wurzel)["projekt"]
-    projekt.vermerke_bild(p, bild="a.jpg", schicht="geometrielayer", urteil=True)
+    projekt.vermerke_bild(p, bild="a.jpg", schicht="geometrielayer", urteil=True,
+                          abdruck=projekt.bild_abdruck(datei))
     projekt.speichere(p, wurzel)
     monkeypatch.setattr(bericht_pdf, "_inhalt_mangel", lambda *a, **k: pytest.fail("gezweifelt"))
     assert bericht_pdf.bild_befund(p["bilder"][0], datei) is None

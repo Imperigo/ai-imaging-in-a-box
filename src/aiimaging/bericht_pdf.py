@@ -401,7 +401,7 @@ def _jpeg_ganz(daten: bytes) -> bool:
     Gegangen wird von Block zu Block bis zur Endmarke; was dahinter hängt, etwa der Film eines
     Handyfotos, gehört nicht zum Bild. Fehlt die Endmarke, oder stehen im Datenstrom auffällig
     viele Nullen, entscheidet das Nachzählen der Bildblöcke (:func:`_jpeg_strom_ganz`). Geht das
-    nicht (stufenweise aufgebautes Bild), gilt es im Zweifel als beschädigt.
+    nicht (stufenweise aufgebautes Bild), zählt nur, ob die Endmarke da ist.
     """
     p, tafeln, rahmen, neustart, gesehen = 2, {}, None, 0, set()
     while True:
@@ -439,8 +439,12 @@ def _jpeg_ganz(daten: bytes) -> bool:
         naechste = _JPEG_MARKE.search(daten, p)
         bis = naechste.start() if naechste else len(daten)
         loch = daten.find(_LOCH, p, bis)
-        if naechste is None or loch >= 0:
-            if bis - p > _JPEG_NACHRECHNEN_BIS:
+        zaehlbar = (rahmen is not None and rahmen[0] in (0xC0, 0xC1)
+                    and bis - p <= _JPEG_NACHRECHNEN_BIS)
+        # EIN LOCH IST NUR EINES, WENN DAS ZÄHLEN ES BELEGT. Stufenweise aufgebaut gibt eine weisse
+        # Fläche auch in einer heilen Datei lange Nullfolgen; dort wird aus Nullen nichts geschlossen.
+        if naechste is None or (loch >= 0 and zaehlbar):
+            if not zaehlbar:
                 return False
             ganz = _jpeg_strom_ganz(daten[p:bis], block, rahmen, tafeln, neustart,
                                     loch - p if loch >= 0 else None)
@@ -475,8 +479,6 @@ def _jpeg_strom_ganz(strom: bytes, kopf: bytes, rahmen, tafeln: dict, neustart: 
     Gezählt wird, gerechnet nicht: Ein Loch verschiebt die Codes, und dann bleiben Daten übrig
     oder sie reichen nicht. Nullen, die erst nach dem letzten Bildblock stehen, sind Füllung.
     """
-    if rahmen is None or rahmen[0] not in (0xC0, 0xC1):
-        return False
     _, hoehe, breite, farben = rahmen
     try:
         teile = [(farben[kopf[i]], tafeln[kopf[i + 1] >> 4], tafeln[16 + (kopf[i + 1] & 15)])
