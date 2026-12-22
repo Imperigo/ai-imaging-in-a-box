@@ -42,6 +42,9 @@
  * «Assistent» ist vor dem ersten Bild angemeldet (`meldeAssistentAn`). Der Einstellungs-Kreis und der
  * Heim-PC-Chip öffnen die Einstellungs-Insel (`VisboxEinstellungen`). Die Assistent-Leiste der Mac-App
  * fällt in der Knotenansicht weg.
+ *
+ * A1284 (22.12.2026): Liegt die Seite im Browser auf dem Visbox-Server und ist keine App da, führt
+ * `haengeBrowserAssistentAn` das Gespräch (`assistent-browser.ts`); mit der App bleibt alles bei ihr.
  */
 import '../../kosmo-orbit/src/zod-jitless'; // muss der erste Import bleiben, s. Datei-Kopf dort
 import { StrictMode } from 'react';
@@ -66,6 +69,7 @@ import { haengeVerlaufKurztastenAn } from './kurztasten';
 import { graphDerNeuenMappe, ladeGesichertenGraph, registriereGraphOeffnen, sichereBeiAenderung } from './graph-sichern';
 import { haengeKiAn } from './ki-wirt';
 import { haengeWirtAn, meldeSichern } from './wirt-bruecke';
+import { haengeBrowserAssistentAn } from './assistent-browser';
 import { legeThema } from './thema';
 import { meldeAssistentAn, meldePaletteAn, VisboxAssistent, VisboxClaude, VisboxKopf, wechsleGespraech } from './kopf';
 import { VisboxEinstellungen } from './einstellungen';
@@ -207,6 +211,8 @@ async function zeige(): Promise<void> {
   haengeAnKiVerlauf();
   // Zuletzt die zweite Brücke: «bereit» an die App, die mit ihrer Lage antwortet.
   haengeWirtAn(window);
+  // A1284: im Browser auf dem Visbox-Server, ohne App, führt die Seite das Gespräch selbst.
+  haengeBrowserAssistentAn(window);
   const wurzel = document.getElementById('root');
   if (!wurzel) throw new Error('Kein #root in index.html');
   createRoot(wurzel).render(

@@ -55,6 +55,8 @@ QUELLEN = ("kosmovis/HERKUNFT.json", "kosmovis/package-lock.json",
            "kosmovis/apps/visbox-knoten/src/kurztasten.ts",
            # S3/S4 (20.10.2026): die Einstellungs-Insel des Wirts.
            "kosmovis/apps/visbox-knoten/src/einstellungen.tsx",
+           # A1284 (22.12.2026): das Gespräch im Browser, wenn keine Mac-App da ist.
+           "kosmovis/apps/visbox-knoten/src/assistent-browser.ts",
            "kosmovis/apps/visbox-knoten/src/visbox.css", "kosmovis/apps/visbox-knoten/index.html",
            "kosmovis/apps/visbox-knoten/vite.config.ts")
 

@@ -645,6 +645,7 @@ def stand(*, sprachmodell=None, bild_rechnet: bool = False,
     except NichtErreichbar:
         return {"stand": STAND_AUS, "modell": name,
                 "satz": "Ollama antwortet am Heim-PC nicht — der Assistent ist aus. "
+                        "Starte Ollama am Heim-PC (dort: ollama serve), dann antwortet er. "
                         "Bilder gehen trotzdem."}
     except AssistentError as fehler:
         return {"stand": STAND_AUS, "modell": name, "satz": str(fehler)}

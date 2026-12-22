@@ -1,0 +1,332 @@
+/**
+ * Visbox-eigen: **der Assistent im Browser, ohne Mac-App** (A1284, 22.12.2026).
+ *
+ * In der Mac-App führt die App das Gespräch (`Assistentengespraech`), und das bleibt so. Liegt die
+ * Knotenansicht im Browser auf dem Visbox-Server (`/knoten/`) und ist kein Bote einer App da, führt
+ * es dieses Modul: dieselben Regeln, derselbe Weg am Heim-PC (`POST /api/assistent`), dasselbe Feld
+ * (`KosmoPanel.tsx` zeichnet nur, was `setzeGespraechVonApp` sagt).
+ *
+ *  - **Die Werkzeuge gehen immer mit.** Ohne `werkzeuge` läse der Server die Mappe vom Start, nicht
+ *    die hier offene. Die Schritte, die der Heim-PC nennt (`schritte_offen`), führt diese Seite aus
+ *    (`window.visboxKi.rufe`, Urheber «assistent», Kennung «A-n») und fragt mit ihrem Ergebnis weiter.
+ *    `visbox_blick` und `visbox_maus` stehen nicht in `werkzeuge()` und gehen darum nicht mit.
+ *  - **Ein Bild entsteht nie hier.** Was rendert, bleibt auch in «Voll» eine Karte: Die Lage der
+ *    Vollautomatik holt nur die Mac-App, `rufe` bekommt `null`. Danach gilt «Freigeben» am Knoten.
+ *  - **Die Regeln** (wie in der App): eine Frage zur Zeit; in den Verlauf nur, was der Server
+ *    beantwortete; eine gescheiterte Frage liegt wieder im Feld, der Satz des Servers im Hinweis; eine
+ *    zu lange geht nicht hinaus. Wechselt die Mappe während einer Frage, läuft kein weiterer Schritt.
+ *  - **Kein Kennwort in der Seite** (Entscheid 116 (6)): Der Aufruf geht an denselben Ursprung, die
+ *    Anmeldung hängt der Browser an. Dieses Modul liest, speichert und sendet keine.
+ *  - **Der Stand** kommt aus `GET /api/heim`, solange das Feld offen ist: beim Öffnen und danach alle
+ *    `STAND_ALLE_MS`. Nur bei «bereit» steht das Eingabefeld, sonst der Satz des Heim-PC.
+ */
+import { modusAus } from '../../kosmo-orbit/src/state/kosmo-coop';
+import { useProject } from '../../kosmo-orbit/src/state/project-store';
+import { abonniere, type KiAntwort } from '../../kosmo-orbit/src/modules/vis/ki-werkzeuge';
+import {
+  registriereGespraechWeg,
+  setzeGespraechVonApp,
+  useKosmoGespraech,
+  type Assistentenstand,
+  type Gespraechsbeitrag,
+  type GespraechVonApp,
+} from '../../kosmo-orbit/src/shell/kosmo-gespraech';
+import { graphMappe } from './graph-sichern';
+import { boteDerApp, MAPPE_GEWECHSELT, type VisboxKi } from './ki-wirt';
+import { aufDemVisboxServer, imEigenenSchema, offeneMappeName } from './mappe';
+import { boteDesWirts } from './wirt-bruecke';
+
+/** So lang darf eine Nachricht sein: Abschrift von `NACHRICHT_HOECHSTENS` in `src/aiimaging/assistent.py`. */
+export const NACHRICHT_HOECHSTENS = 2000;
+/** So viele Beiträge gehen als Verlauf mit: Abschrift von `VERLAUF_HOECHSTENS`. */
+export const VERLAUF_HOECHSTENS = 40;
+/** So lang darf ein Beitrag im Verlauf sein: Abschrift von `VERLAUF_TEXT_HOECHSTENS`. */
+export const VERLAUF_TEXT_HOECHSTENS = 4000;
+
+export const WEG_ASSISTENT = '/api/assistent';
+export const WEG_HEIM = '/api/heim';
+
+/** Wie oft der Stand nachgesehen wird, solange das Feld offen ist. */
+export const STAND_ALLE_MS = 8_000;
+/** Wie lange eine Antwort auf den Stand dauern darf. */
+export const FRIST_STAND_MS = 6_000;
+/** Wie lange auf eine Antwort gewartet wird: wie die Mac-App (330 s, der Server begrenzt auf 240 s). */
+export const FRIST_FRAGE_MS = 330_000;
+
+/** «Was der Assistent nicht tut»: Abschrift von `Assistentengrenzen` im Kern der App. */
+const GRENZEN = {
+  titel: 'Was der Assistent nicht tut',
+  satz: 'das Urteil am Bild ändern, eine Prüfung überspringen, etwas ohne «Anwenden» rechnen.',
+};
+
+export const SATZ_NACHGESEHEN = 'Der Assistent wird am Heim-PC nachgesehen …';
+export const SATZ_HEIM_STUMM =
+  'Der Heim-PC antwortet nicht. Prüfe, ob Visbox dort läuft; das Eingabefeld kommt dann von selbst.';
+export const SATZ_KEINE_ANTWORT = 'Der Heim-PC antwortete nicht. Deine Frage steht wieder im Feld, schick sie noch einmal.';
+export const SATZ_UNLESBAR = 'Die Antwort des Heim-PC liess sich nicht lesen. Deine Frage steht wieder im Feld.';
+export const SATZ_OHNE_WERKZEUGE = 'Die Knotenansicht ist noch nicht bereit. Lade die Seite neu und frag dann noch einmal.';
+export const SATZ_OHNE_TEXT = 'Der Assistent antwortete ohne Text. Frag bitte noch einmal, etwas genauer.';
+export const SATZ_MAPPE_GEWECHSELT =
+  'Die Mappe wurde gewechselt, während der Assistent antwortete. Es wurde kein weiterer Schritt ausgeführt. ' +
+  'Deine Frage steht wieder im Feld, schick sie für die jetzige Mappe noch einmal.';
+export const SATZ_KARTEN_VERWORFEN = 'Die Mappe wurde gewechselt. Die offenen Vorschläge gehörten zur vorigen Mappe und sind verworfen.';
+
+/** Wie Python die Länge zählt (`len(str)`): in Unicode-Zeichen, nicht in JavaScripts halben Zeichen. */
+export function laenge(text: string): number {
+  return [...text].length;
+}
+
+export function satzZuLang(zeichen: number): string {
+  return `Die Nachricht ist länger als ${NACHRICHT_HOECHSTENS} Zeichen (jetzt ${zeichen}). Bitte kürzen, gesendet wurde nichts.`;
+}
+
+/** Der Verlauf, wie er hinausgeht: die letzten Beiträge, ein zu langer gekürzt mit «…» (nicht weggelassen). */
+export function alsVerlauf(beitraege: readonly Gespraechsbeitrag[]): Gespraechsbeitrag[] {
+  return beitraege.slice(-VERLAUF_HOECHSTENS).map((b) =>
+    laenge(b.text) > VERLAUF_TEXT_HOECHSTENS
+      ? { von: b.von, text: `${[...b.text].slice(0, VERLAUF_TEXT_HOECHSTENS - 1).join('')}…` }
+      : { von: b.von, text: b.text },
+  );
+}
+
+/** Was ein Schritt dem Modell zurückgibt: bei einer Karte derselbe Satz wie `Assistentenschrittergebnis`. */
+export function schrittErgebnis(antwort: KiAntwort, kennung: string): string {
+  return 'karte' in antwort
+    ? `VORSCHLAG ${kennung} liegt als Karte beim Architekten: ${antwort.karte.zusammenfassung}. Er entscheidet; schlage dasselbe nicht noch einmal vor.`
+    : antwort.sofort.text;
+}
+
+interface Schritt {
+  werkzeug: string;
+  argumente: Record<string, unknown>;
+}
+
+const objekt = (x: unknown): Record<string, unknown> | null =>
+  x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : null;
+const satzAus = (x: unknown): string | null => (typeof x === 'string' && x.trim() !== '' ? x.trim() : null);
+
+/** Ein Satz, der als Hinweis gezeigt wird, statt eines Fehlers der Maschine. */
+class Absage extends Error {}
+
+/** Eine Anfrage an den Heim-PC → ihr JSON-Objekt; jede Absage als Satz (`{"fehler": …}` des Servers). */
+async function hole(holen: typeof fetch, weg: string, fristMs: number, rumpf?: unknown): Promise<Record<string, unknown>> {
+  const abbruch = new AbortController();
+  const uhr = setTimeout(() => abbruch.abort(), fristMs);
+  try {
+    let antwort: Response;
+    let roh: string;
+    try {
+      antwort = await holen(weg, {
+        signal: abbruch.signal,
+        cache: 'no-store',
+        ...(rumpf === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rumpf) }),
+      });
+      roh = await antwort.text();
+    } catch {
+      throw new Absage(rumpf === undefined ? SATZ_HEIM_STUMM : SATZ_KEINE_ANTWORT);
+    }
+    let sicht: Record<string, unknown> | null = null;
+    try {
+      sicht = objekt(JSON.parse(roh));
+    } catch {
+      sicht = null;
+    }
+    if (!antwort.ok) throw new Absage(satzAus(sicht?.['fehler']) ?? (rumpf === undefined ? SATZ_HEIM_STUMM : SATZ_KEINE_ANTWORT));
+    if (!sicht) throw new Absage(rumpf === undefined ? SATZ_HEIM_STUMM : SATZ_UNLESBAR);
+    return sicht;
+  } finally {
+    clearTimeout(uhr);
+  }
+}
+
+/** Die offenen Schritte einer Antwort; eine andere Form ist keine Antwort, die sich ausführen liesse. */
+function liesSchritte(roh: unknown): Schritt[] {
+  if (roh === undefined || roh === null) return [];
+  if (!Array.isArray(roh)) throw new Absage(SATZ_UNLESBAR);
+  return roh.map((s) => {
+    const o = objekt(s);
+    if (!o || typeof o['werkzeug'] !== 'string') throw new Absage(SATZ_UNLESBAR);
+    return { werkzeug: o['werkzeug'], argumente: objekt(o['argumente']) ?? {} };
+  });
+}
+
+/** Zu welcher Mappe Graph und Seite gerade gehören. */
+interface Mappenstand {
+  doc: unknown;
+  graph: string | null;
+  name: string | null;
+}
+const mappenstand = (): Mappenstand => ({ doc: useProject.getState().doc, graph: graphMappe(), name: offeneMappeName() });
+/** Ohne Namen vorher ist es das erste Laden der Mappe beim Öffnen der Seite, kein Wechsel. */
+const gleicheMappe = (a: Mappenstand, b: Mappenstand): boolean =>
+  a.doc === b.doc && a.graph === b.graph && (a.name === null || a.name === b.name);
+
+/** Zählt die Kennungen «A-1», «A-2», … über das Leben der Seite: Eine liegende Karte behält ihre. */
+let schrittzahl = 0;
+
+const STAENDE: readonly string[] = ['bereit', 'laedt', 'fehlt', 'aus'];
+
+export interface BrowserAssistentWege {
+  holen?: typeof fetch;
+  /** Ob die Seite auf dem Visbox-Server liegt (Vorgabe: aus ihrer Adresse, nie im Schema der App). */
+  aufDemServer?: boolean;
+}
+
+/**
+ * Meldet das Gespräch im Browser an. **Mit einem Boten der App geschieht nichts**: Dann führt sie das
+ * Gespräch. Gerufen nach `haengeWirtAn` (das den Weg ohne Boten abmeldet). Liefert das Abmelden.
+ */
+export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistentWege = {}): () => void {
+  const aufDemServer = wege.aufDemServer ?? (aufDemVisboxServer() && !imEigenenSchema());
+  if (!aufDemServer || boteDesWirts(fenster) || boteDerApp(fenster)) return () => undefined;
+  const holen: typeof fetch = wege.holen ?? ((ziel, wie) => fetch(ziel, wie));
+  const ki = (): VisboxKi | undefined => (fenster as unknown as { visboxKi?: VisboxKi }).visboxKi;
+
+  let g: GespraechVonApp = {
+    beitraege: [], wartet: false, hinweis: null, karte: null, stand: null, modell: null,
+    feldSatz: SATZ_NACHGESEHEN, grenzen: GRENZEN, feld: null,
+  };
+  let verlauf: Gespraechsbeitrag[] = [];
+  let mappe = mappenstand();
+  /** Beiträge davor galten einer anderen Mappe: sichtbar bleiben sie, dem Modell gehen sie nicht mehr mit. */
+  let verlaufAb = 0;
+  /** Wie oft die Mappe wechselte: Eine Frage merkt sich die Zahl und vergleicht sie vor jedem Schritt. */
+  let wechsel = 0;
+  let abgemeldet = false;
+
+  const zeige = (neu: Partial<GespraechVonApp>): void => {
+    if (abgemeldet) return;
+    g = { ...g, ...neu };
+    setzeGespraechVonApp(g);
+  };
+  const insFeld = (text: string): GespraechVonApp['feld'] => ({ nummer: (g.feld?.nummer ?? 0) + 1, text });
+
+  /**
+   * Holt das Neue in den sichtbaren Teil des Verlaufs: die offene Karte samt ihren Knöpfen, sonst den
+   * Hinweis, sonst den letzten Beitrag. Im kleinsten Fenster (1024x640) läge «Anwenden» sonst unter dem
+   * Eingabefeld. Einen Takt später, wenn das Feld gezeichnet ist.
+   */
+  const insBild = (): void => {
+    setTimeout(() => {
+      if (abgemeldet) return;
+      const alle = (testid: string) => [...fenster.document.querySelectorAll(`[data-testid="${testid}"]`)];
+      const karte = alle('assistent-ki-karte')[0];
+      const ziele = karte
+        ? [karte, karte.querySelector('[data-testid="assistent-ki-anwenden"]')]
+        : [alle('assistent-beitrag').at(-1), g.hinweis ? alle('assistent-hinweis').at(-1) : null];
+      for (const ziel of ziele) ziel?.scrollIntoView?.({ block: 'nearest' });
+    }, 0);
+  };
+
+  const pruefeMappe = (): void => {
+    const jetzt = mappenstand();
+    const gleich = gleicheMappe(mappe, jetzt);
+    mappe = jetzt;
+    if (gleich) return;
+    wechsel += 1;
+    verlaufAb = verlauf.length;
+    // EINE KARTE GEHÖRT ZUR MAPPE, IN DER SIE ENTSTAND (Mac-Befund 0.3.33): Eine kopierte Mappe trägt
+    // dieselben Kennungen, «Anwenden» träfe sonst den falschen Graph.
+    const verworfen = ki()?.verwirf(MAPPE_GEWECHSELT) ?? [];
+    if (verworfen.length > 0) zeige({ hinweis: SATZ_KARTEN_VERWORFEN });
+  };
+
+  const frage = async (roh: string): Promise<void> => {
+    const nachricht = roh.trim();
+    if (nachricht === '' || g.wartet) return;
+    const zeichen = laenge(nachricht);
+    if (zeichen > NACHRICHT_HOECHSTENS) return zeige({ hinweis: satzZuLang(zeichen) });
+    const werkzeuge = (ki()?.werkzeuge() ?? []).map((w) => ({ name: w.name, description: w.description, inputSchema: w.inputSchema }));
+    if (werkzeuge.length === 0) return zeige({ hinweis: SATZ_OHNE_WERKZEUGE });
+    pruefeMappe();
+    const beimFragen = wechsel;
+    const pruefeWechsel = (): void => {
+      pruefeMappe();
+      if (wechsel !== beimFragen) throw new Absage(SATZ_MAPPE_GEWECHSELT);
+    };
+    const bitte = { nachricht, verlauf: alsVerlauf(verlauf.slice(verlaufAb)), werkzeuge };
+    const schritte: (Schritt & { ergebnis: string })[] = [];
+    zeige({ beitraege: [...verlauf, { von: 'mensch', text: nachricht }], wartet: true, hinweis: null, feld: insFeld('') });
+    insBild();
+    try {
+      for (;;) {
+        // Wie viele Schritte eine Frage machen darf, sagt der Heim-PC (`SCHRITTE_HOECHSTENS`).
+        const sicht = await hole(holen, WEG_ASSISTENT, FRIST_FRAGE_MS, { ...bitte, ...(schritte.length > 0 ? { schritte } : {}) });
+        if (abgemeldet) return;
+        pruefeWechsel();
+        const text = satzAus(sicht['antwort']);
+        const offen = liesSchritte(sicht['schritte_offen']);
+        if (offen.length === 0) {
+          verlauf = [...verlauf, { von: 'mensch', text: nachricht }, { von: 'assistent', text: text ?? SATZ_OHNE_TEXT }];
+          zeige({ beitraege: verlauf, wartet: false });
+          return insBild();
+        }
+        zeige({ hinweis: text });
+        for (const s of offen) {
+          pruefeWechsel();
+          schrittzahl += 1;
+          const kennung = `A-${schrittzahl}`;
+          let ergebnis: string;
+          try {
+            ergebnis = schrittErgebnis(ki()!.rufe({ kennung, ...s, urheber: 'assistent' }, modusAus(), null), kennung);
+          } catch (fehler) {
+            ergebnis = `FEHLER: ${fehler instanceof Error ? fehler.message : String(fehler)}`;
+          }
+          schritte.push({ ...s, ergebnis });
+        }
+      }
+    } catch (fehler) {
+      const satz = fehler instanceof Absage ? fehler.message : SATZ_UNLESBAR;
+      zeige({ beitraege: verlauf, wartet: false, hinweis: satz, feld: insFeld(roh) });
+      insBild();
+      // Woran es liegt, sagt oft der Stand (Ollama ist inzwischen aus): gleich nachsehen.
+      void siehNach();
+    }
+  };
+
+  // ------------------------------------------------------------------------------------ der Stand
+  let uhr: ReturnType<typeof setTimeout> | null = null;
+  let siehtNach = false;
+  const offen = (): boolean => !abgemeldet && useKosmoGespraech.getState().ansicht === 'gross';
+  const siehNach = async (): Promise<void> => {
+    if (siehtNach || !offen()) return;
+    siehtNach = true;
+    if (uhr) clearTimeout(uhr);
+    uhr = null;
+    try {
+      const a = objekt((await hole(holen, WEG_HEIM, FRIST_STAND_MS))['assistent']);
+      const stand = STAENDE.includes(a?.['stand'] as string) ? (a!['stand'] as Assistentenstand) : null;
+      zeige({ stand, modell: satzAus(a?.['modell']), feldSatz: stand === 'bereit' ? null : (satzAus(a?.['satz']) ?? SATZ_HEIM_STUMM) });
+    } catch (fehler) {
+      zeige({ stand: null, feldSatz: fehler instanceof Absage ? fehler.message : SATZ_HEIM_STUMM });
+    } finally {
+      siehtNach = false;
+      if (offen()) uhr = setTimeout(() => void siehNach(), STAND_ALLE_MS);
+    }
+  };
+
+  zeige({});
+  registriereGespraechWeg((w) => {
+    // «Anwenden», «Ablehnen», «Ändern» gibt es nur an der Vorschlagskarte ohne Werkzeuge; die Karten
+    // der Werkzeuge entscheidet das Feld selbst am Werkzeugsatz.
+    if (w.tat === 'frage') void frage(w.text);
+  });
+  const abFeld = useKosmoGespraech.subscribe((z, vorher) => {
+    if (z.ansicht !== vorher.ansicht && z.ansicht === 'gross') void siehNach();
+  });
+  const abMappe = useProject.subscribe(() => pruefeMappe());
+  // «ANWENDEN», DAS NICHT GING, BLEIBT NICHT STILL (der Graph passt nicht mehr): in der App sagt es ihre Leiste.
+  const abKarten = abonniere((e) => {
+    if (e.art === 'entschieden' && e.angewendet && !e.ergebnis.ok && e.kennung.startsWith('A-')) zeige({ hinweis: e.ergebnis.text });
+  });
+  void siehNach();
+
+  return () => {
+    abgemeldet = true;
+    if (uhr) clearTimeout(uhr);
+    abFeld();
+    abMappe();
+    abKarten();
+    registriereGespraechWeg(null);
+  };
+}
