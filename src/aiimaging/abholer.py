@@ -2950,7 +2950,11 @@ class _Herzschlag:
         vorher = _lies_puls(store)
         self._zahlen = {k: vorher[k] for k in PULS_ZAHLEN if type(vorher.get(k)) is int}
         jetzt = (_uhr or time.time)()
-        self._gemessen = _miss_takt(vorher, jetzt)
+        # Stand im vorigen Puls ein eingestellter Takt, sind die Pausen seither die von ``visbox`` und keine Messung
+        # für die Zeit danach: Sonst machte nach einem Ausfall ein Start von Hand aus 1800 s Pause zwei Stunden
+        # Frist (G-A1359, M1). Solange der eingestellte Takt gilt, liest ohnehin niemand die gemessenen Werte.
+        self._gemessen = ({"takt_s": None, "abstand_s": None}
+                          if _knotenweg.puls_sekunden(vorher.get("takt_eingestellt_s")) else _miss_takt(vorher, jetzt))
         # Ein zweiter Abholer an derselben Ablage schlägt gerade noch: Was auf `running`
         # steht, gehört ihm und ist nicht verlassen.
         schlag = _knotenweg.puls_zeit(vorher)
@@ -3028,6 +3032,20 @@ def _eingestellter_takt(vorher: dict, jetzt: float) -> dict:
     if takt and zuletzt is not None and abs(jetzt - zuletzt) <= 2 * takt + _knotenweg.PULS_FRIST_S:
         return {"takt_eingestellt_s": takt, "takt_eingestellt_epoch_s": zuletzt}
     return {}
+
+
+def nimm_takt_zurueck(store, takt_s: float) -> None:
+    """``visbox`` endet ordentlich und nimmt den Takt, den es gesagt hat, aus dem Puls (A1359). Wirft nie.
+
+    Danach gilt ohne gemessenen Takt die kurze Frist ab dem letzten Schlag, dessen Zeit stehen bleibt: Das Ende ist
+    kein Lebenszeichen. Steht ein anderer Takt da, gehört er einem anderen ``visbox`` und bleibt.
+    """
+    puls = _lies_puls(store)
+    if _knotenweg.puls_sekunden(puls.get("takt_eingestellt_s")) != min(takt_s, _knotenweg.PULS_TAKT_MAX_S):
+        return
+    del puls["takt_eingestellt_s"]
+    puls.pop("takt_eingestellt_epoch_s", None)
+    _schreibe_pulsdatei(store, {**puls, "takt_s": None, "abstand_s": None})
 
 
 def schreibe_puls(store, bericht: dict, *, takt: dict | None = None, anderer_lebt: bool = False,
