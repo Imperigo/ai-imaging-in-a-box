@@ -250,6 +250,19 @@ def _gleichnamige(eltern: Path, dateiname: str, ersetzbar=None) -> list[Path]:
     return gefunden
 
 
+def _zu_fragen(eltern: Path, dateiname: str, auch_fragen) -> list[Path]:
+    """Die Mappen aus ``auch_fragen``, deren Modell so heisst, **gleich wie ihr Ordner heisst**.
+
+    :func:`_gleichnamige` sieht nur ``<name>``, ``<name>-2`` … und hört beim ersten fehlenden auf:
+    «Haus A» mit einer Modell.glb und «Modell-2» ohne «Modell» fielen durch (A1379, Runde 2).
+    """
+    if auch_fragen is None:
+        vorne = _gleichnamige(eltern, dateiname)
+        auch_fragen = vorne + [o for o in sorted(d.parent for d in eltern.glob(
+            f"*/{projekt.PROJEKTDATEI}")) if o not in vorne]
+    return [m for m in map(Path, auch_fragen) if _traegt_dieselbe_datei(m, dateiname)]
+
+
 def _freier_name(eltern: Path, dateiname: str) -> Path:
     return ziel_fuer(eltern, dateiname, ersetzbar=())[0]
 
@@ -323,8 +336,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             :data:`NEUE_FASSUNG`, :data:`NEUE_MAPPE` oder ``None``, dann wird gefragt.
         bevorzugt: Die offene Mappe. Heissen mehrere gleich, geht es um sie.
         auch_fragen: Mappen, die keine Fassung bekommen dürfen und trotzdem dieselbe Frage auslösen
-            (A1379); ``None`` heisst alle gleichnamigen. Mit einer Antwort entsteht dann immer
-            eine eigene Mappe.
+            (A1379), gleich wie ihr Ordner heisst; ``None`` heisst alle neben der Start-Mappe.
+            Mit einer Antwort entsteht dann immer eine eigene Mappe.
 
     Returns:
         ``{stand, satz, mappe, ersetzt, fassung, herkunft, import}``. ``stand`` ist
@@ -373,7 +386,7 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     # EINE FASSUNG FUER DEN MAC, HIER EINE EIGENE MAPPE (A1379): Der Satz darf dann nicht sagen, am
     # Mac bleibe alles, wie es ist.
     fuer_den_mac = am_mac and not ersetzen and ersetzbar is not None and antwort == NEUE_FASSUNG
-    fragen = [] if ersetzen or antwort is not None else _gleichnamige(eltern, dateiname, auch_fragen)
+    fragen = [] if ersetzen or antwort is not None else _zu_fragen(eltern, dateiname, auch_fragen)
     if ersetzen or fragen:
         abdruck = _abdruck(inhalt)
         namensgleich = fragen or _gleichnamige(eltern, dateiname, ersetzbar)

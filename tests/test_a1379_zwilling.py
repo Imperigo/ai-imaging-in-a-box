@@ -137,3 +137,61 @@ def test_ohne_zwilling_erspart_eine_andere_mappe_mit_dieser_datei_die_frage_nich
     # Nennt der Mac die Mappe mit genau dieser Datei, ist nichts zu verwechseln.
     laden = _lade(adresse, haeuser[1], koepfe={**OHNE_ZWILLING, "X-Mappe-Heim": "Modell-2"})
     assert _holt_der_mac(laden)
+
+
+# ------------------------------------------- Runde 2: der Ordner heisst anders als die Datei
+
+def _eigener_name(lage, haeuser) -> str:
+    """«Haus A» mit einer Modell.glb: so angelegt über die Web-Seite, oder umbenannt."""
+    lage[1].rename(lage[2] / "Haus A")
+    return "Haus A"
+
+
+def _luecke(lage, haeuser) -> str:
+    """«Modell-2» ohne «Modell»: Jemand hat die erste Mappe verschoben."""
+    adresse, mappe, ort = lage
+    _lade(adresse, haeuser[0], koepfe=MIT_ZWILLING)
+    mappe.rename(ort.parent / "verschoben")
+    return "Modell-2"
+
+
+@pytest.mark.parametrize("offen", [True, False], ids=["offen", "nicht offen"])
+@pytest.mark.parametrize("genannt", [True, False], ids=["Zwilling", "ohne Zwilling"])
+@pytest.mark.parametrize("stelle", [_eigener_name, _luecke], ids=["Haus A", "Modell-2"])
+def test_gefragt_wird_auch_wenn_der_ordner_anders_heisst(lage, haeuser, stelle, genannt, offen):
+    adresse, _, ort = lage
+    name = stelle(lage, haeuser)
+    _lade(adresse, haeuser[0], "Anderes.glb")
+    _oeffne(adresse, ort / (name if offen else "Anderes"))
+    koepfe = {**OHNE_ZWILLING, **({"X-Mappe-Heim": urllib.request.quote(name)} if genannt else {})}
+    vorher = _abzug(ort)
+    laden = _lade(adresse, haeuser[1], koepfe=koepfe)
+    assert not _holt_der_mac(laden) and _abzug(ort) == vorher, laden
+    assert _frage(adresse)["mappe"] == name, _frage(adresse)
+
+
+@pytest.mark.parametrize("antwort", ["neue_fassung", "neue_mappe", "nichts"])
+@pytest.mark.parametrize("stelle", [_eigener_name, _luecke], ids=["Haus A", "Modell-2"])
+def test_die_antwort_wenn_der_ordner_anders_heisst(lage, haeuser, stelle, antwort):
+    adresse, _, ort = lage
+    name = stelle(lage, haeuser)
+    _oeffne(adresse, ort / name)
+    vorher = _abzug(ort)
+    _lade(adresse, haeuser[1], koepfe={**OHNE_ZWILLING, "X-Mappe-Heim": urllib.request.quote(name)})
+    code, _ = _antworte(adresse, antwort)
+    assert {k: v for k, v in _abzug(ort).items() if k in vorher} == vorher, "die genannte bleibt"
+    if antwort == "nichts":
+        assert code == 200 and _abzug(ort) == vorher
+        return
+    laden = _stand(adresse)["laden"]
+    assert code == 202 and laden["stand"] == "geladen" and laden["mappe"] == "Modell", laden
+    assert (ort / "Modell" / "quelle" / "f1" / "Modell.glb").read_bytes() == haeuser[1]
+    assert bool(laden.get("nur_am_heim_pc")) == (antwort == "neue_mappe"), laden
+
+
+def test_dieselbe_datei_in_einem_anders_genannten_ordner_laedt_ohne_frage(lage, haeuser):
+    adresse, _, ort = lage
+    name = _eigener_name(lage, haeuser)
+    _oeffne(adresse, ort / name)
+    laden = _lade(adresse, haeuser[0], koepfe={**OHNE_ZWILLING, "X-Mappe-Heim": "Haus%20A"})
+    assert _holt_der_mac(laden) and _frage(adresse) is None, laden
