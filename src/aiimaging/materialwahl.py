@@ -335,13 +335,15 @@ JE_MATERIAL_IM_PROMPT = 3
 #: Blender kürzt Namen (63 Byte, seit 5.0 255) und zählt gleiche durch («Beton.001»).
 _BLENDER_BYTES = (63, 255)
 _BLENDER_ZAEHLER = re.compile(r"\.\d{3,}$")
+_ZAHL_AM_ENDE = re.compile(r"\.\d+$")
 
 
 def finde_material(name, gewaehlte, in_der_datei=()):
     """Der gewählte Name zu einem Materialnamen aus Blender, sonst ``None``.
 
-    ``in_der_datei`` sind die Namen der glb: Heisst dort eines selbst «Beton.001», ist es nicht
-    das zweite «Beton».
+    Der Ersatzweg, wenn der Runner sich die Namen beim Laden nicht merken konnte. ``in_der_datei``
+    sind die Namen der glb: Heisst dort eines selbst «Beton.001», ist es nicht das zweite
+    «Beton», und passen zwei zum selben Namen aus Blender, gilt keines als gewählt.
     """
     name = str(name or "")
     if name in gewaehlte:
@@ -351,10 +353,14 @@ def finde_material(name, gewaehlte, in_der_datei=()):
     ohne = _BLENDER_ZAEHLER.sub("", name)
     if ohne != name and ohne in gewaehlte:
         return ohne
+    alle = {*gewaehlte, *in_der_datei}
+    # «Putz 1.5» doppelt heisst beim zweiten «Putz 1.001»: Die Zahl am Ende wird ersetzt.
+    passend = [g for g in alle if ohne != name and _ZAHL_AM_ENDE.sub("", g) == ohne]
     roh = ohne.encode("utf-8")
-    lang = [g for g in gewaehlte if len(g.encode("utf-8")) > _BLENDER_BYTES[0] - 4
-            and len(roh) >= _BLENDER_BYTES[0] - 8 and g.encode("utf-8").startswith(roh)]
-    return lang[0] if len(lang) == 1 else None      # zwei gleiche Anfänge: lieber keines als geraten
+    if not passend and len(roh) >= _BLENDER_BYTES[0] - 8:
+        passend = [g for g in alle if len(g.encode("utf-8")) > _BLENDER_BYTES[0] - 4
+                   and g.encode("utf-8").startswith(roh)]
+    return passend[0] if len(passend) == 1 and passend[0] in gewaehlte else None
 
 
 def _glb_json(glb) -> dict:
