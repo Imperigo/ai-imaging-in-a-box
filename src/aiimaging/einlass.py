@@ -366,6 +366,36 @@ def _fremdes_format(anfang: bytes) -> tuple[str, str] | None:
     return None
 
 
+def _rhino_fassung(anfang: bytes) -> int | None:
+    """Die Fassung einer echten ``.3dm`` (4, 50, 70, 80 …), sonst ``None`` (A1209).
+
+    openNURBS schreibt 24 Zeichen Kennung, dann die Fassung rechtsbündig auf acht Zeichen, dann
+    den Inhalt. Ein blosser Kopf ohne Inhalt ist keine Rhino-Datei.
+    """
+    if len(anfang) <= 64 or not anfang.startswith(b"3D Geometry File Format "):
+        return None
+    ziffern = anfang[24:32].lstrip(b" ")
+    return int(ziffern) if ziffern.isdigit() and int(ziffern) > 0 else None
+
+
+def _befund_rhino(pfad: Path, fassung: int, groesse, hinweise: list[str]) -> dict:
+    """Der Befund zu einer echten ``.3dm``: Visbox öffnet sie selbst, wenn die Endung stimmt."""
+    rhino = fassung // 10 if fassung >= 50 else fassung
+    name = f"Rhino {rhino} (.3dm)"
+    if pfad.suffix.lower() != ".3dm":
+        return _befund(
+            brauchbar=False, format=name, groesse_byte=groesse, endung_passt=False,
+            grund=f"Das ist eine Datei aus {name}, sie heisst aber anders.",
+            naechster_schritt="Die Datei umbenennen, damit sie auf .3dm endet; dann öffnet sie hier "
+                              "direkt. Oder in Rhino als glTF (.glb) ausgeben.",
+            hinweise=hinweise)
+    return _befund(
+        brauchbar=True, format=name, groesse_byte=groesse, endung_passt=True,
+        grund=f"Das ist eine Datei aus {name}. Damit lässt sich rechnen; Einheit, Ebenen und Blöcke "
+              "liest der Import.",
+        naechster_schritt=None, hochachse="Z", hochachse_steht_fest=True, hinweise=hinweise)
+
+
 def _lies_anfang(pfad: Path) -> bytes:
     """Der Dateianfang — oder ein :class:`EinlassError`, wenn nicht einmal das geht."""
     try:
@@ -515,6 +545,9 @@ def sichte(pfad) -> dict:
             hinweise=hinweise)
 
     # ── Format am INHALT, nicht an der Endung ────────────────────────────────────────
+    rhino = _rhino_fassung(anfang)
+    if rhino is not None:
+        return _befund_rhino(pfad, rhino, groesse, hinweise)
     fremd = _fremdes_format(anfang)
     if fremd is not None:
         name, rat = fremd

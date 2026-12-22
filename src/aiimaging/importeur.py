@@ -18,8 +18,8 @@ Multipass-Stufe.
     *Ein Werkzeug, das den Weg kennt und ihn dem Benutzer aufträgt, hat die Arbeit nicht
     getan, sondern verteilt.*
 
-Die drei Wege, und warum es drei sind und nicht einer
------------------------------------------------------
+Die vier Wege, und warum es nicht einer ist
+-------------------------------------------
 ======================  ================================================================
 :data:`WEG_DURCHGEREICHT`  ``glb``/``gltf`` — das Zielformat selbst. Es wird **nicht**
                            durch Blender geschickt, obwohl Blender es lesen könnte: Jede
@@ -28,6 +28,8 @@ Die drei Wege, und warum es drei sind und nicht einer
 :data:`WEG_IFC`            ``ifc`` — über :func:`aiimaging.seams.ifc_zu_glb` und das
                            ``.venv-ifc``. IfcOpenShell ist LGPL und bleibt hinter seiner
                            eigenen Prozessgrenze (Regel 1).
+:data:`WEG_3DM`            ``3dm`` — über einen eigenen Leser (rhino3dm, MIT) in
+                           seinem eigenen Python (A1209). Der Kern lädt ihn nie.
 :data:`WEG_BLENDER`        alles Übrige — ``obj``, ``fbx``, ``dae``, ``stl``, ``ply``,
                            ``usd``, ``abc``, ``x3d``. Über
                            ``blender --background --python`` (Regel 2).
@@ -58,6 +60,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -66,7 +69,7 @@ from aiimaging import einlass, konversionstreue, seams
 
 __all__ = [
     "FASSUNGSABHAENGIG", "FORMATE_BLENDER", "ImporteurError", "NEU_AUSGEBEN", "WEGE", "WEG_BLENDER", "WEG_DURCHGEREICHT",
-    "WEG_IFC", "importiere", "kann_importieren", "satz_zum_fehlschlag", "weg_fuer_endung",
+    "WEG_3DM", "WEG_IFC", "finde_3dm_python", "importiere", "kann_importieren", "satz_zum_fehlschlag", "weg_fuer_endung",
 ]
 
 
@@ -89,6 +92,8 @@ WEG_DURCHGEREICHT = "durchgereicht"
 WEG_IFC = "ifc"
 #: Über einen Blender-Subprozess.
 WEG_BLENDER = "blender"
+#: Über den Rhino-Leser in seinem eigenen Python (:func:`_leser_3dm`).
+WEG_3DM = "3dm"
 
 #: Endung → Anzeigename, für alles, was über Blender hereinkommt.
 #:
@@ -136,6 +141,7 @@ WEGE: dict[str, str] = {
     ".glb": WEG_DURCHGEREICHT,
     ".gltf": WEG_DURCHGEREICHT,
     ".ifc": WEG_IFC,
+    ".3dm": WEG_3DM,
     **{endung: WEG_BLENDER for endung in FORMATE_BLENDER},
 }
 
@@ -261,6 +267,928 @@ def _blender_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict
         f"{ergebnis.returncode}). {hinweis[:400]}")
 
 
+# ======================================================================================
+# RHINO (.3dm) — A1209 «3DM öffnet»
+# ======================================================================================
+#
+# rhino3dm (MIT, Hersteller von Rhino) liest die Datei. Lizenz und Fassung stehen in
+# ``docs/LIZENZPRUEFUNG_3DM_2026-12.md``. Der Leser hat sein eigenes Python und ist nie eine
+# Abhängigkeit der Visbox; was er liest, prüft und rechnet :func:`_leser_3dm`.
+
+#: Die geprüfte Fassung. Eine andere ist eine neue Lizenzprüfung.
+LESER_3DM_FASSUNG = "9.2.0"
+
+#: Der Exportweg aus A1208 bis zur Einheit. Was dort zur Hochachse folgt, richtet sich an
+#: Aufrufer in Python und gehört nicht in einen Satz auf der Oberfläche.
+_EXPORT_3DM = einlass.EXPORTWEG_RHINO.partition(" Die Achse")[0]
+
+#: Lädt :func:`_leser_3dm` aus dem Quelltext dieses Moduls, ohne das Modul zu laden, und
+#: ruft sie auf. Volle Platte und fehlende Rechte melden sich über den Rückgabewert.
+_START_3DM = """
+import ast, sys
+with open(sys.argv[1], encoding="utf-8") as datei:
+    baum = ast.parse(datei.read())
+baum.body = [k for k in baum.body if getattr(k, "name", "") == "_leser_3dm"]
+raum = {}
+exec(compile(baum, "leser_3dm", "exec"), raum)
+try:
+    raum["_leser_3dm"](*sys.argv[2:5])
+except OSError as fehler:
+    if fehler.errno in (13, 28, 30):
+        sys.exit(fehler.errno)
+    raise
+"""
+
+#: Fall im Bericht des Lesers → was mit der Datei ist, und was vor dem Exportweg hilft.
+_ABSAGEN_3DM: dict[str, tuple[str, str]] = {
+    "unlesbar": ("Diese Rhino-Datei ist beschädigt, unvollständig kopiert oder aus einer neueren "
+                 "Rhino-Fassung, als der Leser kennt.",
+                 "Die Datei in Rhino öffnen und mit «Speichern unter» als Rhino 8 neu ablegen. "),
+    "leer": ("In dieser Rhino-Datei steht kein einziges Objekt.",
+             "In Rhino nachsehen, ob die richtige Datei gewählt ist. "),
+    "nur_linien": ("In dieser Rhino-Datei stehen nur Linien, Punkte oder Texte und keine einzige Fläche.",
+                   "In Rhino Flächen oder Körper bauen oder die richtige Datei wählen. "),
+    "ausgeblendet": ("In dieser Rhino-Datei ist alles ausgeblendet: Jeder Körper liegt auf einer "
+                     "ausgeschalteten Ebene oder ist versteckt.",
+                     "In Rhino die gewünschten Ebenen einschalten und speichern. "),
+    "block_leer": ("Diese Rhino-Datei besteht nur aus Blöcken, deren Inhalt in anderen Dateien liegt.",
+                   "In Rhino im Blockmanager die verknüpften Blöcke einbetten und speichern. "),
+    "nicht_lesbar": ("Die Objekte in dieser Rhino-Datei liessen sich nicht lesen.",
+                     "Die Datei in Rhino öffnen, mit «Prüfen» ansehen und neu speichern. "),
+    "ohne_netz": ("Die Flächen in dieser Rhino-Datei haben kein gespeichertes Netz und liessen sich auch "
+                  "hier nicht vernetzen.",
+                  "In Rhino die Ansicht auf Schattiert stellen und ohne «Klein speichern» neu speichern. "),
+}
+
+
+def _absage_3dm(bericht: dict) -> tuple[str, str]:
+    grund, hilfe = _ABSAGEN_3DM[bericht["fall"]]
+    return grund, f"{hilfe}Oder die Datei ausgeben: {_EXPORT_3DM}"
+
+
+def _fehlschlag_3dm(was: str, hilfe: str = "") -> ImporteurError:
+    """Der ganze Satz als Ausnahme: jeder Weg zeigt denselben, keiner muss ihn übersetzen."""
+    return ImporteurError(f"{was} Nächster Schritt: {hilfe}die Datei ausgeben und so laden. {_EXPORT_3DM}")
+
+
+def _leser_fehlt() -> ImporteurError:
+    return ImporteurError(
+        f"Zum direkten Öffnen dieser Datei fehlt der Rhino-Leser, ein kleiner freier Zusatz (rhino3dm "
+        f"{LESER_3DM_FASSUNG}, Bezugsort pypi.org). Nächster Schritt: ihn einrichten, wie es in "
+        f"HINWEIS-LIZENZEN.txt im Abschnitt «Rhino-Leser» steht, und noch einmal laden. Ohne Zusatz geht "
+        f"es über die Ausgabe: {_EXPORT_3DM}")
+
+
+def finde_3dm_python() -> str:
+    """Das Python des 3DM-Lesers: Einstellung, dann der Ordner der Bausteine, dann das Projekt.
+
+    **Kein Rückfall auf ``sys.executable``**, wie bei :func:`aiimaging.seams.finde_ifc_python`:
+    Der Leser gehört nicht in den Prozess der Visbox.
+    """
+    if (env := os.environ.get("AIIMAGING_3DM_PYTHON")):
+        return env
+    from aiimaging import bausteine  # noqa: PLC0415 — nur hier gebraucht
+
+    for kandidat in (bausteine.datenordner() / "visbox" / "bausteine" / "3dm-venv" / "bin" / "python",
+                     Path(__file__).resolve().parents[2] / ".venv-3dm" / "bin" / "python"):
+        if kandidat.exists():
+            return str(kandidat)
+    raise _leser_fehlt()
+
+
+def _rhino_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict:
+    """Der Subprozess-Aufruf. Der Bericht hat ``status`` «ok» oder «abgelehnt» mit bekanntem
+    ``fall``; alles andere fliegt als :class:`ImporteurError` mit fertigem Satz."""
+    python = finde_3dm_python()
+    try:
+        with quelle.open("rb"):
+            pass                                # sonst hiesse «keine Rechte» im Leser «beschädigt»
+    except OSError as fehler:
+        raise _fehlschlag_3dm("Visbox darf diese Rhino-Datei nicht öffnen.", "die Rechte der Datei prüfen "
+                              "und noch einmal laden, oder ") from fehler
+    bericht_datei = ziel.parent / f"{ziel.stem}_import.json"
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    bericht_datei.unlink(missing_ok=True)       # sonst gälte der Bericht eines früheren Laufs
+    try:
+        ergebnis = starte([python, "-I", "-c", _START_3DM, __file__, str(quelle), str(ziel),
+                           str(bericht_datei)], int(timeout))
+    except subprocess.TimeoutExpired as fehler:
+        raise _fehlschlag_3dm("Das Lesen dieser Rhino-Datei hat das Zeitlimit überschritten und wurde "
+                              "abgebrochen.", "ein kleineres Modell speichern, zum Beispiel ohne "
+                              "Möblierung, oder ") from fehler
+    except OSError as fehler:
+        raise _fehlschlag_3dm("Der Rhino-Leser startet nicht; er ist eingestellt, aber nicht vollständig "
+                              "eingerichtet.", "ihn neu einrichten (HINWEIS-LIZENZEN.txt, Abschnitt "
+                              "«Rhino-Leser»), oder ") from fehler
+    finally:
+        Path(f"{ziel}.teil").unlink(missing_ok=True)    # ein abgebrochener Lauf lässt nichts liegen
+    platte = {errno.ENOSPC: "Der Speicherplatz ist voll", errno.EACCES: "Visbox hat dort keine Rechte",
+              errno.EROFS: "Visbox darf dort nicht schreiben"}.get(ergebnis.returncode)
+    if platte:
+        raise _fehlschlag_3dm(f"Das Modell liess sich nicht ablegen: {platte}.",
+                              "Platz und Rechte des Projektordners prüfen und noch einmal laden, oder ")
+    try:
+        bericht = json.loads(bericht_datei.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        bericht = None
+    bericht = bericht if isinstance(bericht, dict) else {}
+    fall = bericht.get("fall")
+    if bericht.get("status") == "ok" and bericht.get("glb_path") == str(ziel) and ziel.is_file():
+        return bericht
+    if bericht.get("status") == "abgelehnt" and fall in _ABSAGEN_3DM:
+        return bericht
+    if fall == "leser":
+        raise _leser_fehlt()
+    if fall == "leser_alt":
+        raise _fehlschlag_3dm("Der eingerichtete Rhino-Leser ist zu alt.", f"Fassung {LESER_3DM_FASSUNG} "
+                              "einrichten (HINWEIS-LIZENZEN.txt, Abschnitt «Rhino-Leser»), oder ")
+    if fall == "zu_gross":
+        raise _fehlschlag_3dm("Dieses Modell ist zu gross für eine einzelne glTF-Datei (über 4 GB).",
+                              "Ebenen ausschalten, die im Bild nicht vorkommen, und neu speichern, oder ")
+    raise _fehlschlag_3dm("Der Rhino-Leser ist beim Lesen dieser Datei abgebrochen.",
+                          "die Datei in Rhino öffnen und neu speichern, oder ")
+
+
+def _leser_3dm(quelle, ziel, berichtpfad):
+    """Der 3DM-Leser: liest eine Rhino-Datei und schreibt eine glb und einen Bericht.
+
+    **LÄUFT NIE IN DIESEM PROZESS.** Sie steht hier als Quelltext und wird von
+    :data:`_START_3DM` im eigenen Python des Lesers (``3dm-venv``) ausgeführt, wie die
+    Runner für IFC und Blender. Darum lädt sie alles selbst, benutzt nichts aus diesem Modul
+    und ausser ``rhino3dm`` nur die Standardbibliothek.
+
+    Was sie tut, und was sie meldet statt zu raten:
+
+    * **Einheit** aus der Datei; fehlt sie, gelten Meter, und das steht in den Hinweisen.
+    * **Ebenen**: ausgeschaltete Ebenen und versteckte Objekte bleiben weg und werden gezählt.
+      Der Knotenname beginnt mit der Ebene, denn daran hängen Gelände und Materialwahl.
+    * **Blöcke**: samt Verschachtelung, Skalierung und Spiegelung. Ein Block steht einmal in
+      der glb und wird so oft gesetzt, wie er vorkommt.
+    * **Flächen ohne gespeichertes Netz**: rhino3dm hat keinen Vernetzer. Was keine Netze
+      mitbringt, wird hier selbst zerlegt (``_zerlege``), höchstens ``TOLERANZ_M`` neben der Form.
+    * **Weit vom Nullpunkt** (Landeskoordinaten): glb speichert Orte einfach genau, bei
+      2600 km auf 25 cm. Das Modell wird darum um runde 100 m verschoben, in doppelter
+      Genauigkeit, und der Betrag steht im Bericht.
+    """
+    import bisect
+    import json
+    import math
+    import os
+    import struct
+    from array import array
+
+    TOLERANZ_M = 0.005          # so weit darf ein Netz höchstens neben der Fläche liegen
+    WEIT_M = 5000.0             # ab hier wird verschoben: einfach genau sind das 0,5 mm
+    GROB_M = 0.002              # gröber darf ein gespeichertes Netz nicht gerundet sein
+
+    def melde(**felder):
+        with open(berichtpfad, "w", encoding="utf-8") as datei:
+            json.dump(felder, datei, ensure_ascii=False)
+
+    try:
+        import rhino3dm as r3
+        haupt = int(str(getattr(r3, "__version__", "0")).split(".")[0])
+    except Exception as fehler:                       # noqa: BLE001 — wird ein Satz
+        return melde(status="fehler", fall="leser", error=type(fehler).__name__)
+    if haupt < 9:
+        return melde(status="fehler", fall="leser_alt", error=str(haupt))
+
+    try:
+        modell = r3.File3dm.Read(quelle)
+    except Exception:                                 # noqa: BLE001 — wird ein Satz
+        modell = None
+    if modell is None:
+        return melde(status="abgelehnt", fall="unlesbar", error=None)
+
+    zahl = {}                                         # was weggelassen wurde, je Grund
+    warnungen = []
+
+    def zaehle(grund, n=1):
+        zahl[grund] = zahl.get(grund, 0) + n
+
+    # ── Einheit ────────────────────────────────────────────────────────────────────────
+    einheit = modell.Settings.ModelUnitSystem
+    einheit_name = str(einheit).rsplit(".", 1)[-1]
+    masstab = 0.0
+    if einheit_name not in ("None", "None_", "Unset", "CustomUnits"):
+        masstab = float(r3.RhinoMath.UnitScale(einheit, r3.UnitSystem.Meters))
+    if not (math.isfinite(masstab) and masstab > 0):
+        masstab, einheit_name = 1.0, None
+        warnungen.append("In der Rhino-Datei steht keine Masseinheit. Die Zahlen gelten hier als "
+                         "Meter; stimmt die Grösse nicht, in Rhino unter Dokumenteigenschaften, "
+                         "Einheiten, die Einheit setzen und neu speichern.")
+
+    # ── Ebenen ─────────────────────────────────────────────────────────────────────────
+    ebenen, nach_id = {}, {}
+    for e in modell.Layers:
+        ebenen[e.Index] = e
+        nach_id[str(e.Id)] = e
+
+    def ebene_sichtbar(e):
+        for _ in range(100):
+            if e is None:
+                return True
+            if not e.IsVisible:
+                return False
+            e = nach_id.get(str(e.ParentLayerId))
+        return True
+
+    sichtbar = {i: ebene_sichtbar(e) for i, e in ebenen.items()}
+
+    # ── Materialien ────────────────────────────────────────────────────────────────────
+    materialien, material_nr = [], {}
+
+    def linear(c):
+        c = min(max(c / 255.0, 0.0), 1.0)
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    def material_fuer(attribute, eltern):
+        """Nummer des glb-Materials. Gibt es kein Rhino-Material, gilt die Anzeigefarbe wie in
+        Rhinos eigener glTF-Ausgabe; reines Schwarz (Vorgabe jeder neuen Ebene) wird hellgrau."""
+        ebene = ebenen.get(attribute.LayerIndex)
+        ebenenname = ebene.Name if ebene is not None else ""
+        quelle_m = str(attribute.MaterialSource)
+        if quelle_m.endswith("Parent") and eltern is not None:
+            return material_fuer(eltern, None)
+        nr = attribute.MaterialIndex if quelle_m.endswith("Object") else (
+            ebene.RenderMaterialIndex if ebene is not None else -1)
+        m = modell.Materials.FindIndex(nr) if nr is not None and nr >= 0 else None
+        if m is not None:
+            farbe, durch = tuple(m.DiffuseColor)[:3], float(m.Transparency)
+            name = m.Name or ebenenname or "Material"
+        else:
+            quelle_f = str(attribute.ColorSource)
+            if quelle_f.endswith("Parent") and eltern is not None:
+                return material_fuer(eltern, None)
+            farbe = attribute.ObjectColor if quelle_f.endswith("Object") else (
+                ebene.Color if ebene is not None else (0, 0, 0))
+            farbe, durch = tuple(farbe)[:3], 0.0
+            if farbe == (0, 0, 0):
+                farbe = (204, 204, 204)
+            name = ebenenname or "Ohne Ebene"
+        durch = durch if math.isfinite(durch) and durch > 0.01 else 0.0
+        schluessel = (name, farbe, round(durch, 3))
+        if schluessel not in material_nr:
+            material_nr[schluessel] = len(materialien)
+            eintrag = {"name": name, "doubleSided": True, "pbrMetallicRoughness": {
+                "baseColorFactor": [round(linear(c), 6) for c in farbe] + [1.0],
+                "metallicFactor": 0.0, "roughnessFactor": 0.05 if durch else 0.8}}
+            if durch:
+                # Wie beim IFC-Weg: Durchlass statt Alpha, sonst spiegelt Glas nicht.
+                eintrag["extensions"] = {
+                    "KHR_materials_transmission": {"transmissionFactor": round(min(durch, 1.0), 4)}}
+            materialien.append(eintrag)
+        return material_nr[schluessel]
+
+    # ── Vernetzen, was kein Netz mitbringt ─────────────────────────────────────────────
+    def _zerlege(kanten, xschnitte, yschnitte, eps_x, eps_y):
+        """Ein Gebiet aus geschlossenen Kantenzügen (aussen und Löcher, Richtung egal) in Dreiecke
+        zerlegen: waagrechte Streifen, darin Trapeze. Löcher ergeben sich von selbst.
+        ``xschnitte``/``yschnitte`` teilen zusätzlich (Gitter für gekrümmte Flächen).
+
+        Ecken treffen auf Ecken: jedes Trapez nimmt die Punkte seines Nachbarn auf der gemeinsamen
+        Linie mit. Sonst zeichnet jede Kantenanzeige dort eine Linie quer über die Wand."""
+        def stufen_aus(werte, eps):
+            aus = []
+            for w in sorted(werte):
+                if not aus or w - aus[-1] > eps:
+                    aus.append(w)
+            return aus
+
+        def naechster(reihe, w):
+            i = bisect.bisect_left(reihe, w)
+            return i - 1 if i == len(reihe) or (i > 0 and w - reihe[i - 1] < reihe[i] - w) else i
+
+        if xschnitte:                                 # schräge Ränder folgen auch dem Gitter
+            geteilt = []
+            for x0, y0, x1, y1 in kanten:
+                stellen = [(x0, y0)]
+                for x in sorted((x for x in xschnitte if min(x0, x1) < x < max(x0, x1)), reverse=x1 < x0):
+                    stellen.append((x, y0 + (y1 - y0) * (x - x0) / (x1 - x0)))
+                stellen.append((x1, y1))
+                geteilt += [(*p, *q) for p, q in zip(stellen, stellen[1:])]
+            kanten = geteilt
+        ys = [y for k in kanten for y in (k[1], k[3])]
+        if not ys:
+            return
+        lo, hi = min(ys), max(ys)
+        stufen = stufen_aus(ys + [y for y in yschnitte if lo < y < hi], eps_y)
+        beginnt, punkte = {}, [[] for _ in stufen]
+        for x0, y0, x1, y1 in kanten:
+            a, b = naechster(stufen, y0), naechster(stufen, y1)
+            punkte[a].append(x0)
+            punkte[b].append(x1)
+            if a > b:
+                a, b, x0, x1 = b, a, x1, x0
+            if a < b:
+                beginnt.setdefault(a, []).append((a, b, x0, x1))
+        streifen, aktiv = [], []
+        for i in range(len(stufen) - 1):
+            aktiv = [k for k in aktiv if k[1] > i] + beginnt.get(i, [])
+            reihe = []
+            for a, b, x0, x1 in aktiv:
+                h = stufen[b] - stufen[a]
+                reihe.append((x0 + (x1 - x0) * (stufen[i] - stufen[a]) / h,
+                              x0 + (x1 - x0) * (stufen[i + 1] - stufen[a]) / h))
+            reihe.sort(key=lambda p: p[0] + p[1])
+            streifen.append(list(zip(reihe[::2], reihe[1::2])))
+            for unten, oben in reihe:
+                punkte[i].append(unten)
+                punkte[i + 1].append(oben)
+        punkte = [stufen_aus([*reihe, *xschnitte], eps_x) for reihe in punkte]
+        for i, trapeze in enumerate(streifen):
+            for links, rechts in trapeze:
+                unten, oben = ([(x, stufen[i + k]) for x in punkte[i + k][
+                    naechster(punkte[i + k], links[k]):naechster(punkte[i + k], rechts[k]) + 1]] for k in (0, 1))
+                a = b = 0
+                while a < len(unten) - 1 or b < len(oben) - 1:
+                    # Den Zug zuerst weiterführen, der im Verhältnis zurückliegt.
+                    ta = (unten[a + 1][0] - links[0]) / ((rechts[0] - links[0]) or 1.0) if a < len(unten) - 1 else 2.0
+                    tb = (oben[b + 1][0] - links[1]) / ((rechts[1] - links[1]) or 1.0) if b < len(oben) - 1 else 2.0
+                    if ta <= tb:
+                        yield unten[a], unten[a + 1], oben[b]
+                        a += 1
+                    else:
+                        yield unten[a], oben[b + 1], oben[b]
+                        b += 1
+
+    def _abstand(p, a, b):
+        ab = [b[i] - a[i] for i in range(3)]
+        ap = [p[i] - a[i] for i in range(3)]
+        q = sum(c * c for c in ab)
+        t = min(max(sum(x * y for x, y in zip(ap, ab)) / q, 0.0), 1.0) if q > 0 else 0.0
+        return math.sqrt(sum((ap[i] - t * ab[i]) ** 2 for i in range(3)))
+
+    def _tol(diagonale):
+        return max(min(TOLERANZ_M / masstab, diagonale * 0.01), 0.0001 / masstab)
+
+    def flaeche_vernetzen(flaeche):
+        """Punkte, Dreiecke und Normalen einer beschnittenen Fläche, oder ``None``."""
+        traeger = flaeche.UnderlyingSurface()
+
+        def ort(u, v):
+            p = traeger.PointAt(u, v)
+            return (p.X, p.Y, p.Z)
+
+        kasten = flaeche.GetBoundingBox(True)
+        if not kasten.IsValid:
+            return None
+        lang = math.dist((kasten.Min.X, kasten.Min.Y, kasten.Min.Z),
+                         (kasten.Max.X, kasten.Max.Y, kasten.Max.Z))
+        tol = _tol(lang)
+        eben = traeger.IsPlanar(tol * 0.1)
+
+        def zug(kurve):
+            """Ein Randstück als Punkte im Parameterraum, so fein wie seine Krümmung im Raum."""
+            t0, t1 = kurve.Domain.T0, kurve.Domain.T1
+
+            def uv(t):
+                p = kurve.PointAt(t)
+                return (p.X, p.Y)
+            gerade = kurve.IsLinear(1e-9 * max(1.0, abs(t1 - t0)))
+            if gerade and not eben:
+                return [uv(t0)]                       # das Gitter teilt sie ohnehin
+            stellen = [t0, t1]
+            try:
+                stellen = sorted({t0, t1, *(t for t in kurve.SpanVector() if t0 < t < t1)})
+            except Exception:                         # noqa: BLE001 — dann gleichmässig
+                pass
+            if not gerade and kurve.Degree > 1:
+                stellen = [a + (b - a) * k / 4 for a, b in zip(stellen, stellen[1:])
+                           for k in range(4)] + [t1]
+            aus = []
+
+            def teile(a, pa, b, pb, tiefe):
+                m = (a + b) / 2
+                pm = uv(m)
+                if tiefe < 7 and _abstand(ort(*pm), ort(*pa), ort(*pb)) > tol:
+                    teile(a, pa, m, pm, tiefe + 1)
+                    teile(m, pm, b, pb, tiefe + 1)
+                else:
+                    aus.append(pa)
+            for a, b in zip(stellen, stellen[1:]):
+                teile(a, uv(a), b, uv(b), 0)
+            return aus
+
+        schleifen = []
+        for schleife in flaeche.Loops:
+            if str(schleife.LoopType).rsplit(".", 1)[-1] not in ("Outer", "Inner"):
+                continue
+            punkte = [p for rand in schleife.Trims for p in zug(rand)]
+            if len(punkte) >= 2:
+                schleifen.append(punkte)
+        if not schleifen:
+            u, v = traeger.Domain(0), traeger.Domain(1)
+            schleifen = [[(u.T0, v.T0), (u.T1, v.T0), (u.T1, v.T1), (u.T0, v.T1)]]
+        punkte, dreiecke, normalen, nummer = [], [], [], {}
+        gedreht = flaeche.OrientationIsReversed
+
+        if eben:
+            raum = [[ort(*p) for p in s] for s in schleifen]
+            # Die Ebene aus der grössten Schleife (Newell), die x-Achse entlang ihrer längsten
+            # Kante: so gibt eine rechteckige Wand mit Fenstern wenige, grosse Dreiecke.
+            bester, n = 0.0, None
+            for s in raum:
+                q = [0.0, 0.0, 0.0]
+                bx, by, bz = s[0]
+                for a, b in zip(s, s[1:] + s[:1]):
+                    ax, ay, az = a[0] - bx, a[1] - by, a[2] - bz
+                    cx, cy, cz = b[0] - bx, b[1] - by, b[2] - bz
+                    q[0] += ay * cz - az * cy
+                    q[1] += az * cx - ax * cz
+                    q[2] += ax * cy - ay * cx
+                betrag = math.sqrt(sum(c * c for c in q))
+                if betrag > bester:
+                    bester, n, aussen = betrag, [c / betrag for c in q], s
+            if n is None or bester <= tol * tol:
+                return None
+            nm = flaeche.NormalAt(*_mitte(flaeche))
+            if n[0] * nm.X + n[1] * nm.Y + n[2] * nm.Z < 0:
+                n = [-c for c in n]
+            a, b = max(zip(aussen, aussen[1:] + aussen[:1]), key=lambda k: math.dist(*k))
+            laenge = math.dist(a, b)
+            ex = [(b[i] - a[i]) / laenge for i in range(3)]
+            ey = [n[1] * ex[2] - n[2] * ex[1], n[2] * ex[0] - n[0] * ex[2], n[0] * ex[1] - n[1] * ex[0]]
+            kanten = []
+            for s in raum:
+                fl = [(sum((p[i] - a[i]) * ex[i] for i in range(3)),
+                       sum((p[i] - a[i]) * ey[i] for i in range(3))) for p in s]
+                kanten += [(*p, *q) for p, q in zip(fl, fl[1:] + fl[:1])]
+
+            def nr(p):
+                k = (round(p[0] / tol * 100), round(p[1] / tol * 100))
+                if k not in nummer:
+                    nummer[k] = len(punkte)
+                    punkte.append(tuple(a[i] + p[0] * ex[i] + p[1] * ey[i] for i in range(3)))
+                    normalen.append(tuple(n))
+                return nummer[k]
+            zerlegt = _zerlege(kanten, (), (), tol * 0.02, tol * 0.02)
+        else:
+            xs = [p[0] for s in schleifen for p in s]
+            ys = [p[1] for s in schleifen for p in s]
+            u, v = _gitter(traeger, ort, min(xs), max(xs), min(ys), max(ys), tol)
+            kanten = [(*p, *q) for s in schleifen for p, q in zip(s, s[1:] + s[:1])]
+            spanne_u, spanne_v = (max(xs) - min(xs)) or 1.0, (max(ys) - min(ys)) or 1.0
+
+            def nr(p):
+                k = (round(p[0] / spanne_u * 1e7), round(p[1] / spanne_v * 1e7))
+                if k not in nummer:
+                    nummer[k] = len(punkte)
+                    punkte.append(ort(*p))
+                    q = flaeche.NormalAt(*p)
+                    normalen.append((q.X, q.Y, q.Z))
+                return nummer[k]
+            zerlegt = _zerlege(kanten, u, v, spanne_u * 2e-7, spanne_v * 2e-7)
+
+        for ecken in zerlegt:
+            drei = tuple(nr(p) for p in ecken)
+            if len(set(drei)) == 3:
+                dreiecke.extend(drei if eben or not gedreht else drei[::-1])
+        return (punkte, dreiecke, normalen) if dreiecke else None
+
+    def _mitte(f):
+        return ((f.Domain(0).T0 + f.Domain(0).T1) / 2, (f.Domain(1).T0 + f.Domain(1).T1) / 2)
+
+    def _gitter(traeger, ort, u0, u1, v0, v1, tol):
+        """Gitterlinien so dicht, dass die Sehnen höchstens ``tol`` neben der Fläche liegen."""
+        def linien(richtung, a, b, quer):
+            stellen = sorted({a, b, *(t for t in traeger.GetSpanVector(richtung) if a < t < b)})
+            aus = []
+            for s, e in zip(stellen, stellen[1:]):
+                k = 1
+                while k < 64:
+                    schlimm = 0.0
+                    for q in quer:
+                        for i in range(k):
+                            x, y = s + (e - s) * i / k, s + (e - s) * (i + 1) / k
+                            pt = (lambda t, q=q: ort(t, q)) if richtung == 0 else (lambda t, q=q: ort(q, t))
+                            px, py = pt(x), pt(y)
+                            for anteil in (0.25, 0.5, 0.75):
+                                schlimm = max(schlimm, _abstand(pt(x + (y - x) * anteil), px, py))
+                                if schlimm > tol:
+                                    break
+                            if schlimm > tol:
+                                break
+                        if schlimm > tol:
+                            break
+                    if schlimm <= tol:
+                        break
+                    k *= 2
+                aus += [s + (e - s) * i / k for i in range(k)]
+            return aus + [b]
+        us = linien(0, u0, u1, [v0 + (v1 - v0) * t for t in (0.0, 0.31, 0.5, 0.77, 1.0)])
+        vs = linien(1, v0, v1, [u0 + (u1 - u0) * t for t in (0.0, 0.31, 0.5, 0.77, 1.0)])
+        # Verwundene Flächen (Dachschale aus Geraden) haben gerade Ränder und sind doch nicht eben.
+        while (len(us) - 1) * (len(vs) - 1) <= 1024:
+            schlimm = 0.0
+            for ua, ub in zip(us, us[1:]):
+                for va, vb in zip(vs, vs[1:]):
+                    m = ort((ua + ub) / 2, (va + vb) / 2)
+                    schlimm = max(schlimm, min(_abstand(m, ort(ua, va), ort(ub, vb)),
+                                               _abstand(m, ort(ub, va), ort(ua, vb))))
+            if schlimm <= tol:
+                break
+            us = sorted(us + [(a + b) / 2 for a, b in zip(us, us[1:])])
+            vs = sorted(vs + [(a + b) / 2 for a, b in zip(vs, vs[1:])])
+        return us[1:-1], vs[1:-1]
+
+    # ── Geometrie eines Objekts: Punkte in Dateieinheiten, doppelt genau ───────────────
+    def aus_netz(netz):
+        flach = netz.Faces.ToIntArray(True)
+        n = len(netz.Vertices)
+        if n == 0 or not flach:
+            return None
+        if netz.Vertices.UseDoublePrecisionVertices:
+            punkte = [(p.X, p.Y, p.Z) for p in netz.Vertices.ToPoint3dArray()]
+            grob = False
+        else:
+            z = netz.Vertices.ToFloatArray()
+            punkte = list(zip(z[::3], z[1::3], z[2::3]))
+            weit = max(max(map(abs, z)), 0.0) * masstab
+            grob = weit * 2.0 ** -23 > GROB_M
+        normalen = None
+        if len(netz.Normals) == n:
+            z = netz.Normals.ToFloatArray()
+            normalen = list(zip(z[::3], z[1::3], z[2::3]))
+        return punkte, list(flach), normalen, grob
+
+    def zusammen(stuecke):
+        punkte, dreiecke, normalen = [], [], []
+        for p, d, n in stuecke:
+            start = len(punkte)
+            punkte += p
+            dreiecke += [start + i for i in d]
+            normalen = normalen + n if normalen is not None and n is not None else None
+        return punkte, dreiecke, normalen
+
+    def aus_brep(brep):
+        stuecke, fehlen = [], 0
+        for flaeche in brep.Faces:
+            gespeichert = flaeche.GetMesh(r3.MeshType.Any)
+            fertig = aus_netz(gespeichert) if gespeichert is not None else None
+            if fertig is None or fertig[3]:
+                try:
+                    selbst = flaeche_vernetzen(flaeche)
+                except Exception:                     # noqa: BLE001 — gezählt, nicht verschluckt
+                    selbst = None
+                if selbst is not None:
+                    zaehle("selbst_vernetzt")
+                    fertig = (*selbst, False)
+                elif fertig is None:
+                    fehlen += 1
+                    continue
+            if fertig[3]:
+                zaehle("gerundet")
+            stuecke.append(fertig[:3])
+        if fehlen:
+            zaehle("ohne_netz", fehlen)
+        return zusammen(stuecke) if stuecke else None
+
+    def form(geometrie):
+        """``(art, (punkte, dreiecke, normalen) | None)``; art ``None`` heisst: kein Körper."""
+        typ = type(geometrie).__name__
+        if typ == "Mesh":
+            fertig = aus_netz(geometrie)
+            if fertig is not None and fertig[3]:
+                zaehle("gerundet")
+            return "Netz", fertig and fertig[:3]
+        if typ == "Extrusion":
+            gespeichert = geometrie.GetMesh(r3.MeshType.Any)
+            fertig = aus_netz(gespeichert) if gespeichert is not None else None
+            if fertig is not None and not fertig[3]:
+                return "Extrusion", fertig[:3]
+            return "Extrusion", aus_brep(geometrie.ToBrep(True))
+        if typ == "SubD":
+            fein = geometrie.Duplicate()
+            fein.Subdivide(2)
+            fertig = aus_netz(r3.Mesh.CreateFromSubDControlNet(fein))
+            if fertig:
+                zaehle("subd")
+            return "SubD", fertig and fertig[:3]
+        if typ == "Brep":
+            return "Volumen", aus_brep(geometrie)
+        if typ.startswith("Clipping") or not isinstance(geometrie, r3.Surface):
+            return None, None
+        return "Fläche", aus_brep(r3.Brep.TryConvertBrep(geometrie))
+
+    formen = {}
+
+    def form_von(obj):
+        k = str(obj.Attributes.ObjectId)
+        if k not in formen:
+            try:
+                formen[k] = form(obj.Geometry)
+                if formen[k][0] is None:
+                    zaehle("kein_koerper")
+                elif formen[k][1] is None:
+                    zaehle("leere_koerper")
+            except Exception:                         # noqa: BLE001 — gezählt, nicht verschluckt
+                formen[k] = ("", None)
+                zaehle("nicht_lesbar")
+        return formen[k]
+
+    # ── Objekte und Blöcke einsammeln ──────────────────────────────────────────────────
+    EINS = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+    def mal(a, b):
+        return tuple(sum(a[4 * i + k] * b[4 * k + j] for k in range(3)) + (a[4 * i + 3] if j == 3 else 0.0)
+                     for i in range(3) for j in range(4))
+
+    bloecke = {str(d.Id): d for d in modell.InstanceDefinitions}
+    objekte = {str(o.Attributes.ObjectId): o for o in modell.Objects}
+    block_glieder = {}
+    gesetzt = []            # (Objekt, Name, Lage oder None, Eltern-Attribute)
+    HOECHSTENS = 100000
+
+    def sammle(obj, lage, eltern, pfad, blockname):
+        if len(gesetzt) >= HOECHSTENS:                # auch sonst wüchse Block in Block endlos
+            zahl["zu_viele"] = 1
+            return None
+        a = obj.Attributes
+        if not a.Visible or str(a.Mode).endswith("Hidden"):
+            return zaehle("versteckt")
+        if not sichtbar.get(a.LayerIndex, True):
+            return zaehle("ebene_aus")
+        if str(a.Space).endswith("PageSpace"):
+            return zaehle("layout")
+        g = obj.Geometry
+        if g is None:
+            return zaehle("nicht_lesbar")
+        if type(g).__name__ != "InstanceReferenceGeometry":
+            gesetzt.append((obj, a.Name or blockname, lage, eltern))
+            return None
+        k = str(g.ParentIdefId)
+        block = bloecke.get(k)
+        if block is None or k in pfad:                # ein Block, der sich selbst enthält
+            return zaehle("block_kaputt")
+        if k not in block_glieder:
+            block_glieder[k] = [objekte[str(i)] for i in block.GetObjectIds() if str(i) in objekte]
+        if not block_glieder[k]:
+            return zaehle("block_leer")
+        x = g.Xform
+        z = (x.M00, x.M01, x.M02, x.M03, x.M10, x.M11, x.M12, x.M13, x.M20, x.M21, x.M22, x.M23)
+        if not all(map(math.isfinite, z)):
+            return zaehle("block_kaputt")
+        zaehle("bloecke")
+        eigene = a
+        if eltern is not None and (str(a.ColorSource).endswith("Parent")
+                                   or str(a.MaterialSource).endswith("Parent")):
+            eigene = eltern
+        for glied in block_glieder[k]:
+            if "zu_viele" in zahl:
+                break
+            sammle(glied, mal(lage or EINS, z), eigene, pfad | {k}, a.Name or block.Name)
+        return None
+
+    for obj in modell.Objects:
+        if not obj.Attributes.IsInstanceDefinitionObject:
+            sammle(obj, None, None, frozenset(), "")
+
+    teile = []
+    for obj, name, lage, eltern in gesetzt:
+        art, netz = form_von(obj)
+        if netz is None:
+            continue
+        kasten = formen.get(("kasten", str(obj.Attributes.ObjectId)))
+        if kasten is None:
+            endlich = [p for p in netz[0] if all(map(math.isfinite, p))]
+            if len(endlich) != len(netz[0]) or not endlich:
+                formen[str(obj.Attributes.ObjectId)] = (art, None)
+                zaehle("nicht_lesbar")
+                continue
+            kasten = ([min(p[i] for p in endlich) for i in range(3)],
+                      [max(p[i] for p in endlich) for i in range(3)])
+            formen[("kasten", str(obj.Attributes.ObjectId))] = kasten
+        teile.append((obj, name, art, netz, lage, eltern, kasten))
+
+    sichtbare_ebenen = sorted({e.FullPath for i, e in ebenen.items() if sichtbar[i]})
+    grunddaten = {"einheit": einheit_name, "fassung_3dm": int(modell.ArchiveVersion or 0),
+                  "ebenen": sichtbare_ebenen, "gezaehlt": zahl}
+    if not teile:
+        fall = "ohne_netz" if zahl.get("ohne_netz") or zahl.get("leere_koerper") else (
+            "ausgeblendet" if zahl.get("ebene_aus") or zahl.get("versteckt") else (
+                "block_leer" if zahl.get("block_leer") else (
+                    "nicht_lesbar" if zahl.get("nicht_lesbar") else (
+                        "nur_linien" if zahl.get("kein_koerper") else "leer"))))
+        return melde(status="abgelehnt", fall=fall, error=None, **grunddaten)
+
+    # ── Nullpunkt ──────────────────────────────────────────────────────────────────────
+    def lege(lage, p):
+        if lage is None:
+            return p
+        return tuple(lage[4 * i] * p[0] + lage[4 * i + 1] * p[1] + lage[4 * i + 2] * p[2] + lage[4 * i + 3]
+                     for i in range(3))
+
+    mitten = []
+    for t in teile:
+        m = lege(t[4], tuple((lo + hi) / 2 for lo, hi in zip(*t[6])))
+        mitten.append(tuple(c * masstab for c in m))
+    # Die Mitte der Mehrheit, nicht der Mittelwert: ein verirrtes Objekt zieht das Haus nicht mit.
+    # Steht es unentschieden, bleibt die Seite stehen, die näher am Nullpunkt liegt.
+    median = []
+    for i in range(3):
+        reihe = sorted(m[i] for m in mitten)
+        median.append(min(reihe[(len(reihe) - 1) // 2], reihe[len(reihe) // 2], key=abs))
+    schub = [0.0, 0.0, 0.0]
+    if max(abs(median[0]), abs(median[1])) > WEIT_M:
+        schub[0], schub[1] = round(median[0], -2), round(median[1], -2)
+    if abs(median[2]) > WEIT_M:
+        schub[2] = round(median[2], -2)
+    if any(schub):
+        def meter(x):
+            return f"{int(x):,}".replace(",", " ")
+        warnungen.append(
+            "Das Modell liegt weit vom Nullpunkt (Landeskoordinaten oder Ähnliches). Damit die Kanten "
+            f"scharf bleiben, wurde es um {meter(-schub[0])} m in X, {meter(-schub[1])} m in Y und "
+            f"{meter(-schub[2])} m in der Höhe zum Nullpunkt geschoben. Grösse und Lage der Teile "
+            "zueinander sind unverändert.")
+    abseits = sum(1 for m in mitten if math.dist(m, median) > WEIT_M)
+    if abseits:
+        warnungen.append(f"{abseits} {'Objekt liegt' if abseits == 1 else 'Objekte liegen'} mehr als 5 km vom übrigen "
+                         "Modell weg. Für ein gutes Bild in Rhino prüfen und löschen oder ausschalten.")
+
+    # ── glb schreiben ──────────────────────────────────────────────────────────────────
+    knoten, netze, sichten, zugriffe, binaer = [], [], [], [], bytearray()
+    kasten_min, kasten_max = [math.inf] * 3, [-math.inf] * 3
+    n_dreiecke = 0
+    geteilt, vorkommen = {}, {}
+    for t in teile:
+        k = str(t[0].Attributes.ObjectId)
+        vorkommen[k] = vorkommen.get(k, 0) + 1
+
+    def sicht(daten, ziel_nr):
+        sichten.append({"buffer": 0, "byteOffset": len(binaer), "byteLength": len(daten), "target": ziel_nr})
+        binaer.extend(daten)
+        return len(sichten) - 1
+
+    def hinein(werte, typ):
+        feld = array(typ, werte)
+        if struct.pack("=H", 1) != struct.pack("<H", 1):
+            feld.byteswap()
+        return feld.tobytes()
+
+    def netz_schreiben(punkte, dreiecke, normalen, material, name, spiegeln):
+        """Punkte in Metern, Z oben. Die glb hat Y oben: (x, y, z) wird (x, z, -y)."""
+        if spiegeln:
+            dreiecke = [i for a, b, c in zip(dreiecke[::3], dreiecke[1::3], dreiecke[2::3]) for i in (a, c, b)]
+        flach = array("f", [c for x, y, z in punkte for c in (x, z, -y)])
+        eintrag = {"POSITION": len(zugriffe)}
+        zugriffe.append({"bufferView": sicht(hinein(flach, "f"), 34962), "componentType": 5126,
+                         "count": len(punkte), "type": "VEC3",
+                         "min": [min(flach[i::3]) for i in range(3)],
+                         "max": [max(flach[i::3]) for i in range(3)]})
+        if normalen is not None and len(normalen) == len(punkte):
+            eintrag["NORMAL"] = len(zugriffe)
+            zugriffe.append({"bufferView": sicht(hinein([c for x, y, z in normalen for c in (x, z, -y)], "f"),
+                                                 34962),
+                             "componentType": 5126, "count": len(punkte), "type": "VEC3"})
+        zugriffe.append({"bufferView": sicht(hinein(dreiecke, "I"), 34963), "componentType": 5125,
+                         "count": len(dreiecke), "type": "SCALAR"})
+        netze.append({"name": name, "primitives": [
+            {"attributes": eintrag, "indices": len(zugriffe) - 1, "material": material, "mode": 4}]})
+        return len(netze) - 1
+
+    def einheitlich(normalen, lage):
+        """Normalen durch die Kofaktoren der Lage drehen, damit sie auch gestreckt stimmen."""
+        if normalen is None:
+            return None
+        k = None
+        if lage is not None:
+            a, b, c, _, d, e, f, _, g, h, i, _ = lage
+            k = (e * i - f * h, f * g - d * i, d * h - e * g, c * h - b * i, a * i - c * g, b * g - a * h,
+                 b * f - c * e, c * d - a * f, a * e - b * d)
+            if determinante(lage) < 0:
+                k = tuple(-w for w in k)
+        aus = []
+        for x, y, z in normalen:
+            if k is not None:
+                x, y, z = (k[0] * x + k[1] * y + k[2] * z, k[3] * x + k[4] * y + k[5] * z,
+                           k[6] * x + k[7] * y + k[8] * z)
+            q = math.sqrt(x * x + y * y + z * z)
+            if not (math.isfinite(q) and q > 0):
+                return None                           # lieber keine als eine falsche
+            aus.append((x / q, y / q, z / q))
+        return aus
+
+    def determinante(m):
+        return (m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+                + m[2] * (m[4] * m[9] - m[5] * m[8]))
+
+    def rechtwinklig(m):
+        s = [[m[j], m[4 + j], m[8 + j]] for j in range(3)]
+        q = [math.sqrt(sum(c * c for c in v)) for v in s]
+        if min(q) <= 1e-9:
+            return False
+        return all(abs(sum(x * y for x, y in zip(s[i], s[j]))) <= 1e-5 * q[i] * q[j]
+                   for i, j in ((0, 1), (0, 2), (1, 2)))
+
+    for nr, (obj, name, art, netz, lage, eltern, kasten) in enumerate(teile, 1):
+        a = obj.Attributes
+        ebene = ebenen.get(a.LayerIndex)
+        punkte, dreiecke, normalen = netz
+        mat = material_fuer(a, eltern)
+        kurz = "_".join(f"{ebene.Name if ebene is not None else ''} {name or art}".split())[:52]
+        eintrag = {"name": f"{kurz}_{nr}"}
+        if ebene is not None:
+            eintrag["extras"] = {"ebene": ebene.FullPath}
+        nah = max(abs(c) for ecke in kasten for c in ecke) * masstab < 1000.0
+        if lage is not None and nah and rechtwinklig(lage):
+            schluessel = (str(a.ObjectId), mat)
+            if schluessel not in geteilt:
+                geteilt[schluessel] = netz_schreiben(
+                    [tuple(c * masstab for c in p) for p in punkte], dreiecke,
+                    einheitlich(normalen, None), mat, kurz, False)
+            eintrag["mesh"] = geteilt[schluessel]
+            t = [lage[4 * i + 3] * masstab - schub[i] for i in range(3)]
+            m = lage
+            # C · M · C^-1 mit C: (x, y, z) -> (x, z, -y), spaltenweise geschrieben.
+            eintrag["matrix"] = [m[0], m[8], -m[4], 0.0, m[2], m[10], -m[6], 0.0,
+                                 -m[1], -m[9], m[5], 0.0, t[0], t[2], -t[1], 1.0]
+            rand = punkte
+            if len(punkte) * vorkommen[str(a.ObjectId)] > 20_000_000:      # tausend grosse Bäume
+                rand = [(x, y, z) for x in (kasten[0][0], kasten[1][0]) for y in (kasten[0][1], kasten[1][1])
+                        for z in (kasten[0][2], kasten[1][2])]
+            grenzen = []
+            for i in range(3):
+                p, q, w = lage[4 * i:4 * i + 3]
+                werte = [p * x + q * y + w * z for x, y, z in rand]
+                grenzen.append((min(werte) * masstab + t[i], max(werte) * masstab + t[i]))
+        else:
+            welt = [tuple(c * masstab - s for c, s in zip(lege(lage, p), schub)) for p in punkte]
+            eintrag["mesh"] = netz_schreiben(welt, dreiecke, einheitlich(normalen, lage), mat, kurz,
+                                             lage is not None and determinante(lage) < 0)
+            grenzen = [(min(reihe), max(reihe)) for reihe in zip(*welt)]
+        for i, (unten, oben) in enumerate(grenzen):
+            kasten_min[i], kasten_max[i] = min(kasten_min[i], unten), max(kasten_max[i], oben)
+        n_dreiecke += len(dreiecke) // 3
+        knoten.append(eintrag)
+
+    kopf = {"asset": {"version": "2.0", "generator": "Visbox 3DM-Leser (rhino3dm)"}, "scene": 0,
+            "scenes": [{"nodes": list(range(len(knoten)))}], "nodes": knoten, "meshes": netze,
+            "materials": materialien, "accessors": zugriffe, "bufferViews": sichten,
+            "buffers": [{"byteLength": len(binaer)}]}
+    if any("extensions" in m for m in materialien):
+        kopf["extensionsUsed"] = ["KHR_materials_transmission"]
+    text = json.dumps(kopf, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    text += b" " * (-len(text) % 4)
+    gesamt = 28 + len(text) + len(binaer)
+    if gesamt >= 2 ** 32:
+        return melde(status="fehler", fall="zu_gross", error=None, **grunddaten)
+    vorlaeufig = ziel + ".teil"
+    try:
+        with open(vorlaeufig, "wb") as datei:
+            datei.write(struct.pack("<4sIIII", b"glTF", 2, gesamt, len(text), 0x4E4F534A) + text)
+            datei.write(struct.pack("<II", len(binaer), 0x004E4942))
+            datei.write(binaer)
+        os.replace(vorlaeufig, ziel)
+    except OSError:
+        if os.path.exists(vorlaeufig):
+            os.unlink(vorlaeufig)
+        raise
+
+    # ── Was der Mensch wissen soll ─────────────────────────────────────────────────────
+    saetze = (
+        ("selbst_vernetzt", "{} hatte kein gespeichertes Netz und wurde hier vernetzt|{} hatten kein "
+         "gespeichertes Netz und wurden hier vernetzt", "Fläche|Flächen",
+         ", höchstens 5 mm neben der Form. Für Rhinos eigenes Netz die Ansicht auf Schattiert stellen und "
+         "ohne «Klein speichern» neu speichern."),
+        ("ohne_netz", "ACHTUNG: {} liess sich nicht vernetzen und fehlt im Bild|ACHTUNG: {} liessen sich "
+         "nicht vernetzen und fehlen im Bild", "Fläche|Flächen",
+         ". In Rhino die Ansicht auf Schattiert stellen und ohne «Klein speichern» neu speichern, oder als "
+         "glTF ausgeben."),
+        ("gerundet", "{} liegt so weit vom Nullpunkt, dass das Netz schon in der Datei gerundet ist|{} "
+         "liegen so weit vom Nullpunkt, dass die Netze schon in der Datei gerundet sind", "Netz|Netze",
+         "; Kanten können zackig sein. In Rhino näher an den Nullpunkt schieben und neu speichern."),
+        ("subd", "{} wurde angenähert|{} wurden angenähert", "SubD-Körper|SubD-Körper", "."),
+        ("ebene_aus", "{} auf ausgeschalteten Ebenen ist nicht dabei|{} auf ausgeschalteten Ebenen sind "
+         "nicht dabei", "Objekt|Objekte", "."),
+        ("versteckt", "{} ist nicht dabei|{} sind nicht dabei", "verstecktes Objekt|versteckte Objekte", "."),
+        ("kein_koerper", "{} ohne Fläche ist nicht dabei|{} ohne Fläche sind nicht dabei",
+         "Objekt|Objekte", " (Kurven, Punkte, Texte, Masse, Schraffuren, Lichter)."),
+        ("block_leer", "{} ist leer oder liegt in einer anderen Datei und fehlt im Bild|{} sind leer oder "
+         "liegen in einer anderen Datei und fehlen im Bild", "Block|Blöcke",
+         ". Verknüpfte Blöcke in Rhino im Blockmanager einbetten."),
+        ("block_kaputt", "{} liess sich nicht auflösen und fehlt im Bild|{} liessen sich nicht auflösen und "
+         "fehlen im Bild", "Block|Blöcke", "."),
+        ("nicht_lesbar", "{} war nicht lesbar und fehlt im Bild|{} waren nicht lesbar und fehlen im Bild",
+         "Objekt|Objekte", "."),
+        ("leere_koerper", "{} hat keine Fläche und fehlt im Bild|{} haben keine Fläche und fehlen im Bild",
+         "Körper|Körper", "."),
+    )
+    if "zu_viele" in zahl:
+        warnungen.insert(0, f"ACHTUNG: Das Modell hat mit allen Blöcken mehr als {HOECHSTENS} Teile. Die übrigen "
+                            "fehlen im Bild. In Rhino Ebenen ausschalten, die im Bild nicht vorkommen.")
+    for schluessel, satz, wort, ende in saetze:
+        n = zahl.get(schluessel, 0)
+        if n:
+            stelle = 0 if n == 1 else 1
+            warnungen.append(satz.split("|")[stelle].format(f"{n} {wort.split('|')[stelle]}") + ende)
+    return melde(status="ok", glb_path=ziel, up_axis="Y", bbox=[kasten_min, kasten_max],
+                 bbox_note="bbox in Metern, Z oben, nach dem Verschieben; die glb selbst hat Y oben.",
+                 verschoben_um_m=[0.0 - s for s in schub], n_elements=len(knoten), n_triangles=n_dreiecke,
+                 warnungen=warnungen, leser=f"rhino3dm {r3.__version__}", error=None, **grunddaten)
+
+
 def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
                timeout: float = GESAMTFRIST_BLENDER_S, _starte=None) -> dict:
     """Ein 3D-Modell hereinholen — **ein Aufruf für alle Formate, die wir können.**
@@ -288,7 +1216,7 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
 
     Raises:
         ImporteurError: Das Werkzeug fehlt oder der Lauf ist gescheitert — Blender nicht
-            gefunden, ``.venv-ifc`` nicht da, Subprozess ohne Bericht.
+            gefunden, ``.venv-ifc`` oder Rhino-Leser nicht da, Subprozess ohne Bericht.
     """
     quelle = Path(quelle)
     ziel = Path(ziel_glb)
@@ -338,6 +1266,11 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
         # WAS DER DATEI FEHLT (auf-20261022-331): kein Dach, Fenster nur als Löcher, keine
         # Farben — der Runner sagt es in Sätzen, und sie gehören zu den Hinweisen wie die
         # Warnungen des Blender-Wegs. Sonst sieht man es erst im Bild.
+        hinweise += list(bericht.get("warnungen") or [])
+    elif weg == WEG_3DM:
+        bericht = _rhino_import(quelle, ziel, timeout=timeout, starte=starte)
+        if bericht["status"] == "abgelehnt":
+            return _ablehnung(befund or {}, quelle, *_absage_3dm(bericht))
         hinweise += list(bericht.get("warnungen") or [])
     else:
         bericht = _blender_import(quelle, ziel, timeout=timeout, starte=starte)
@@ -392,6 +1325,9 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
     """
     from aiimaging import heimstand  # noqa: PLC0415 — heimstand lädt dieses Modul mit
 
+    # Der 3DM-Weg fasst jeden Fehlschlag schon selbst in seinen Satz (A1209).
+    if weg_fuer_endung(Path(modell).suffix) == WEG_3DM and isinstance(fehler, ImporteurError):
+        return str(fehler)
     name = Path(modell).name
     teil, finde, nachsehen, was, holen = {
         WEG_IFC: ("der IFC-Umgebung", seams.finde_ifc_python, heimstand.ifc_umgebung,
