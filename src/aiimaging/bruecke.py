@@ -48,9 +48,12 @@ schreibt Dateien; das Rendern bleibt, wo es ist.
 """
 from __future__ import annotations
 
+import errno
 import json
+import os
+import secrets
 import shutil
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -803,7 +806,7 @@ def ebenen_bereitstellen(ordner, ebenen) -> list[dict] | None:
                 e.update(datei=None, bedeutung=None,
                          grund="Die Datei war beim Zustellen nicht mehr da.")
             elif Path(quelle).resolve() != (ordner / e["datei"]).resolve():
-                shutil.copyfile(quelle, ordner / e["datei"])
+                _kopiere_atomar(Path(quelle), ordner / e["datei"])
         aus.append(e)
     return aus
 
@@ -884,9 +887,60 @@ def _kopiere_atomar(quelle: Path, ziel: Path) -> None:
     Die fremde Oberflaeche fragt im Sekundentakt; ein halb kopiertes PNG waere fuer sie
     ein kaputtes Bild und nicht ein fehlendes.
     """
-    daneben = ziel.with_suffix(ziel.suffix + ".teil")
-    shutil.copyfile(quelle, daneben)
-    daneben.replace(ziel)
+    with open(quelle, "rb") as woher, ersetze(ziel) as wohin:
+        shutil.copyfileobj(woher, wohin)
+
+
+#: Kann dieses System relativ zu einem geöffneten Ordner arbeiten? Linux und macOS ja, Windows nicht.
+_IM_ORDNER = os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW")
+
+
+@contextmanager
+def _offener_ordner(ordner: Path, *, auch_verweis: bool = False):
+    """Den Ordner öffnen und festhalten: Wird er danach ausgetauscht, trifft es uns nicht (A1491).
+
+    Raises:
+        OSError: Er fehlt, oder an seiner Stelle liegt ein Verweis.
+    """
+    if not _IM_ORDNER:                     # pragma: no cover  (Windows, siehe :func:`ersetze`)
+        if not auch_verweis and (ordner.is_symlink() or getattr(os.path, "isjunction", bool)(ordner)):
+            raise OSError(errno.ELOOP, "Der Ordner ist ein Verweis")
+        yield None
+        return
+    griff = os.open(ordner, os.O_RDONLY | os.O_DIRECTORY | (0 if auch_verweis else os.O_NOFOLLOW))
+    try:
+        yield griff
+    finally:
+        os.close(griff)
+
+
+@contextmanager
+def ersetze(ziel):
+    """Eine Datei im Auftragsordner als Ganzes ersetzen: ``with ersetze(ziel) as datei`` (Bytes).
+
+    **Folgt nie einem Verweis (A1491, B5).** Im Auftragsordner schreibt vielleicht noch jemand, etwa
+    über einen geteilten Ordner. Die Zwischendatei hat darum jedes Mal einen neuen Namen und wird nur
+    angelegt, wenn es ihn noch nicht gibt; danach nimmt sie den Platz des Ziels ein. Lag dort ein
+    Verweis, ist er weg, und worauf er zeigte, bleibt heil.
+
+    Unter Windows geht das nicht relativ zum geöffneten Ordner. Tauscht dort jemand den Ordner genau
+    zwischen Prüfen und Schreiben aus, hilft das nicht.
+    """
+    ziel = Path(ziel)
+    with _offener_ordner(ziel.parent) as ordner:
+        def ort(name: str):
+            return name if ordner is not None else ziel.parent / name
+        zwischen = ort(f".{secrets.token_hex(8)}.teil")
+        griff = os.open(zwischen, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_BINARY", 0), 0o666, dir_fd=ordner)
+        try:
+            with open(griff, "wb") as datei:
+                yield datei
+            os.replace(zwischen, ort(ziel.name), src_dir_fd=ordner, dst_dir_fd=ordner)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(zwischen, dir_fd=ordner)
+            raise
 
 
 #: Neben dem Laufzettel: die Datei, auf die sich alle Schreiber des Laufzettels sperren.
@@ -911,12 +965,27 @@ def laufzettel_sperre(ziel):
         yield
         return
     pfad = Path(ziel).with_name(Path(ziel).name + SPERRE_ENDUNG)
-    with open(pfad, "a+b") as griff:
+    # Die Ablage selbst darf ein Verweis sein, der Ordner eines Auftrags nicht.
+    with (_offener_ordner(pfad.parent, auch_verweis=Path(ziel).name != DATEI_LAUFZETTEL) as ordner,
+          _sperrdatei(pfad.name, ordner) as griff):
         fcntl.flock(griff.fileno(), fcntl.LOCK_EX)
         try:
             yield
         finally:
             fcntl.flock(griff.fileno(), fcntl.LOCK_UN)
+
+
+def _sperrdatei(name: str, ordner: int):
+    """Die Sperrdatei öffnen. Liegt an ihrer Stelle ein Verweis, kommt er weg, nicht sein Ziel (A1491)."""
+    for versuch in range(3):
+        try:
+            return open(os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o666, dir_fd=ordner), "r+b",
+                        buffering=0)
+        except OSError as fehler:
+            if fehler.errno != errno.ELOOP or versuch == 2:
+                raise
+            with suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=ordner)
 
 
 def _laufzettel_zurueckschreiben(ziel: Path, laufzettel: dict) -> None:
@@ -945,7 +1014,5 @@ def _schreibe_atomar(ziel: Path, inhalt: dict) -> None:
     Die fremde Oberfläche liest im Sekundentakt. Ein halb geschriebenes JSON wäre für sie
     ein Fehler, und sie hätte recht — dieselbe Vorsicht wie in ``aiimaging.jobs``.
     """
-    ziel = Path(ziel)
-    daneben = ziel.with_suffix(ziel.suffix + ".teil")
-    daneben.write_text(json.dumps(inhalt, indent=2, ensure_ascii=False), encoding="utf-8")
-    daneben.replace(ziel)
+    with ersetze(ziel) as datei:
+        datei.write(json.dumps(inhalt, indent=2, ensure_ascii=False).encode("utf-8"))

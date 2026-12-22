@@ -53,6 +53,8 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
+from pathlib import Path
 
 from . import backbone as _backbone
 from . import contracts as _contracts
@@ -1154,6 +1156,30 @@ URTEIL_SKIZZE = "skizze"
 #: Auflage A1 des Integrators (15.10.2026): die Höchstlänge eines Skizzennamens — dieselbe
 #: wie drüben im Vertrag (``SKIZZENNAME_HOECHSTENS``, ``render-scene.ts``).
 SKIZZENNAME_HOECHSTENS = 255
+
+
+def kameraname_mangel(name) -> str | None:
+    """Warum aus diesem Kameranamen kein Ordner in der Mappe werden kann, als Satzteil, oder ``None``.
+
+    **Die eine Regel für alle Wege** (A1471, A1491): Die Fläche fragt sie beim Bestellen, der Abholer
+    noch einmal, bevor er schreibt, denn ein Auftrag kommt nicht nur über die Fläche.
+    «A: Eingang» ist ein gewöhnlicher Name, «C:Neu» sieht aus wie ein Laufwerk. Unter Windows wäre
+    auch das erste eines; das sieht der Vergleich mit ``Path``.
+    """
+    name = str(name)
+    if len(name) > 100 or len(name.encode("utf-8", "replace")) > 200:     # Der Dateiname wird länger.
+        return "ist zu lang. Erlaubt sind 100 Zeichen, bei vielen Sonderzeichen weniger"
+    if "/" in name or "\\" in name:
+        return "enthält einen Schrägstrich («/» oder «\\»)"
+    if any(unicodedata.category(z) in ("Cc", "Cs") for z in name):
+        return "enthält ein unsichtbares Steuerzeichen, etwa einen Zeilenumbruch"
+    if name.strip() in ("", ".", ".."):
+        return "besteht nur aus Punkten oder Leerzeichen"
+    if name.startswith("."):            # gilt überall als versteckt: Das Bild käme nie an.
+        return "beginnt mit einem Punkt"
+    if Path(name).name != name or re.match(r"[A-Za-z]:\S", name):
+        return "beginnt mit einem Laufwerk wie «C:»"
+    return None
 
 
 def skizzenname_mangel(name) -> str | None:

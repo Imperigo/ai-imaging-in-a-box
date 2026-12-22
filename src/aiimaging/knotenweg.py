@@ -99,9 +99,8 @@ def _jetzt(_uhr=None) -> str:
 
 
 def _schreibe(ziel: Path, inhalt: dict) -> None:
-    daneben = ziel.with_suffix(ziel.suffix + ".teil")
-    daneben.write_text(json.dumps(inhalt, indent=2, ensure_ascii=False), encoding="utf-8")
-    daneben.replace(ziel)
+    with bruecke.ersetze(ziel) as datei:            # folgt keinem Verweis (A1491)
+        datei.write(json.dumps(inhalt, indent=2, ensure_ascii=False).encode("utf-8"))
 
 
 def auftragsordner(ablage, job_id: str) -> Path:
@@ -1873,9 +1872,8 @@ def schreibe_graph(ordner, graphen, stand=None) -> dict:
             raise KnotenwegError(SATZ_ANDERES_GERAET, 409)
         if jetzt != GRAPH_STAND_LEER and lies_graph(ordner)["satz"] is not None:
             _kopiere_unlesbar(ziel)
-        zwischen = ziel.with_suffix(".json.neu")
-        zwischen.write_text(roh, encoding="utf-8")
-        zwischen.replace(ziel)
+        with bruecke.ersetze(ziel.parent.resolve() / ziel.name) as datei:     # folgt keinem Verweis (A1491)
+            datei.write(roh.encode("utf-8"))
         return {"gesichert": len(graphen), "stand": graph_stand(ordner)}
 
 

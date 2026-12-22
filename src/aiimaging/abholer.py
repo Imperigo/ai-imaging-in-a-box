@@ -58,6 +58,7 @@ import json
 import math
 import os
 import re
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -185,6 +186,28 @@ def waisen(store, *, frist_s: float = WAISENFRIST_S, quelle=bruecke, _uhr=None) 
     return gefunden
 
 
+def _leere_antwort(ordner: Path) -> dict:
+    return {"tat": TAT_LIEGENGELASSEN, "job_id": ordner.name,
+            "verzeichnis": ordner, "grund": "", "ergebnis": None, "wache": None,
+            "warnungen": (), "vertragsvorgaben": (),
+            # Immer da, auch wenn nie etwas zu vermerken war — ein Ergebnissatz mit
+            # wechselnden Schluesseln zwingt jeden Auswerter, vor dem Lesen zu
+            # verzweigen. `None` heisst: es lag kein Grund an.
+            "grund_vermerkt": None,
+            # Der flache Name des Teilbilds, nur nach einem Abbruch (20.10.2026).
+            "teilbild": None,
+            # Warum die Karte frei war, wenn eine Auskunft etwas sagte — etwa, dass das
+            # eigene Sprachmodell entladen wurde (auf-20261020-291). `None`: nichts gesagt.
+            "karte": None,
+            # Der Satz der Bildeingang-Vorpruefung allein (auf-20261021-301, A3): In
+            # `karte` stand er hinter dem Entlade-Satz und fiel im Journal der Kuerzung
+            # auf 200 Zeichen zum Opfer. `None`: kein Bildeingang bestellt.
+            "bildeingang": None,
+            # Was vor dem Auftrag von der Grafikkarte genommen wurde (Entscheid 127).
+            # `None`: nicht gefragt (keine Auskunft uebergeben oder nicht so weit gekommen).
+            "freigegeben": None}
+
+
 def hole_einen(verzeichnis, *, verarbeite, fremde_freigabe_gilt: bool = False,
                darf_rechnen=None, wache_bauen=None,
                beobachtungs_takt_s: float = fortschritt.BEOBACHTUNGS_TAKT_S,
@@ -279,25 +302,23 @@ def hole_einen(verzeichnis, *, verarbeite, fremde_freigabe_gilt: bool = False,
             "Moduls ohne GPU prüfbar bleibt."
         )
     ordner = Path(verzeichnis)
-    antwort = {"tat": TAT_LIEGENGELASSEN, "job_id": ordner.name,
-               "verzeichnis": ordner, "grund": "", "ergebnis": None, "wache": None,
-               "warnungen": (), "vertragsvorgaben": (),
-               # Immer da, auch wenn nie etwas zu vermerken war — ein Ergebnissatz mit
-               # wechselnden Schluesseln zwingt jeden Auswerter, vor dem Lesen zu
-               # verzweigen. `None` heisst: es lag kein Grund an.
-               "grund_vermerkt": None,
-               # Der flache Name des Teilbilds, nur nach einem Abbruch (20.10.2026).
-               "teilbild": None,
-               # Warum die Karte frei war, wenn eine Auskunft etwas sagte — etwa, dass das
-               # eigene Sprachmodell entladen wurde (auf-20261020-291). `None`: nichts gesagt.
-               "karte": None,
-               # Der Satz der Bildeingang-Vorpruefung allein (auf-20261021-301, A3): In
-               # `karte` stand er hinter dem Entlade-Satz und fiel im Journal der Kuerzung
-               # auf 200 Zeichen zum Opfer. `None`: kein Bildeingang bestellt.
-               "bildeingang": None,
-               # Was vor dem Auftrag von der Grafikkarte genommen wurde (Entscheid 127).
-               # `None`: nicht gefragt (keine Auskunft uebergeben oder nicht so weit gekommen).
-               "freigegeben": None}
+    antwort = _leere_antwort(ordner)
+
+    # EIN VERWEIS IM AUFTRAGSORDNER (A1491): Hierher schreibt der Abholer Laufzettel, Befund und
+    # Bilder, und jede dieser Dateien nähme der Verweis mit nach draussen.
+    verweise = [ordner] if ordner.is_symlink() else _verweise_hinaus(ordner)
+    if verweise:
+        antwort["grund"] = SATZ_VERWEIS
+        # Beendet wird der Auftrag nur, wenn der Laufzettel selbst nicht hinausführt.
+        zettel = quelle.laufzettel_pfad(ordner).name
+        if ordner not in verweise and not any(v.name.startswith(zettel) for v in verweise):
+            try:
+                wartet = quelle.lies_auftrag(ordner)["status"] == quelle.STATUS_QUEUED
+            except quelle.QUELLEN_FEHLER:
+                wartet = False
+            if wartet:
+                _endgueltig_abweisen(quelle, ordner, antwort)
+        return antwort
 
     try:
         auftrag = quelle.lies_auftrag(ordner, fremde_freigabe_gilt=fremde_freigabe_gilt)
@@ -561,6 +582,17 @@ def _abbruch_vermerken(quelle, ordner, antwort: dict) -> None:
     antwort["grund_vermerkt"] = vermerk.get("grund_vermerkt")
 
 
+def _in_den_auftrag(ziel: Path, text: str) -> None:
+    """Einen Text in den Auftragsordner oder in die Ablage legen, ohne einem Verweis zu folgen (A1491).
+
+    Er entsteht in einem Ordner, der nur uns gehört, und kommt fertig hinüber.
+    """
+    with tempfile.TemporaryDirectory() as eigener:
+        fertig = Path(eigener) / "fertig"
+        fertig.write_text(text, encoding="utf-8")
+        bruecke._kopiere_atomar(fertig, ziel)
+
+
 def _abweisung_ablegen(quelle, ordner, auftrag: dict, grund: str, antwort: dict) -> None:
     """Ein Ergebnis ohne Bild, ``lieferstatus: 'fehlgeschlagen'`` und dem Satz, neben den Auftrag.
 
@@ -574,10 +606,7 @@ def _abweisung_ablegen(quelle, ordner, auftrag: dict, grund: str, antwort: dict)
         job_id, grund, angewandt=angewandt_der_szene(auftrag.get("szene") or {})))
     ziel = Path(ordner) / getattr(quelle, "DATEI_ERGEBNIS", bruecke.DATEI_ERGEBNIS)
     try:
-        tmp = ziel.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(ergebnis, ensure_ascii=False, indent=2, default=list),
-                       encoding="utf-8")
-        tmp.replace(ziel)
+        _in_den_auftrag(ziel, json.dumps(ergebnis, ensure_ascii=False, indent=2, default=list))
     except OSError:
         return
     antwort["ergebnis"] = ergebnis
@@ -666,9 +695,7 @@ def materialwahl_ablegen(ordner, szene: dict) -> Path:
         satz[je] = fuer_den_runner(gewaehlt[je], alle_dateien.get(je))
     ziel = Path(ordner) / DATEI_MATERIALWAHL
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ziel.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(satz, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
-    tmp.replace(ziel)
+    _in_den_auftrag(ziel, json.dumps(satz, ensure_ascii=False, indent=1, sort_keys=True))
     return ziel
 
 
@@ -723,10 +750,7 @@ def umfeld_vorbereiten(ordner, szene: dict, modell, *, hochachse="Y", aufgaben=(
         return {"datei": None, "bericht": bericht}
     ziel = Path(ordner) / DATEI_UMFELD
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ziel.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(satz, ensure_ascii=False, indent=1, sort_keys=True),
-                   encoding="utf-8")
-    tmp.replace(ziel)
+    _in_den_auftrag(ziel, json.dumps(satz, ensure_ascii=False, indent=1, sort_keys=True))
     return {"datei": ziel, "bericht": bericht}
 
 
@@ -1316,8 +1340,8 @@ def _raster_schreiben(ziel: Path, ablage: dict) -> None:
 
     if not ablage:
         return
-    ziel.write_text(_json.dumps({"schema": "aiimaging.befund-raster/v1", "raster": ablage},
-                                ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    _in_den_auftrag(ziel, _json.dumps({"schema": "aiimaging.befund-raster/v1", "raster": ablage},
+                                      ensure_ascii=False, separators=(",", ":")))
 
 
 def lies_raster(verzeichnis, verweis) -> list | None:
@@ -1422,9 +1446,7 @@ def _befund_ablegen(ordner, auftrag: dict, ergebnis: dict, antwort: dict) -> Non
     try:
         raster: dict = {}
         schlank = _raster_auslagern(_ohne_pfade(inhalt), raster, DATEI_BEFUND_RASTER)
-        (Path(ordner) / DATEI_BEFUND).write_text(
-            _json.dumps(schlank, ensure_ascii=False, indent=1),
-            encoding="utf-8")
+        _in_den_auftrag(Path(ordner) / DATEI_BEFUND, _json.dumps(schlank, ensure_ascii=False, indent=1))
         _raster_schreiben(Path(ordner) / DATEI_BEFUND_RASTER, raster)
     except (OSError, TypeError, ValueError):
         # TypeError/ValueError: etwas im Befund ist nicht JSON-fähig. Auch das darf den
@@ -2882,13 +2904,24 @@ def durchgang(store, *, verarbeite, fremde_freigabe_gilt: bool = False,
         for ordner in offen:
             if hoechstens is not None and gestartet >= hoechstens:
                 break
-            antwort = hole_einen(ordner, verarbeite=verarbeite,
-                                 fremde_freigabe_gilt=fremde_freigabe_gilt,
-                                 darf_rechnen=darf_rechnen, wache_bauen=wache_bauen,
-                                 beobachtungs_takt_s=beobachtungs_takt_s,
-                                 quelle=quelle, speicher_frei=speicher_frei,
-                                 bildeingang_karte=bildeingang_karte,
-                                 karte_freigeben=karte_freigeben)
+            try:
+                antwort = hole_einen(ordner, verarbeite=verarbeite,
+                                     fremde_freigabe_gilt=fremde_freigabe_gilt,
+                                     darf_rechnen=darf_rechnen, wache_bauen=wache_bauen,
+                                     beobachtungs_takt_s=beobachtungs_takt_s,
+                                     quelle=quelle, speicher_frei=speicher_frei,
+                                     bildeingang_karte=bildeingang_karte,
+                                     karte_freigeben=karte_freigeben)
+            except (OSError, quelle.QUELLEN_FEHLER) as fehler:
+                # IST DER ORDNER WEG, AUSGETAUSCHT ODER VERSTELLT, betrifft das nur diesen Auftrag
+                # (A1491). Vorher ging sein Ergebnis durch den Verweis nach draussen.
+                if (Path(ordner).is_dir() and not Path(ordner).is_symlink()
+                        and quelle.laufzettel_pfad(ordner).is_file()
+                        and not isinstance(fehler, IsADirectoryError)):
+                    raise
+                antwort = {**_leere_antwort(Path(ordner)), "tat": TAT_FEHLER, "grund": (
+                    "Der Ordner dieses Auftrags wurde verändert oder entfernt, während gerechnet "
+                    "wurde. Es gibt kein Ergebnis. Bitte den Auftrag neu bestellen.")}
             ergebnisse.append(antwort)
             # Nur ein Lauf zaehlt gegen `hoechstens` — siehe Docstring (auf-20261001-230).
             if antwort["tat"] != TAT_LIEGENGELASSEN:
@@ -3111,6 +3144,7 @@ def _schreibe_pulsdatei(store, inhalt: dict, *, _uhr=None) -> str:
     # dieselbe Zwischendatei, und der eine schöbe die halbe Datei des anderen an ihren Platz.
     zwischen = ordner / f"{DATEI_PULS}.{os.getpid()}.schreibt"
     try:
+        zwischen.unlink(missing_ok=True)              # ein Verweis dort führte nach draussen (A1491)
         zwischen.write_text(json.dumps(puls, ensure_ascii=False), encoding="utf-8")
         zwischen.replace(ordner / DATEI_PULS)
     except OSError as fehler:
@@ -3965,6 +3999,55 @@ def ausgabeort(auftrag: dict, out_wurzel=None) -> Path:
         # Quellen setzen (`bruecke.lies_auftrag`, `eigene_quelle.lies_auftrag`).
         return Path(out_wurzel) / Path(auftrag["verzeichnis"]).name
     return Path(auftrag["ausgabe"])
+
+
+def _fuehrt_hinaus(ziel: Path, grenze: Path) -> bool:
+    """Liegt ``ziel``, jeder Verweis aufgelöst, ausserhalb von ``grenze``?"""
+    try:
+        return not ziel.resolve().is_relative_to(grenze.resolve())
+    except (OSError, RuntimeError, ValueError):     # Verweis im Kreis, Nullzeichen
+        return True
+
+
+def _verweise_hinaus(ordner: Path) -> list[Path]:
+    """Alle Verweise unter ``ordner``, die aus ihm hinausführen. Verweisen auf Ordner folgt er nicht."""
+    return [Path(oben, n) for oben, unter, dateien in os.walk(ordner) for n in (*unter, *dateien)
+            if os.path.islink(os.path.join(oben, n)) and _fuehrt_hinaus(Path(oben, n), ordner)]
+
+
+def pruefe_ausgabeort(ziel: Path, grenze: Path) -> None:
+    """Der Ausgabeort ist wirklich der Ordner dieses Auftrags in ``grenze``, kein Verweis (A1491).
+
+    Raises:
+        AbholerError: Er oder etwas darin zeigt woanders hin. Der Satz geht an den Besteller und
+            nennt keinen Pfad.
+    """
+    if ziel.resolve() != grenze.resolve() / ziel.name or _verweise_hinaus(ziel):
+        raise AbholerError(SATZ_VERWEIS)
+
+
+#: Wenn im Ordner eines Auftrags ein Verweis nach draussen liegt (A1491).
+SATZ_VERWEIS = ("Im Ordner dieses Auftrags liegt ein Verweis auf einen Ort ausserhalb. Es wird nichts "
+                "gerechnet. Bitte den Auftrag neu bestellen.")
+
+
+def kameraordner(ziel: Path, kuerzel, nummer: int | None = None) -> Path:
+    """Der Ordner einer Kamera im Ausgabeort: die eine Stelle, die ihn aus dem Namen macht (A1491).
+
+    Der Name kommt aus dem Auftrag, also von irgendwem. Geprüft wird er nach
+    :func:`kosmo_szene.kameraname_mangel` und danach das fertige Ziel.
+
+    Raises:
+        AbholerError: mit einem Satz für den Besteller.
+    """
+    name = str(kuerzel)
+    mangel = _kosmo_szene.kameraname_mangel(name)
+    if mangel is None and _fuehrt_hinaus(ziel / name, ziel):
+        mangel = "führt aus dem Ordner des Auftrags hinaus"
+    if mangel:                                   # der Name selbst könnte ein Pfad sein (Regel 3)
+        raise AbholerError(f"Der Name der {'' if nummer is None else f'{nummer}. '}Kamera {mangel}. "
+                           f"Benenne sie um und schick den Auftrag noch einmal.")
+    return ziel / name
 
 
 def _raeume_des_modells(modell):
@@ -4981,6 +5064,10 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
         hochachse = auftrag.get("hochachse") or up_axis
         hochachse_quelle = "auftrag" if auftrag.get("hochachse") else "annahme"
         ziel = ausgabeort(auftrag, out_wurzel)
+        # Ohne `--out-wurzel` liegt der Ort im Auftrag, den hat `hole_einen` geprüft, oder die eigene
+        # Warteschlange bestellt ihn mit `out_dir`; dann ist er gewollt.
+        if out_wurzel:
+            pruefe_ausgabeort(ziel, Path(out_wurzel))
         ziel.mkdir(parents=True, exist_ok=True)
 
         # DIE IFC WIRD ZUERST ZUR GLB (Einbausperre 22.09.2026, siehe `_ifc_umwandeln`).
@@ -5139,6 +5226,9 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                 "Der Auftrag nennt keine einzige Kamera, und auch keine automatische "
                 "Richtung ist eingestellt. Es gibt nichts zu rendern."
             )
+        # DER NAME WIRD ZUM ORDNER (A1491): alle geprüft, bevor für die erste gerechnet wird.
+        for nummer, aufgabe in enumerate(aufgaben, 1):
+            kameraordner(ziel, aufgabe["kuerzel"], nummer)
         # ZWEI QUELLEN FUER DEN STANDPUNKT (Befund 23.09.2026). Eine mitgesandte Kamera
         # wird mit `dict(k, ...)` ganz kopiert; traegt sie neben `auge`/`blick_auf` ein
         # `richtung`, ginge beides an `seams` — und der Runner laesst `auge` still
@@ -5179,7 +5269,7 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                     rahmung=None, komposition=None, blickfeld=None,
                     modellstand=modellstand, umgebung=dict(lage_modell),
                     **{_kosmo_szene.URTEIL_INNENANSICHT: aufgabe.get("innenraum")}))
-                _urteil_ablegen(ziel / str(kuerzel), urteile_ohne[-1])
+                _urteil_ablegen(kameraordner(ziel, kuerzel), urteile_ohne[-1])
             return {
                 "bilder": [], "geometrie_urteil": None, "stil_urteil": None,
                 "kameras": urteile_ohne, "zeiten": {"gesamt": 0.0},
@@ -5264,7 +5354,7 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                 f"kommt ohne Richtungskuerzel (Standort gegeben oder Rueckfall), und "
                 f"diese Werte wirken nur, wo der Standort aus einer Richtung gerechnet "
                 f"wird — hier waeren sie wirkungslos gewesen." if zurueck else None)
-            aus = ziel / str(kuerzel)
+            aus = kameraordner(ziel, kuerzel)
             aus.mkdir(parents=True, exist_ok=True)
             beginn = time.monotonic()
 
@@ -6646,9 +6736,7 @@ def lege_grundlage_ab(wurzel, kennung: str, *, job_id, szene: dict, berichte: di
             # MIT ODER OHNE HIMMEL (Entscheid 126): steht im Cycles-Bild der Grundlage. Eine
             # Grundlage von vor dem 21.10.2026 kennt das Feld nicht — sie ist ohne Himmel.
             "himmel_sichtbar": szene.get("himmel_sichtbar") is True}
-    tmp = ziel.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(satz, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(ziel)
+    _in_den_auftrag(ziel, json.dumps(satz, ensure_ascii=False, indent=1))
     return ziel
 
 
@@ -8488,10 +8576,7 @@ def _nullprobe_gemerkt(wurzel, rechne, *, soll, breite, hoehe, messen=None, mask
     if anker or maskenanker:
         try:
             datei.parent.mkdir(parents=True, exist_ok=True)
-            tmp = datei.with_suffix(".json.tmp")
-            tmp.write_text(_json.dumps({"anker": anker, "maskenanker": maskenanker}),
-                           encoding="utf-8")
-            tmp.replace(datei)
+            _in_den_auftrag(datei, _json.dumps({"anker": anker, "maskenanker": maskenanker}))
         except OSError:
             pass
     return anker, maskenanker

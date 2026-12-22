@@ -383,14 +383,11 @@ def schreibe_ergebnis(verzeichnis, bilder, *, job_id: str | None = None,
 
 
 def _schreibe_atomar(ziel: Path, inhalt: dict) -> None:
-    """Erst daneben schreiben, dann umbenennen — dieselbe Vorsicht wie in ``jobs``."""
+    """Erst daneben schreiben, dann umbenennen, und nie durch einen Verweis (:func:`bruecke.ersetze`)."""
     import json
 
-    ziel.parent.mkdir(parents=True, exist_ok=True)
-    neben = ziel.with_suffix(ziel.suffix + ".neu")
-    neben.write_text(json.dumps(inhalt, ensure_ascii=False, indent=2) + "\n",
-                     encoding="utf-8")
-    neben.replace(ziel)
+    with bruecke.ersetze(ziel) as datei:
+        datei.write((json.dumps(inhalt, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 __all__ = [
