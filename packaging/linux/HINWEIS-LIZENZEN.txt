@@ -166,11 +166,12 @@ Stand 2026-12-19. Auch dieser Abschnitt ist eine technische Aufstellung, keine R
 Abschnitte 1 bis 4 stehen unverändert.
 
 Mit «./install-linux.sh --bausteine» (später auch «visbox --nur-bausteine») holt Visbox die
-Bausteine unten von der offiziellen Quelle: das Skript enthält keinen Netzbefehl und ruft nur «python -I -m
+Bausteine unten von der offiziellen Quelle, nach Anzeige von Quelle, Grösse und Lizenz; «visbox
+--nur-bausteine» fragt am Terminal vorher. Das Skript enthält keinen Netzbefehl und ruft nur «python -I -m
 aiimaging.bausteine» in der Umgebung von Visbox auf (src/aiimaging/bausteine.py). Dieses Modul
 lädt jeden Baustein mit Fassung und SHA-256 aus seiner festen Tabelle, nur über https von
-download.blender.org, dl.polyhaven.org und ambientcg.com (die IFC-Umgebung über pip vom Paketindex
-pypi.org). Ohne den Schalter holt Visbox nichts, sondern nennt je Baustein den Satz und den
+download.blender.org, dl.polyhaven.org und ambientcg.com (die IFC-Umgebung und den Rhino-Leser über pip vom
+Paketindex pypi.org). Ohne den Schalter holt Visbox nichts, sondern nennt je Baustein den Satz und den
 Bezugsort; dasselbe sagt «./install-linux.sh --bausteine-zeigen» (Aufruf «python -I -m
 aiimaging.bausteine --zeigen»), ohne etwas zu ändern. Keiner der Bausteine liegt im Archiv. Sie
 landen unter ~/.local/share/visbox/bausteine/, und die Datei umgebung.sh dort nennt die Orte
@@ -187,6 +188,8 @@ bricht nur dieser Baustein mit einem Satz ab; die Quelle hat dann die Datei geä
   CC0-1.0 · geholt von Visbox (mit --bausteine) · Bezugsort https://polyhaven.com/hdris
 - Texturen · Fassung 11 Materialien in 1K-JPG und 2K-JPG (ambientCG, Stand 22.12.2026) · Lizenz
   CC0-1.0 · geholt von Visbox (mit --bausteine) · Bezugsort https://ambientcg.com
+- Rhino-Leser · Fassung rhino3dm 9.2.0 · Lizenz MIT · geholt von Visbox (mit --bausteine) ·
+  Bezugsort https://pypi.org/project/rhino3dm/9.2.0/
 - Umfeld-Modelle · Fassung Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG
   Grass004 · Lizenz CC0-1.0 · vom Nutzer zu holen · Bezugsort https://polyhaven.com/models
 - Sprachmodell · Fassung qwen3:14b über Ollama · Lizenz Apache-2.0 (qwen3:14b), MIT (Ollama) · vom
@@ -240,14 +243,15 @@ ausgeschlossen (NOTICE).
 
 6 · Rhino-Leser (öffnet .3dm direkt)
 ------------------------------------
-Visbox liest Rhino-Dateien (.3dm) über einen eigenen kleinen Leser. Er liegt nicht in diesem Archiv
-und wird von --bausteine nicht geholt. Ohne ihn bleibt der Weg über Rhino: Datei, Auswahl
-exportieren, glTF (.glb) oder Wavefront OBJ (.obj).
+Visbox liest Rhino-Dateien (.3dm) über einen eigenen kleinen Leser. Er liegt nicht in diesem Archiv.
+Der Befehl «visbox --nur-bausteine» zeigt Quelle, Grösse und Lizenz, fragt und richtet ihn ein; mit
+«./install-linux.sh --bausteine» kommt er beim Installieren mit. Ohne ihn bleibt der Weg über Rhino:
+Datei, Auswahl exportieren, glTF (.glb) oder Wavefront OBJ (.obj).
 
-Paket rhino3dm · Fassung 9.2.0 · Lizenz MIT · vom Nutzer zu holen · Bezugsort
-https://pypi.org/project/rhino3dm/
+Paket rhino3dm · Fassung 9.2.0 · Lizenz MIT · Bezugsort
+https://pypi.org/project/rhino3dm/ · auf anderen Systemen als Linux (x86_64) vom Nutzer zu holen
 
-Einrichten (einmal, ohne Administratorrechte, Python ab 3.11):
+Einrichten von Hand, wo der Befehl nicht gilt (einmal, ohne Administratorrechte, Python ab 3.11):
   ordner="${XDG_DATA_HOME:-$HOME/.local/share}/visbox/bausteine/3dm-venv"
   python3 -m venv "$ordner"
   "$ordner/bin/pip" install --no-deps rhino3dm==9.2.0

@@ -70,7 +70,7 @@ def test_jedes_material_steht_in_1k_und_2k_in_der_tabelle():
 # ------------------------------------------------------------------------------------- Satz 3
 def test_die_ansage_nennt_die_neue_gesamtgroesse(heim):
     lauf = B.Lauf(ordner=g._ordner(heim))
-    assert B.umfang(lauf, B.fehlt(lauf)).startswith("rund 994 MB: ")
+    assert B.umfang(lauf, B.fehlt(lauf)).startswith("rund 998 MB: ")
 
 
 def test_wer_die_kleinen_texturen_hat_holt_nur_die_elf_grossen(server, heim):

@@ -335,11 +335,21 @@ def _fehlschlag_3dm(was: str, hilfe: str = "") -> ImporteurError:
 
 
 def _leser_fehlt() -> ImporteurError:
+    from aiimaging import start  # noqa: PLC0415 — nur hier gebraucht
+
+    papier = "HINWEIS-LIZENZEN.txt im Abschnitt «Rhino-Leser»"
+    if os.environ.get("AIIMAGING_3DM_PYTHON"):   # sie geht vor: Holen allein änderte nichts
+        schritt = ("im Terminal «visbox --selbsttest» eingeben. Eine eigene Einstellung nennt einen Ort ohne Leser; der "
+                   f"Selbsttest sagt, was zu ändern ist (mehr dazu in {papier}).")
+    elif start._bausteine_holbar():
+        schritt = (f"im Terminal «{start.BEFEHL_BAUSTEINE}» eingeben. Der Befehl zeigt Quelle, Grösse und Lizenz, fragt "
+                   f"und holt ihn; danach die Datei noch einmal laden (mehr dazu in {papier}).")
+    else:
+        schritt = f"ihn einrichten, wie es in {papier} steht, und noch einmal laden."
+    # Der Knoten zeigt vier Zeilen: Der Befehl steht darum vor allen Einzelheiten.
     return ImporteurError(
-        f"Zum direkten Öffnen dieser Datei fehlt der Rhino-Leser, ein kleiner freier Zusatz (rhino3dm "
-        f"{LESER_3DM_FASSUNG}, Bezugsort pypi.org). Nächster Schritt: ihn einrichten, wie es in "
-        f"HINWEIS-LIZENZEN.txt im Abschnitt «Rhino-Leser» steht, und noch einmal laden. Ohne Zusatz geht "
-        f"es über die Ausgabe: {_EXPORT_3DM}")
+        f"Zum direkten Öffnen fehlt der Rhino-Leser. Nächster Schritt: {schritt} Es ist ein kleiner freier Zusatz "
+        f"(rhino3dm {LESER_3DM_FASSUNG}, Bezugsort pypi.org). Ohne ihn geht es über die Ausgabe: {_EXPORT_3DM}")
 
 
 def finde_3dm_python() -> str:
