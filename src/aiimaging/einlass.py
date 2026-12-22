@@ -42,11 +42,17 @@ eine Oberfläche, ein fremdes Environment oder eine Grafikkarte da sein muss.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import math
+import mmap
+import os
+import re
 import struct
+import zlib
 from pathlib import Path
 from urllib.parse import unquote
+from xml.parsers import expat
 
 from aiimaging import herkunft
 
@@ -537,6 +543,213 @@ def _gltf_nebendatei_zu_kurz(text: bytes, pfad: Path) -> str | None:
     return None
 
 
+# ======================================================================================
+# EIN MODELL LIEST NUR SICH (A1492)
+# ======================================================================================
+#
+# Ein Modell darf Dateien aus seinem eigenen Ordner nennen und sonst keine. Sonst zieht eine
+# fremde Datei Bilder von diesem Rechner ins Ergebnis: Blender liest jeden Verweis, den es
+# findet. DIE REGEL STEHT NUR HIER; Einlass, Umwandler, Annahme und Abholer rufen sie. Was
+# Blender erst beim Lesen auflöst (Bilder in FBX, DAE, OBJ, USD), prüft der Runner nach
+# demselben Mass (``runners/blender_import_runner._liegt_draussen``).
+
+#: Was zu tun ist, wenn ein Modell auf Dateien ausserhalb verweist.
+NEU_MIT_BILDERN = ("Im Ausgangsprogramm alles in eine einzige Datei ausgeben, mit eingebetteten "
+                   "Bildern, am besten als glTF 2.0 binär (.glb).")
+
+#: ``http:``, ``file:``, ``C:`` …
+_SCHEMA = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.\-]*:")
+#: Eine Netzadresse ohne «..». Niemand holt sie; der Sichtgang lässt sie stehen, der Umwandler nicht.
+_NETZ = re.compile(r"https?://(?!.*\.\.)", re.DOTALL)
+
+
+def _formen(verweis: str) -> set[str]:
+    """Was ein Leser aus ``verweis`` machen kann: wie er dasteht, prozentkodiert (auch mehrfach), ohne
+    Leerraum am Rand und mit umgekehrten Schrägstrichen.
+
+    Raises:
+        ValueError: Nach fünfmal ist noch etwas kodiert. So schreibt kein Programm.
+    """
+    formen, neu = set(), verweis
+    while neu not in formen:
+        if len(formen) > 5:
+            raise ValueError("mehrfach kodiert")
+        formen.add(neu)
+        neu = unquote(neu)
+    formen |= {f.strip() for f in formen}
+    return formen | {f.replace("\\", "/") for f in formen}
+
+
+def liegt_draussen(verweis: str, ordner, *, von=None) -> bool:
+    """Führt ``verweis`` aus ``ordner`` hinaus? Geprüft wird das wirkliche Ziel.
+
+    Jede Schreibweise aus :func:`_formen` zählt. Und jedes ``x/..`` zählt zweimal, dem Verweis ``x``
+    gefolgt und nur als Text gekürzt. Eine Adresse mit Schema führt immer hinaus.
+    ``von`` ist der Ordner der Datei, die den Verweis nennt, wenn es nicht ``ordner`` ist.
+    """
+    wurzel, von = Path(ordner).resolve(), Path(von or ordner).absolute()
+    try:
+        return any(_SCHEMA.match(form) or not Path(z).resolve().is_relative_to(wurzel)
+                   for form in _formen(verweis)
+                   for z in (von / form, os.path.normpath(von / form)))
+    except (OSError, ValueError, RuntimeError):             # Verweis im Kreis, Nullzeichen
+        return True
+
+
+def _gltf_verweise(quelle) -> list[str]:
+    """Alle ``uri`` einer glTF, die nicht eingebettet sind, auch aus Erweiterungen. Unlesbar: keine.
+
+    Raises:
+        RecursionError: Zu tief verschachtelt, um es hier zu lesen. Ein anderer Leser könnte es.
+    """
+    try:
+        if isinstance(quelle, bytes):
+            roh = quelle[20:20 + int.from_bytes(quelle[12:16], "little")] \
+                if quelle[:4] == b"glTF" else quelle
+        else:
+            with Path(quelle).open("rb") as datei:
+                kopf = datei.read(20)
+                roh = datei.read(int.from_bytes(kopf[12:16], "little")) \
+                    if kopf[:4] == b"glTF" else kopf + datei.read()
+        stapel = [json.loads(roh.decode("utf-8"))]
+    except (OSError, ValueError):
+        return []
+    gefunden = []
+    while stapel:
+        teil = stapel.pop()
+        if isinstance(teil, list):
+            stapel.extend(teil)
+        elif isinstance(teil, dict):
+            for name, wert in teil.items():
+                if name == "uri" and isinstance(wert, str):
+                    # Nur so ist es für Blender eingebettet; alles andere öffnet es als Pfad.
+                    if not (wert.startswith("data:") and ";base64," in wert):
+                        gefunden.append(wert)
+                elif name != "extras":                      # freie Notizen, die niemand öffnet
+                    stapel.append(wert)
+    return gefunden
+
+
+def _xml_verweise(pfad: Path, endung: str) -> list[str]:
+    """Die Dateien, aus denen Collada und X3D (``endung``) Geometrie nachladen, nicht die Bilder."""
+    gefunden: list[str] = []
+    notiz = 0                                               # wie tief in <extra>
+
+    def ende(name):
+        nonlocal notiz
+        notiz -= name == "extra"
+
+    def anfang(name, merkmale):
+        nonlocal notiz
+        art = name.rpartition(":")[2]
+        notiz += name == "extra"
+        for merkmal, wert in merkmale.items():
+            if merkmal in ("url", "target", "source") and endung == ".dae":
+                # Das Ziel eines Kanals ist ein Name («Bau:Tor/translate.X»), und in den Notizen
+                # stehen Links des Herstellers. Beides öffnet Blender nie (gemessen, 4.1 und 4.2).
+                if not (notiz or art == "channel" and merkmal == "target"):
+                    gefunden.append(wert.partition("#")[0])
+            elif merkmal == "url" and art in ("Inline", "ExternProtoDeclare"):
+                gefunden.extend(w.partition("#")[0] for w in re.findall(r'[^"\s,]+', wert))
+
+    leser = expat.ParserCreate()
+    leser.StartElementHandler, leser.EndElementHandler = anfang, ende
+    with pfad.open("rb") as datei:
+        gepackt = datei.read(2) == b"\x1f\x8b"
+        datei.seek(0)
+        leser.ParseFile(gzip.GzipFile(fileobj=datei) if gepackt else datei)
+    return [w.strip() for w in gefunden if w.strip()]
+
+
+def _xml_draussen(pfad: Path, ordner) -> set[str]:
+    """Was ein Collada oder X3D von ausserhalb holt, auch über Dateien im eigenen Ordner.
+
+    Raises:
+        ValueError: Ein Collada nennt ein Teil, das hier niemand findet (Blender bricht dort ab oder
+            findet es doch), oder es sind über hundert Teile.
+    """
+    draussen, gelesen, offen = set(), set(), [Path(pfad)]
+    while offen:
+        teil = Path(os.path.normpath(offen.pop().absolute()))
+        if teil in gelesen:                     # der Weg zählt: Von woanders führt «..» woanders hin
+            continue
+        gelesen.add(teil)
+        if len(gelesen) > 100:
+            raise ValueError("zu viele Teile")
+        for verweis in _xml_verweise(teil, Path(pfad).suffix.lower()):
+            if liegt_draussen(verweis, ordner, von=teil.parent):
+                draussen.add(verweis)
+            else:
+                nah = [z for w in _formen(verweis) for z in
+                       {teil.parent / w, Path(os.path.normpath(teil.parent / w))} if z.is_file()]
+                if not nah and Path(pfad).suffix.lower() == ".dae":
+                    raise ValueError("ein Teil fehlt")
+                offen += nah
+    return draussen
+
+
+def satz_fremde_verweise(quelle, *, name: str | None = None, ordner=None,
+                         streng: bool = True) -> str | None:
+    """Ein Satz, wenn das Modell Dateien ausserhalb seines Ordners nennt, sonst ``None``.
+
+    Args:
+        quelle: Der Pfad der Datei oder, bei einer glTF, ihre Bytes.
+        name: Wie die Datei im Satz heisst.
+        ordner: Wo das Modell liegen wird, wenn nicht dort, wo es jetzt liegt.
+        streng: Auch ein Collada oder X3D ablehnen, das sich nicht lesen lässt. Der Einlass urteilt
+            hier milder (er sagt nur, was er erkennt), der Umwandler nicht.
+    """
+    unlesbar = "{} ist beschädigt oder unvollständig, und worauf sie verweist, lässt sich nicht prüfen."
+    if isinstance(quelle, bytes):
+        name = name or "Die Modelldatei"
+        try:
+            verweise = _gltf_verweise(quelle)
+        except RecursionError:
+            return unlesbar.format(name)
+    else:
+        quelle = Path(quelle)
+        name, ordner = name or f"Die Datei {quelle.name}", ordner or quelle.parent
+        try:
+            if quelle.suffix.lower() in (".dae", ".x3d"):
+                verweise = _xml_draussen(quelle, ordner)
+            else:
+                with quelle.open("rb") as datei:
+                    kopf = datei.read(4)
+                verweise = _gltf_verweise(quelle) if (
+                    kopf == b"glTF" or quelle.suffix.lower() in (".glb", ".gltf")) else []
+        except RecursionError:
+            return unlesbar.format(name)
+        except (expat.ExpatError, LookupError, ValueError, EOFError, zlib.error,
+                gzip.BadGzipFile):                              # auch eine unbekannte Kodierung
+            return unlesbar.format(name) if streng else None
+        except OSError:
+            return None                                     # das meldet, wer sie öffnen muss
+    # Was `_xml_draussen` meldet, ist schon gemessen, am Ort der Datei, die es nennt.
+    draussen = verweise if isinstance(verweise, set) else {
+        v for v in verweise if liegt_draussen(v, ordner) and (streng or not _NETZ.match(unquote(v)))}
+    if not draussen:
+        return None
+    zahl = "eine Datei" if len(draussen) == 1 else f"{len(draussen)} Dateien"
+    return (f"{name} verweist auf {zahl} ausserhalb ihres Ordners. Visbox liest nur, was in der "
+            f"Datei selbst oder neben ihr liegt.")
+
+
+def obj_material_draussen(pfad) -> bool:
+    """Nennt eine OBJ eine Materialdatei (``mtllib``) ausserhalb ihres Ordners?"""
+    pfad = Path(pfad)
+    namen = [pfad.stem + ".mtl"]                            # die sucht Blender von selbst
+    with pfad.open("rb") as datei, mmap.mmap(datei.fileno(), 0, access=mmap.ACCESS_READ) as roh:
+        # Nur am Anfang einer Zeile, wie Blender: «# mtllib …» ist eine Bemerkung.
+        for treffer in re.finditer(rb"(?m)^[\x00-\x09\x0b-\x20]*mtllib"
+                                   rb"((?:\\[ \t\r]{0,64}\n|[^\n]){0,8192})", roh):
+            if len(treffer[1]) >= 8192:                     # so lang ist keine echte
+                return True
+            zeile = re.sub(rb"\\[ \t\r]{0,64}\n", b" ", treffer[1]).decode(
+                "utf-8", "surrogateescape").strip()
+            namen += [zeile.strip('"'), *(teil.strip('"') for teil in zeile.split())]
+    return any(liegt_draussen(n, pfad.parent) for n in namen if n)
+
+
 def sichte(pfad) -> dict:
     """Eine Modelldatei ansehen und sagen, ob mit ihr zu rechnen ist.
 
@@ -639,6 +852,12 @@ def sichte(pfad) -> dict:
             f"Die Datei ist {groesse / 1e9:.1f} GB gross. Das geht, dauert aber: Auf "
             f"einem Laptop rechnet der Import dann in Minuten statt in Sekunden. "
             f"Gewarnt, nicht gesperrt — wer eine grosse Datei hat, hat sie.")
+
+    # VOR ALLEM, was der Datei folgt (A1492): Schon die Länge einer Nebendatei wäre eine Auskunft.
+    fremde = satz_fremde_verweise(pfad, streng=False)
+    if fremde:
+        return _befund(brauchbar=False, format=None, groesse_byte=groesse, grund=fremde,
+                       naechster_schritt=NEU_MIT_BILDERN, hinweise=hinweise)
 
     anfang = _lies_anfang(pfad)
 

@@ -161,7 +161,8 @@ Heim-PC nicht. Zwei Dinge dazu:
 **Was konnte das Gerät bis dahin öffnen?** Seit A1471 die Mappen, die der Heim-PC kennt, und keine
 anderen Ordner. Vorher auch andere Ordner, die der Dienst lesen darf.
 
-* **Noch offen (A1492):** Schickt jemand mit dem Gerät eine dafür gebaute Modelldatei, kann sie ein Bild
-  von ausserhalb der Mappen in das Ergebnis ziehen. Dafür muss er wissen, wo das Bild liegt.
+* **Noch offen (A1492), nur bei X3D:** Eine dafür gebaute Modelldatei könnte ein Bild von ausserhalb der
+  Mappen in das Ergebnis ziehen. Mit Blender 4.1 ist nachgemessen, dass das nicht mehr geht; neuere lesen
+  X3D erst mit einem Zusatz, und mit dem ist es nicht gemessen. Bei allen anderen Formaten ist der Weg zu.
 * **Auch die Nachbarn:** Öffnest du am Heim-PC eine Mappe an einem anderen Ort, sehen die Geräte auch
   die Mappen daneben, bis du die nächste öffnest.
