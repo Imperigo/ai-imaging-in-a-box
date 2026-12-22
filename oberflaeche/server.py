@@ -52,6 +52,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -66,9 +67,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import inspect                                                  # noqa: E402
 
 import aiimaging                                                # noqa: E402
-from aiimaging import (arbeitsgang, assistent, bericht_pdf, geraetebuch, glbbox,  # noqa: E402
-                       heimnetz, heimstand, importeur, kette, knotenweg, kopplung, mappenpaket,
-                       modellladen, projekt, render, seams)
+from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts,  # noqa: E402
+                       geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur, kette,
+                       knotenweg, kopplung, mappenpaket, modellladen, projekt, render, seams)
 
 #: Nur die eigene Maschine. Siehe Modulkopf.
 VORGABE_ADRESSE = "127.0.0.1"
@@ -531,7 +532,8 @@ def _satz_inzwischen_geaendert(felder: list[str], jetzt: dict) -> str:
         if f in ("auge", "blick_auf"):
             wer, wert = "der Standpunkt", None
         else:
-            wer, wert = ("der Prompt" if f == "prompt" else f"«{f}»"), jetzt.get(f)
+            wer = {"prompt": "der Prompt", "up_axis": "was oben ist"}.get(f, f"«{f}»")
+            wert = jetzt.get(f)
         if any(t.startswith(wer) for t in teile):
             continue
         if f in ("auge", "blick_auf") or isinstance(wert, (dict, list)):
@@ -1170,6 +1172,35 @@ def bedienfelder(einstellungen: dict, graph=None, glb: str | None = None) -> lis
     return felder
 
 
+def _fassung_des_bildes(p: dict, stelle: int) -> int:
+    """Zu welcher Fassung des Modells das Bild an dieser Stelle gehört (A1339).
+
+    Gelesen wie im Prüfbericht (:func:`aiimaging.bericht_pdf._fassung`), damit Seite und PDF
+    dasselbe sagen. Eine Angabe kommt dazu: Wurde das Bild nach dem Wechsel noch einmal gerechnet,
+    steht es weiter an seiner alten Stelle, gehört aber zum neuen Modell.
+    """
+    eintrag = p["bilder"][stelle]
+    fassung = int(bericht_pdf._fassung(p, stelle, eintrag.get("herkunft") or {}).split()[-1])
+    if (eintrag.get("herkunft") or {}).get("modell_fassung") is None:
+        ersetzt = {v.get("fassung"): v.get("ersetzt") for v in (p.get("modell_fassungen") or [])
+                   if isinstance(v, dict)}
+        vermerkt = eintrag.get("zuletzt_vermerkt")
+        while isinstance(vermerkt, str) and isinstance(ersetzt.get(fassung), str) \
+                and vermerkt > ersetzt[fassung]:
+            fassung += 1
+    return fassung
+
+
+def _fassung_fuer_die_flaeche(p: dict, stelle: int) -> dict:
+    """Die Fassung des Bildes, und ob das heutige Modell dieselbe Datei ist: Dann gilt das Urteil
+    weiter. Verglichen hat :func:`modellladen.lade`, hier steht nur sein Vermerk."""
+    fassung = _fassung_des_bildes(p, stelle)
+    gleich = {v.get("fassung") for v in (p.get("modell_fassungen") or [])
+              if isinstance(v, dict) and v.get("gleicher_inhalt_wie_die_naechste") is True}
+    return {"modell_fassung": fassung,
+            "modell_gleich": all(f in gleich for f in range(fassung, projekt.modellfassung(p)))}
+
+
 def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None) -> dict:
     """Ein Bildeintrag, wie ihn die Seite braucht — **samt seinem Vorbehalt.**
 
@@ -1470,7 +1501,7 @@ def grundriss(glb, up_axis) -> dict:
 
         *Was nur über das Eintippen von Koordinaten erreichbar ist, wird nicht benutzt.*
 
-    Gelesen wird mit :func:`aiimaging.glbbox.bauwerksbox` — **ohne Blender**, hier, in
+    Gelesen wird mit :func:`aiimaging.glbbox.grundrissbox` — **ohne Blender**, hier, in
     Sekundenbruchteilen. Zurück kommt die Box in Weltkoordinaten mit Z oben; der Grundriss
     ist damit die X/Y-Ebene und die Höhe Z.
 
@@ -1488,10 +1519,9 @@ def grundriss(glb, up_axis) -> dict:
                           "ohne das lässt sich kein Grundriss zeichnen. Oben unter "
                           "up_axis 'Y' oder 'Z' angeben.")}
     try:
-        befund = glbbox.bauwerksbox(glb, up_axis=up_axis)
+        befund = glbbox.grundrissbox(glb, up_axis=up_axis)
     except glbbox.GlbError as fehler:
-        # DER SATZ DER BIBLIOTHEK, unveraendert. Er erklaert unter anderem, warum es fuer
-        # Z-up keine geratene Umrechnung gibt.
+        # DER SATZ DER BIBLIOTHEK, unveraendert.
         return {"bbox": None, "grund": str(fehler), "schrumpfung": None}
     except OSError as fehler:
         return {"bbox": None, "grund": f"Die glb liess sich nicht lesen: {fehler}",
@@ -1505,6 +1535,147 @@ def grundriss(glb, up_axis) -> dict:
         "grund": befund.get("note") or "",
         "schrumpfung": befund.get("schrumpfung"),
     }
+
+
+#: Warum sich nicht messen liess, was oben ist, je ``grund`` aus :mod:`aiimaging.hochachse`.
+#: Eigene Sätze, weil die der Messung für den geschrieben sind, der sie nachrechnet.
+SAETZE_NICHT_MESSBAR = {
+    hochachse.KEINE_KNOTEN: "Es enthält keinen Körper.",
+    hochachse.OHNE_GRENZEN: "Bei einem Teil der Körper fehlen die Abmessungen.",
+    hochachse.KEINE_AUSDEHNUNG: "Es ist in einer Richtung ganz flach.",
+    hochachse.KEIN_GELAENDE: "Es fehlt eine flache Geländeplatte, an der man es erkennt.",
+    hochachse.MEHRDEUTIG: "Es hat grosse Platten in verschiedenen Richtungen, und welche davon "
+                          "das Gelände ist, zeigt die Form nicht.",
+    hochachse.AUSSERHALB_DES_VERTRAGS: "Die grösste flache Platte steht darin so, dass weder Y "
+                                       "noch Z oben wäre.",
+}
+SATZ_NICHT_LESBAR = "Die Datei liess sich dafür nicht lesen."
+SATZ_WAHL = ("Wähle, was oben ist. Rhino und SketchUp arbeiten mit Z oben, manche Exporte drehen "
+             "das Modell aber auf Y oben.")
+#: Beim Rechnen, im Knotenbaum und am Grundriss, solange niemand gesagt hat, was oben ist.
+SATZ_ZUERST_OBEN = "Wähle zuerst unter «Modell», was oben ist. Vorher wird nicht gerechnet."
+SATZ_BAUM_OHNE_OBEN = ("Wähle zuerst unter «Modell», was oben ist. Danach steht hier, was "
+                       "gerechnet würde.")
+SATZ_GRUNDRISS_OHNE_OBEN = "Wähle zuerst oben unter «Modell», was oben ist."
+
+
+def _achse_der_mappe(einfuhr: dict, einstellungen: dict) -> str | None:
+    """``"Y"``, ``"Z"`` oder ``None``: womit diese Mappe rechnet, wenn jetzt jemand rechnet.
+
+    Die Angabe geht vor, wie in :func:`aiimaging.arbeitsgang.rechne`; gedeutet wird sie von
+    :func:`aiimaging.contracts.normalize_up_axis`. Eine unbrauchbare gilt als keine.
+    """
+    angabe = einstellungen.get("up_axis")
+    if not angabe and einfuhr.get("hochachse_steht_fest"):
+        angabe = einfuhr.get("hochachse")
+    try:
+        return contracts.normalize_up_axis(angabe) if angabe else None
+    except contracts.ContractError:
+        return None
+
+
+def _hoehensatz(glb) -> str:
+    """«Mit Y oben ist das Modell 15.5 m hoch, mit Z oben 30 m.», oder nichts.
+
+    Die Höhe seines Hauses kennt ein Architekt, die Achsen einer Datei nicht. Sind beide
+    Höhen gleich, hilft der Satz nicht und fällt weg.
+    """
+    try:
+        hoehen = [f"{box[1][2] - box[0][2]:.1f}".removesuffix(".0")
+                  for box in (glbbox.szenenbox(glb, up_axis=a) for a in ("Y", "Z")) if box]
+    except (glbbox.GlbError, OSError):
+        return ""
+    if len(hoehen) != 2 or hoehen[0] == hoehen[1]:
+        return ""
+    # Festes Leerzeichen: Zahl und Einheit brechen in der schmalen Spalte nicht auseinander.
+    return f"Mit Y oben ist das Modell {hoehen[0]}\u00a0m hoch, mit Z oben {hoehen[1]}\u00a0m."
+
+
+def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
+    """Was die Seite zur Frage «Was ist oben?» zeigt (A1198): Vorschlag, Wahl oder Angabe.
+
+    Gemessen wird in :mod:`aiimaging.hochachse`; hier entsteht nur der Satz. **Der Vorschlag
+    entscheidet nichts:** Er steht nirgends als Einstellung, bis ihn jemand bestätigt. Eine
+    grosse Wand ohne Gelände täuscht die Messung nämlich, und das sagt der Satz dazu.
+
+    Returns:
+        ``None``, wenn es nichts zu fragen gibt: keine Geometrie, oder die Achse steht durch die
+        Umwandlung fest und es wird auch mit ihr gerechnet (A1387). Sonst ``{achse, vorschlag, satz, knoepfe}``: ``achse`` ist die angegebene,
+        ``vorschlag`` die gemessene, wenn noch keine angegeben ist, ``knoepfe`` eine Liste aus
+        ``{achse, text}``.
+    """
+    achse = _achse_der_mappe(einfuhr, einstellungen)
+    fest = _achse_der_mappe(einfuhr, {})
+    if not glb or (fest and achse == fest):
+        return None
+    try:
+        befund = hochachse.hochachse_aus_geometrie(glb)
+        gemessen = befund["achse"]
+        warum = SAETZE_NICHT_MESSBAR.get(befund["grund"], "")
+    except (glbbox.GlbError, OSError):
+        gemessen, warum = None, SATZ_NICHT_LESBAR
+
+    if achse:
+        andere = "Z" if achse == "Y" else "Y"
+        if fest:
+            # DIE ANGABE WEICHT VON DER UMWANDLUNG AB (A1387) und gilt trotzdem: Sie ist der
+            # einzige Weg, wenn schon der Export die Achse falsch nannte. Darum steht sie da.
+            saetze = [f"Gerechnet wird mit {achse} oben, wie angegeben. Beim Umwandeln wurde das "
+                      f"Modell mit {fest} oben gespeichert.",
+                      "Die Messung am Gelände spricht für deine Angabe." if gemessen == achse else
+                      f"Hast du {achse} nicht bewusst gewählt, wechsle zu {fest} oben: "
+                      "Sonst liegt das Haus im Bild auf der Seite."]
+            return {"achse": achse, "vorschlag": None, "satz": " ".join(saetze),
+                    "warnung": gemessen != achse,
+                    "knoepfe": [{"achse": fest, "text": f"Zu {fest} oben wechseln"}]}
+        saetze = [f"Gerechnet wird mit {achse} oben, wie angegeben."]
+        if gemessen == achse:
+            saetze.append("Die Messung am Gelände sagt dasselbe.")
+        elif gemessen:
+            saetze.append(f"Gemessen am Gelände ist aber {gemessen} oben.")
+        return {"achse": achse, "vorschlag": None, "satz": " ".join(saetze),
+                "knoepfe": [] if gemessen == achse else
+                           [{"achse": andere, "text": f"Zu {andere} oben wechseln"}]}
+    if gemessen:
+        andere = "Z" if gemessen == "Y" else "Y"
+        saetze = [f"Vorschlag: {gemessen} ist oben. So liegt das Gelände im Modell flach.",
+                  _hoehensatz(glb),
+                  "Hat das Modell kein Gelände, kann eine grosse Wand die Messung täuschen.",
+                  "Gerechnet wird erst, wenn du bestätigst."]
+        knoepfe = [{"achse": gemessen, "text": f"Ja, {gemessen} ist oben"},
+                   {"achse": andere, "text": f"Nein, {andere} ist oben"}]
+    else:
+        saetze = ["Was oben ist, lässt sich an diesem Modell nicht messen.", warum,
+                  _hoehensatz(glb), SATZ_WAHL]
+        knoepfe = [{"achse": a, "text": f"{a} ist oben"} for a in ("Y", "Z")]
+    return {"achse": None, "vorschlag": gemessen, "satz": " ".join(t for t in saetze if t),
+            "knoepfe": knoepfe}
+
+
+def _ohne_achsenhinweise(einfuhr: dict) -> dict:
+    """Der Import ohne die zwei Sätze zur Achse, die :func:`oben` ersetzt.
+
+    Sie stehen seit dem Anlegen in der Mappe und kommen aus dem Einlass: einer nennt das
+    fehlende Feld im Dateiformat, der andere sagt noch einmal, dass die Achse offen ist.
+    """
+    hinweise = [h for h in einfuhr.get("hinweise") or []
+                if "Up-Achsen-Feld" not in h
+                and not h.startswith("Welche Achse oben ist, steht in dieser Datei nicht fest")]
+    return {**einfuhr, "hinweise": hinweise} if "hinweise" in einfuhr else einfuhr
+
+
+def _fehlt_oben(ordner, einstellungen: dict) -> bool:
+    """Ob dieser Lauf an der offenen Achse scheitern müsste, gefragt **vor** dem Lauf.
+
+    Sonst räumt der Dienst die Grafikkarte, startet, und erst dann kommt die Absage.
+    """
+    try:
+        p = projekt.oeffne(Path(ordner))["projekt"]
+    except projekt.ProjektError:
+        return False                     # den Grund dafür sagt der Lauf selbst
+    einfuhr = p.get("import") or {}
+    gemischt = {**(p.get("einstellungen") or {}), **einstellungen}
+    return bool(einfuhr.get("glb")) and not _achse_der_mappe(einfuhr, gemischt)
 
 
 def sicht(ordner) -> dict:
@@ -1541,13 +1712,22 @@ def sicht(ordner) -> dict:
             # beschrieben, was entstehen soll». Ein vorangestelltes `KettenError:` macht
             # daraus wieder eine Programmmeldung, und die Zielgruppe hoert bei
             # Programmmeldungen auf zu lesen.
-            baum_fehler = str(fehler)
+            #
+            # FEHLT NUR, WAS OBEN IST (A1198), steht der Weg dorthin da statt des Feldnamens.
+            baum_fehler = (SATZ_BAUM_OHNE_OBEN
+                           if not _achse_der_mappe(einfuhr, args) and "up_axis" in str(fehler)
+                           else str(fehler))
         except Exception as fehler:
             # ALLES ANDERE MIT TYPNAMEN, und das ist kein Widerspruch: Ein Fehler, den
             # dieses Projekt nicht vorhergesehen hat, ist fuer niemanden geschrieben. Dann
             # ist der Typ die einzige Spur, und sie wegzulassen hiesse, die Fehlersuche
             # gegen die Lesbarkeit einer Meldung zu tauschen, die ohnehin nicht hilft.
             baum_fehler = f"{type(fehler).__name__}: {fehler}"
+
+    achse = _achse_der_mappe(einfuhr, p.get("einstellungen") or {})
+    riss = grundriss(glb, achse)
+    if glb and not achse:
+        riss["grund"] = SATZ_GRUNDRISS_OHNE_OBEN
 
     return {
         "name": p.get("name"),
@@ -1561,22 +1741,26 @@ def sicht(ordner) -> dict:
             "stand": auf["modell_stand"],
             "grund": auf["modell_grund"],
             "einlass": (p.get("modell") or {}).get("einlass") or {},
+            "fassung": projekt.modellfassung(p),
         },
-        "import": einfuhr,
+        "import": _ohne_achsenhinweise(einfuhr),
+        # WAS IST OBEN? (A1198) Der Vorschlag vor dem ersten Rechnen, mit seinen Knoepfen.
+        "oben": oben(glb, einfuhr, p.get("einstellungen") or {}),
         "einstellungen": p.get("einstellungen") or {},
         "knotenbaum": baum,
         "knotenbaum_fehler": baum_fehler,
-        "bedienfelder": bedienfelder(p.get("einstellungen") or {}, graph, glb=glb),
-        "bilder": [_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or [])
-                   for b in (p.get("bilder") or [])],
+        "bedienfelder": [{**f, "achse": achse, "fest": _achse_der_mappe(einfuhr, {})} if f["name"] == "up_axis" else f
+                         for f in bedienfelder(p.get("einstellungen") or {}, graph, glb=glb)],
+        # DIE FASSUNG AN JEDEM BILD (A1339): Ein Urteil gilt für das Modell, gegen das geprüft
+        # wurde. `zeichen` bleibt, wie es ist; ob es zum heutigen Modell gehört, steht daneben.
+        "bilder": [{**_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or []),
+                    **_fassung_fuer_die_flaeche(p, i)}
+                   for i, b in enumerate(p.get("bilder") or [])],
         # DIE SKIZZEN, unveraendert aus der Mappe. Kein Urteil, keine Umrechnung — die
         # Flaeche reicht durch, was die Bibliothek fuehrt.
         "skizzen": p.get("skizzen") or [],
         # DER GRUNDRISS, damit der Standpunkt anklickbar wird statt tippbar.
-        "grundriss": grundriss(
-            glb,
-            (p.get("einstellungen") or {}).get("up_axis")
-            or (einfuhr.get("hochachse") if einfuhr.get("hochachse_steht_fest") else None)),
+        "grundriss": riss,
         "laeufe": p.get("laeufe") or [],
         # WAS DIESE FLAECHE NICHT KANN, steht in ihr selbst und nicht nur im LIESMICH.
         # Eine Flaeche, die ihre Grenzen nur in einer Datei daneben nennt, hat sie fuer
@@ -1940,6 +2124,9 @@ class Flaeche(BaseHTTPRequestHandler):
     #: laufenden, oder ``None``. Auf der Klasse wie ``zuletzt_geoeffnet`` — und nur EINES zur
     #: Zeit: Zwei Umwandlungen, die beide eine Mappe anlegen oder ersetzen, gäben zwei Stände.
     modell_laden = None
+    #: Die offene Rückfrage «gleicher Name, anderer Inhalt» (A1339), oder ``None``. Die Datei liegt
+    #: solange in einem Zwischenordner, den Python mit dem Objekt wegräumt.
+    modell_frage = None
     #: Der Faden, in dem das Laden läuft (für die Proben, die auf sein Ende warten).
     modell_faden = None
     #: Wann zuletzt eine Zahl angefordert und erzeugt wurde, auf der stetigen Uhr — für die
@@ -2430,8 +2617,9 @@ class Flaeche(BaseHTTPRequestHandler):
                 antwort["glb"] = bool(antwort["glb"])
                 self._sende(antwort)
             elif pfad == WEG_KNOTEN_MODELL_LADEN:
-                self._sende(modell_laden_sicht(type(self).modell_laden,
-                                               type(self).zuletzt_geoeffnet))
+                self._sende({**modell_laden_sicht(type(self).modell_laden,
+                                                  type(self).zuletzt_geoeffnet),
+                             "rueckfrage": _rueckfrage_sicht(type(self).modell_frage)})
             elif pfad in (WEG_KNOTEN_MAPPEN, WEG_KNOTEN_MAPPE_PAKET, WEG_KNOTEN_MAPPE_DATEI):
                 self._mappenpaket_lesen(pfad, frage or {})
             elif pfad == WEG_KNOTEN_STANDPUNKTE:
@@ -2518,6 +2706,12 @@ class Flaeche(BaseHTTPRequestHandler):
         Knotenansicht fragt mit ``GET`` nach, bis er nicht mehr «läuft».
         """
         klasse = type(self)
+        # DIE ANTWORT AUF DIE RUECKFRAGE (A1339) kommt ohne Datei, denn die liegt schon hier.
+        frage = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if "antwort" in frage:
+            with Flaeche.reihe:
+                self._modell_antwort({k: v[0] for k, v in frage.items()})
+            return
         laufend = klasse.modell_laden
         if laufend and laufend.get("stand") == "laeuft":
             self._fehler(f"Es wird schon eine Datei geladen («{laufend.get('datei')}»). "
@@ -2572,9 +2766,9 @@ class Flaeche(BaseHTTPRequestHandler):
         # hier nur ein Zwilling: neu angelegt oder eine neue Fassung NUR im Zwilling, den der Mac
         # nennt (`X-Mappe-Heim`); die zuletzt geoeffnete Mappe bleibt, wie sie war.
         am_mac = _mappenname_aus_kopf(self.headers.get(KOPF_MAPPE_AM_MAC))
-        ersetzbar = None
+        ersetzbar, auch_fragen = None, ()
         if am_mac:
-            ersetzbar = set()
+            ersetzbar, auch_fragen = set(), None
             heim = (self.headers.get(KOPF_MAPPE_HEIM) or "").strip()
             if heim:
                 try:
@@ -2583,20 +2777,80 @@ class Flaeche(BaseHTTPRequestHandler):
                         klasse.zuletzt_geoeffnet)).resolve())
                 except mappenpaket.MappenpaketError:
                     pass
+            # GEFRAGT WIRD TROTZDEM (A1379): Auch ein Zwilling, der gleich wegfällt, ist der, den der
+            # Mac meint. Nennt er keinen, zählt jede gleichnamige Mappe, denn der Mac holt sich
+            # danach, was hier entsteht.
+            if ersetzbar:
+                auch_fragen = set(ersetzbar)
             # Die Mappe, mit der hier gearbeitet wird, bekommt nie eine Fassung vom Mac.
             for offen in (self.ordner, klasse.zuletzt_geoeffnet):
                 if offen:
                     ersetzbar.discard(Path(offen).resolve())
+        self._starte_laden(start, dateiname, inhalt, am_mac, ersetzbar, auch_fragen=auch_fragen)
+
+    def _modell_antwort(self, wunsch: dict) -> None:
+        """``POST /knoten/modell-laden?kennung=…&antwort=…``: «neue Fassung», «neue Mappe» oder «nichts ändern» (A1339).
+
+        ``kennung`` nennt die Rückfrage, die die Seite zeigte: Ist inzwischen eine andere offen,
+        gilt die Antwort ihr nicht. Geladen wird im Hintergrund, wie bei ``modell-laden``.
+        """
+        klasse = type(self)
+        frage, antwort = klasse.modell_frage, wunsch.get("antwort")
+        if not frage or frage["kennung"] != wunsch.get("kennung"):
+            self._fehler("Diese Frage ist nicht mehr offen. Lade die Datei noch einmal.", 409)
+            return
+        if antwort == "nichts":
+            klasse.modell_frage = None
+            self._sende({"laden": None})
+            return
+        if antwort not in (modellladen.NEUE_FASSUNG, modellladen.NEUE_MAPPE):
+            self._fehler("Zur Wahl stehen: neue Fassung, neue Mappe, nichts ändern.")
+            return
+        if (klasse.modell_laden or {}).get("stand") == "laeuft":
+            self._fehler("Es wird gerade eine andere Datei geladen. Warte, bis sie da ist.", 409)
+            return
+        try:
+            heute = projekt.modellfassung(projekt.oeffne(frage["mappe"])["projekt"])
+            inhalt = frage["ablage"].joinpath("datei").read_bytes()
+        except (projekt.ProjektError, OSError):
+            heute = None
+        if heute is None or heute + 1 != frage["fassung"]:
+            klasse.modell_frage = None
+            self._fehler(f"Die Mappe «{frage['mappe'].name}» hat sich seither geändert. "
+                         "Lade die Datei noch einmal.", 409)
+            return
+        am_mac, ersetzbar = frage["am_mac"], frage["ersetzbar"]
+        # Stand sie schon beim Fragen nicht zum Ersetzen (A1379), entsteht so oder so eine eigene.
+        if ersetzbar and any(
+                offen and Path(offen).resolve() == frage["mappe"].resolve()
+                for offen in (self.ordner, klasse.zuletzt_geoeffnet)):
+            klasse.modell_frage = None
+            self._fehler(f"Die Mappe «{frage['mappe'].name}» ist inzwischen am Heim-PC offen. "
+                         "Lade die Datei am Mac noch einmal.", 409)
+            return
+        klasse.modell_frage = None
+        # EINE NEUE MAPPE GEHT NICHT IN DIE OFFENE AM MAC: Ohne `am_mac` holt der Mac sie nicht
+        # ab, sonst stünde dort doch das andere Haus.
+        nur_heim = ersetzbar is not None and antwort == modellladen.NEUE_MAPPE
+        self._starte_laden(frage["start"], frage["datei"], inhalt, None if nur_heim else am_mac,
+                           ersetzbar, nur_am_heim_pc=nur_heim, antwort=antwort,
+                           bevorzugt=frage["mappe"])
+
+    def _starte_laden(self, start, dateiname: str, inhalt: bytes, am_mac, ersetzbar, *,
+                      nur_am_heim_pc: bool = False, **wahl) -> None:
+        """Den Stand auf «läuft» setzen, den Faden starten, antworten."""
+        klasse = type(self)
         stand = {"kennung": secrets.token_hex(6), "stand": "laeuft", "datei": dateiname,
                  "schritt": "ablegen", "satz": f"«{dateiname}» wird geladen …",
                  "begonnen": time.monotonic()}
         if am_mac:
             stand["am_mac"] = am_mac
+        if nur_am_heim_pc:
+            stand["nur_am_heim_pc"] = True
         klasse.modell_laden = stand
         faden = threading.Thread(target=_lade_modell_im_hintergrund, name="modell-laden",
-                                 args=(klasse, start, dateiname, inhalt,
-                                       stand["kennung"]),
-                                 kwargs={"ersetzbar": ersetzbar}, daemon=True)
+                                 args=(klasse, start, dateiname, inhalt, stand["kennung"]),
+                                 kwargs={"ersetzbar": ersetzbar, **wahl}, daemon=True)
         klasse.modell_faden = faden
         faden.start()
         self._sende(modell_laden_sicht(stand), 202)
@@ -3138,6 +3392,12 @@ class Flaeche(BaseHTTPRequestHandler):
             # aber am Prompt-Knoten, nicht in den Einstellungen — und «Hochachse setzen» kam mit
             # «prompt fehlt» zurueck. Fuer die PROBE steht dann ein Platzhalter da; gespeichert
             # wird er nicht. Wer ausdruecklich einen leeren Prompt setzt, bleibt abgewiesen.
+            # UND SIE DARF IHREN PROMPT BEKOMMEN, BEVOR JEMAND SAGT, WAS OBEN IST (A1198). Auch hier
+            # steht der Platzhalter nur in der Probe: Gerechnet wird ohne Angabe nicht
+            # (`_fehlt_oben`), und eine gespeicherte, die niemand deuten kann, bleibt, wie sie ist.
+            # Schickt jemand an der Seite vorbei eine unlesbare Achse, sagt es die Bibliothek.
+            if not _achse_der_mappe(einfuhr, probe) and not neu_werte.get("up_axis"):
+                probe["up_axis"] = "Y"
             if "prompt" not in neu_werte and not str(probe.get("prompt") or "").strip():
                 probe["prompt"] = PROBE_PROMPT
             try:
@@ -3391,6 +3651,8 @@ class Flaeche(BaseHTTPRequestHandler):
             b = _lies_bestellung(wunsch, skizzenlauf=False)
         except FlaechenError as fehler:
             return {"fehler": str(fehler)}, 400
+        if _fehlt_oben(ordner, b["einstellungen"]):
+            return {"fehler": SATZ_ZUERST_OBEN}, 400
 
         # WIE VIELE SCHRITTE ES INSGESAMT WERDEN, muss VOR dem Lauf feststehen — sonst
         # gibt es einen Zaehler ohne Nenner, und ein Zaehler ohne Nenner ist eine Zahl
@@ -3539,6 +3801,9 @@ class Flaeche(BaseHTTPRequestHandler):
             b = _lies_bestellung(wunsch, skizzenlauf=True)
         except FlaechenError as fehler:
             self._fehler(str(fehler))
+            return
+        if _fehlt_oben(ordner, b["einstellungen"]):
+            self._fehler(SATZ_ZUERST_OBEN)
             return
 
         gesamt = _schritte_gesamt(Path(ordner), b["einstellungen"], entwurf=b["entwurf"])
@@ -3770,6 +4035,9 @@ def modell_laden_sicht(stand: dict | None, zuletzt_geoeffnet=None) -> dict:
     sicht = None
     if stand:
         sicht = {k: v for k, v in stand.items() if k not in ("begonnen", "mappe_pfad")}
+        # DER EXPORTWEG AUS RHINO nennt das Feld der Kette beim Namen; hier liest ihn ein Mensch.
+        for a in ("Y", "Z"):
+            sicht["satz"] = str(sicht.get("satz") or "").replace(f"up_axis='{a}'", f"«{a} oben»")
         sicht["seit_s"] = round(time.monotonic() - stand["begonnen"], 1)
         geladen = stand.get("mappe_pfad")
         veraltet = bool(geladen and stand.get("zuletzt_geoeffnet")
@@ -3784,8 +4052,48 @@ def modell_laden_sicht(stand: dict | None, zuletzt_geoeffnet=None) -> dict:
             "hoechstens_mb": modellladen.GROESSTE_DATEI_BYTE // (1024 * 1024), "laden": sicht}
 
 
+def _rueckfrage_sicht(frage: dict | None) -> dict | None:
+    """Was die Knöpfe brauchen, ohne Plattenpfad. ``am_mac`` nennt die Mappe am Mac, aus der die
+    Datei kam."""
+    if not frage:
+        return None
+    return {"kennung": frage["kennung"], "datei": frage["datei"], "mappe": frage["mappe"].name,
+            "fassung": frage["fassung"], "neue_mappe": frage["neue_mappe"],
+            "am_mac": frage["am_mac"]}
+
+
+def _lade_oder_frage(klasse, start, dateiname: str, inhalt: bytes, *, ersetzbar, antwort=None,
+                     bevorzugt=None, **mehr) -> dict:
+    """:func:`modellladen.lade`, und bei gleichem Namen mit anderem Inhalt die Rückfrage (A1339).
+
+    **Noch einmal laden ist nie eine Antwort.** Wer dieselbe Datei wieder schickt, sah die Frage
+    vielleicht nie: Die Verbindung brach ab, sie stand an einem anderen Gerät, oder die Anfrage
+    kam doppelt. Er bekommt dieselbe Frage noch einmal. Ersetzt wird nur über
+    :meth:`Flaeche._modell_antwort`, mit der Kennung der gezeigten Frage. Der Stand heisst
+    «fehler», denn ein anderes Wort kennt eine ältere Knotenansicht oder Mac-App nicht.
+    """
+    ergebnis = modellladen.lade(
+        start, dateiname, inhalt, ersetzbar=ersetzbar, am_mac=ersetzbar is not None,
+        bevorzugt=bevorzugt or klasse.zuletzt_geoeffnet or start, antwort=antwort, **mehr)
+    if ergebnis["stand"] != "frage":
+        return ergebnis
+    am_mac = (klasse.modell_laden or {}).get("am_mac")
+    neu = {"am_mac": am_mac, "ersetzbar": ersetzbar,
+           **{k: ergebnis[k] for k in ("mappe", "fassung", "abdruck")}}
+    offen = klasse.modell_frage
+    if not offen or any(offen[k] != neu[k] for k in neu):
+        halter = tempfile.TemporaryDirectory(prefix="visbox-modell-")
+        ablage = Path(halter.name)
+        (ablage / "datei").write_bytes(inhalt)
+        offen = klasse.modell_frage = {
+            **neu, "kennung": secrets.token_hex(6), "halter": halter, "ablage": ablage,
+            "datei": dateiname, "start": start, "neue_mappe": ergebnis["neue_mappe"]}
+    return {**ergebnis, "stand": "fehler", "mappe": None, "fassung": None,
+            "frage": offen["kennung"]}
+
+
 def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inhalt: bytes,
-                                kennung: str, *, ersetzbar=None) -> None:
+                                kennung: str, *, ersetzbar=None, **wahl) -> None:
     """Der Faden hinter ``POST /knoten/modell-laden``: ruft :func:`modellladen.lade` und
     schreibt den Stand zurück. Gelingt es, ist die Mappe danach die **zuletzt geöffnete**
     (Entscheid 85 B) — Knoten und Seite zeigen sie beide.
@@ -3804,10 +4112,12 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
                                    "satz": ereignis.get("satz") or klasse.modell_laden["satz"]}
 
     try:
-        ergebnis = modellladen.lade(start, dateiname, inhalt, melder=melder,
-                                    ersetzbar=ersetzbar, am_mac=ersetzbar is not None)
+        ergebnis = _lade_oder_frage(klasse, start, dateiname, inhalt, ersetzbar=ersetzbar,
+                                    melder=melder, **wahl)
     except modellladen.ModellLadenError as fehler:
         ergebnis = {"stand": "fehler", "satz": str(fehler), "mappe": None}
+    except OSError as fehler:
+        ergebnis = {"stand": "fehler", "satz": modellladen.satz_dateifehler(fehler), "mappe": None}
     except Exception as fehler:                    # noqa: BLE001 — der Faden sagt es, statt zu sterben
         ergebnis = {"stand": "fehler", "mappe": None,
                     "satz": f"Das Laden ist unerwartet gescheitert: {fehler}"}
@@ -3816,6 +4126,7 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
             "satz": ergebnis["satz"], "schritt": None,
             "dauer_s": ergebnis.get("dauer_s"), "herkunft": ergebnis.get("herkunft"),
             "ersetzt": bool(ergebnis.get("ersetzt")), "fassung": ergebnis.get("fassung"),
+            "frage": ergebnis.get("frage"),
             "mappe": None, "bauteile": None, "zuletzt_geoeffnet": ersetzbar is None}
     mappe = ergebnis.get("mappe")
     if ergebnis["stand"] == "geladen" and mappe:

@@ -18,6 +18,11 @@ dort schon ein Ordner dieses Namens, der **nicht** dieselbe Datei trägt, wird `
 Dateiname → gleiche Mappe; das Modell wird dort ersetzt
 (:func:`aiimaging.arbeitsgang.ersetze_modell`), Bilder, Skizzen und Läufe bleiben.
 
+**Gleicher Name, anderer Inhalt wird gefragt** (A1339, 22.12.2026). Eine ``Modell.ifc`` aus einem
+anderen Projekt heisst genauso wie die weitergezeichnete; am Namen allein ist es nicht zu
+erkennen. Der Server ruft :func:`lade` darum mit ``antwort=None``: Dann ändert sich nichts, und
+``stand`` ist ``"frage"``. Mit :data:`NEUE_FASSUNG` oder :data:`NEUE_MAPPE` geht es weiter.
+
 **90c · Ein geschlossenes Format bekommt einen Satz, der weiterhilft.** Eine ArchiCAD-Datei
 (``.pln``) kann niemand ausser ArchiCAD lesen. Statt «Format unbekannt» sagt
 :data:`GESCHLOSSENE_FORMATE`, wie man aus ArchiCAD eine IFC macht.
@@ -28,19 +33,22 @@ In der Mappe unter ``quelle/f<N>/<dateiname>`` — ``N`` ist die Fassung. Das br
 dem ersten Entscheid von :mod:`aiimaging.projekt` («das Projekt schluckt das Modell
 nicht»), und zwar mit Grund: Eine hochgeladene Datei **hat am Heim-PC keinen anderen
 Ort.** Ihr Original liegt beim Menschen auf seinem Rechner; was hier liegt, ist die
-einzige Fassung, aus der die Mappe rechnen kann. Ältere Fassungen werden nach dem Wechsel
-gelöscht (ihr Eintrag in ``modell_fassungen`` bleibt) — sonst wüchse die Mappe mit jedem
-Laden einer 500-MB-IFC um 500 MB.
+einzige Fassung, aus der die Mappe rechnen kann. Die Dateien älterer Fassungen **bleiben liegen**
+(A1339): Wer die falsche Datei zur neuen Fassung machte, hatte sonst nichts mehr, wohin er zurück
+kann. Nur wenn dieselbe Datei noch einmal kommt, wird die inhaltsgleiche ältere geräumt; sie läge
+sonst zweimal da.
 
 Regel 4: alles aus reinem Python aufrufbar; der Server ruft :func:`lade` und reicht den
 Zustand weiter, mehr nicht.
 """
 from __future__ import annotations
 
+import errno
 import json
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import unicodedata
 from pathlib import Path
@@ -48,7 +56,8 @@ from pathlib import Path
 from aiimaging import arbeitsgang, importeur, projekt, seams
 
 __all__ = [
-    "GESCHLOSSENE_FORMATE", "GROESSTE_DATEI_BYTE", "ModellLadenError", "QUELLORDNER",
+    "GESCHLOSSENE_FORMATE", "GROESSTE_DATEI_BYTE", "ModellLadenError", "NEUE_FASSUNG",
+    "NEUE_MAPPE", "QUELLORDNER",
     "anzeige_formate", "annehmen", "herkunft_von", "lade", "mappenname", "pruefe_dateiname",
     "ziel_fuer",
 ]
@@ -221,12 +230,96 @@ def ziel_fuer(eltern, dateiname, *, ersetzbar=None) -> tuple[Path, bool]:
         f"oder die Datei umbenennen.")
 
 
+#: Die zwei Antworten auf «gleicher Name, anderer Inhalt» (A1339).
+NEUE_FASSUNG = "neue_fassung"
+NEUE_MAPPE = "neue_mappe"
+
+
+def _gleichnamige(eltern: Path, dateiname: str, ersetzbar=None) -> list[Path]:
+    """Alle Mappen neben der Start-Mappe, deren Modell so heisst und die ersetzt werden dürften."""
+    name = mappenname(dateiname)
+    erlaubt = None if ersetzbar is None else {Path(p).resolve() for p in ersetzbar}
+    gefunden = []
+    for nummer in range(1, 1000):
+        kandidat = eltern / (name if nummer == 1 else f"{name}-{nummer}")
+        if not kandidat.exists():
+            break
+        if (erlaubt is None or kandidat.resolve() in erlaubt) \
+                and _traegt_dieselbe_datei(kandidat, dateiname):
+            gefunden.append(kandidat)
+    return gefunden
+
+
+def _zu_fragen(eltern: Path, dateiname: str, auch_fragen) -> list[Path]:
+    """Die Mappen aus ``auch_fragen``, deren Modell so heisst, **gleich wie ihr Ordner heisst**.
+
+    :func:`_gleichnamige` sieht nur ``<name>``, ``<name>-2`` … und hört beim ersten fehlenden auf:
+    «Haus A» mit einer Modell.glb und «Modell-2» ohne «Modell» fielen durch (A1379, Runde 2).
+    """
+    if auch_fragen is None:
+        vorne = _gleichnamige(eltern, dateiname)
+        auch_fragen = vorne + [o for o in sorted(d.parent for d in eltern.glob(
+            f"*/{projekt.PROJEKTDATEI}")) if o not in vorne]
+    return [m for m in map(Path, auch_fragen) if _traegt_dieselbe_datei(m, dateiname)]
+
+
+def _freier_name(eltern: Path, dateiname: str) -> Path:
+    return ziel_fuer(eltern, dateiname, ersetzbar=())[0]
+
+
+def _abdruck(inhalt: bytes) -> dict:
+    """Der Fingerabdruck dieser Bytes, so gebildet wie der in der Mappe."""
+    with tempfile.TemporaryDirectory() as ort:
+        datei = Path(ort) / "datei"
+        datei.write_bytes(inhalt)
+        return projekt.fingerabdruck(datei)
+
+
+def _gleicher_inhalt(mappe: Path, inhalt: bytes, abdruck: dict) -> bool:
+    """Ist das Modell dieser Mappe genau diese Datei? Im Zweifel ``False``: Dann wird gefragt."""
+    modell = projekt.oeffne(mappe)["projekt"].get("modell") or {}
+    if not abdruck["summe"] or (modell.get("abdruck") or {}).get("summe") != abdruck["summe"]:
+        return False
+    if abdruck["art"] == "voll":
+        return True
+    # GROSSE DATEIEN: Der Abdruck kennt nur Anfang und Ende. Verglichen wird die Datei selbst.
+    try:
+        with projekt.loese_pfad(modell["pfad"], mappe).open("rb") as datei:
+            stelle = 0
+            while block := datei.read(1024 * 1024):
+                if block != inhalt[stelle:stelle + len(block)]:
+                    return False
+                stelle += len(block)
+            return stelle == len(inhalt)
+    except (OSError, KeyError, projekt.ProjektError):
+        return False
+
+
+def _frage(mappe: Path, dateiname: str, fassung: int, abdruck: dict, frei: Path,
+           herkunft) -> dict:
+    # DAS WICHTIGE ZUERST: Eine ältere Knotenansicht zeigt davon höchstens vier Zeilen.
+    satz = (f"Nichts geändert. Entscheide auf der Web-Seite der Visbox: «{dateiname}» gibt es in "
+            f"der Mappe «{mappe.name}» schon, mit anderem Inhalt.")
+    return {"stand": "frage", "satz": satz, "mappe": mappe, "ersetzt": False, "fassung": fassung,
+            "herkunft": herkunft, "abdruck": abdruck["summe"], "neue_mappe": frei.name}
+
+
+def satz_dateifehler(fehler: OSError) -> str:
+    """Warum sich eine Datei nicht ablegen liess, ohne den Pfad, den das Betriebssystem nennt."""
+    if fehler.errno in (errno.ENOSPC, errno.EDQUOT):
+        return ("Auf dem Heim-PC ist kein Speicherplatz mehr frei. Nichts ist geändert. Schaffe "
+                "Platz und lade die Datei noch einmal.")
+    return ("Die Datei liess sich am Heim-PC nicht ablegen. Nichts ist geändert. Prüfe dort, ob "
+            "der Ordner der Mappen beschreibbar ist.")
+
+
 def _fehler(satz: str, **mehr) -> dict:
     return {"stand": "fehler", "satz": satz, "mappe": None, "ersetzt": False, **mehr}
 
 
 def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float | None = None,
-         ersetzbar=None, am_mac: bool = False, _starte=None) -> dict:
+         ersetzbar=None, am_mac: bool = False, antwort: str | None = NEUE_FASSUNG,
+         bevorzugt=None, auch_fragen=(), _starte=None) -> dict:
     """Eine geladene Datei zu einer Mappe machen — neu (90a) oder als neue Fassung (90b).
 
     Args:
@@ -239,10 +332,17 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             ``None`` wie bisher alle mit derselben Datei.
         am_mac: Das Laden kommt aus einer Mappe am Mac (A0261): Die neue Mappe ist dann nur der
             Zwilling am Heim-PC, und der Satz sagt es. Sonst ändert sich nichts.
+        antwort: Was gilt, wenn der Name gleich und der Inhalt anders ist (A1339):
+            :data:`NEUE_FASSUNG`, :data:`NEUE_MAPPE` oder ``None``, dann wird gefragt.
+        bevorzugt: Die offene Mappe. Heissen mehrere gleich, geht es um sie.
+        auch_fragen: Mappen, die keine Fassung bekommen dürfen und trotzdem dieselbe Frage auslösen
+            (A1379), gleich wie ihr Ordner heisst; ``None`` heisst alle neben der Start-Mappe.
+            Mit einer Antwort entsteht dann immer eine eigene Mappe.
 
     Returns:
         ``{stand, satz, mappe, ersetzt, fassung, herkunft, import}``. ``stand`` ist
-        ``"geladen"`` oder ``"fehler"``; ``mappe`` der Pfad der Mappe (oder ``None``).
+        ``"geladen"``, ``"fehler"`` oder ``"frage"`` (nur mit ``antwort=None``; geändert ist dann
+        nichts, ``neue_mappe`` nennt den freien Namen); ``mappe`` der Pfad der Mappe (oder ``None``).
         **Eine Datei, die nicht durchkommt, wirft nicht** — sie ist ein Befund, und ihr
         Satz steht in ``satz``. Eine neu angelegte Mappe wird dann wieder entfernt: Eine
         leere Mappe, die nur eine Absage enthält, sähe neben den anderen aus wie eine
@@ -282,6 +382,32 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         except OSError as fehler:
             return _fehler(importeur.satz_zum_fehlschlag(dateiname, fehler), herkunft=herkunft)
     mappe, ersetzen = ziel_fuer(eltern, dateiname, ersetzbar=ersetzbar)
+    gleich = False
+    # EINE FASSUNG FUER DEN MAC, HIER EINE EIGENE MAPPE (A1379): Der Satz darf dann nicht sagen, am
+    # Mac bleibe alles, wie es ist.
+    fuer_den_mac = am_mac and not ersetzen and ersetzbar is not None and antwort == NEUE_FASSUNG
+    fragen = [] if ersetzen or antwort is not None else _zu_fragen(eltern, dateiname, auch_fragen)
+    if ersetzen or fragen:
+        abdruck = _abdruck(inhalt)
+        namensgleich = fragen or _gleichnamige(eltern, dateiname, ersetzbar)
+        inhaltsgleich = [m for m in namensgleich if _gleicher_inhalt(m, inhalt, abdruck)]
+        # DIE MAPPE, DIE DIESE DATEI SCHON TRAEGT, geht vor; sonst die offene, sonst die erste.
+        # Ist keine zu ersetzen, zählt umgekehrt jede ANDERE (A1379): Welche der Mac meint, weiss hier
+        # niemand, und in seiner Mappe kann das andere Haus liegen.
+        if fragen and len(inhaltsgleich) < len(fragen):
+            namensgleich = [m for m in fragen if m not in inhaltsgleich]
+            inhaltsgleich = []
+        wahl = inhaltsgleich or namensgleich
+        offen = Path(bevorzugt).resolve() if bevorzugt else None
+        gemeint = next((m for m in wahl if m.resolve() == offen), wahl[0])
+        if not inhaltsgleich and antwort is None:
+            return _frage(gemeint, dateiname,
+                          projekt.modellfassung(projekt.oeffne(gemeint)["projekt"]) + 1, abdruck,
+                          _freier_name(eltern, dateiname), herkunft)
+        if ersetzen:
+            mappe, gleich = gemeint, bool(inhaltsgleich)
+        if ersetzen and not gleich and antwort == NEUE_MAPPE:
+            mappe, ersetzen = _freier_name(eltern, dateiname), False
     fassung = (projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1) if ersetzen else 1
     ablage = mappe / QUELLORDNER / f"f{fassung}"
     neu_angelegt = not mappe.exists()
@@ -324,6 +450,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         # A1292: derselbe Satz wie bei «Anlegen» (A1196), auch bei Fristablauf (dort blieb die
         # halbe Mappe liegen). UnicodeError: eine Ausgabe des Werkzeugs, die kein UTF-8 ist.
         _raeume_auf(mappe if neu_angelegt else ablage)
+        if isinstance(fehler, OSError) and fehler.errno in (errno.ENOSPC, errno.EDQUOT):
+            return _fehler(satz_dateifehler(fehler), herkunft=herkunft)      # A1339: volle Platte
         satz = importeur.satz_zum_fehlschlag(dateiname, fehler)
         if importeur.NEU_AUSGEBEN.split(":")[0] not in satz:
             satz = f"{satz}. {importeur.NEU_AUSGEBEN}"
@@ -343,12 +471,20 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         satz = " ".join(t for t in (bericht.get("grund"), bericht.get("naechster_schritt")) if t)
         return _fehler(satz or "Die Datei kam nicht durch.", herkunft=herkunft)
 
-    # DIE AELTEREN FASSUNGEN RAEUMEN — die Datei, nicht ihr Eintrag (siehe Modulkopf).
-    for alt in (mappe / QUELLORDNER).glob("f*"):
-        if alt.is_dir() and alt != ablage:
-            _raeume_auf(alt)
+    # NUR DIE INHALTSGLEICHE VORIGE RAEUMEN (A1339); jede andere Fassung bleibt liegen.
+    if gleich:
+        _raeume_auf(mappe / QUELLORDNER / f"f{fassung - 1}")
+        # DIESELBE DATEI: Was an der vorigen Fassung geprüft wurde, gilt auch für diese.
+        try:
+            p = projekt.oeffne(mappe)["projekt"]
+            p["modell_fassungen"][-1]["gleicher_inhalt_wie_die_naechste"] = True
+            projekt.speichere(p, mappe)
+        except (projekt.ProjektError, OSError, KeyError, IndexError):
+            pass                       # ohne den Vermerk gelten die Urteile nicht, das ist sicher
     satz = (f"Neue Fassung {fassung} in der Mappe «{mappe.name}» — Bilder und Skizzen "
             f"bleiben." if ersetzen
+            else f"Neue Fassung für die Mappe am Mac. Am Heim-PC liegt sie als eigene Mappe "
+                 f"«{mappe.name}»." if fuer_den_mac
             else f"Mappe «{mappe.name}» am Heim-PC angelegt — am Mac bleibt alles, wie es ist."
             if am_mac else f"Mappe «{mappe.name}» angelegt.")
     return {

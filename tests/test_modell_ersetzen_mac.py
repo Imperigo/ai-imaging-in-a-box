@@ -27,7 +27,7 @@ import re
 from aiimaging import projekt
 
 from test_modell_laden import MK_GLB, WURZEL, _Server, server, start  # noqa: F401 — Fixtures
-from test_mappe_am_mac_laden import _lade
+from test_mappe_am_mac_laden import _lade, _neue_fassung
 
 MAC = WURZEL / "ipad" / "VisboxMac" / "Sources" / "VisboxMac" / "Start"
 KERN = WURZEL / "ipad" / "Visbox.swiftpm" / "Kern"
@@ -51,7 +51,10 @@ def test_die_neue_fassung_kommt_im_zwilling_an_und_das_paket_liefert_sie(server,
     erste = _lade(s, "haus-am-hang.glb", _haus(30), KOPF)
     assert erste["mappe"] == "haus-am-hang" and erste["bauteile"] == 30
     neu = _haus(38)
-    zweite = _lade(s, "haus-am-hang.glb", neu, {**KOPF, "X-Mappe-Heim": "haus-am-hang"})
+    # Anderer Inhalt: Erst wird gefragt, ersetzt wird auf die Antwort hin (A1339).
+    frage = _lade(s, "haus-am-hang.glb", neu, {**KOPF, "X-Mappe-Heim": "haus-am-hang"})
+    assert frage["stand"] == "fehler" and frage["ersetzt"] is False
+    zweite = _neue_fassung(s)
     # DER ZWILLING BEKOMMT DIE NEUE FASSUNG — und der Stand sagt, aus welcher Mappe am Mac.
     assert zweite["stand"] == "geladen" and zweite["mappe"] == "haus-am-hang"
     assert zweite["ersetzt"] is True and zweite["fassung"] == 2 and zweite["bauteile"] == 38
@@ -72,7 +75,10 @@ def test_ist_der_zwilling_am_heim_pc_offen_entsteht_ein_neuer_und_der_stand_nenn
     s = _Server(server, start)
     _lade(s, "haus-am-hang.glb", _haus(30), KOPF)
     s.klasse.zuletzt_geoeffnet = str(start.parent / "haus-am-hang")
-    zweite = _lade(s, "haus-am-hang.glb", _haus(38), {**KOPF, "X-Mappe-Heim": "haus-am-hang"})
+    # Seit A1379 wird vorher gefragt.
+    frage = _lade(s, "haus-am-hang.glb", _haus(38), {**KOPF, "X-Mappe-Heim": "haus-am-hang"})
+    assert frage["stand"] == "fehler" and frage["ersetzt"] is False
+    zweite = _neue_fassung(s)
     assert zweite["mappe"] == "haus-am-hang-2" and zweite["ersetzt"] is False
     assert zweite["bauteile"] == 38 and zweite["am_mac"] == "haus-am-hang"
     assert projekt.modellfassung(projekt.oeffne(start.parent / "haus-am-hang")["projekt"]) == 1
