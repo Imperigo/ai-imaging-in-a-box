@@ -57,7 +57,7 @@ from pathlib import Path
 from aiimaging import arbeitsgang, importeur, projekt, seams
 
 __all__ = [
-    "GESCHLOSSENE_FORMATE", "GROESSTE_DATEI_BYTE", "ModellLadenError", "NEUE_FASSUNG",
+    "GESCHLOSSENE_FORMATE", "angefangen", "GROESSTE_DATEI_BYTE", "ModellLadenError", "NEUE_FASSUNG",
     "NEUE_MAPPE", "QUELLORDNER",
     "anzeige_formate", "annehmen", "herkunft_von", "lade", "mappenname", "pruefe_dateiname",
     "ziel_fuer",
@@ -90,6 +90,10 @@ def mappen_ordner() -> Path:
     import os                                                  # noqa: PLC0415
     gesetzt = os.environ.get(MAPPEN_ORDNER_ENV, "").strip()
     return Path(gesetzt).expanduser() if gesetzt else Path.home() / MAPPEN_ORDNER_NAME
+
+#: So heisst eine Quelldatei, solange sie geschrieben wird: Bricht das ab, ist zu sehen, dass sie
+#: nicht ganz ist (A1406).
+_TEIL = ".teil"
 
 #: Höchstens so viele Zeichen hat ein Mappenname — ein Dateiname kann beliebig lang sein,
 #: ein Ordnername auf manchen Platten nicht.
@@ -231,6 +235,57 @@ def ziel_fuer(eltern, dateiname, *, ersetzbar=None) -> tuple[Path, bool]:
         f"oder die Datei umbenennen.")
 
 
+#: Die Mappen, in die dieser Prozess gerade lädt. Sie sehen aus wie abgebrochen und sind es nicht.
+_IM_GANG: set[Path] = set()
+
+#: Was ein Laden ausser der Quelldatei in eine neue Mappe legt, bevor die Projektdatei steht.
+_BEIM_LADEN = re.compile(r"modell\.glb(?:\.teil)?|modell_import\.json|tmp\w{8}\.tmp")
+
+
+def angefangen(mappe) -> dict | None:
+    """Eine Mappe, in der das Laden abgebrochen wurde: ``{"datei", "quelle", "satz"}``, sonst ``None``.
+
+    Nur wenn darin nichts liegt ausser dem, was das Laden selbst angelegt hat (A1406); alles andere
+    ist eine fremde Mappe. ``quelle`` ist ``None``, wenn nur ein Teil der Datei ankam."""
+    mappe = Path(mappe)
+    try:
+        if mappe.resolve() in _IM_GANG or (mappe / QUELLORDNER).is_symlink():
+            return None
+        if any(p.name != QUELLORDNER and not (_BEIM_LADEN.fullmatch(p.name) and p.is_file())
+               for p in mappe.iterdir()):
+            return None
+        (fassung,) = (mappe / QUELLORDNER).iterdir()
+        (quelle,) = fassung.iterdir()
+        ganz = not quelle.name.endswith(_TEIL)
+        datei = quelle.name if ganz else quelle.name[:-len(_TEIL)]
+        if (fassung.name != "f1" or fassung.is_symlink() or quelle.is_symlink() or not quelle.is_file()
+                or not importeur.kann_importieren(Path(datei).suffix.lower())):
+            return None
+    except (OSError, ValueError):                 # nicht genau ein Eintrag, oder nicht lesbar
+        return None
+    return {"datei": datei, "quelle": quelle if ganz else None, "ablage": quelle,
+            "satz": importeur.satz_angefangen(mappe, datei, ganz)}
+
+
+def _angefangene_mappe(eltern: Path, dateiname: str, inhalt: bytes) -> Path | None:
+    """Die Mappe, in der das Laden genau dieser Datei abbrach. Eine andere Datei gleichen Namens
+    bekommt ihre eigene, sonst wäre die angefangene überschrieben."""
+    name = mappenname(dateiname)
+    for nummer in range(1, 1000):
+        mappe = eltern / (name if nummer == 1 else f"{name}-{nummer}")
+        if not mappe.exists():
+            return None
+        offen = angefangen(mappe)
+        if offen and offen["datei"] == dateiname:
+            try:
+                da = offen["ablage"].read_bytes()
+            except OSError:
+                continue
+            if da == inhalt or (offen["quelle"] is None and inhalt.startswith(da)):
+                return mappe
+    return None
+
+
 #: Die zwei Antworten auf «gleicher Name, anderer Inhalt» (A1339).
 NEUE_FASSUNG = "neue_fassung"
 NEUE_MAPPE = "neue_mappe"
@@ -330,7 +385,7 @@ def _nennt_pfad(satz: str) -> bool:
 
 def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float | None = None,
          ersetzbar=None, am_mac: bool = False, antwort: str | None = NEUE_FASSUNG,
-         bevorzugt=None, auch_fragen=(), _starte=None) -> dict:
+         bevorzugt=None, auch_fragen=(), wieder_in=None, _starte=None) -> dict:
     """Eine geladene Datei zu einer Mappe machen — neu (90a) oder als neue Fassung (90b).
 
     Args:
@@ -351,6 +406,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         auch_fragen: Mappen, die keine Fassung bekommen dürfen und trotzdem dieselbe Frage auslösen
             (A1379), gleich wie ihr Ordner heisst; ``None`` heisst alle neben der Start-Mappe.
             Mit einer Antwort entsteht dann immer eine eigene Mappe.
+        wieder_in: Eine angefangene Mappe (:func:`angefangen`), die mit dieser Datei fertig wird.
+            Ohne Angabe wird sie gefunden, wenn dieselbe Datei noch einmal kommt.
 
     Returns:
         ``{stand, satz, mappe, ersetzt, fassung, herkunft, import}``. ``stand`` ist
@@ -395,6 +452,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         except OSError as fehler:
             return _fehler(importeur.satz_zum_fehlschlag(dateiname, fehler), herkunft=herkunft)
     mappe, ersetzen = ziel_fuer(eltern, dateiname, ersetzbar=ersetzbar)
+    if wieder_in is None and not ersetzen:
+        wieder_in = _angefangene_mappe(eltern, dateiname, inhalt)
     gleich = False
     # EINE FASSUNG FUER DEN MAC, HIER EINE EIGENE MAPPE (A1379): Der Satz darf dann nicht sagen, am
     # Mac bleibe alles, wie es ist.
@@ -421,14 +480,21 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             mappe, gleich = gemeint, bool(inhaltsgleich)
         if ersetzen and not gleich and antwort == NEUE_MAPPE:
             mappe, ersetzen = _freier_name(eltern, dateiname), False
+    if wieder_in is not None:
+        mappe, ersetzen = Path(wieder_in), False
     fassung = (projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1) if ersetzen else 1
     neu_angelegt = False
     ablage: Path | None = None
+    vorher = set() if wieder_in is None else {p.name for p in mappe.iterdir()}
 
     def raeume() -> None:
-        """Nur, was dieses Laden selbst angelegt hat (A1435), und nie, worauf die Mappe schon zeigt
-        oder zeigen könnte (A1445)."""
-        if neu_angelegt:
+        """Nur, was dieses Laden selbst angelegt hat (A1435). In einer angefangenen Mappe bleibt die
+        Quelldatei, damit sie sich noch einmal laden lässt (A1406)."""
+        if wieder_in is not None:
+            for p in mappe.iterdir():
+                if p.name not in vorher and p.is_file():
+                    p.unlink(missing_ok=True)
+        elif neu_angelegt:
             _raeume_auf(mappe)
         elif ablage and not (ersetzen and _zeigt_auf(mappe, ablage)):
             arbeitsgang.raeume_ordner(ablage)
@@ -463,6 +529,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
 
     beginn = time.monotonic()
     melde("ablegen", "Die Datei wird in die Mappe gelegt …")
+    im_gang = mappe.resolve()
+    _IM_GANG.add(im_gang)
     try:
         mappe.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -470,9 +538,13 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             neu_angelegt = True
         except FileExistsError:
             pass
-        ablage = arbeitsgang.neuer_ordner(mappe / QUELLORDNER, f"f{fassung}")
+        ablage = (arbeitsgang.neuer_ordner(mappe / QUELLORDNER, f"f{fassung}") if wieder_in is None
+                  else mappe / QUELLORDNER / f"f{fassung}")
         quelle = ablage / dateiname
-        quelle.write_bytes(inhalt)
+        if wieder_in is None or not quelle.exists():
+            teil = ablage / (dateiname + _TEIL)
+            teil.write_bytes(inhalt)
+            teil.replace(quelle)
         with seams.aufsicht(umwandlung):
             if ersetzen:
                 ergebnis = arbeitsgang.ersetze_modell(mappe, quelle, timeout=timeout,
@@ -500,13 +572,15 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         if importeur.NEU_AUSGEBEN.split(":")[0] not in satz:
             satz = f"{satz}. {importeur.NEU_AUSGEBEN}"
         return _fehler(satz, herkunft=herkunft)
+    finally:
+        _IM_GANG.discard(im_gang)
 
     innen = (ergebnis["import_bericht"].get("bericht") or {}).get("status")
-    if angenommen and neu_angelegt and innen not in (None, "ok"):
+    if angenommen and (neu_angelegt or wieder_in is not None) and innen not in (None, "ok"):
         # EIN WEG, DER «FERTIG» SAGT UND IM EIGENEN BERICHT «FEHLER» — nicht angenommen.
         # (Nur bei einer neuen Mappe: eine ersetzte ist dann schon geschrieben, und ihr
         # die Datei unter den Fuessen wegzuziehen, waere schlimmer.)
-        _raeume_auf(mappe)
+        raeume()
         return _fehler(str((ergebnis["import_bericht"].get("bericht") or {}).get("error")
                            or "Die Umwandlung hat kein Modell ergeben."), herkunft=herkunft)
     if not angenommen:

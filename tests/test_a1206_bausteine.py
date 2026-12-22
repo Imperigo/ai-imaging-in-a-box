@@ -255,7 +255,7 @@ class _Ausfuehren:
         elif "-c" in argv:
             vorspann = "import importlib.metadata as _m\n"
             if self.fassung:
-                vorspann += ("import sys\nsys.modules['rhino3dm'] = sys\n"   # A1365: der Rhino-Leser hat seine eigene Fassung
+                vorspann += ("import sys\nfor n in 'rhino3dm ifcopenshell ifcopenshell.geom ifcopenshell.util ifcopenshell.util.placement numpy trimesh'.split(): sys.modules[n] = sys\n"   # A1365, A1406
                              f"_m.version = lambda n: {{'rhino3dm': '9.2.0'}}.get(n, {self.fassung!r})\n")
             else:
                 vorspann += "def _f(n):\n    raise _m.PackageNotFoundError(n)\n_m.version = _f\n"

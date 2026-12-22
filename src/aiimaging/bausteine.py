@@ -909,6 +909,22 @@ def leser_da(python: Path | str, fassung: str, ausfuehren=subprocess.run) -> boo
         return False
 
 
+def _ifc_laedt(lauf: Lauf, python: Path) -> bool:
+    """Lädt dieses Python, was der IFC-Umwandler braucht, in der verlangten Fassung? (A1406)
+
+    Geladen wird wirklich, wie bei :func:`leser_da`: Das Paketverzeichnis nennt die Fassung auch, wenn der Ordner
+    des Pakets fehlt, und der Satz beim Laden einer IFC schickte vergeblich hierher."""
+    try:
+        return lauf.ausfuehren([str(python), "-I", "-c", "import sys, importlib as i, importlib.metadata as m; "
+                                "[i.import_module(n) for n in ('ifcopenshell.geom', 'ifcopenshell.util.placement', "
+                                "'numpy', 'trimesh')]; "
+                                "sys.exit(0 if m.version('ifcopenshell') == sys.argv[1] else 1)",
+                                lauf.b("ifc").fassung.split()[-1]],
+                               capture_output=True, env=_sauber_env(), timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def da(lauf: Lauf, k: str) -> bool:
     if k == "rhino":
         py = ort(lauf, k)
@@ -920,11 +936,7 @@ def da(lauf: Lauf, k: str) -> bool:
         py = ort(lauf, "ifc")
         if not (py.is_file() and os.access(py, os.X_OK)):
             return False
-        v = lauf.b("ifc").fassung.split()[-1]
-        r = lauf.ausfuehren([str(py), "-I", "-c", "import sys, importlib.metadata as m; "
-                             "sys.exit(0 if m.version('ifcopenshell') == sys.argv[1] else 1)", v],
-                            capture_output=True, env=_sauber_env(), timeout=120)
-        return r.returncode == 0
+        return _ifc_laedt(lauf, py)
     if k == "himmel":
         d = lauf.d("himmel")
         return bool(d) and all((lauf.ordner / "himmel" / f.datei).is_file() for f in d)
@@ -1035,8 +1047,10 @@ def hole_blender(lauf: Lauf) -> None:
 
 
 def hole_ifc(lauf: Lauf) -> None:
+    """Die IFC-Umgebung ``ifc-venv``. Hierher führt nur, was ``da`` als unbrauchbar kennt; sie entsteht darum immer
+    neu (A1406), denn pip hielte ein Paket mit gelöschten Dateien für eingerichtet. Sie entsteht nebenan und kommt
+    erst an ihren Ort, wenn sie lädt; die bisherige bleibt unter anderem Namen liegen."""
     venv = lauf.ordner / "ifc-venv"
-    py = venv / "bin" / "python"
     v = lauf.b("ifc").fassung.split()[-1]
     with tempfile.TemporaryDirectory(prefix="visbox-ifc-") as tmp:
         anf = Path(tmp) / "anforderungen-ifc.txt"
@@ -1046,25 +1060,47 @@ def hole_ifc(lauf: Lauf) -> None:
         if "--index-url" in lauf.ifc_anforderungen or "--extra-index-url" in lauf.ifc_anforderungen \
                 or "--find-links" in lauf.ifc_anforderungen or "://" in lauf.ifc_anforderungen:
             raise Fehler("die Anforderungsliste der IFC-Umgebung nennt eine Adresse")
-        env = _sauber_env()           # venv: kein pip-Aufruf
-        pip_env = pip_umgebung()      # jeder pip-Aufruf: ohne Konfigurationsdatei (PIP_CONFIG_FILE=os.devnull)
-        ok = py.is_file() and lauf.ausfuehren([str(py), "-I", "-m", "pip", "--version"], capture_output=True,
-                                              env=pip_env, timeout=120).returncode == 0
-        if not ok:
-            r = lauf.ausfuehren([lauf.python, "-I", "-m", "venv", str(venv)], capture_output=True, text=True,
-                                env=env, timeout=600)
+        lauf.ordner.mkdir(parents=True, exist_ok=True)
+        roh = Path(tempfile.mkdtemp(prefix=".entpackt-", dir=lauf.ordner))
+        neu = roh / "ifc-venv"
+        py = neu / "bin" / "python"
+        try:
+            r = lauf.ausfuehren([lauf.python, "-I", "-m", "venv", str(neu)], capture_output=True,
+                                text=True, env=_sauber_env(), timeout=600)
+            if r.returncode == 0:
+                r = lauf.ausfuehren([str(py), "-I", "-m", "pip", "--version"], capture_output=True, text=True,
+                                    env=pip_umgebung(), timeout=120)
             if r.returncode != 0:
                 rest = " ".join((r.stderr or "").strip().splitlines()[-2:])
                 raise Fehler(f"die Umgebung ifc-venv liess sich nicht anlegen (Paket python3-venv fehlt?): {rest}")
-        r = lauf.ausfuehren([str(py), "-I", "-m", "pip", "install", "--isolated", "--no-input",
-                             "--disable-pip-version-check", "--require-hashes", "--only-binary=:all:",
-                             "--index-url", PIP_INDEX, "-r", str(anf)],
-                            capture_output=True, text=True, env=pip_env, timeout=3600)
-        if r.returncode != 0:
-            rest = " ".join((r.stderr or r.stdout or "").strip().splitlines()[-3:])
-            raise Fehler(f"pip hat die IFC-Umgebung nicht installiert (Prüfsumme, Netz oder zu wenig Platz): {rest}")
-    if not da(lauf, "ifc"):
-        raise Fehler(f"in der IFC-Umgebung fehlt IfcOpenShell {v} nach der Installation")
+            r = lauf.ausfuehren([str(py), "-I", "-m", "pip", "install", "--isolated", "--no-input",
+                                 "--disable-pip-version-check", "--require-hashes", "--only-binary=:all:",
+                                 "--index-url", PIP_INDEX, "-r", str(anf)],
+                                capture_output=True, text=True, env=pip_umgebung(), timeout=3600)
+            if r.returncode != 0:
+                rest = " ".join((r.stderr or r.stdout or "").strip().splitlines()[-3:])
+                raise Fehler(f"pip hat die IFC-Umgebung nicht installiert (Prüfsumme, Netz oder zu wenig Platz): {rest}")
+            if not _ifc_laedt(lauf, py):
+                raise Fehler(f"in der IFC-Umgebung fehlt IfcOpenShell {v} nach der Installation")
+            alt, n = None, 1
+            if os.path.lexists(venv):
+                while os.path.lexists(alt := venv.with_name("ifc-venv-alt" + (f"-{n}" if n > 1 else ""))):
+                    n += 1
+            with _gesperrt():             # kein Signal zwischen den zwei Umbenennungen
+                if alt:
+                    os.rename(venv, alt)
+                try:
+                    os.rename(neu, venv)
+                except OSError:
+                    if alt:
+                        os.rename(alt, venv)
+                    raise
+            if alt:
+                print(f"  Die bisherige IFC-Umgebung war unvollständig oder von anderer Fassung; sie liegt im Ordner "
+                      f"«{alt.name}» und wird nicht mehr gebraucht.", flush=True)
+        finally:
+            with _gesperrt():
+                shutil.rmtree(roh, ignore_errors=True)     # nur, was dieser Lauf eben angelegt hat
 
 
 def hole_himmel(lauf: Lauf) -> None:
