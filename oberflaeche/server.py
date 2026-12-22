@@ -2340,7 +2340,8 @@ class Flaeche(BaseHTTPRequestHandler):
     #: Zeit: Zwei Umwandlungen, die beide eine Mappe anlegen oder ersetzen, gäben zwei Stände.
     modell_laden = None
     #: Die offene Rückfrage «gleicher Name, anderer Inhalt» (A1339), oder ``None``. Die Datei liegt
-    #: solange in einem Zwischenordner, den Python mit dem Objekt wegräumt.
+    #: solange in einem Zwischenordner. Gelesen und gesetzt wird sie **nur unter der Reihe**, den
+    #: Ordner räumt danach :func:`_raeume_rueckfrage` (A1428).
     modell_frage = None
     #: Der Faden, in dem das Laden läuft (für die Proben, die auf sein Ende warten).
     modell_faden = None
@@ -2937,8 +2938,7 @@ class Flaeche(BaseHTTPRequestHandler):
         # DIE ANTWORT AUF DIE RUECKFRAGE (A1339) kommt ohne Datei, denn die liegt schon hier.
         frage = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         if "antwort" in frage:
-            with Flaeche.reihe:
-                self._modell_antwort({k: v[0] for k, v in frage.items()})
+            self._modell_antwort({k: v[0] for k, v in frage.items()})
             return
         laufend = klasse.modell_laden
         if laufend and laufend.get("stand") == "laeuft":
@@ -3021,7 +3021,32 @@ class Flaeche(BaseHTTPRequestHandler):
 
         ``kennung`` nennt die Rückfrage, die die Seite zeigte: Ist inzwischen eine andere offen,
         gilt die Antwort ihr nicht. Geladen wird im Hintergrund, wie bei ``modell-laden``.
+
+        Die abgelegte Datei hat bis 768 MB: Gelesen und weggeräumt wird sie **ausserhalb** der Reihe,
+        sonst wartet so lange jede andere Anfrage (A1428).
         """
+        klasse, inhalt = type(self), None
+        with Flaeche.reihe:
+            gemeint = klasse.modell_frage
+        if (gemeint and gemeint["kennung"] == wunsch.get("kennung")
+                and wunsch.get("antwort") in (modellladen.NEUE_FASSUNG, modellladen.NEUE_MAPPE)):
+            try:
+                inhalt = gemeint["ablage"].joinpath("datei").read_bytes()
+            except OSError:
+                pass                       # weg oder nicht lesbar: unten steht, dass neu zu laden ist
+        erledigt = False
+        try:
+            with Flaeche.reihe:
+                try:
+                    self._modell_antwort_in_der_reihe(wunsch, inhalt)
+                finally:               # auch wenn die Verbindung beim Antworten abreisst
+                    erledigt = klasse.modell_frage is not gemeint
+        finally:
+            if erledigt:
+                _raeume_rueckfrage(gemeint)
+
+    def _modell_antwort_in_der_reihe(self, wunsch: dict, inhalt: bytes | None) -> None:
+        """Der kurze Schritt von :meth:`_modell_antwort`. ``inhalt`` ist die Datei der Rückfrage."""
         klasse = type(self)
         frage, antwort = klasse.modell_frage, wunsch.get("antwort")
         if not frage or frage["kennung"] != wunsch.get("kennung"):
@@ -3039,10 +3064,9 @@ class Flaeche(BaseHTTPRequestHandler):
             return
         try:
             heute = projekt.modellfassung(projekt.oeffne(frage["mappe"])["projekt"])
-            inhalt = frage["ablage"].joinpath("datei").read_bytes()
         except (projekt.ProjektError, OSError):
             heute = None
-        if heute is None or heute + 1 != frage["fassung"]:
+        if heute is None or inhalt is None or heute + 1 != frage["fassung"]:
             klasse.modell_frage = None
             self._fehler(f"Die Mappe «{frage['mappe'].name}» hat sich seither geändert. "
                          "Lade die Datei noch einmal.", 409)
@@ -4303,6 +4327,18 @@ def _rueckfrage_sicht(frage: dict | None) -> dict | None:
             "am_mac": frage["am_mac"]}
 
 
+def _raeume_rueckfrage(frage: dict | None) -> None:
+    """Den Zwischenordner einer Rückfrage wegräumen, die nicht mehr offen ist (A1428).
+
+    **Ausdrücklich, und erst nachdem sie ersetzt ist.** Bis dahin räumte ihn Python nebenbei, sobald
+    das Klassenattribut überschrieben wurde. Python 3.11 und 3.12 geben in dieser Zeit noch die alte,
+    schon freigegebene Rückfrage heraus; eine gleichzeitige Nachfrage brachte den Server zum Absturz.
+    Nie unter der Reihe rufen: Bei einer grossen Datei dauert es.
+    """
+    if frage:
+        frage["halter"].cleanup()
+
+
 def _lade_oder_frage(klasse, start, dateiname: str, inhalt: bytes, *, ersetzbar, antwort=None,
                      bevorzugt=None, **mehr) -> dict:
     """:func:`modellladen.lade`, und bei gleichem Namen mit anderem Inhalt die Rückfrage (A1339).
@@ -4321,14 +4357,19 @@ def _lade_oder_frage(klasse, start, dateiname: str, inhalt: bytes, *, ersetzbar,
     am_mac = (klasse.modell_laden or {}).get("am_mac")
     neu = {"am_mac": am_mac, "ersetzbar": ersetzbar,
            **{k: ergebnis[k] for k in ("mappe", "fassung", "abdruck")}}
-    offen = klasse.modell_frage
+    with Flaeche.reihe:
+        offen = klasse.modell_frage
     if not offen or any(offen[k] != neu[k] for k in neu):
-        halter = tempfile.TemporaryDirectory(prefix="visbox-modell-")
+        halter = tempfile.TemporaryDirectory(prefix="visbox-modell-", ignore_cleanup_errors=True)
         ablage = Path(halter.name)
         (ablage / "datei").write_bytes(inhalt)
-        offen = klasse.modell_frage = {
+        offen = {
             **neu, "kennung": secrets.token_hex(6), "halter": halter, "ablage": ablage,
             "datei": dateiname, "start": start, "neue_mappe": ergebnis["neue_mappe"]}
+        with Flaeche.reihe:
+            # `bisher` hält die alte fest, bis sie ersetzt ist.
+            bisher, klasse.modell_frage = klasse.modell_frage, offen
+        _raeume_rueckfrage(bisher)
     return {**ergebnis, "stand": "fehler", "mappe": None, "fassung": None,
             "frage": offen["kennung"]}
 
