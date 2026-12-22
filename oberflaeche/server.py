@@ -66,8 +66,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import inspect                                                  # noqa: E402
 
 import aiimaging                                                # noqa: E402
-from aiimaging import (arbeitsgang, assistent, geraetebuch, glbbox, heimnetz,  # noqa: E402
-                       heimstand, importeur, kette, knotenweg, kopplung, mappenpaket,
+from aiimaging import (arbeitsgang, assistent, bericht_pdf, geraetebuch, glbbox,  # noqa: E402
+                       heimnetz, heimstand, importeur, kette, knotenweg, kopplung, mappenpaket,
                        modellladen, projekt, render, seams)
 
 #: Nur die eigene Maschine. Siehe Modulkopf.
@@ -404,6 +404,8 @@ WEG_PROJEKT = "/api/projekt"
 #: er nicht in :data:`WEGTAFEL_LESEN` (die Tafel ist der Vertrag mit der iPad-App,
 #: ``tests/test_ipad_geruest.py``). Siehe :func:`warteschlange`.
 WEG_WARTESCHLANGE = "/api/warteschlange"
+#: Der Prüfbericht als PDF (A1285) — ebenfalls nur für die Webseite, darum auch nicht in der Tafel.
+WEG_BERICHT = "/api/bericht"
 WEG_FORTSCHRITT = "/api/fortschritt"
 WEG_BILD = "/bild"
 WEG_ANLEGEN = "/api/anlegen"
@@ -1629,6 +1631,8 @@ def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
       ``GET /bild`` und die Bilder eines Auftrags (``/bruecke/jobs/<id>/artifacts/<name>``)
       **lesen nur** — eine Datei oder die Projektdatei, die atomar geschrieben wird
       (``projekt.speichere``: daneben, dann umbenannt). Sie laufen ganz draussen.
+    * ``GET /api/bericht`` (A1285) liest ebenfalls nur, rechnet aber je Bild rund eine
+      Drittelsekunde (gemessen bei 1600x1000). Unter der Reihe stünde der Server so lange.
 
     Die Tür läuft für diese Wege ebenfalls draussen: Sie vergleicht für sie nur Kopf und
     Kennwort, und das Gerätebuch hat eine eigene Sperre (siehe :meth:`Flaeche._bediene`).
@@ -1639,7 +1643,7 @@ def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
         return False
     if pfad in (WEG_KNOTEN_MODELL, WEG_KNOTEN_MAPPE, WEG_KNOTEN_SKIZZE, WEG_BILD,
                 WEG_KNOTEN_STANDPUNKTE, WEG_KNOTEN_MAPPEN, WEG_KNOTEN_MAPPE_PAKET,
-                WEG_KNOTEN_MAPPE_DATEI):
+                WEG_KNOTEN_MAPPE_DATEI, WEG_BERICHT):
         return True
     teile = [t for t in pfad[len(WEG_BRUECKE):].split("/") if t] \
         if pfad.startswith(WEG_BRUECKE + "/") else []
@@ -1791,6 +1795,30 @@ def _an_eigene_adresse(koepfe, eigene) -> bool:
     rechner = _alle_koepfe(koepfe, "Host")
     ort = _ort(rechner[0]) if len(rechner) == 1 else None
     return ort is not None and ort[0] in eigene
+
+
+# ============================================================ der Name des Berichts (A1285)
+
+def berichtsname(ordner) -> str:
+    """``Pruefbericht <Mappenname>.pdf`` — gültig unter Windows, macOS und Linux.
+
+    Der Mappenname ist der Ordnername und damit fremder Text. Zeichen, die ein Dateisystem nicht
+    annimmt, und alle unsichtbaren (Zeilenumbruch, umgedrehte Schreibrichtung) werden ``_``.
+    """
+    name = Path(os.path.abspath(ordner)).name or "Mappe"
+    name = "".join("_" if z in '"*/:<>?\\|' or not z.isprintable() else z for z in name)
+    # 255 Bytes fasst ein Dateiname; 200 lassen Platz für den Rest und ein « (1)» des Browsers.
+    name = name.encode("utf-8")[:200].decode("utf-8", errors="ignore")
+    return f"Pruefbericht {name}.pdf"
+
+
+def _als_datei(name: str) -> str:
+    """Die Kopfzeile ``Content-Disposition`` (RFC 6266): der Name in ASCII für alte Programme
+    und dahinter ganz, kodiert. Beides ist reines ASCII ohne Anführungszeichen."""
+    schlicht = "".join(z if z.isascii() and z.isprintable() and z not in '"\\' else "_"
+                       for z in name)
+    return (f'attachment; filename="{schlicht}"; '
+            f"filename*=UTF-8''{urllib.parse.quote(name, safe='')}")
 
 
 class Flaeche(BaseHTTPRequestHandler):
@@ -2050,6 +2078,9 @@ class Flaeche(BaseHTTPRequestHandler):
         if weg.path == WEG_WARTESCHLANGE:
             self._warteschlange(weg)
             return
+        if weg.path == WEG_BERICHT:
+            self._bericht(weg)
+            return
         methode = WEGTAFEL_LESEN.get(weg.path)
         if methode is None:
             self._fehler(f"Unbekannter Weg: {weg.path}", 404)
@@ -2126,6 +2157,32 @@ class Flaeche(BaseHTTPRequestHandler):
             self._sende(warteschlange(Path(ordner)))
         except projekt.ProjektError as fehler:
             self._fehler(str(fehler), 404)
+
+    def _bericht(self, weg) -> None:
+        """``GET /api/bericht?ordner=`` — der Prüfbericht der Mappe als PDF (A1285).
+
+        Gebaut wird er in :func:`aiimaging.bericht_pdf.baue`, das nur Bytes zurückgibt: Der
+        Download schreibt nichts in die Mappe. Ohne Angabe gilt wie bei :meth:`_warteschlange`
+        die Mappe vom Start, und ``zuletzt_geoeffnet`` bleibt.
+
+        **Eigene Sätze statt der aus der Bibliothek:** Deren Fehler nennen den Plattenpfad der
+        Mappe, und der gehört in keine Antwort (Regel 3).
+        """
+        ordner = (urllib.parse.parse_qs(weg.query).get("ordner") or [None])[0] or self.ordner
+        if not ordner:
+            self._fehler("Es ist keine Mappe offen. Öffne zuerst eine.", 404)
+            return
+        try:
+            roh = bericht_pdf.baue(projekt.oeffne(ordner)["projekt"], ordner)
+        except projekt.ProjektError:
+            self._fehler("Die Mappe ist nicht mehr da oder ihre Projektdatei lässt sich nicht "
+                         "lesen. Öffne die Mappe neu.", 404)
+            return
+        except Exception as fehler:  # noqa: BLE001 — ein Satz statt einer abgerissenen Leitung
+            self._fehler(f"Beim Erstellen ist ein Fehler aufgetreten ({type(fehler).__name__}). "
+                         f"Versuche es noch einmal.", 500)
+            return
+        self._sende_datei(roh, "application/pdf", name=berichtsname(ordner))
 
     def _knoten_ordner(self, frage: dict | None):
         """Die Mappe der Knotenansicht: die genannte, sonst die zuletzt auf der Seite
@@ -2213,9 +2270,12 @@ class Flaeche(BaseHTTPRequestHandler):
                 "--auftragsablage starten.", 503)
         return Path(ablage)
 
-    def _sende_datei(self, roh: bytes, typ: str) -> None:
+    def _sende_datei(self, roh: bytes, typ: str, name: str | None = None) -> None:
+        """Bytes ausliefern; mit ``name`` als Datei zum Herunterladen."""
         self.send_response(200)
         self.send_header("Content-Type", typ)
+        if name is not None:
+            self.send_header("Content-Disposition", _als_datei(name))
         self.send_header("Content-Length", str(len(roh)))
         # Wie bei den Bildern: ein neuer Lauf, ein neuer Bau — nichts aus dem Speicher.
         self.send_header("Cache-Control", "no-store")
