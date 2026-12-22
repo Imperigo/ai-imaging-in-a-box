@@ -4738,6 +4738,11 @@ def main() -> int:
         for obj in bpy.data.objects:
             if obj.parent is None:
                 obj.matrix_world = dreh @ obj.matrix_world
+        # A1394: Die Lage der Körper UNTER den gedrehten Objekten rechnet Blender erst beim nächsten Auswerten nach.
+        # Ohne diese Zeile misst die Hüllbox sie vor dem Drehen, und die Kamera rahmt danach. Nur wo es solche Körper
+        # gibt: Das Auswerten rundet die Lage im Mikrometer, und flache Modelle sollen bitgleich bleiben.
+        if any(obj.parent is not None for obj in bpy.data.objects):
+            bpy.context.view_layer.update()
 
     lo, hi = _bbox_aller_meshes()
     # Und daneben die Box der gebauten Substanz. Sie ENTSCHEIDET hier nichts — der Runner
