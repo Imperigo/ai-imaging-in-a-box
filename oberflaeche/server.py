@@ -1146,14 +1146,38 @@ def bildpfad(ordner, name: str) -> Path:
     return ziel
 
 
+#: So viele Abschnitte liest die Suche nach den Massen höchstens. Eine echte Datei hat vor den
+#: Bilddaten wenige Dutzend; eine kaputte mit Millionen leerer hielte sonst das Öffnen auf.
+KOPF_ABSCHNITTE = 10_000
+
+
+def _exif_gedreht(tiff: bytes) -> bool:
+    """Ob der Drehvermerk Breite und Höhe tauscht. Ein kaputter Vermerk gilt nicht."""
+    reihe = {b"II": "<", b"MM": ">"}.get(tiff[:2])
+    if reihe is None:
+        return False
+    try:
+        ort = struct.unpack_from(reihe + "I", tiff, 4)[0]
+        for k in range(struct.unpack_from(reihe + "H", tiff, ort)[0]):
+            marke, wert = struct.unpack_from(reihe + "H6xH", tiff, ort + 2 + 12 * k)
+            if marke == 0x0112:
+                return 5 <= wert <= 8
+    except struct.error:
+        pass
+    return False
+
+
 def _jpeg_masse(datei) -> tuple[int, int] | None:
     """Breite und Höhe eines JPEG, so gedreht, wie der Browser es zeigt (EXIF)."""
     gedreht = False
     datei.seek(2)
-    while datei.read(1) == b"\xff":
+    for _ in range(KOPF_ABSCHNITTE):
+        if datei.read(1) != b"\xff":
+            return None
         art = datei.read(1)
-        while art == b"\xff":                             # Füllbytes vor der Marke
-            art = datei.read(1)
+        if art == b"\xff":                                # Füllbyte vor der Marke
+            datei.seek(-1, os.SEEK_CUR)
+            continue
         laenge = int.from_bytes(datei.read(2), "big") - 2
         if laenge < 0 or art == b"\xda":                  # keine Länge, oder schon die Bilddaten
             return None
@@ -1161,16 +1185,26 @@ def _jpeg_masse(datei) -> tuple[int, int] | None:
         if b"\xc0" <= art <= b"\xcf" and art not in (b"\xc4", b"\xc8", b"\xcc"):
             hoehe, breite = struct.unpack(">xHH", datei.read(5))
             return (hoehe, breite) if gedreht else (breite, hoehe)
-        if art == b"\xe1" and datei.read(6) == b"Exif\0\0":
-            tiff = datei.read(laenge - 6)
-            reihe = "<" if tiff[:2] == b"II" else ">"
-            ort = struct.unpack_from(reihe + "I", tiff, 4)[0]
-            for k in range(struct.unpack_from(reihe + "H", tiff, ort)[0]):
-                marke, wert = struct.unpack_from(reihe + "H6xH", tiff, ort + 2 + 12 * k)
-                if marke == 0x0112:
-                    gedreht = 5 <= wert <= 8
+        if art == b"\xe1" and laenge > 6 and datei.read(6) == b"Exif\0\0":
+            gedreht = _exif_gedreht(datei.read(laenge - 6))
         datei.seek(ende)
     return None
+
+
+def _png_masse(datei) -> tuple[int, int] | None:
+    """Breite und Höhe eines PNG, so gedreht, wie der Browser es zeigt (``eXIf``)."""
+    datei.seek(16)
+    masse = struct.unpack(">II", datei.read(8))
+    datei.seek(33)
+    for _ in range(KOPF_ABSCHNITTE):
+        kopf = datei.read(8)
+        laenge = int.from_bytes(kopf[:4], "big")
+        if len(kopf) < 8 or kopf[4:] == b"IDAT":
+            break
+        if kopf[4:] == b"eXIf":
+            return masse[::-1] if _exif_gedreht(datei.read(min(laenge, 2**16))) else masse
+        datei.seek(laenge + 4, os.SEEK_CUR)
+    return masse
 
 
 def bildmasse(pfad) -> tuple[int, int] | None:
@@ -1183,7 +1217,7 @@ def bildmasse(pfad) -> tuple[int, int] | None:
         with open(pfad, "rb") as datei:
             kopf = datei.read(30)
             if kopf[:8] == b"\x89PNG\r\n\x1a\n":
-                masse = struct.unpack_from(">II", kopf, 16)
+                masse = _png_masse(datei)
             elif kopf[:2] == b"\xff\xd8":
                 masse = _jpeg_masse(datei)
             elif kopf[8:16] == b"WEBPVP8 ":
@@ -1195,7 +1229,9 @@ def bildmasse(pfad) -> tuple[int, int] | None:
                 masse = tuple(int.from_bytes(kopf[i:i + 3], "little") + 1 for i in (24, 27))
             else:
                 masse = None
-    except (OSError, struct.error):
+    except Exception:                                     # noqa: BLE001
+        # GLEICH WAS: Es geht nur um den freien Platz. Ein beschädigtes Bild darf nie die ganze
+        # Mappe am Öffnen hindern (Gegenlesung A1432, H1).
         return None
     return masse if masse and all(masse) else None
 
