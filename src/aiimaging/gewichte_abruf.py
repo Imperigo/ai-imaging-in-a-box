@@ -58,6 +58,13 @@ except ImportError:        # Windows: ohne Sperre gegen einen zweiten gleichzeit
 #: fehlt dort und kommt nur mit ``--nur qwen-image-2.1``, ebenfalls mit eigener Frage.
 QWEN_NUR_AUF_WAHL = False
 
+#: Diese Fassung von diffusers liefert das Linux-Paket (``packaging/linux/anforderungen-linux.txt``), und
+#: ihr fehlt die Pipeline-Klasse von Qwen-Image-2.1. Eine Probe vergleicht sie mit der Datei: Trägt das
+#: Paket eine Fassung mit der Klasse, wird der Satz darunter auf "" gesetzt und fällt weg.
+DIFFUSERS_OHNE_QWEN = "0.39.0"
+QWEN_NICHT_RECHENBAR = ("     Wichtig: Das Linux-Paket der Visbox kann mit Qwen-Image-2.1 noch nicht rechnen. Die Dateien "
+                        "nützen dort erst mit einer neueren Visbox; bis dahin belegen sie nur Platz.\n")
+
 WERKSTATT = ".abruf-teil"
 BLOCK = 1 << 20
 FRIST_S = 60.0
@@ -513,6 +520,7 @@ class _Umleiter(urllib.request.HTTPRedirectHandler):
         self.netz = netz
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        fp.close()                 # sonst läse urllib den Rumpf der Umleitung ganz in den Speicher
         if not self.netz.erlaubt(newurl):
             try:
                 host = urllib.parse.urlsplit(newurl).hostname
@@ -548,7 +556,13 @@ def _satz_zum_fehler(e: Exception) -> Fehler:
     if isinstance(grund, ssl.SSLCertVerificationError):
         return Fehler("Die sichere Verbindung zur Quelle liess sich nicht prüfen. Nächster Schritt: Datum und "
                       "Uhrzeit des Rechners prüfen; im Büronetz die Person fragen, die das Netz betreut.")
-    nummer = getattr(grund, "errno", None)
+    if isinstance(grund, ssl.SSLError):
+        return Fehler(f"Die sichere Verbindung zur Quelle wurde gestört. {NEU_STARTEN}. Kommt dieser Satz wieder: im "
+                      "Gästenetz (Hotel, Zug) zuerst im Browser anmelden, im Büronetz die Person fragen, die das "
+                      "Netz betreut.")
+    # Die Nummern unten gelten nur für den Ordner. Was urllib beim Verbinden meldet, ist immer das Netz, auch
+    # wenn eine Firewall mit «nicht erlaubt» abweist oder die Namensauflösung eigene Nummern benutzt.
+    nummer = None if isinstance(e, urllib.error.URLError) else getattr(grund, "errno", None)
     if nummer in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
         return Fehler("Die Platte ist voll. Nächster Schritt: Platz schaffen und denselben Befehl noch einmal starten.")
     if nummer == errno.EFBIG:
@@ -686,7 +700,7 @@ def zustand(g: Gewicht, wurzel: Path) -> str:
 
 def _frei(ordner: Path) -> int:
     """Freier Platz dort, wo der Modellordner liegt oder entstehen wird."""
-    ort = next(p for p in (ordner.absolute(), *ordner.absolute().parents) if p.is_dir())
+    ort = next(p for p in (ordner.absolute(), *ordner.absolute().parents) if os.path.isdir(p))
     return shutil.disk_usage(ort).free
 
 
@@ -700,7 +714,18 @@ def _werkstatt(wurzel: Path):
             if ort.is_symlink():
                 raise Abgewiesen(f"Im Modellordner führt «{WERKSTATT}» an einen anderen Ort. Dorthin schreibt die "
                                  f"Visbox nicht. Nächster Schritt: diesen Verweis entfernen und neu starten.")
-            ort.mkdir(exist_ok=True)
+            try:
+                ort.mkdir(mode=0o700)      # kein anderes Konto tauscht hier eine geprüfte Datei aus
+            except FileExistsError:
+                # Nur eine vorgefundene Werkstatt wird befragt: Manche Laufwerke geben jedem Ordner einen
+                # festen Besitzer, auch dem eben selbst angelegten.
+                if hasattr(os, "geteuid") and ort.stat().st_uid != os.geteuid():
+                    raise Abgewiesen(
+                        f"Im Modellordner liegt «{WERKSTATT}» von einem anderen Konto dieses Rechners; vielleicht "
+                        "lädt es gerade. Nächster Schritt: warten, bis es fertig ist. Läuft dort nichts, diesen "
+                        "Ordner löschen und denselben Befehl noch einmal starten.") from None
+                with contextlib.suppress(OSError):
+                    ort.chmod(0o700)
             if fcntl is None:
                 break
             sperre = os.open(ort, os.O_RDONLY)
@@ -835,9 +860,14 @@ def abruf(wahl: list[str] | None = None, *, modellordner, frage=input, sag=None,
         if g.eigene_zustimmung:
             sag(f"\n{g.name} hat eine eigene Lizenz mit Einschränkungen und braucht darum ein eigenes Ja.")
             sag(_hinweisblock(g, netz))
-            if not nur_zeigen and _antwort(
-                    frage, f"Ich habe die Lizenz gelesen und will {g.name} holen. «ja» oder «nein»: ") in ("ja", "j"):
+            if QWEN_NICHT_RECHENBAR and g.schluessel == "qwen-image-2.1":
+                sag(QWEN_NICHT_RECHENBAR)
+            if nur_zeigen:
+                continue
+            if _antwort(frage, f"Ich habe die Lizenz gelesen und will {g.name} holen. «ja» oder «nein»: ") in ("ja", "j"):
                 gewaehlt.append(g)
+            else:
+                sag(f"{g.name} wurde nicht gewählt; dafür zählt nur «ja».")
     if wahl is None:
         for g in gewichte:
             if g not in kandidaten:

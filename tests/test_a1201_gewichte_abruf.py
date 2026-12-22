@@ -13,11 +13,14 @@ import http.server
 import os
 import re
 import signal
+import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import tomllib
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -575,6 +578,14 @@ def test_modellordner_ohne_schreibrecht(buehne):
     buehne.ordner.mkdir(mode=0o500)
     assert buehne.lauf(["ja"], ["depth-anything-v2-small"]) == 2
     assert "Nächster Schritt" in buehne.text and buehne.quelle.anfragen == []
+    # Liegt er hinter einem gesperrten Ordner, gibt es denselben Satz und keinen Traceback.
+    buehne.protokoll.clear()
+    buehne.ordner.chmod(0o000)
+    try:
+        assert buehne.lauf(["ja"], ["depth-anything-v2-small"], modellordner=buehne.ordner / "a" / "b") == 2
+    finally:
+        buehne.ordner.chmod(0o700)
+    assert "Nächster Schritt" in buehne.text and buehne.quelle.anfragen == []
 
 
 def test_modellordner_ist_eine_datei(buehne):
@@ -582,6 +593,162 @@ def test_modellordner_ist_eine_datei(buehne):
     assert buehne.lauf(["ja"], ["depth-anything-v2-small"]) == 2
     assert "Modellordner lässt sich nicht beschreiben" in buehne.text
     assert "Internet" not in buehne.text and buehne.quelle.anfragen == []
+
+
+# ------------------------------------------------------------------ Runde 2: Satz 9 und 10, Hinweise
+
+NETZSATZ = "erbindung zur Quelle"
+ORDNERSATZ = "Modellordner lässt sich nicht"
+
+
+@pytest.mark.parametrize("erste_bytes", [b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
+                                         b"\x15\x03\x03\x00\x02\x02\x28", b""],
+                         ids=["Klartext statt TLS", "TLS-Abbruch der Gegenseite", "aufgelegt"])
+def test_satz9_gestoerte_sichere_verbindung_nennt_die_verbindung(buehne, erste_bytes):
+    with socket.create_server(("127.0.0.1", 0)) as horcher:
+        def antworte():
+            c, _ = horcher.accept()
+            with c:
+                c.settimeout(5)
+                c.recv(65536)
+                c.sendall(erste_bytes)
+        t = threading.Thread(target=antworte, daemon=True)
+        t.start()
+        netz = ga.Netz(basis=f"https://127.0.0.1:{horcher.getsockname()[1]}",
+                       verteiler=(f"127.0.0.1:{horcher.getsockname()[1]}",))
+        assert buehne.lauf(["ja"], ["depth-anything-v2-small"], netz=netz) == 3
+        t.join(5)
+    assert NETZSATZ in buehne.text and ORDNERSATZ not in buehne.text
+    assert buehne.dateien() == []
+
+
+def test_satz9_stoerung_mitten_im_laden_nennt_die_verbindung(buehne, monkeypatch):
+    class Antwort:
+        status, stuecke = 200, [INHALT[:1000]]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, _n):
+            if self.stuecke:
+                return self.stuecke.pop()
+            raise ssl.SSLError(1, "[SSL: DECRYPTION_FAILED_OR_BAD_RECORD_MAC]")
+    monkeypatch.setattr(ga, "_oeffner", lambda netz: type("O", (), {"open": lambda *a, **k: Antwort()})())
+    assert buehne.lauf(["ja"], ["depth-anything-v2-small"]) == 3
+    assert NETZSATZ in buehne.text and ORDNERSATZ not in buehne.text
+    assert buehne.dateien() == []
+
+
+@pytest.mark.parametrize("fehler", [
+    ssl.SSLError(1, "TLS"), ssl.SSLEOFError(8, "Ende"), urllib.error.URLError(ssl.SSLError(1, "TLS")),
+    urllib.error.URLError(PermissionError(errno.EACCES, "von der Firewall abgewiesen")),
+    urllib.error.URLError(PermissionError(errno.EPERM, "von der Firewall abgewiesen")),
+    urllib.error.URLError(socket.gaierror(2, "Name am Mac gerade nicht auflösbar")),
+], ids=["TLS", "TLS-Ende", "TLS beim Verbinden", "Firewall EACCES", "Firewall EPERM", "Namensauflösung"])
+def test_satz9_fehler_des_netzes_gelten_nie_als_fehler_des_ordners(fehler):
+    satz = str(ga._satz_zum_fehler(fehler))
+    assert NETZSATZ in satz and "Nächster Schritt" in satz and "Modellordner" not in satz
+
+
+def test_satz9_fehler_des_ordners_nennen_weiter_den_ordner():
+    assert ORDNERSATZ in str(ga._satz_zum_fehler(PermissionError(errno.EACCES, "nein")))
+
+
+def _diffusers_im_linux_paket():
+    text = (WURZEL / "packaging" / "linux" / "anforderungen-linux.txt").read_text(encoding="utf-8")
+    return re.findall(r"^diffusers==(\S+)", text, re.M)
+
+
+def test_satz10_der_satz_haengt_an_der_fassung_des_linux_pakets():
+    """Rot, sobald das Linux-Paket eine andere Fassung trägt. Dann prüfen, ob sie die Pipeline-Klasse von
+    Qwen-Image-2.1 kennt: Wenn ja, ``QWEN_NICHT_RECHENBAR`` leeren; wenn nein, die Fassung nachführen."""
+    from aiimaging import backbone
+    assert backbone.BACKBONES[QWEN].pipeline_klasse == "QwenImage21Pipeline"
+    if ga.QWEN_NICHT_RECHENBAR:
+        assert _diffusers_im_linux_paket() == [ga.DIFFUSERS_OHNE_QWEN]
+    else:
+        assert _diffusers_im_linux_paket() != [ga.DIFFUSERS_OHNE_QWEN]
+
+
+@pytest.mark.parametrize("wahl", [None, [QWEN]])
+def test_satz10_der_satz_steht_vor_dem_eigenen_ja_zu_qwen(buehne, monkeypatch, wahl):
+    satz = ga.QWEN_NICHT_RECHENBAR or "Linux-Paket kann noch nicht rechnen"   # leer nach einer neueren Fassung
+    monkeypatch.setattr(ga, "QWEN_NICHT_RECHENBAR", satz)
+    buehne.lauf(["nein", "nein"], wahl)
+    frage = next(i for i, (a, t) in enumerate(buehne.protokoll) if a == "frage" and "Qwen-Image-2.1" in t)
+    vorher = [t for _, t in buehne.protokoll[:frage]]
+    assert vorher.count(satz) == 1 and "Linux-Paket" in satz and "rechnen" in satz
+    assert any(_hinweise()[6] in t for t in vorher)              # G6 bleibt wörtlich
+
+
+def test_satz10_ohne_qwen_und_mit_neuerer_fassung_kein_satz(buehne, monkeypatch):
+    satz = "Linux-Paket kann noch nicht rechnen"
+    monkeypatch.setattr(ga, "QWEN_NICHT_RECHENBAR", satz)
+    buehne.lauf(["nein"], ["z-image-turbo"])
+    assert satz not in buehne.text
+    monkeypatch.setattr(ga, "QWEN_NICHT_RECHENBAR", "")
+    buehne.lauf(["nein"], [QWEN])
+    assert satz not in buehne.text and ("aus", "") not in buehne.protokoll
+
+
+@pytest.mark.parametrize("antwort", ["ja.", "yes", "nein", ""])
+def test_nicht_gewaehltes_qwen_wird_gesagt(buehne, antwort):
+    assert buehne.lauf(["10", antwort]) == 0
+    assert "Qwen-Image-2.1 wurde nicht gewählt" in buehne.text
+    assert buehne.anfragen_fuer(buehne.eintrag(QWEN)) == []
+
+
+def test_der_rumpf_einer_umleitung_wird_nicht_gelesen(buehne):
+    geschrieben, fertig = [0], threading.Event()
+    stueck, zahl = b"x" * (1 << 20), 64
+
+    def dick(h, p):
+        if p.endswith("?neu"):
+            return False
+        h.send_response(302)
+        h.send_header("Location", p + "?neu")
+        h.send_header("Content-Length", str(zahl << 20))
+        h.end_headers()
+        try:
+            for _ in range(zahl):
+                h.wfile.write(stueck)
+                geschrieben[0] += 1
+        except OSError:
+            pass
+        h.close_connection = True
+        fertig.set()
+        return True
+    buehne.quelle.antwort = dick
+    assert buehne.lauf(["ja"], ["depth-anything-v2-small"]) == 0
+    assert fertig.wait(10) and geschrieben[0] < zahl // 2
+
+
+def test_werkstatt_eines_anderen_kontos_wird_nicht_benutzt(buehne, monkeypatch):
+    ort = buehne.ordner / ga.WERKSTATT
+    ort.mkdir(parents=True)
+    (ort / "fremd.txt").write_text("bleibt")
+    ich = os.geteuid()
+    monkeypatch.setattr(ga.os, "geteuid", lambda: ich + 1)
+    assert buehne.lauf(["ja"], ["depth-anything-v2-small"]) == 2
+    assert (ort / "fremd.txt").read_text() == "bleibt" and buehne.quelle.anfragen == []
+    assert "anderen Konto" in buehne.text and "Nächster Schritt" in buehne.text
+
+
+def test_werkstatt_gehoert_nur_dem_eigenen_konto_das_gewicht_nicht(buehne, monkeypatch):
+    """Auch auf Laufwerken, die jedem Ordner einen festen Besitzer geben: Selbst angelegt gilt als eigen."""
+    rechte, ich = [], os.geteuid()
+    monkeypatch.setattr(ga.os, "geteuid", lambda: ich + 1)
+    buehne.quelle.antwort = lambda h, p: rechte.append((buehne.ordner / ga.WERKSTATT).stat().st_mode & 0o777)
+    alt = os.umask(0o022)
+    try:
+        assert buehne.lauf(["ja"], ["depth-anything-v2-small"]) == 0
+    finally:
+        os.umask(alt)
+    assert rechte == [0o700]
+    assert (buehne.ordner / "depth-anything-v2-small").stat().st_mode & 0o777 == 0o755
 
 
 def test_geschlossene_ausgabe_endet_ohne_traceback(tmp_path):
