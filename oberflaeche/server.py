@@ -35,6 +35,71 @@ Maschine, und eine andere Adresse muss ausdrücklich gesetzt werden.
 """
 from __future__ import annotations
 
+import os
+import signal
+import sys
+import time
+
+
+class _Ende:
+    """Strg+C, SIGTERM und SIGHUP beenden die Fläche in jedem Abschnitt mit «Beendet.» (A1386).
+
+    Vorher druckte ein Strg+C während der Importe einen Traceback. Je Abschnitt (``stufe``):
+
+    * ``laden`` (Importe): Es ist nichts offen; Satz und Ausgang 0, sofort.
+    * ``start`` (:func:`main` bis zum Lauschen): Das Signal wird vermerkt und wirkt in :meth:`bereit`, damit kein
+      Zuhörer und keine Ankündigung zurückbleibt. Hängt der Start, endet ein weiteres Signal nach 3 s sofort.
+    * ``laeuft``: Das erste Signal löst ``KeyboardInterrupt`` aus, ``main`` räumt auf; weitere stören das nicht.
+    * ``fertig``: Aufgeräumt ist; ein weiteres Signal endet sofort und still.
+    """
+
+    def __init__(self):
+        self.stufe, self.nr, self.seit, self.gesagt = "laden", None, 0.0, False
+
+    def anmelden(self) -> None:
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            nr = getattr(signal, name, None)        # SIGHUP fehlt unter Windows
+            # Ein geerbtes «HUP ignorieren» (nohup) bleibt: Die Fläche überlebt dann das Terminal.
+            if nr is not None and not (name == "SIGHUP" and signal.getsignal(nr) == signal.SIG_IGN):
+                signal.signal(nr, self)
+
+    def __call__(self, nr, _rahmen):
+        erstes = self.nr is None
+        if erstes:
+            self.nr, self.seit = nr, time.monotonic()
+        haengt = self.stufe == "start" and time.monotonic() - self.seit > 3
+        if self.stufe in ("laden", "fertig") or haengt:
+            self.sage()
+            os._exit(0)
+        if self.stufe == "laeuft" and erstes:
+            raise KeyboardInterrupt
+
+    def bereit(self) -> None:
+        """Ab jetzt räumt ``main`` auf; ein vermerktes Signal wirkt hier."""
+        self.stufe = "laeuft"
+        if self.nr is not None:
+            raise KeyboardInterrupt
+
+    def sage(self) -> None:
+        """Der Satz, einmal. Ist das Terminal schon zu, geht er verloren und stört das Aufräumen nicht."""
+        if self.gesagt:
+            return
+        try:
+            sys.stdout.flush()
+        except Exception:  # noqa: BLE001 — auch «reentrant call», wenn das Signal mitten in eine Ausgabe fiel
+            pass
+        try:
+            os.write(1, b"\nBeendet.\n")
+        except OSError:
+            pass
+        self.gesagt = True
+
+
+# VOR DEN IMPORTEN UNTEN: Sie dauern einige Zehntelsekunden, kalt länger, und genau dort fiel das Signal hinein.
+if __name__ == "__main__":
+    _ENDE = _Ende()
+    _ENDE.anmelden()
+
 import argparse
 import base64
 import binascii
@@ -48,14 +113,11 @@ import json
 import re
 import secrets
 import shutil
-import os
 import socket
 import ssl
 import subprocess
-import sys
 import tempfile
 import threading
-import time
 import urllib.parse
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -4671,7 +4733,7 @@ def starte_rundruf(anschluss: int):
                f"einzutippen (am Gerät unbestätigt).")
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, ende: _Ende | None = None) -> int:
     ap = argparse.ArgumentParser(description=f"Die Oberfläche von {NAME}.")
     ap.add_argument("--ordner", default=None, help="Projektordner, der beim Start gezeigt wird")
     # KEINE VORGABE IM PARSER: Nur so ist zu unterscheiden, ob jemand --adresse
@@ -4790,53 +4852,62 @@ def main(argv=None) -> int:
         print(str(fehler))
         return 2
 
-    # DER WIRKLICHE ANSCHLUSS, nicht der verlangte: Bei `--anschluss 0` waehlt das
-    # Betriebssystem einen, und die Zeile nannte bisher die 0.
-    print(startzeile(adresse, server.server_address[1]))
-    if kennwort_aus_datei is not None:
-        # DAS KENNWORT NICHT INS PROTOKOLL. Im Dauerbetrieb landet diese Ausgabe im
-        # Systemprotokoll; dort hat ein Kennwort nichts zu suchen. Wer es braucht, liest die
-        # Datei — oder koppelt ein Gerät mit --kopplung.
-        datei, neu = kennwort_aus_datei
-        print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort in der Datei "
-              f"{'(eben neu angelegt)' if neu else '(vorhanden)'}: {Path(datei).name}")
-    elif kennwort:
-        print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort {kennwort}")
-    if offen is not None:
-        minuten = int(kopplung.FRIST_S // 60)
-        print(f"  Verbinden:  Zahl {offen.pin}   — gilt {minuten} Minuten, für EIN Gerät")
-        print(f"              Auf dem iPad eintippen. Danach ist sie verbraucht; für ein "
-              f"zweites Gerät\n"
-              f"              {NAME} mit --kopplung neu starten. Nach "
-              f"{kopplung.VERSUCHE} Fehlversuchen ist sie tot.")
-    if adresse != VORGABE_ADRESSE:
-        print("  ACHTUNG: Diese Fläche ist im Netz erreichbar. Sie läuft über "
-              "gewöhnliches HTTP —\n"
-              "  Kennwort und Bilder gehen UNVERSCHLÜSSELT durch das Netz. Das Kennwort "
-              "hält\n"
-              "  Geräte fern, die zufällig im selben Netz sind, nicht jemanden, der dort "
-              "mithört.")
-    # DER RUNDRUF NUR IM HEIMNETZ. Auf 127.0.0.1 kann kein anderes Geraet herein; ein
-    # Rundruf luede dann zu einer Verbindung ein, die nicht zustande kommt.
-    rundruf = None
-    if a.im_heimnetz:
-        rundruf, satz = starte_rundruf(server.server_address[1])
-        print(satz)
-    for satz in heim_saetze:
-        print(satz)
-    if heim_server is not None:
-        threading.Thread(target=heim_server.serve_forever, daemon=True,
-                         name="heimnetz").start()
+    rundruf = heim_faden = None
     try:
+        # DER WIRKLICHE ANSCHLUSS, nicht der verlangte: Bei `--anschluss 0` waehlt das
+        # Betriebssystem einen, und die Zeile nannte bisher die 0.
+        print(startzeile(adresse, server.server_address[1]))
+        if kennwort_aus_datei is not None:
+            # DAS KENNWORT NICHT INS PROTOKOLL. Im Dauerbetrieb landet diese Ausgabe im
+            # Systemprotokoll; dort hat ein Kennwort nichts zu suchen. Wer es braucht, liest die
+            # Datei — oder koppelt ein Gerät mit --kopplung.
+            datei, neu = kennwort_aus_datei
+            print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort in der Datei "
+                  f"{'(eben neu angelegt)' if neu else '(vorhanden)'}: {Path(datei).name}")
+        elif kennwort:
+            print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort {kennwort}")
+        if offen is not None:
+            minuten = int(kopplung.FRIST_S // 60)
+            print(f"  Verbinden:  Zahl {offen.pin}   — gilt {minuten} Minuten, für EIN Gerät")
+            print(f"              Auf dem iPad eintippen. Danach ist sie verbraucht; für ein "
+                  f"zweites Gerät\n"
+                  f"              {NAME} mit --kopplung neu starten. Nach "
+                  f"{kopplung.VERSUCHE} Fehlversuchen ist sie tot.")
+        if adresse != VORGABE_ADRESSE:
+            print("  ACHTUNG: Diese Fläche ist im Netz erreichbar. Sie läuft über "
+                  "gewöhnliches HTTP —\n"
+                  "  Kennwort und Bilder gehen UNVERSCHLÜSSELT durch das Netz. Das Kennwort "
+                  "hält\n"
+                  "  Geräte fern, die zufällig im selben Netz sind, nicht jemanden, der dort "
+                  "mithört.")
+        # DER RUNDRUF NUR IM HEIMNETZ. Auf 127.0.0.1 kann kein anderes Geraet herein; ein
+        # Rundruf luede dann zu einer Verbindung ein, die nicht zustande kommt.
+        if a.im_heimnetz:
+            rundruf, satz = starte_rundruf(server.server_address[1])
+            print(satz)
+        for satz in heim_saetze:
+            print(satz)
+        if heim_server is not None:
+            heim_faden = threading.Thread(target=heim_server.serve_forever, daemon=True,
+                                          name="heimnetz")
+            heim_faden.start()
+        if ende is not None:
+            ende.bereit()
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nBeendet.")
+        (ende or _Ende()).sage()
+    except OSError:
+        # Das Terminal ging zu, während die Zeilen oben noch kamen: Auch dann wird unten aufgeräumt (A1386).
+        if ende is None or ende.nr is None:
+            raise
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
     finally:
         # DIE ANKUENDIGUNG ZUERST: Kein Mac soll einen Heim-PC finden, der gleich weg ist.
         if ankuendigung is not None:
             ankuendigung.beende()
         if heim_server is not None:
-            heim_server.shutdown()
+            if heim_faden is not None:      # ``shutdown`` wartet sonst ewig auf einen Zuhörer, der nie lief
+                heim_server.shutdown()
             heim_server.server_close()
         # ERST DER RUNDRUF, DANN DIE FLAECHE: Er verabschiedet sich im Netz (Gueltigkeit
         # 0), damit kein iPad eine Stunde lang auf eine HomeStation zeigt, die weg ist.
@@ -4847,4 +4918,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    _ENDE.stufe = "start"
+    _AUSGANG = main(ende=_ENDE)
+    _ENDE.stufe = "fertig"
+    sys.exit(_AUSGANG)

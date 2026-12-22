@@ -28,14 +28,64 @@ Fehlt beides, steht ein Satz mit dem nächsten Schritt da und der Ausgang ist 2,
 """
 from __future__ import annotations
 
-import argparse
 import os
+import signal
+import sys
+
+
+def _sage_beendet() -> None:
+    """Derselbe Satz wie von der Fläche, wenn noch keine läuft. Ist das Terminal zu, geht er verloren."""
+    try:
+        sys.stdout.flush()
+    except Exception:  # noqa: BLE001 — auch «reentrant call», wenn das Signal mitten in eine Ausgabe fiel
+        pass
+    try:
+        os.write(1, b"\nBeendet.\n")
+    except OSError:
+        pass
+
+
+def _frueh(nr, rahmen) -> None:
+    """Ein Beende-Signal, bevor ``main`` seinen eigenen Handler hat: Nichts läuft, nichts ist offen (A1386).
+
+    Wer eine Aufgabe bestellt hat (Selbsttest, Abruf, Kette), bekommt 130: 0 hiesse dort «erledigt»."""
+    _sage_beendet()
+    aufgaben = ("--selbsttest", "--gewichte", "--nur-bausteine", "--kette")
+    bestellt = any(len(w) > 2 and s.startswith(w) for w in (a.split("=")[0] for a in sys.argv[1:]) for s in aufgaben)
+    os._exit(130 if bestellt else 0)
+
+
+def _ist_der_befehl() -> bool:
+    """Läuft hier ``visbox`` oder ``python -m aiimaging``? Wer das Modul nur importiert, behält seine Handler."""
+    programm = (getattr(sys, "argv", None) or [""])[0].replace("\\", "/")
+    return programm.rsplit("/", 1)[-1].split(".")[0] == "visbox" or programm.endswith("aiimaging/__main__.py")
+
+
+def _frueh_anmelden() -> None:
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        nr = getattr(signal, name, None)
+        if nr is not None and not (name == "SIGHUP" and signal.getsignal(nr) == signal.SIG_IGN):
+            try:
+                signal.signal(nr, _frueh)
+            except (ValueError, OSError):       # nicht im Hauptfaden
+                return
+
+
+def _frueh_loesen() -> None:
+    """Für die Wege, die Strg+C selbst behandeln (Selbsttest, Abrufe, Kette): wieder wie von Python gestellt."""
+    for nr in _BEENDE_SIGNALE:
+        if signal.getsignal(nr) is _frueh:
+            signal.signal(nr, signal.default_int_handler if nr == signal.SIGINT else signal.SIG_DFL)
+
+
+if _ist_der_befehl():       # vor den übrigen Importen
+    _frueh_anmelden()
+
+import argparse
 import platform
 import shlex
-import signal
 import socket
 import subprocess
-import sys
 import threading
 from pathlib import Path
 
@@ -111,6 +161,42 @@ def _zeile(befehl: list[str]) -> str:
 #: einer eigenen Gruppe erreicht ihn nur, was dieser Einstieg ihm schickt, und das Beenden trifft
 #: auch Enkel (zum Beispiel ein rechnendes Blender), die sonst verwaisten (Grenze (f)).
 _EIGENE_GRUPPE = {"process_group": 0} if hasattr(os, "killpg") else {}
+
+
+#: Was die Fläche vor ihrer ersten Zeile braucht (A1386). ``server.py`` wird bei jedem Start erst übersetzt; ein
+#: Strg+C in dieser Zeit käme vor jeder Zeile an, die es dort auffangen könnte, und druckte einen Traceback.
+#: ``_starte_flaeche`` hält die drei Signale darum im Kind zurück; dieser Vorspann hängt den Handler an und lässt sie
+#: durch. ``server.py`` ersetzt den Handler in seinen ersten Zeilen durch den eigenen.
+_VORSPANN = """\
+import sys
+if sys.path[:1] == [""]:
+    del sys.path[0]
+import os, runpy, signal
+def ende(nr, rahmen):
+    try:
+        os.write(1, b"\\nBeendet.\\n")
+    finally:
+        os._exit(0)
+alle = [signal.SIGHUP, signal.SIGTERM, signal.SIGINT]
+for nr in alle:
+    if not (nr == signal.SIGHUP and signal.getsignal(nr) == signal.SIG_IGN):
+        signal.signal(nr, ende)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, alle)
+del sys.argv[0]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def _starte_flaeche(befehl: list[str], env: dict) -> subprocess.Popen:
+    """Die Fläche starten, so dass ein Signal in jedem Augenblick ihres Starts leise endet (A1386)."""
+    if not hasattr(signal, "pthread_sigmask") or not Path(befehl[1]).is_file():
+        return subprocess.Popen(befehl, env=env, **_EIGENE_GRUPPE)
+    alt = signal.pthread_sigmask(signal.SIG_BLOCK, _BEENDE_SIGNALE)     # das Kind erbt die Sperre
+    try:
+        return subprocess.Popen([befehl[0], "-c", _VORSPANN, *befehl[1:]], env=env, **_EIGENE_GRUPPE)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, alt)
 
 
 def _signal_an_gruppe(prozess: subprocess.Popen, signal_) -> None:
@@ -257,9 +343,12 @@ class _Beenden:
 
 def _beenden_anmelden() -> _Beenden:
     """Hängt den einen Handler an SIGHUP, SIGTERM und SIGINT. Ausserhalb des Hauptfadens (dort
-    lassen sich keine Handler setzen) bleibt alles, wie es ist."""
+    lassen sich keine Handler setzen) bleibt alles, wie es ist. Ein geerbtes «SIGHUP ignorieren» (``nohup``)
+    bleibt ebenso: Visbox läuft dann weiter, wenn das Terminal zugeht (A1386, dieselbe Regel wie A1239)."""
     halter = _Beenden()
     for nr in _BEENDE_SIGNALE:
+        if nr == getattr(signal, "SIGHUP", None) and signal.getsignal(nr) == signal.SIG_IGN:
+            continue
         try:
             signal.signal(nr, halter)
         except (ValueError, OSError):
@@ -636,6 +725,8 @@ def main(argv=None) -> int:
     if a.version:
         print(f"Visbox {aiimaging.__version__}")
         return 0
+    if a.nur_bausteine or a.selbsttest or a.gewichte or a.nur or a.kette is not None:
+        _frueh_loesen()
     if a.nur_bausteine:
         return _bausteine_holen()
     _orte_der_bausteine()
@@ -668,6 +759,19 @@ def main(argv=None) -> int:
     if a.varianten is not None or a.neu:
         print("«--varianten» und «--neu» gelten nur zusammen mit «--kette MAPPE».")
         return 2
+
+    # Schon ab hier, nicht erst vor dem Start der Fläche: Strg+C beim Nachsehen und Fragen endet mit Satz (A1386).
+    halter = _beenden_anmelden()
+    try:
+        return _fahre(a, halter)
+    except KeyboardInterrupt:
+        _sage_beendet()
+        return 0
+
+
+def _fahre(a: argparse.Namespace, halter: _Beenden) -> int:
+    """Die Fläche und den Abholer starten und bis zum Ende begleiten."""
+    import aiimaging
 
     server = finde_flaeche()
     if server is None:
@@ -726,13 +830,12 @@ def main(argv=None) -> int:
           + ("" if a.ohne_abholer else f", Abholer alle {a.takt:g} s")
           + f". Aufträge und Bilder unter {daten.name}/. Beenden mit Strg+C.")
 
-    halter = _beenden_anmelden()
     schleife = None
     # Gesperrt starten: Ein Signal mitten in ``Popen`` liesse sonst eine Fläche zurück, deren
     # Kennung ``visbox`` nie erfährt (Runde 2). Es wird vermerkt und wirkt beim ``entsperren``.
     halter.sperren()
     try:
-        fl = subprocess.Popen(flaeche_befehl, env=env, **_EIGENE_GRUPPE)
+        fl = _starte_flaeche(flaeche_befehl, env)
     except OSError as fehler:
         print(f"Die Fläche liess sich nicht starten: {fehler.strerror or fehler}.")
         return 2
