@@ -279,6 +279,25 @@
   #berichtzeile { margin: 0 0 12px; }
   #berichtladen { flex-shrink: 0; }
   #berichtsatz { margin-top: 0; min-width: 0; overflow-wrap: anywhere; }
+  /* STANDORT UND BLICKZIEL AUCH OHNE ZEIGER (A0850, Audit 24.11.2026 Station 4): Neben dem
+     Grundriss stehen zwei beschriftete Gruppen mit Metern. Sie aendern denselben Zustand wie
+     der Klick; der Grundriss behaelt sein Seitenverhaeltnis, sonst stimmte der Klick nicht. */
+  .risszeile { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-start;
+               margin: 10px 0; }
+  .risszeile > #riss { flex: 1 1 420px; min-width: 0; width: auto; aspect-ratio: 760 / 420;
+                       margin: 0; }
+  .risseingabe { flex: 0 1 15em; min-width: 13em; }
+  .risseingabe fieldset { border: 1px solid var(--rand); border-radius: 6px; margin: 0 0 10px;
+                          padding: 6px 10px 10px; }
+  .risseingabe legend { font-size: 13px; font-weight: 600; padding: 0 4px; }
+  .risseingabe .feldpaar { display: grid; grid-template-columns: auto 6.5em auto;
+                           gap: 6px 8px; align-items: center; font-size: 13px; }
+  .risseingabe input { width: 100%; padding: 5px 8px; }
+  .risseingabe input[aria-invalid="true"] { border-color: var(--durchgefallen); }
+  #risseingabesatz { color: var(--durchgefallen); }
+  /* DER FOKUSRING IST 2 PX (Design System «Visbox»), an Feldern und Knoepfen des Abschnitts. */
+  #standpunkt input:focus-visible, #standpunkt button:focus-visible {
+    outline: 2px solid var(--schrift); outline-offset: 2px; }
   .skizze { border: 1px solid var(--rand); border-radius: 6px; padding: 8px 12px;
             margin-top: 8px; font-size: 13px; }
   .skizze .stand { font-size: 12px; font-weight: 600; letter-spacing: .03em;
@@ -361,7 +380,39 @@
     <div id="rissblock" hidden>
       <!-- ERST DER SATZ, DANN DIE FLAECHE (A0849, Audit 24.11.2026 Station 4): Wer den
            Grundriss sieht, liest zuerst, was zu tun ist. Der Satz wechselt mit jedem Schritt. -->
-      <div id="rissanleitung" class="anleitung" aria-live="polite">Schritt 1 von 2: Klicke in den Grundriss, wo du stehst.</div>
+      <div id="rissanleitung" class="anleitung" aria-live="polite">Schritt 1 von 2: Klicke in den Grundriss, wo du stehst, oder trag den Standort in Metern ein.</div>
+      <!-- DIE FELDER STEHEN NEBEN DEM GRUNDRISS und VOR den Knoepfen (A0850): Tab fuehrt vom
+           Standort zum Blickziel und dann zu «Standpunkt übernehmen», in der Reihenfolge der
+           Schritte. Text statt `type=number`, damit die Anzeige ein Dezimalkomma traegt. -->
+      <div class="risszeile">
+        <canvas id="riss" width="760" height="420"></canvas>
+        <div class="risseingabe">
+          <fieldset>
+            <legend>Standort</legend>
+            <div class="feldpaar">
+              <label for="standortX">x (Ost)</label>
+              <input id="standortX" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+                     aria-describedby="risseingabehinweis risseingabesatz"><span class="leise">m</span>
+              <label for="standortY">y (Nord)</label>
+              <input id="standortY" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+                     aria-describedby="risseingabehinweis risseingabesatz"><span class="leise">m</span>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Blickziel</legend>
+            <div class="feldpaar">
+              <label for="zielX">x (Ost)</label>
+              <input id="zielX" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+                     aria-describedby="risseingabehinweis risseingabesatz"><span class="leise">m</span>
+              <label for="zielY">y (Nord)</label>
+              <input id="zielY" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+                     aria-describedby="risseingabehinweis risseingabesatz"><span class="leise">m</span>
+            </div>
+          </fieldset>
+          <div id="risseingabehinweis" class="satz">Meter mit Komma, zum Beispiel 2,5. Pfeil hoch oder runter: 0,1 m, mit Umschalt 1 m.</div>
+          <div id="risseingabesatz" class="satz" aria-live="polite"></div>
+        </div>
+      </div>
       <div class="knopfzeile">
         <button id="risszurueck" type="button">Zurücksetzen</button>
         <label class="leise" for="augenhoeheRiss">Augenhöhe</label>
@@ -372,7 +423,6 @@
         <!-- FEHLER UND BESTAETIGUNG STEHEN AN DER AKTION, nicht oben im Kopf der Seite. -->
         <span id="rissstatus" class="satz" role="status" aria-live="polite"></span>
       </div>
-      <canvas id="riss" width="760" height="420"></canvas>
       <div id="risssatz" class="satz"></div>
     </div>
   </section>
@@ -1461,8 +1511,10 @@ async function laden(verlangt, gezeigt = []) {
     // haette es nichts zu suchen.
     const dieselbe = offenerOrdner !== null && offenerOrdner === d.ordner;
     const eingaben = dieselbe ? eingabenMerken() : [];
-    const punkte = dieselbe && riss.auge
-      ? {auge: riss.auge, ziel: riss.ziel, bbox: JSON.stringify(riss.bbox)} : null;
+    // OFFEN IST DER STANDPUNKT AB DEM ERSTEN GEFUELLTEN FELD (A1392), nicht erst mit dem Standort:
+    // Wer mit dem Blickziel beginnt, ersetzte sonst still den Standpunkt eines anderen Fensters.
+    const punkte = dieselbe && !riss.gespeichert &&
+      Object.values(RISSFELDER).flat().some((id) => $(id).value.trim() !== "");
     offeneMappe = ordner || d.ordner || "";
     offenerOrdner = d.ordner || null;
     // UND ZU EINER EINGABE, DIE STEHEN BLEIBT, GEHOERT, WAS BEIM TIPPEN DASTAND: Hat inzwischen
@@ -1487,8 +1539,6 @@ async function laden(verlangt, gezeigt = []) {
     zeigeWarteschlange(d);
     eingabenZurueck(eingaben);
     zeigeOffeneEingaben();
-    // Die Punkte gelten fuer diesen Grundriss; mit einem anderen Modell zeigten sie anderswohin.
-    if (punkte && punkte.bbox === JSON.stringify(riss.bbox)) setzePunkte(punkte.auge, punkte.ziel);
     zeigeStand(d);
     return true;
   } catch (f) {
@@ -1709,7 +1759,11 @@ async function rechnen() {
 // Grundriss ist die X/Y-Ebene, die Hoehe ist Z.
 // ══════════════════════════════════════════════════════════════════════════════════
 
-const riss = { bbox: null, auge: null, ziel: null, rand: 0.35, grund: "" };
+// `gespeichert`: was zuletzt uebernommen wurde, solange die Punkte genau das zeigen, sonst null.
+const riss = { bbox: null, auge: null, ziel: null, rand: 0.35, grund: "", ordner: undefined,
+               gespeichert: null, aenderungen: 0 };
+/** So viel weiter als sonst darf der Ausschnitt fuer einen getippten Punkt hoechstens werden. */
+const RISS_HOECHSTENS = 6;
 
 /** Weltkoordinate → Bildpunkt auf der Rissflaeche.
  *
@@ -1720,8 +1774,20 @@ function rissAbbildung() {
   const c = $("riss"), b = riss.bbox;
   const breite = b[1][0] - b[0][0], tiefe = b[1][1] - b[0][1];
   const spanne = Math.max(breite, tiefe) * (1 + 2 * riss.rand) || 1;
-  const massstab = Math.min(c.width, c.height) / spanne;
+  const sonst = Math.min(c.width, c.height) / spanne;
   const mx = (b[0][0] + b[1][0]) / 2, my = (b[0][1] + b[1][1]) / 2;
+  // EIN PUNKT AUSSERHALB HOLT DEN AUSSCHNITT MIT (A0850): Getippt kann er weiter weg liegen, als
+  // man klicken koennte. Im Rahmen bleibt der Massstab der gewohnte. Wer sich um Kommastellen
+  // vertippt, soll das Haus nicht als Fleck sehen; das sagt dann ein Satz (`rissZuWeit`).
+  let massstab = sonst;
+  for (const punkt of [riss.auge, riss.ziel]) {
+    if (!punkt) continue;
+    const dx = Math.abs(punkt[0] - mx), dy = Math.abs(punkt[1] - my);
+    if (dx * sonst <= c.width / 2 && dy * sonst <= c.height / 2) continue;
+    // Rand fuer das Wort neben dem Punkt.
+    const passt = Math.min((c.width / 2 - 90) / (dx || 1e-9), (c.height / 2 - 16) / (dy || 1e-9));
+    if (passt >= sonst / RISS_HOECHSTENS) massstab = Math.min(massstab, passt);
+  }
   return {
     hin: (x, y) => [c.width / 2 + (x - mx) * massstab,
                     // Y NACH OBEN, wie auf einem Plan. Auf einer Leinwand waechst y nach
@@ -1731,6 +1797,21 @@ function rissAbbildung() {
                           my - (py - c.height / 2) / massstab],
     massstab,
   };
+}
+
+/** Der erste Punkt, den der Grundriss nicht mehr zeigt, als Satz; sonst leer. */
+function rissZuWeit() {
+  if (!riss.bbox) return "";
+  const c = $("riss"), a = rissAbbildung(), b = riss.bbox;
+  for (const [punkt, wort] of [[riss.auge, "Der Standort"], [riss.ziel, "Das Blickziel"]]) {
+    if (!punkt) continue;
+    const [px, py] = a.hin(punkt[0], punkt[1]);
+    if (px >= 0 && px <= c.width && py >= 0 && py <= c.height) continue;
+    const weit = Math.hypot(punkt[0] - (b[0][0] + b[1][0]) / 2, punkt[1] - (b[0][1] + b[1][1]) / 2);
+    return `${wort} liegt ${weit.toFixed(0)} m vom Gebäude weg und ist im Grundriss nicht zu sehen. ` +
+      "Prüfe die Zahl.";
+  }
+  return "";
 }
 
 function zeichneRiss() {
@@ -1779,10 +1860,96 @@ function rissKlick(e) {
                            (e.clientY - r.top) * (c.height / r.height));
   // ERSTER KLICK: wo man steht. ZWEITER: wohin man sieht. Danach faengt es von vorn an —
   // eine Reihenfolge, die man sich merken muss, ist eine Bedienungsanleitung.
-  if (!riss.auge || (riss.auge && riss.ziel)) { riss.auge = [x, y]; riss.ziel = null; }
+  // FEHLT NUR DER STANDORT, SETZT DER KLICK NUR IHN (A0850): Ein getipptes Blickziel bleibt.
+  let neu = ["ziel"];
+  if (!riss.auge) { riss.auge = [x, y]; neu = ["auge"]; }
+  else if (riss.ziel) { riss.auge = [x, y]; riss.ziel = null; neu = ["auge", "ziel"]; }
   else { riss.ziel = [x, y]; }
+  rissGeaendert();
+  rissFelderZeigen(neu);
+}
+
+/** Jede Aenderung an Punkten oder Augenhoehe: Was eben noch bestaetigt war, gilt nicht mehr. */
+function rissGeaendert() {
+  riss.aenderungen += 1;
+  riss.gespeichert = null;
+  $("rissstatus").textContent = "";
   zeichneRiss();
   zeigeRisssatz();
+}
+
+// ── STANDORT UND BLICKZIEL PER TASTATUR (A0850) ─────────────────────────────────────────
+// Die Felder sind ein zweiter Weg zu DEMSELBEN Zustand (`riss.auge`, `riss.ziel`), kein
+// zweiter Zustand: Was getippt wird, zeichnet der Grundriss sofort, und «Standpunkt
+// übernehmen» schickt es wie nach einem Klick. Der Fokus bleibt, wo getippt wird.
+const RISSFELDER = { auge: ["standortX", "standortY"], ziel: ["zielX", "zielY"] };
+
+/** Meter fuer die Anzeige: zwei Stellen, Dezimalkomma. */
+function rissMeter(wert) {
+  const text = wert.toFixed(2);
+  return (text === "-0.00" ? "0.00" : text).replace(".", ",");
+}
+
+/** Ein Feld lesen: `null` wenn leer, `NaN` wenn es keine Zahl ist. Komma oder Punkt. */
+function rissFeldWert(id) {
+  const text = $(id).value.trim().replace(/−/g, "-").replace(",", ".");
+  // Ein angefangenes Vorzeichen ist noch keine falsche Zahl: kein Punkt, aber auch kein Fehler.
+  if (!text || /^[-+]?\.?$/.test(text)) return null;
+  return /^[-+]?(\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : NaN;
+}
+
+/** Klick, Zuruecksetzen und Laden schreiben den Zustand in die Felder. */
+function rissFelderZeigen(arten = ["auge", "ziel"]) {
+  for (const art of arten) {
+    RISSFELDER[art].forEach((id, i) => {
+      $(id).value = riss[art] ? rissMeter(riss[art][i]) : "";
+    });
+  }
+  rissEingabeSatz();
+}
+
+/** Der Satz unter den Feldern: zuerst, was keine Zahl ist, sonst, was nicht zu sehen ist. */
+function rissEingabeSatz() {
+  const falsch = [];
+  for (const id of [...RISSFELDER.auge, ...RISSFELDER.ziel]) {
+    if (Number.isNaN(rissFeldWert(id))) { $(id).setAttribute("aria-invalid", "true"); falsch.push(id); }
+    else $(id).removeAttribute("aria-invalid");
+  }
+  const satz = falsch.length
+    ? `«${$(falsch[0]).value.trim()}» ist keine Zahl, darum fehlt der Punkt. ` +
+      "Gib Meter ein, zum Beispiel 2,5."
+    : rissZuWeit();
+  if ($("risseingabesatz").textContent !== satz) $("risseingabesatz").textContent = satz;
+}
+
+/** Die Felder lesen und in den Zustand schreiben; ein Punkt gilt erst mit x und y. */
+function rissFelderLesen() {
+  for (const [art, ids] of Object.entries(RISSFELDER)) {
+    const werte = ids.map(rissFeldWert);
+    riss[art] = werte.every((w) => w !== null && !Number.isNaN(w)) ? werte : null;
+  }
+  rissGeaendert();
+  rissEingabeSatz();
+}
+
+/** Pfeil hoch und runter: 0,1 m, mit Umschalt 1 m. Ein leeres Feld beginnt in der Mitte des
+ *  Bauwerks, sein leerer Partner ebenso, damit der Punkt sofort zu sehen ist. */
+function rissFeldTaste(e) {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  if (!riss.bbox) return;
+  e.preventDefault();
+  const id = e.currentTarget.id;
+  const art = RISSFELDER.auge.includes(id) ? "auge" : "ziel";
+  const mitte = [(riss.bbox[0][0] + riss.bbox[1][0]) / 2, (riss.bbox[0][1] + riss.bbox[1][1]) / 2];
+  RISSFELDER[art].forEach((feld, i) => {
+    if (feld !== id && rissFeldWert(feld) === null) $(feld).value = rissMeter(mitte[i]);
+  });
+  const i = RISSFELDER[art].indexOf(id);
+  const jetzt = rissFeldWert(id);
+  const basis = jetzt === null || Number.isNaN(jetzt) ? mitte[i] : jetzt;
+  const schritt = (e.shiftKey ? 1 : 0.1) * (e.key === "ArrowUp" ? 1 : -1);
+  $(id).value = rissMeter(Math.round((basis + schritt) * 100) / 100);
+  rissFelderLesen();
 }
 
 /** Der Satz VOR der Flaeche sagt den naechsten Schritt; «Standpunkt uebernehmen» geht erst
@@ -1792,13 +1959,15 @@ function zeigeRisssatz() {
   const vollstaendig = !!(riss.auge && riss.ziel);
   $("rissuebernehmen").disabled = !vollstaendig;
   if (!riss.auge) {
-    $("rissanleitung").textContent = "Schritt 1 von 2: Klicke in den Grundriss, wo du stehst.";
+    $("rissanleitung").textContent =
+      "Schritt 1 von 2: Klicke in den Grundriss, wo du stehst, oder trag den Standort in Metern ein.";
     $("risssatz").textContent = riss.grund;
     return;
   }
   if (!riss.ziel) {
     $("rissanleitung").textContent =
-      "Schritt 2 von 2: Standort gesetzt. Jetzt das Blickziel wählen: klicke, wohin du siehst.";
+      "Schritt 2 von 2: Standort gesetzt. Jetzt das Blickziel wählen: klicke, wohin du siehst, " +
+      "oder trag es in Metern ein.";
     $("risssatz").textContent = riss.grund;
     return;
   }
@@ -1815,11 +1984,25 @@ function zeigeRisssatz() {
 
 function zeigeGrundriss(d) {
   const g = d.grundriss || {};
+  // DIESELBE MAPPE MIT DEMSELBEN GRUNDRISS, NEU GELADEN (A0850): nach «Standpunkt übernehmen»
+  // laedt die Seite die Mappe neu. Bisher verschwanden dabei die Punkte, der Knopf wurde
+  // gesperrt und der Fokus fiel auf die Seite zurueck. Jetzt bleiben Punkte und Felder stehen;
+  // sie sind genau das, was gerade gespeichert wurde. Eine andere Mappe beginnt leer.
+  // Ist der Standpunkt der Mappe inzwischen ein anderer oder entfernt, sind sie es nicht mehr.
+  const s = riss.gespeichert, e = d.einstellungen || {};
+  const fremd = !!s && ["auge", "blick_auf"].some((name) =>
+    JSON.stringify(e[name] ?? null) !== JSON.stringify(s[name]));
+  const gleich = !!(riss.bbox && g.bbox) && riss.ordner === d.ordner && !fremd &&
+    JSON.stringify(riss.bbox) === JSON.stringify(g.bbox);
+  riss.ordner = d.ordner;
   riss.bbox = g.bbox || null;
-  riss.auge = null;
-  riss.ziel = null;
+  if (!gleich) {
+    riss.auge = null;
+    riss.ziel = null;
+    riss.gespeichert = null;
+    $("rissstatus").textContent = "";
+  }
   riss.grund = g.grund || "";
-  $("rissstatus").textContent = "";
   $("rissblock").hidden = !riss.bbox;
   $("rissgrund").hidden = !!riss.bbox;
   if (!riss.bbox) {
@@ -1832,10 +2015,7 @@ function zeigeGrundriss(d) {
   if (g.grund) $("risssatz").textContent = g.grund;
   zeichneRiss();
   zeigeRisssatz();
-}
-
-function setzePunkte(auge, ziel) {
-  riss.auge = auge; riss.ziel = ziel; zeichneRiss(); zeigeRisssatz();
+  if (!gleich) rissFelderZeigen();
 }
 
 async function rissUebernehmen() {
@@ -1845,7 +2025,10 @@ async function rissUebernehmen() {
       "Noch nicht übernommen: Es fehlt ein Punkt. Klicke erst, wo du stehst, dann, wohin du siehst.";
     return;
   }
-  const {auge, ziel} = riss;
+  const stand = riss.aenderungen, ordner = riss.ordner;
+  // WER NOCH EINMAL DRUECKT, HAT WIEDER EINE OFFENE EINGABE (A1392): Fragt der Server zurueck, laedt
+  // die Seite neu und darf genau diese Punkte nicht als ueberholt wegraeumen.
+  riss.gespeichert = null;
   const hoehe = Number($("augenhoeheRiss").value) || 1.6;
   const unterkante = riss.bbox[0][2];
   // DIE HOEHE DES ZIELS ist die halbe Bauwerkshoehe — nicht der Boden. Wer auf den Boden
@@ -1856,13 +2039,31 @@ async function rissUebernehmen() {
     blick_auf: [riss.ziel[0], riss.ziel[1], mitte],
   };
   $("rissstatus").textContent = "Übernimmt …";
-  const ausgang = await einstellungenSchicken(neu,
-    "Deine zwei Punkte stehen noch da. Sollen sie gelten, drücke noch einmal «Standpunkt übernehmen».");
+  const stehenNoch =
+    "Deine zwei Punkte stehen noch da. Sollen sie gelten, drücke noch einmal «Standpunkt übernehmen».";
+  const ausgang = await einstellungenSchicken(neu, stehenNoch);
+  // INZWISCHEN IST EINE ANDERE MAPPE OFFEN (A1392): Neben ihrem Grundriss gilt dieser Satz nicht.
+  if (riss.ordner !== ordner) return;
+  const vollstaendig = !!(riss.auge && riss.ziel);
+  if (ausgang === "geaendert" && !vollstaendig) {
+    sageUebernahme($("stand").textContent.replace(stehenNoch, "Deine Punkte stehen nicht mehr da. " +
+      "Soll dein Standpunkt gelten, setze Standort und Blickziel neu."), true);
+  }
   // DIE ANTWORT STEHT AUCH AN DER AKTION. `einstellungenSchicken` schreibt sie wie bisher in
   // den Kopf (gemeinsamer Weg mit «Einstellungen übernehmen»); hier wird sie nur gelesen.
   const antwort = $("stand").textContent;
-  // Uebernommene Punkte verschwinden wie bisher; inzwischen neu geklickte bleiben (A1353).
-  if (ausgang === "gut" && riss.auge === auge && riss.ziel === ziel) setzePunkte(null, null);
+  // UEBERNOMMENE PUNKTE BLEIBEN STEHEN (A0850), sonst fiele der Fokus vom gesperrten Knopf. Als
+  // offene Eingabe zaehlen sie nicht mehr, ausser jemand hat waehrend des Speicherns geaendert.
+  if (ausgang === "gut") {
+    if (riss.aenderungen !== stand) {
+      $("rissstatus").textContent = vollstaendig
+        ? "Deine letzte Änderung ist noch nicht übernommen. Soll sie gelten, " +
+          "drücke noch einmal «Standpunkt übernehmen»."
+        : "Gespeichert ist der Standpunkt von vorhin. Soll ein anderer gelten, setze Standort und Blickziel.";
+      return;
+    }
+    if (vollstaendig) riss.gespeichert = neu;
+  }
   if (ausgang === "geaendert") { $("rissstatus").textContent = antwort; return; }
   $("rissstatus").textContent = antwort === "Einstellungen übernommen."
     ? "Standpunkt übernommen: Standort und Blickziel stehen in den Einstellungen."
@@ -2316,8 +2517,15 @@ $("radierer").addEventListener("click", () => {
 
 $("riss").addEventListener("pointerdown", rissKlick);
 $("risszurueck").addEventListener("click", () => {
-  setzePunkte(null, null);
+  riss.auge = null; riss.ziel = null;
+  rissGeaendert();
+  rissFelderZeigen();
 });
+$("augenhoeheRiss").addEventListener("input", rissGeaendert);
+for (const id of [...RISSFELDER.auge, ...RISSFELDER.ziel]) {
+  $(id).addEventListener("input", rissFelderLesen);
+  $(id).addEventListener("keydown", rissFeldTaste);
+}
 $("rissuebernehmen").addEventListener("click", rissUebernehmen);
 
 $("abbrechen").addEventListener("click", abbrechen);

@@ -17,6 +17,7 @@ from test_a1198_hochachse_vorschlag import (  # noqa: F401 (Vorrichtungen)
     ANDERE, SZENEN, _gespeichert, _keine_entwicklerworte, _mappe, werk)
 from test_a1291_varianten import FENSTER, _bis_zum_ende, _starte, browser  # noqa: F401
 from test_a1338_einstellungen import _uebernimm
+from test_hochachse import FASSADE_OHNE_GELAENDE
 
 
 def _umgewandelt(ort, *, liegt: str = "Y", **einstellungen):
@@ -159,3 +160,24 @@ def test_eine_unlesbare_angabe_heisst_nicht_y_oben(browser, server_modul, tmp_pa
         g = tab.werte(_LESE)
         assert g["zeile"] == "noch nicht gewählt" and g["auswahl"] == "nicht angegeben", g
         assert ANDERE["Z"] in g["knoepfe"][0] and len(g["knoepfe"]) == 2, g
+
+
+# ------------------------------------------------- Runde 2: ein Haus ohne Gelände, grosse Wand
+
+@pytest.mark.parametrize("fenster", FENSTER, ids=lambda f: f"{f[0]}x{f[1]}")
+def test_ohne_gelaende_bestaetigt_eine_grosse_wand_die_angabe_nicht_ohne_vorbehalt(
+        browser, server_modul, tmp_path, fenster):
+    """Hier ist Z falsch. Der Satz darf den Architekten nicht in der Angabe bestärken, ohne zu
+    sagen, wann die Messung täuscht und was dann zu tun ist."""
+    mappe = _mappe(tmp_path, FASSADE_OHNE_GELAENDE, up_axis="Z")
+    p = _gespeichert(mappe)
+    p["import"].update(hochachse="Y", hochachse_steht_fest=True)
+    projekt.speichere(p, mappe)
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse, *fenster) as tab:
+        g = tab.werte(_LESE)
+        assert "spricht für deine Angabe" in g["satz"], "Vorlage: die Wand täuscht die Messung"
+        assert "Hat das Modell kein Gelände, kann eine grosse Wand die Messung täuschen" in g["satz"]
+        assert "nicht aufrecht, wechsle zu Y oben." in g["satz"], g
+        assert g["knoepfe"] == ["Zu Y oben wechseln"], g
+        assert g["quer"] <= 0 and not g["ueberstand"], g
+        _keine_entwicklerworte(tab)

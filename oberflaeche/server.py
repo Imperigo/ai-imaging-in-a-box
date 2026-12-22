@@ -1552,6 +1552,7 @@ SAETZE_NICHT_MESSBAR = {
 SATZ_NICHT_LESBAR = "Die Datei liess sich dafür nicht lesen."
 SATZ_WAHL = ("Wähle, was oben ist. Rhino und SketchUp arbeiten mit Z oben, manche Exporte drehen "
              "das Modell aber auf Y oben.")
+SATZ_WAND_TAEUSCHT = "Hat das Modell kein Gelände, kann eine grosse Wand die Messung täuschen."
 #: Beim Rechnen, im Knotenbaum und am Grundriss, solange niemand gesagt hat, was oben ist.
 SATZ_ZUERST_OBEN = "Wähle zuerst unter «Modell», was oben ist. Vorher wird nicht gerechnet."
 SATZ_BAUM_OHNE_OBEN = ("Wähle zuerst unter «Modell», was oben ist. Danach steht hier, was "
@@ -1622,7 +1623,11 @@ def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
             # einzige Weg, wenn schon der Export die Achse falsch nannte. Darum steht sie da.
             saetze = [f"Gerechnet wird mit {achse} oben, wie angegeben. Beim Umwandeln wurde das "
                       f"Modell mit {fest} oben gespeichert.",
-                      "Die Messung am Gelände spricht für deine Angabe." if gemessen == achse else
+                      # OHNE GELÄNDE nimmt die Messung eine grosse Wand für die Platte und bestärkt
+                      # dann die falsche Angabe. Von der Form her ist beides nicht zu trennen.
+                      f"Die Messung am Gelände spricht für deine Angabe. {SATZ_WAND_TAEUSCHT} "
+                      f"Steht das Haus im Bild nicht aufrecht, wechsle zu {fest} oben."
+                      if gemessen == achse else
                       f"Hast du {achse} nicht bewusst gewählt, wechsle zu {fest} oben: "
                       "Sonst liegt das Haus im Bild auf der Seite."]
             return {"achse": achse, "vorschlag": None, "satz": " ".join(saetze),
@@ -1640,7 +1645,7 @@ def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
         andere = "Z" if gemessen == "Y" else "Y"
         saetze = [f"Vorschlag: {gemessen} ist oben. So liegt das Gelände im Modell flach.",
                   _hoehensatz(glb),
-                  "Hat das Modell kein Gelände, kann eine grosse Wand die Messung täuschen.",
+                  SATZ_WAND_TAEUSCHT,
                   "Gerechnet wird erst, wenn du bestätigst."]
         knoepfe = [{"achse": gemessen, "text": f"Ja, {gemessen} ist oben"},
                    {"achse": andere, "text": f"Nein, {andere} ist oben"}]
