@@ -2717,6 +2717,13 @@ def _pipeline_adapter(pipeline, eintrag, torch, *, schrittzaehler=None):
                 argumente["negative_prompt"] = karte
 
         genommen, verworfen = _vertraegliche_argumente(pipeline, argumente)
+        if (genommen.get("guidance_scale", 0.0) is None
+                and not isinstance(verworfen, _UnbelegteSignatur)):
+            # Nicht bestimmt heisst weglassen, nicht `None` übergeben (A1385): Nur dann greift die
+            # Vorgabe der Pipeline, wie der Hinweis im Bericht es sagt. FLUX.2 klein vergleicht den
+            # Wert mit einer Zahl und brach an `None` ab. Ohne lesbare Signatur ist nicht bekannt,
+            # ob es eine Vorgabe gibt; dort bleibt es beim ausdrücklichen `None`.
+            del genommen["guidance_scale"]
         hinweise = [start_satz] if start_satz else []
 
         if regler is not None and regler in verworfen:
