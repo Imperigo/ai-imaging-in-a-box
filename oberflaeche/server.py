@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import errno
 import hashlib
 import hmac
 import html
@@ -551,6 +552,105 @@ def _satz_inzwischen_geaendert(felder: list[str], jetzt: dict) -> str:
 #: Der Platzhalter, mit dem ``/api/einstellungen`` die Kette PROBEHALBER baut, wenn die Mappe keinen
 #: Prompt traegt (Generalprobe 373, S11/B9). Er wird nie gespeichert und nie gerechnet.
 PROBE_PROMPT = "Probe der Einstellungen"
+
+# ------------------------------------------------------------- Klartext statt Programmtext (A1354)
+#
+# DIE BIBLIOTHEK BEHAELT IHREN WORTLAUT: Rueckgabewert, Traceback und Pfad sind bei einem Absturz
+# die einzige Spur, und Abholer und Proben lesen sie. Uebersetzt wird hier, wo ein Mensch liest;
+# was die Bibliothek sagte, steht im Protokoll (:func:`_protokoll`).
+SATZ_PLATTE_VOLL = ("Auf der Festplatte ist kein Platz mehr. Schaffe Platz und versuche es dann noch "
+                    "einmal.")
+SATZ_NICHT_BESCHREIBBAR = ("In den Ordner der Mappe lässt sich nichts schreiben. Prüfe, ob du ihn "
+                           "ändern darfst und ob er schreibgeschützt ist.")
+SATZ_DATEI_SONST = ("Eine Datei der Mappe liess sich nicht lesen oder schreiben. Prüfe, ob der Ordner "
+                    "noch am selben Ort liegt, und versuche es noch einmal.")
+SATZ_IFC_DEFEKT = ("Die IFC-Datei ist beschädigt oder unvollständig und lässt sich nicht lesen. Gib sie "
+                   "im CAD noch einmal aus und lade sie dann neu.")
+SATZ_IFC_LEER = ("In dieser IFC-Datei steht kein Bauteil mit einer Form. Gib sie im CAD mit den "
+                 "3D-Körpern noch einmal aus und lade sie dann neu.")
+SATZ_BLENDER_GRAFIK = ("Blender kann hier nicht rechnen, weil auf diesem Rechner ein Teil der "
+                       "Grafiktreiber fehlt. Richte Blender nach der Installationsanleitung ein und "
+                       "prüfe es mit «visbox --selbsttest».")
+SATZ_BLENDER_ABSTURZ = ("Blender ist beim Rechnen abgebrochen. Rechne noch einmal. Geschieht es "
+                        "wieder, prüfe Blender mit «visbox --selbsttest».")
+SATZ_PROMPT_FEHLT = ("prompt fehlt noch. Beschreibe im Feld «prompt», was entstehen soll: Material, "
+                     "Licht und Stimmung.")
+
+_VOLL = {errno.ENOSPC, errno.EDQUOT}
+_GESPERRT = {errno.EACCES, errno.EPERM, errno.EROFS}
+#: Woran man erkennt, dass ein Satz nicht für einen Menschen geschrieben ist.
+_ROH = re.compile(r"Traceback|Errno|Warning|Exception|[A-Za-z]Error\b|[/\\]\S+[/\\]|\bCode -?\d")
+_zuletzt_protokolliert = None
+
+
+def _protokoll(text) -> None:
+    """Die Einzelheiten ins Fenster des Dienstes, dasselbe zweimal hintereinander nur einmal:
+    Die Seite sieht alle zehn Sekunden nach."""
+    global _zuletzt_protokolliert
+    if text and text != _zuletzt_protokolliert:
+        _zuletzt_protokolliert = text
+        print(f"  Protokoll: {text}", file=sys.stderr, flush=True)
+
+
+def satz_dateifehler(nummer: int | None) -> str:
+    """Drei Sätze für die Platte: voll, nicht beschreibbar, sonst."""
+    return (SATZ_PLATTE_VOLL if nummer in _VOLL else
+            SATZ_NICHT_BESCHREIBBAR if nummer in _GESPERRT else SATZ_DATEI_SONST)
+
+
+def _diagnose(text: str) -> str:
+    """Die erste Zeile unter der Überschrift, wenn sie ein Satz ist und kein Programmtext."""
+    zeilen = text.splitlines()
+    zeile = zeilen[1].strip() if len(zeilen) > 1 else ""
+    return "" if not zeile or _ROH.search(zeile) else zeile[:200].rstrip(".")
+
+
+def klartext(text: str | None) -> str | None:
+    """Ein Grund aus Bibliothek oder Kette, so wie ihn ein Architekt liest.
+
+    Übersetzt werden nur die bekannten Lagen; alles andere geht unverändert hinaus. Ein Fehler,
+    den niemand vorhergesehen hat, soll nicht hinter einem Satz verschwinden, der nichts sagt.
+    """
+    if not text:
+        return text
+    satz = None
+    nummer = re.search(r"\[Errno (\d+)\]", text)
+    if "IFC→glb fehlgeschlagen" in text:
+        diagnose = _diagnose(text)
+        satz = (SATZ_IFC_LEER if "keine Geometrie" in text else
+                f"Die IFC-Datei liess sich nicht umwandeln: {diagnose}. Gib sie im CAD noch einmal aus."
+                if diagnose and "parse" not in diagnose else SATZ_IFC_DEFEKT)
+    elif "Blender endete mit Code" in text or "Blender schrieb keinen Report" in text:
+        diagnose = _diagnose(text)
+        satz = (SATZ_BLENDER_GRAFIK if re.search(r"lib(EGL|GL|X\w*)\b", text) else
+                f"Blender konnte nicht rechnen: {diagnose}." if diagnose else SATZ_BLENDER_ABSTURZ)
+    # VERBINDUNGEN (Nummern ab 100) sind keine Dateien: Dafür passt keiner der drei Sätze.
+    elif nummer and (int(nummer[1]) < 100 or int(nummer[1]) in _VOLL):
+        satz = satz_dateifehler(int(nummer[1]))
+    if satz is None:
+        return text
+    _protokoll(text)
+    return satz
+
+
+def _satz_der_kette(fehler: BaseException) -> str:
+    """Die Absage der Kette; fehlt nur der Prompt, der Satz ohne Python-Wert."""
+    text = str(fehler)
+    return SATZ_PROMPT_FEHLT if text.startswith("prompt fehlt") else text
+
+
+def _satz_falscher_wert(glb, werte: dict) -> str:
+    """Welcher Wert keine Zahl ist: gefragt wird die Kette, Feld für Feld."""
+    for name, wert in werte.items():
+        if name in ("prompt", "up_axis") or wert is None:
+            continue
+        try:
+            kette.baue_kette(**{"glb_path": glb, "prompt": PROBE_PROMPT, "up_axis": "Y", name: wert})
+        except kette.KettenError:
+            pass
+        except (TypeError, ValueError):
+            return f"«{name}» ({wert}) passt nicht: Hier gehört eine Zahl hin. Gespeichert ist nichts."
+    return "Eine Einstellung braucht eine Zahl. Gespeichert ist nichts."
 
 #: Wo der Bau der Knotenansicht liegt. Er ist erzeugt und nicht im Repo
 #: (``cd kosmovis && npm install && npm run build``).
@@ -1493,6 +1593,33 @@ def _unterlage_hinweis(herkunft: dict):
     return None
 
 
+SATZ_GRUNDRISS_UNLESBAR = ("Die Geometrie dieser Mappe lässt sich nicht lesen, darum gibt es keinen "
+                           "Grundriss. Lade das Modell noch einmal.")
+
+
+def _satz_zum_grundriss(befund: dict) -> str:
+    """Der Vorbehalt zum Grundriss in Klartext (A1354); die Lagen sind die von ``note``.
+
+    ``note`` ist für den geschrieben, der die Geländeregel pflegt. Hier liest es, wer seinen
+    Standpunkt anklickt: Er muss wissen, was er sieht und was er an seinem Modell tun kann.
+    """
+    if not befund.get("n_knoten"):
+        return "Das Modell enthält keinen Körper, darum gibt es keinen Grundriss."
+    if not befund.get("bbox_bauwerk"):
+        return ("Im Modell ist nur Gelände zu erkennen und kein Haus, darum gibt es keinen Grundriss. "
+                "Prüfe, ob das Haus beim Export dabei war.")
+    if not befund.get("n_gelaende"):
+        return "Im Modell ist kein Gelände zu erkennen. Der Grundriss zeigt das ganze Modell."
+    if befund.get("entschieden_durch") == "form":
+        return "Das Gelände ist an seiner flachen Form erkannt. Der Grundriss zeigt nur das Haus."
+    groesster = befund.get("groesster_bauwerksknoten")
+    if groesster:
+        return (f"Der Grundriss ist vielleicht zu gross: «{groesster['name']}» ist "
+                f"{groesster['breite_m']:.0f} m breit und zählt als Teil des Hauses. Ist das Gelände, "
+                f"nenne es im CAD «Gelände» und lade das Modell noch einmal.")
+    return ""
+
+
 def grundriss(glb, up_axis) -> dict:
     """Die Hüllbox des **Bauwerks** — damit ein Mensch den Standpunkt anklicken kann.
 
@@ -1516,23 +1643,20 @@ def grundriss(glb, up_axis) -> dict:
     if not up_axis:
         return {"bbox": None, "schrumpfung": None,
                 "grund": ("Welche Achse oben ist, steht für dieses Modell nicht fest — "
-                          "ohne das lässt sich kein Grundriss zeichnen. Oben unter "
-                          "up_axis 'Y' oder 'Z' angeben.")}
+                          "ohne das lässt sich kein Grundriss zeichnen. Wähle oben unter "
+                          "«Modell», was oben ist.")}
     try:
         befund = glbbox.grundrissbox(glb, up_axis=up_axis)
-    except glbbox.GlbError as fehler:
-        # DER SATZ DER BIBLIOTHEK, unveraendert.
-        return {"bbox": None, "grund": str(fehler), "schrumpfung": None}
-    except OSError as fehler:
-        return {"bbox": None, "grund": f"Die glb liess sich nicht lesen: {fehler}",
-                "schrumpfung": None}
+    except (glbbox.GlbError, OSError) as fehler:
+        _protokoll(f"Grundriss: {type(fehler).__name__}: {fehler}")
+        return {"bbox": None, "grund": SATZ_GRUNDRISS_UNLESBAR, "schrumpfung": None}
 
     return {
         "bbox": befund.get("bbox_bauwerk"),
         # DIE SZENENBOX WIRD NICHT ERSATZWEISE GENOMMEN. Sie enthaelt das Gelaende, und
         # ein Grundriss, in dem das Bauwerk ein Fleck in einer Wiese ist, laedt zu einem
         # Standpunkt ein, der am Haus vorbeisieht.
-        "grund": befund.get("note") or "",
+        "grund": _satz_zum_grundriss(befund),
         "schrumpfung": befund.get("schrumpfung"),
     }
 
@@ -1721,7 +1845,7 @@ def sicht(ordner) -> dict:
             # FEHLT NUR, WAS OBEN IST (A1198), steht der Weg dorthin da statt des Feldnamens.
             baum_fehler = (SATZ_BAUM_OHNE_OBEN
                            if not _achse_der_mappe(einfuhr, args) and "up_axis" in str(fehler)
-                           else str(fehler))
+                           else _satz_der_kette(fehler))
         except Exception as fehler:
             # ALLES ANDERE MIT TYPNAMEN, und das ist kein Widerspruch: Ein Fehler, den
             # dieses Projekt nicht vorhergesehen hat, ist fuer niemanden geschrieben. Dann
@@ -1796,12 +1920,12 @@ def warteschlange(ordner) -> dict:
     try:
         p = json.loads(pfad.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise projekt.ProjektError(
-            f"In {ordner} liegt kein Projekt ({projekt.PROJEKTDATEI} fehlt).") from None
+        raise projekt.ProjektError(projekt.satz_kein_projekt(ordner)) from None
     except (OSError, ValueError) as fehler:
-        raise projekt.ProjektError(
-            f"Die Projektdatei liess sich nicht lesen: {fehler}.") from fehler
-    if not isinstance(p, dict) or p.get("schema") != projekt.SCHEMA:
+        raise projekt.ProjektError(projekt.satz_unlesbar(ordner, fehler)) from fehler
+    if not isinstance(p, dict):
+        raise projekt.ProjektError(projekt.satz_unlesbar(ordner))
+    if p.get("schema") != projekt.SCHEMA:
         raise projekt.ProjektError(
             f"Unbekanntes Projektformat. Diese Fassung kennt {projekt.SCHEMA!r}.")
 
@@ -2323,7 +2447,15 @@ class Flaeche(BaseHTTPRequestHandler):
         Wer einen Stacktrace liest, hört auf; wer einen Satz liest, weiss, woran er ist.
         Der Satz kommt aus der Bibliothek — sie hat ihn für einen Menschen geschrieben.
         """
+        ursache = getattr(sys.exc_info()[1], "__cause__", None)
+        if isinstance(ursache, (OSError, ValueError)):
+            _protokoll(f"{satz} Ursache: {type(ursache).__name__}: {ursache}")
         self._sende({"fehler": satz}, code)
+
+    def _dateifehler(self, fehler: OSError, davor: str = "") -> None:
+        """Die Platte hat nicht mitgemacht: eine Antwort statt einer abgerissenen Verbindung."""
+        _protokoll(f"{type(fehler).__name__}: {fehler}")
+        self._fehler(davor + satz_dateifehler(fehler.errno), 500)
 
     def end_headers(self) -> None:
         """**Keine fremde Seite zeigt diese Fläche in einem Rahmen** (A1285): Ein Klick in einem
@@ -2538,7 +2670,8 @@ class Flaeche(BaseHTTPRequestHandler):
             self._fehler(str(fehler), 404)
             return
         except OSError as fehler:
-            self._fehler(f"Das Bild liess sich nicht lesen: {fehler}", 404)
+            _protokoll(f"{type(fehler).__name__}: {fehler}")
+            self._fehler("Das Bild liess sich nicht lesen. Liegt es noch im Ordner der Mappe?", 404)
             return
 
         self.send_response(200)
@@ -3312,6 +3445,9 @@ class Flaeche(BaseHTTPRequestHandler):
             return
         except (importeur.ImporteurError, seams.SeamError, OSError,
                 subprocess.SubprocessError) as fehler:
+            if isinstance(fehler, OSError) and (fehler.errno in _VOLL | _GESPERRT):
+                self._dateifehler(fehler)
+                return
             # A1196: auch ohne Werkzeug eine ganze Antwort, mit Satz und ohne Pfad.
             self._fehler(importeur.satz_zum_fehlschlag(modell, fehler))
             return
@@ -3408,9 +3544,12 @@ class Flaeche(BaseHTTPRequestHandler):
             try:
                 kette.baue_kette(glb_path=einfuhr["glb"], **probe)
             except kette.KettenError as fehler:
-                self._fehler(str(fehler))
+                self._fehler(_satz_der_kette(fehler))
                 return
-            except TypeError as fehler:
+            except (TypeError, ValueError) as fehler:
+                if "unexpected keyword" not in str(fehler):
+                    self._fehler(_satz_falscher_wert(einfuhr["glb"], probe))
+                    return
                 # EIN UNBEKANNTER FELDNAME landet hier — `baue_kette` kennt ihn nicht.
                 # Das ist keine Programmmeldung fuer den Benutzer, sondern eine Auskunft
                 # ueber seine Eingabe, und sie wird als solche formuliert.
@@ -3436,6 +3575,9 @@ class Flaeche(BaseHTTPRequestHandler):
             return
         except projekt.ProjektError as fehler:
             self._fehler(str(fehler))
+            return
+        except OSError as fehler:
+            self._dateifehler(fehler, "Die Einstellungen sind nicht gespeichert. ")
             return
         self._sende({"gespeichert": True, "einstellungen": gemischt})
 
@@ -3534,7 +3676,7 @@ class Flaeche(BaseHTTPRequestHandler):
             self._fehler(str(fehler))
             return None
         except OSError as fehler:
-            self._fehler(f"Die Zeichnung liess sich nicht schreiben: {fehler}")
+            self._dateifehler(fehler, "Die Zeichnung ist nicht gespeichert. ")
             return None
         return {"abgelegt": True, "skizze": ziel.name, "hinweis": HINWEIS_SKIZZE_OHNE_WEG}
 
@@ -3566,6 +3708,9 @@ class Flaeche(BaseHTTPRequestHandler):
             return
         except projekt.ProjektError as fehler:
             self._fehler(str(fehler))
+            return
+        except OSError as fehler:
+            self._dateifehler(fehler, "Der Name ist nicht gespeichert. ")
             return
         self._sende({"benannt": True, "eintrag": ergebnis["eintrag"],
                      "stand_nr": ergebnis["projekt"].get("stand_nr")})
@@ -3944,7 +4089,7 @@ def _gruende(laeufe) -> str | None:
     läse sich wie acht Fehler. Verschiedene Gründe stehen alle da. ``None``: keiner.
     """
     return "; ".join(dict.fromkeys(
-        lauf["error"] for lauf in laeufe if lauf.get("error"))) or None
+        klartext(lauf["error"]) for lauf in laeufe if lauf.get("error"))) or None
 
 
 def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *,
@@ -4014,9 +4159,10 @@ def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *
             kette.KettenError) as fehler:
         # DIE FEHLER DER BIBLIOTHEK OHNE TYPNAMEN — sie sind fuer einen Menschen
         # geschrieben.
-        fehler_fuer_den_stand = str(fehler)
+        fehler_fuer_den_stand = (_satz_der_kette(fehler) if isinstance(fehler, kette.KettenError)
+                                 else klartext(str(fehler)))
     except Exception as fehler:                    # noqa: BLE001 — siehe Docstring
-        fehler_fuer_den_stand = f"{type(fehler).__name__}: {fehler}"
+        fehler_fuer_den_stand = klartext(f"{type(fehler).__name__}: {fehler}")
     finally:
         render.gib_grafikspeicher_frei()           # wirft nie
         LAUFSTAND.beende(ergebnis=ergebnis_fuer_den_stand, fehler=fehler_fuer_den_stand)

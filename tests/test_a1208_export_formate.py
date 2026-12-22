@@ -687,7 +687,8 @@ def test_der_rhino_exportweg_nennt_die_achse_und_was_beim_rechnen_anzugeben_ist(
     satz = einlass.EXPORTWEG_RHINO
     assert "Achse" in satz, satz
     assert "Z oben" in satz, "Rhinos Modellraum ist Z oben"
-    assert "up_axis" in satz, "und was beim Rechnen anzugeben ist"
+    assert "Wähle vor dem Rechnen unter «Modell», was oben ist" in satz, "und was anzugeben ist"
+    assert "«Z oben»" in satz and "«Y oben»" in satz, satz
     # Die Teile von vorher bleiben: Programm, Menü, Format, Einheit.
     for teil in ("Rhino", "Datei", "glTF", "OBJ", "Meter"):
         assert teil in satz, teil

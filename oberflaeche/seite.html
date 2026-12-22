@@ -1978,9 +1978,8 @@ function zeigeRisssatz() {
   const dx = riss.ziel[0] - riss.auge[0], dy = riss.ziel[1] - riss.auge[1];
   const weite = Math.hypot(dx, dy);
   $("risssatz").textContent =
-    `Abstand ${weite.toFixed(1)} m. «Standpunkt übernehmen» schreibt 'auge' und 'blick_auf' ` +
-    `in die Einstellungen; die Höhe des Standorts ist die Augenhöhe über der Unterkante des ` +
-    `Bauwerks.` + (riss.grund ? " " + riss.grund : "");
+    `Abstand ${weite.toFixed(1)} m. «Standpunkt übernehmen» speichert Standort und Blickziel in ` +
+    `der Mappe; der Standort liegt um die Augenhöhe über der Unterkante des Hauses.` + (riss.grund ? " " + riss.grund : "");
 }
 
 function zeigeGrundriss(d) {

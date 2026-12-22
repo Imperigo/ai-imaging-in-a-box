@@ -155,8 +155,8 @@ EXPORTWEG_RHINO = (
     "Rhino: Datei → Auswahl exportieren …, als Dateityp glTF (.glb) oder Wavefront OBJ "
     "(.obj) wählen und die Einheit Meter einstellen — beides öffnet hier direkt. Die Achse "
     "steht nicht in der Datei: Rhino schreibt sie wie im Modell, also Z oben, wenn der "
-    "Export keine andere Achse anbietet; beim Rechnen dann up_axis='Z' angeben (bei Y oben "
-    "up_axis='Y').")
+    "Export keine andere Achse anbietet. Wähle vor dem Rechnen unter «Modell», was oben ist: "
+    "«Z oben», sonst «Y oben».")
 EXPORTWEG_ANDERE = (
     "Revit, ArchiCAD und andere BIM-Programme: Datei → Exportieren → IFC. Blender: Datei → "
     "Exportieren → glTF 2.0 (.glb).")
