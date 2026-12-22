@@ -90,6 +90,14 @@ def _ersetze(adresse, inhalt, **mehr) -> dict:
     return _stand(adresse)["laden"]
 
 
+def _lade_daneben(adresse, inhalt, name) -> dict:
+    """Eine Datei laden, die anders heisst als die offene Mappe: Seit A1423 wird zuerst gefragt."""
+    frage = _lade(adresse, inhalt, name)
+    assert frage["stand"] == "fehler" and _frage(adresse)["art"] == "andere_mappe", frage
+    assert _antworte(adresse, "neue_mappe")[0] == 202
+    return _stand(adresse)["laden"]
+
+
 def _antworte(adresse, antwort, kennung=None) -> tuple[int, dict]:
     kennung = kennung or _frage(adresse)["kennung"]
     code, d = _ruf(adresse, f"knoten/modell-laden?kennung={kennung}&antwort={antwort}", b"")
@@ -195,7 +203,7 @@ def test_ein_anderes_geraet_wird_selbst_gefragt(lage, haeuser):
     """Die Frage ging an die Mappe am Mac. Lädt danach jemand am Heim-PC dieselbe Datei, war das
     keine Antwort, und umgekehrt."""
     adresse, mappe, ort = lage
-    assert _lade(adresse, haeuser[0], "Anderes.glb")["stand"] == "geladen"      # eine andere offen
+    assert _lade_daneben(adresse, haeuser[0], "Anderes.glb")["stand"] == "geladen"   # eine andere offen
     vorher = _abzug(ort)
     for koepfe in (MAC, None, MAC):
         assert _lade(adresse, haeuser[1], koepfe=koepfe)["stand"] == "fehler"
@@ -405,7 +413,7 @@ def test_eine_frage_vom_mac(lage, haeuser, antwort):
     """Beantwortet wird sie am Mac oder auf der Web-Seite. Eine neue Mappe darf nicht in die offene
     am Mac: Der Stand nennt den Mac dann nicht, also holt er sie nicht ab."""
     adresse, mappe, ort = lage
-    assert _lade(adresse, haeuser[0], "Anderes.glb")["stand"] == "geladen"      # eine andere offen
+    assert _lade_daneben(adresse, haeuser[0], "Anderes.glb")["stand"] == "geladen"   # eine andere offen
     laden = _lade(adresse, haeuser[1], koepfe=MAC)
     assert laden["stand"] == "fehler" and laden["frage"] == _frage(adresse)["kennung"]
     assert _antworte(adresse, antwort)[0] == 202
@@ -421,7 +429,7 @@ def test_eine_frage_vom_mac(lage, haeuser, antwort):
 
 def test_vom_mac_nie_in_die_mappe_die_am_heim_pc_offen_ist(lage, haeuser):
     adresse, mappe, _ = lage
-    _lade(adresse, haeuser[0], "Anderes.glb")
+    _lade_daneben(adresse, haeuser[0], "Anderes.glb")
     _lade(adresse, haeuser[1], koepfe=MAC)
     kennung = _frage(adresse)["kennung"]
     _ruf(adresse, "api/projekt?ordner=" + urllib.request.quote(str(mappe)))
@@ -444,7 +452,8 @@ def test_volle_platte_ohne_pfad_und_ohne_programmtext(
         monkeypatch.setattr(modellladen, "_abdruck", lambda _i: {"art": "voll", "summe": "x"})
     else:
         monkeypatch.setattr(modellladen.arbeitsgang, "lege_an", voll)
-    satz = _lade(adresse, haeuser[1], "Neu.glb" if stelle == "ablegen" else NAME)["satz"]
+    satz = (_lade_daneben(adresse, haeuser[1], "Neu.glb") if stelle == "ablegen"
+            else _lade(adresse, haeuser[1], NAME))["satz"]
     assert "kein Speicherplatz" in satz and "No space" not in satz and str(ort) not in satz, satz
     assert _abzug(ort) == vorher
 
