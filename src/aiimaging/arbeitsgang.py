@@ -1998,6 +1998,8 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
                    kette.ART_RENDER: kette.render_ausfuehrer(
                        schrittzaehler=lambda n: melder({"art": "schritt", "schritt": n}))}
 
+    tabelle = _mit_bildabdruck(kette.AUSFUEHRER if tabelle is None else tabelle)
+
     laeufe, gerechnet = [], []
     nicht_begonnen = 0
     zwischen_angehalten = False
@@ -2153,6 +2155,29 @@ def _haelt_an(abbrechen) -> bool:
 #: Dreimal hintereinander genau zwischen Öffnen und Speichern getroffen zu werden, wäre
 #: ein Gerät, das in Schleife schreibt; dann ist Melden die richtige Antwort.
 NACHHOLEN_HOECHSTENS = 3
+
+
+def _mit_bildabdruck(tabelle: dict) -> dict:
+    """Die Prüfung legt den Abdruck der Datei, die sie misst, zu ihrem Ergebnis (A1369).
+
+    So kommt er mit dem Urteil aus dem Zwischenspeicher und gehört auch dann zur gemessenen Datei,
+    wenn inzwischen eine andere da liegt. Wechselt die Datei während der Messung, weiss niemand, welche
+    beurteilt wurde: Dann gibt es weder Abdruck noch Urteil, und der nächste Lauf misst neu."""
+    pruefe = tabelle.get(kette.ART_QA)
+    if pruefe is None:
+        return tabelle
+
+    def mit_abdruck(*, knoten, eingaben, out_dir):
+        bild = eingaben[1].get("bild_png") if len(eingaben) > 1 else None
+        abdruck = projekt.bild_abdruck(bild) if bild else None
+        antwort = pruefe(knoten=knoten, eingaben=eingaben, out_dir=out_dir)
+        if bild and projekt.bild_abdruck(bild) != abdruck:
+            return {"status": kette.STATUS_FEHLER,
+                    "error": "Die Bilddatei wurde während der Prüfung geändert, das Urteil gilt nicht."}
+        if abdruck and isinstance(antwort, dict):
+            antwort = {**antwort, projekt.BILD_ABDRUCK: abdruck}
+        return antwort
+    return {**tabelle, kette.ART_QA: mit_abdruck}
 
 
 def _vermerke_und_speichere(p: dict, wurzel: Path, gerechnet: list, stand, *,
@@ -2437,7 +2462,9 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
             basis=felder.get(kette.FELD_BASIS),
             herkunft=herkunft,
             score=score, schwelle=schwelle, entwurf=entwurf,
-            variantengruppe=gruppe)
+            variantengruppe=gruppe,
+            abdruck=((knoten_ergebnisse.get(qa_id) or {}).get("ausgaben") or {}).get(
+                projekt.BILD_ABDRUCK))
         vermerkt += 1
         namen.append(name)
 
