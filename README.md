@@ -195,7 +195,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **21053**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **21115**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---
@@ -326,6 +326,9 @@ einem *eigenen* Environment und wird als Subprozess aufgerufen, nie in den Kern 
 ```
 python3 -m venv .venv-ifc && .venv-ifc/bin/pip install ifcopenshell trimesh numpy
 ```
+
+Ein Rhino-Leser im Projektordner `.venv-3dm` gilt nur, solange `visbox --nur-bausteine` keinen
+geholt hat; danach benutzt die Visbox den geholten, der andere bleibt unberührt liegen.
 
 **Tests laufen lassen** — sie brauchen keine GPU:
 

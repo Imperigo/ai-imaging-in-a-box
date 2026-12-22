@@ -352,6 +352,26 @@ def _leser_fehlt() -> ImporteurError:
         f"(rhino3dm {LESER_3DM_FASSUNG}, Bezugsort pypi.org). Ohne ihn geht es über die Ausgabe: {_EXPORT_3DM}")
 
 
+def _hilfe_leser(einstellung: str) -> str:
+    """Der Befehl, der bei einem unbrauchbaren Leser hilft (A1390). Eine eigene Einstellung geht vor, Holen allein änderte
+    dann nichts; ihren Namen nennt der Selbsttest, und die laufende Visbox kennt nur die alte Angabe."""
+    from aiimaging import start  # noqa: PLC0415 — nur hier gebraucht
+
+    if os.environ.get("AIIMAGING_3DM_PYTHON"):
+        return (f"im Terminal «visbox --selbsttest» eingeben; {einstellung}. Danach Visbox neu starten und die Datei noch "
+                "einmal laden, oder ")
+    holen = (f"im Terminal «{start.BEFEHL_BAUSTEINE}» eingeben" if start._bausteine_holbar() else
+             "ihn neu einrichten, wie es in HINWEIS-LIZENZEN.txt im Abschnitt «Rhino-Leser» steht,")
+    return f"{holen} und die Datei noch einmal laden, oder "
+
+
+def _leser_startet_nicht() -> ImporteurError:
+    """Am Ort des Lesers liegt kein lauffähiges Python (A1390)."""
+    grund = ": Eine eigene Einstellung nennt einen falschen Ort" if os.environ.get("AIIMAGING_3DM_PYTHON") else ""
+    return _fehlschlag_3dm(f"Der Rhino-Leser startet nicht{grund}.",
+                           _hilfe_leser("er sagt, welche Angabe zu berichtigen oder zu entfernen ist"))
+
+
 def finde_3dm_python() -> str:
     """Das Python des 3DM-Lesers: Einstellung, dann der Ordner der Bausteine, dann das Projekt.
 
@@ -362,7 +382,10 @@ def finde_3dm_python() -> str:
         return env
     from aiimaging import bausteine  # noqa: PLC0415 — nur hier gebraucht
 
-    for kandidat in (bausteine.datenordner() / "visbox" / "bausteine" / "3dm-venv" / "bin" / "python",
+    ordner = bausteine.datenordner() / "visbox" / "bausteine"
+    if not (ordner / "3dm-venv").exists():   # ein abgebrochener Wechsel lässt den fertigen Leser daneben liegen (A1390)
+        bausteine.rhino_aufraeumen(ordner)
+    for kandidat in (ordner / "3dm-venv" / "bin" / "python",
                      Path(__file__).resolve().parents[2] / ".venv-3dm" / "bin" / "python"):
         if kandidat.exists():
             return str(kandidat)
@@ -405,9 +428,7 @@ def _rhino_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict:
                               "abgebrochen.", "ein kleineres Modell speichern, zum Beispiel ohne "
                               "Möblierung, oder ") from fehler
     except OSError as fehler:
-        raise _fehlschlag_3dm("Der Rhino-Leser startet nicht; er ist eingestellt, aber nicht vollständig "
-                              "eingerichtet.", "ihn neu einrichten (HINWEIS-LIZENZEN.txt, Abschnitt "
-                              "«Rhino-Leser»), oder ") from fehler
+        raise _leser_startet_nicht() from fehler
     finally:
         Path(f"{ziel}.teil").unlink(missing_ok=True)    # ein abgebrochener Lauf lässt nichts liegen
     platte = {errno.ENOSPC: "Der Speicherplatz ist voll", errno.EACCES: "Visbox hat dort keine Rechte",
@@ -428,8 +449,8 @@ def _rhino_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict:
     if fall == "leser":
         raise _leser_fehlt()
     if fall == "leser_alt":
-        raise _fehlschlag_3dm("Der eingerichtete Rhino-Leser ist zu alt.", f"Fassung {LESER_3DM_FASSUNG} "
-                              "einrichten (HINWEIS-LIZENZEN.txt, Abschnitt «Rhino-Leser»), oder ")
+        raise _fehlschlag_3dm(f"Der eingerichtete Rhino-Leser ist zu alt, Visbox braucht Fassung {LESER_3DM_FASSUNG}.",
+                              _hilfe_leser("er sagt, welche eigene Einstellung auf den alten Leser zeigt"))
     if fall == "speicher":
         raise _fehlschlag_3dm("Diese Rhino-Datei ist zu gross für den Speicher dieses Rechners.",
                               "andere Programme schliessen, in einer Kopie der Datei feine Netze löschen "
