@@ -405,9 +405,10 @@ def _eigener_rest(datei: Path, name: str, mappe: Path) -> bool:
         if name == "modell_import.json":
             if _ist_anfang(datei, mappe / name):
                 return True
+            # Sonst nur eine Absage. Ein Bericht, in dem irgendetwas anderes steht, bleibt.
             inhalt = json.loads(datei.read_text(encoding="utf-8"))
-            return (isinstance(inhalt, dict) and {"status", "glb_path"} <= inhalt.keys()
-                    and (inhalt["glb_path"] is None or Path(inhalt["glb_path"]).resolve() == glb.resolve()))
+            return (inhalt.keys() == {"status", "glb_path", "error"} and inhalt["status"] == "error"
+                    and inhalt["glb_path"] is None)
         if name in _FESTE_NAMEN:
             return _ist_anfang(datei, glb) or _vor_den_merkmalen(datei, glb)
         if re.fullmatch(r"tmp\w{8}\.tmp", name):                 # die Projektdatei, bevor sie so heisst
@@ -434,7 +435,7 @@ def _ist_anfang(alt: Path, neu: Path, ab_alt: int = 0, ab_neu: int = 0) -> bool:
 def _vor_den_merkmalen(alt: Path, neu: Path) -> bool:
     """Der IFC-Umwandler schreibt die glb zweimal: ganz, dann mit Merkmalen an Knoten und Materialien
     (``ifc_to_glb_runner.glb_nachtragen``). Ob ``alt`` die erste ist, ganz oder irgendwo abgebrochen."""
-    koepfe, stellen = [], []
+    koepfe, stellen, offen = [], [], 0
     for datei in (alt, neu):
         with datei.open("rb") as d:
             anfang = d.read(20)
@@ -442,30 +443,30 @@ def _vor_den_merkmalen(alt: Path, neu: Path) -> bool:
             if anfang[:4] != b"glTF" or anfang[16:20] != b"JSON":
                 return False
             text = d.read(min(laenge, datei.stat().st_size))
-            halb = datei == alt and len(text) < laenge
-            koepfe.append(json.loads(_ergaenzt(text.decode("utf-8", "ignore")) if halb else text))
-            if datei == alt:
-                abgebrochen = halb
-            stellen.append(20 + laenge)
-    if any("extras" in k for k in [*(koepfe[0].get("nodes") or []), *(koepfe[0].get("materials") or [])]):
-        return False                                             # trägt schon Merkmale und ist doch eine andere
-    for kopf in koepfe:
-        kopf.pop("extensionsUsed", None)
-        for knoten in kopf.get("nodes") or []:
-            knoten.pop("extras", None)
-        for stoff in kopf.get("materials") or []:
-            if "name" in stoff:
-                stoff["name"] = str(stoff["name"]).split("\0")[0]
-            (stoff.get("pbrMetallicRoughness") or {}).pop("roughnessFactor", None)
-            for feld in ("extras", "extensions", "alphaMode"):
-                stoff.pop(feld, None)
-    if abgebrochen:
-        return _steckt_in(*koepfe)
-    return koepfe[0] == koepfe[1] and _ist_anfang(alt, neu, *stellen)
+        if datei == alt and len(text) < laenge:
+            text, offen = _ergaenzt(text.decode("utf-8", "ignore"))
+        koepfe.append(json.loads(text))
+        stellen.append(20 + laenge)
+    # Zurückgerechnet wird nur an der neuen. Was an der alten anders ist, hat jemand anderes geschrieben (R2).
+    erste, zweite = koepfe
+    for knoten in zweite.get("nodes") or []:
+        knoten.pop("extras", None)
+    for stoff in zweite.get("materials") or []:
+        stoff.pop("extras", None)
+        if stoff.pop("extensions", None):                        # Glas: vorher matt und ohne Durchlass
+            stoff.pop("alphaMode", None)
+            stoff["pbrMetallicRoughness"]["roughnessFactor"] = 1.0
+            zweite.pop("extensionsUsed", None)
+    for stoff in erste.get("materials") or []:
+        if "name" in stoff:                                      # der zweite «Glas» heisst vorläufig «Glas\0» und Zahl
+            stoff["name"] = re.sub(r"\0[0-9]+\Z", "", stoff["name"])
+    if offen:
+        return _steckt_in(erste, zweite, offen)
+    return erste == zweite and _ist_anfang(alt, neu, *stellen)
 
 
-def _ergaenzt(text: str) -> str:
-    """Ein mitten abgebrochenes JSON bis zum letzten ganzen Eintrag, mit den fehlenden Klammern."""
+def _ergaenzt(text: str) -> tuple[str, int]:
+    """Ein mitten abgebrochenes JSON bis zum letzten ganzen Eintrag, mit den fehlenden Klammern, und wie viele."""
     offen, ende, klammern = [], 0, ""
     for z in re.finditer(r'"(?:[^"\\]|\\.)*"|[\[\]{},]', text):
         if z[0] in "[{":
@@ -474,16 +475,21 @@ def _ergaenzt(text: str) -> str:
             offen.pop()
         elif z[0] == ",":
             ende, klammern = z.start(), "".join(reversed(offen))
-    return text[:ende] + klammern
+    return text[:ende] + klammern, len(klammern)
 
 
-def _steckt_in(teil, ganzes) -> bool:
-    """Ob ``teil`` der Anfang von ``ganzes`` ist: jeder Eintrag gleich, am Ende dürfen welche fehlen."""
-    if isinstance(teil, dict) and isinstance(ganzes, dict):
-        return all(k in ganzes and _steckt_in(w, ganzes[k]) for k, w in teil.items())
-    if isinstance(teil, list) and isinstance(ganzes, list):
-        return len(teil) <= len(ganzes) and all(map(_steckt_in, teil, ganzes))
-    return teil == ganzes
+def _steckt_in(teil, ganzes, offen: int) -> bool:
+    """Ob ``teil`` der Anfang von ``ganzes`` ist. Fehlen darf nur etwas, wo abgebrochen wurde: in den
+    ``offen`` äussersten Klammern, jeweils hinter dem letzten Eintrag. Alles davor ist gleich."""
+    if not offen:
+        return teil == ganzes
+    if type(teil) is not type(ganzes):
+        return False
+    if isinstance(teil, list):
+        teil, ganzes = dict(enumerate(teil)), dict(enumerate(ganzes))
+    *davor, letzter = teil
+    return (teil.keys() <= ganzes.keys() and all(teil[k] == ganzes[k] for k in davor)
+            and _steckt_in(teil[letzter], ganzes[letzter], offen - 1))
 
 
 def angefangen(mappe) -> dict | None:
