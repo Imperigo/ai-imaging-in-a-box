@@ -19,6 +19,11 @@ FENSTER = "Karte des Assistenten"
 #: Die Höhe des Fensters kommt spät bei der Legende an (wie auf einem ausgelasteten Rechner).
 HOEHE_SPAET = """const R = window.ResizeObserver;
 window.ResizeObserver = class extends R { constructor(f) { super((...a) => setTimeout(() => f(...a), 1500)); } };"""
+#: Runde 2: Die Höhe kommt erst an, wenn der Browser dreissig Bilder gezeichnet hat. Seine Uhr läuft beim Warten im
+#: Zeitraffer; eine Frist nach ihr war nach drei Bildern vorbei, und unter Last kam die Höhe später.
+BILDER_SPAET = """const R = window.ResizeObserver;
+const nach = (n, f) => n ? requestAnimationFrame(() => nach(n - 1, f)) : f();
+window.ResizeObserver = class extends R { constructor(f) { super((...a) => nach(30, () => f(...a))); } };"""
 #: Die Höhe kommt nie an: Die Legende bliebe für immer unter dem Fenster.
 HOEHE_NIE = "window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };"
 _VORSCHLAG = """let ki;
@@ -41,7 +46,8 @@ def _pruefe(tmp_path, skript: str) -> dict:
     return probe.pruefe(bau)
 
 
-@pytest.mark.parametrize("skript", [HOEHE_SPAET, FENSTER_SPAET], ids=["Höhe spät", "Fenster spät"])
+@pytest.mark.parametrize("skript", [HOEHE_SPAET, BILDER_SPAET, FENSTER_SPAET],
+                         ids=["Höhe spät", "Höhe nach 30 Bildern", "Fenster spät"])
 def test_ein_spaetes_fenster_wird_abgewartet_und_mitgemessen(tmp_path, skript):
     ergebnis = _pruefe(tmp_path, skript)
     assert ergebnis["fehler"] == []

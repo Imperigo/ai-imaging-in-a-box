@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 WURZEL = Path(__file__).resolve().parents[1]
@@ -73,6 +74,10 @@ _SKRIPT = r"""
 const FLAECHEN = __FLAECHEN__, INHALTE = __INHALTE__, ZOOMSTUFEN = __ZOOMSTUFEN__;
 const warte = (ms) => new Promise((r) => setTimeout(r, ms));
 async function bis(fn, ms) { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = fn(); if (v) return v; await warte(50); } return null; }
+// IN ECHTER ZEIT (A1419 Runde 2): Die Uhr der Seite laeuft unter --virtual-time-budget im Zeitraffer, zwanzig
+// Sekunden sind dann nach drei gezeichneten Bildern vorbei. Solange eine Anfrage offen ist, steht sie; darum
+// fragt jeder Zug den Pruefserver, der nach 50 ms antwortet, und beide Uhren ruecken gleich weit vor.
+async function bisEcht(fn, ms) { for (let t = 0; t <= ms; t += 50) { const v = fn(); if (v) return v; await fetch('/warte', { cache: 'no-store' }); await warte(50); } return null; }
 (async () => {
   const aus = { fehler: [], geprueft: 0, stufen: [], flaechen: [], ausgelassen: [] };
   try {
@@ -97,20 +102,20 @@ async function bis(fn, ms) { const t0 = Date.now(); while (Date.now() - t0 < ms)
     // das Fenster selbst zu spaet, fehlte es still unter den Flaechen. Bleibt es aus, ist das ein Fehler.
     {
       const FRIST = 20000;
-      if (!(await bis(() => W.visboxKi && W.visboxWirt && W.visboxWirt.lage, FRIST))) throw new Error('Die Bruecke zum Assistenten meldet sich nicht, gemessen wurde nichts');
+      if (!(await bisEcht(() => W.visboxKi && W.visboxWirt && W.visboxWirt.lage, FRIST))) throw new Error('Die Bruecke zum Assistenten meldet sich nicht, gemessen wurde nichts');
       W.visboxWirt.lage({ claude: { verbunden: true } });
       const l = await W.visboxKi.rufe({ kennung: 'UL-1', werkzeug: 'graph_lesen', argumente: {} }, 'karte');
       const g = JSON.parse(l.sofort.text).graphen[0];
       const prompt = g.knoten.find((k) => k.typ === 'prompt');
       if (prompt) await W.visboxKi.rufe({ kennung: 'UL-2', werkzeug: 'vis_nodeParametrieren', argumente: { graphId: g.graphId, nodeId: prompt.nodeId, params: { text: 'Probe' } } }, 'karte');
-      if (!(await bis(() => doc.querySelector('[data-testid="claude-vorschlag"]'), FRIST))) throw new Error('Das Fenster des Assistenten erschien nicht, gemessen wurde nichts');
+      if (!(await bisEcht(() => doc.querySelector('[data-testid="claude-vorschlag"]'), FRIST))) throw new Error('Das Fenster des Assistenten erschien nicht, gemessen wurde nichts');
       // Die Seite meldet die Hoehe des Stapels unten links selbst (fusszone.ts, Oberkante plus 8 px).
       const gemeldet = () => {
         const oben = doc.querySelector('[data-testid="claude-anschluss"]').getBoundingClientRect().top;
         const wert = parseFloat(doc.documentElement.style.getPropertyValue('--claude-stapel'));
         return Math.abs(wert - (W.innerHeight - oben + 8)) <= 1;
       };
-      if (!(await bis(gemeldet, FRIST))) throw new Error('Das Fenster des Assistenten steht, aber die Seite meldet seine Hoehe nicht, gemessen wurde nichts');
+      if (!(await bisEcht(gemeldet, FRIST))) throw new Error('Das Fenster des Assistenten steht, aber die Seite meldet seine Hoehe nicht, gemessen wurde nichts');
     }
     const sichtbar = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && W.getComputedStyle(e).visibility !== 'hidden'; };
     for (const fl of FLAECHEN) {
@@ -207,6 +212,14 @@ def chromium() -> str:
 class _Leise(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args) -> None:  # noqa: D401 - kein Zugriffsprotokoll im Testlauf
         pass
+
+    def do_GET(self) -> None:  # noqa: N802 - Name der Basisklasse
+        if self.path == "/warte":  # siehe bisEcht im Skript
+            time.sleep(0.05)
+            self.send_response(204)
+            self.end_headers()
+            return
+        super().do_GET()
 
 
 def pruefe(bau: Path = BAU, browser: str | None = None) -> dict:
