@@ -36,6 +36,13 @@ Naht weiter.
 Fehlt der zweite Ordner, wird er uebersprungen und der erste Durchgang laeuft weiter.
 Wer den MCP-Einlass nicht benutzt, merkt vom Schalter nichts.
 
+**Wohin die Bilder gehen.** Der Dienst schreibt sie mit `--out-wurzel` in einen festen Ordner, und kein
+Auftrag ändert das. Wer den Abholer ohne diesen Schalter von Hand startet: In der eigenen Ablage
+(`--eigener-store`) bestimmt dann der Auftrag mit `out_dir` den Ort. Diese Ablage darum nicht mit anderen
+teilen. In der Ablage der Brücke rechnet er ohne den Schalter im Ordner des Auftrags selbst: Wer dort
+schreiben darf, kann die Bilder mit einer Verknüpfung umlenken. Aufträge mit Skizze rechnen immer dort.
+Teile die Ablage darum nur mit Leuten, denen du den Rechner anvertraust.
+
 ## Die eine Entscheidung, die im Dienst steckt
 
 `--fremde-freigabe` macht die Freigabe der fremden Brücke **stehend**. Das ist ein

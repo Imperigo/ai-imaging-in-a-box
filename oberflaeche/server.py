@@ -122,7 +122,6 @@ import struct
 import subprocess
 import tempfile
 import threading
-import unicodedata
 import urllib.parse
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -137,7 +136,8 @@ import inspect                                                  # noqa: E402
 import aiimaging                                                # noqa: E402
 from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts,  # noqa: E402
                        geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur,
-                       kameras, kette, knotenweg, kopplung, mappenpaket, modellladen, projekt, render, seams)
+                       kameras, kette, knotenweg, kopplung, kosmo_szene, mappenpaket, modellladen,
+                       projekt, render, seams)
 
 #: Nur die eigene Maschine. Siehe Modulkopf.
 VORGABE_ADRESSE = "127.0.0.1"
@@ -2547,24 +2547,10 @@ PFAD_EINSTELLUNGEN = tuple(feld for felder in kette.EINGABEDATEIEN.values() for 
 
 
 def _kameraname_mangel(name: str, nummer: int) -> str | None:
-    """Warum aus diesem Kameranamen kein Ordner in der Mappe werden kann, als Satz (A1471).
-
-    «A: Eingang» ist ein gewöhnlicher Name, «C:Neu» sieht aus wie ein Laufwerk. Unter Windows wäre auch
-    das erste eines; das sieht der Vergleich mit ``Path``.
-    """
-    if len(name) > 100 or len(name.encode("utf-8", "replace")) > 200:     # Der Dateiname wird länger.
-        grund = "ist zu lang. Erlaubt sind 100 Zeichen, bei vielen Sonderzeichen weniger"
-    elif "/" in name or "\\" in name:
-        grund = "enthält einen Schrägstrich («/» oder «\\»)"
-    elif any(unicodedata.category(z) in ("Cc", "Cs") for z in name):
-        grund = "enthält ein unsichtbares Steuerzeichen, etwa einen Zeilenumbruch"
-    elif name.strip() in (".", ".."):
-        grund = "besteht nur aus Punkten"
-    elif Path(name).name != name or re.match(r"[A-Za-z]:\S", name):
-        grund = "beginnt mit einem Laufwerk wie «C:»"
-    else:
-        return None
-    return f"Der Name der {nummer}. Kamera {grund}. Benenne sie um und schick den Auftrag noch einmal."
+    """Der Satz zu :func:`kosmo_szene.kameraname_mangel`. Er nennt die Nummer, nie den Namen (A1471)."""
+    grund = kosmo_szene.kameraname_mangel(name)
+    return grund and (f"Der Name der {nummer}. Kamera {grund}. Benenne sie um und schick den Auftrag "
+                      f"noch einmal.")
 
 
 def _liegt_in(datei: Path, ordner: Path) -> bool:

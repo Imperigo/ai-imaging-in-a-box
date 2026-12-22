@@ -1246,9 +1246,9 @@ def _leser_3dm(quelle, ziel, berichtpfad, grenze=0):
     gesamt = 28 + len(text) + len(binaer)
     if gesamt >= 2 ** 32:
         return melde(status="fehler", fall="zu_gross", error=None, **grunddaten)
-    vorlaeufig = ziel + ".teil"
+    vorlaeufig = f"{ziel}.{os.urandom(8).hex()}.teil"       # neu und exklusiv: nie durch einen Verweis (A1491)
     try:
-        with open(vorlaeufig, "wb") as datei:
+        with open(vorlaeufig, "xb") as datei:
             datei.write(struct.pack("<4sIIII", b"glTF", 2, gesamt, len(text), 0x4E4F534A) + text)
             datei.write(struct.pack("<II", len(binaer), 0x004E4942))
             datei.write(binaer)

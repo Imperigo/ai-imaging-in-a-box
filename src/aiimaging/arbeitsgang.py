@@ -212,7 +212,8 @@ def _importeintrag(modell, bericht: dict, wurzel: Path, *, melder=None, _starte=
     }
 
 
-#: Wohin :func:`ersetze_modell` die neue glb zuerst schreibt — neben die alte, nicht darüber.
+#: Wohin :func:`ersetze_modell` die neue glb zuerst schreibt — neben die alte, nicht darüber. Jedes
+#: Mal mit einer eigenen Kennung im Namen, damit dort kein Verweis bereitliegen kann (A1491).
 ZWISCHEN_GLB = ".modell-neu.glb"
 #: Unter diesem Vorsatz wartet, was am Ort der neuen glb lag, samt der Nummer seiner Fassung und dem
 #: Zeichen der Laufsperre. Steht in ``projekt.json`` noch dieselbe Nummer, wurde nicht gespeichert.
@@ -271,7 +272,7 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
     """
     wurzel = Path(wurzel)
     sperre = _nimm_sperre(wurzel)
-    zwischen = wurzel / ZWISCHEN_GLB
+    zwischen = wurzel / ZWISCHEN_GLB.replace(".glb", f"-{secrets.token_hex(8)}.glb")
     try:
         auf = projekt.oeffne(wurzel)
         p = auf["projekt"]
@@ -317,7 +318,7 @@ def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _star
     neu = {}
     if umgewandelt:
         # DIE NEUE GLB AN IHREN ORT, samt dem, was der Weg daneben geschrieben hat (Importbericht).
-        vorsatz = ZWISCHEN_GLB.removesuffix(".glb")
+        vorsatz = Path(bericht["glb_path"]).stem
         neu = {datei: wurzel / datei.name.replace(vorsatz, "modell", 1)
                for datei in sorted(wurzel.glob(vorsatz + "*"))}
     # EINE DURCHGEREICHTE GLB ERSETZT EINE UMGEWANDELTE: Die alte `modell.glb` waere danach ein
