@@ -57,13 +57,15 @@ Regel 4: Alles hier ist aus reinem Python aufrufbar, ohne Oberfläche.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 from aiimaging import einlass, konversionstreue, seams
 
 __all__ = [
     "FASSUNGSABHAENGIG", "FORMATE_BLENDER", "ImporteurError", "WEGE", "WEG_BLENDER", "WEG_DURCHGEREICHT",
-    "WEG_IFC", "importiere", "kann_importieren", "weg_fuer_endung",
+    "WEG_IFC", "importiere", "kann_importieren", "satz_zum_fehlschlag", "weg_fuer_endung",
 ]
 
 
@@ -350,3 +352,50 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
 
     return _erfolg(glb=ziel, weg=weg, quelle=quelle, befund=befund,
                    bericht=bericht, hinweise=hinweise, treue=treue)
+
+
+def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
+    """Der Satz fürs Anlegen, wenn die Umwandlung gar nicht zu einem Bericht kam.
+
+    Er nennt das fehlende Teil und den nächsten Schritt und **keinen Plattenpfad**: Die
+    Meldungen aus :mod:`aiimaging.seams` tragen Pfade und Tracebacks. Ob das Werkzeug
+    fehlt, wird hier nachgesehen statt aus dem Fehlertext geraten.
+    """
+    teil, finde = {
+        WEG_IFC: ("IFC-Umgebung", seams.finde_ifc_python),
+        WEG_BLENDER: ("Blender", seams.finde_blender),
+    }.get(weg_fuer_endung(Path(modell).suffix), (None, None))
+    if finde is not None:
+        try:
+            vorhanden = shutil.which(finde()) is not None
+        except seams.SeamError:
+            vorhanden = False
+        if not vorhanden:
+            womit = ("die IFC-Umgebung nach der Installationsanleitung einrichten "
+                     "(unter Linux «./install-linux.sh --bausteine»)"
+                     if teil == "IFC-Umgebung" else
+                     "Blender nach der Installationsanleitung installieren")
+            return (f"{teil} fehlt, darum lässt sich diese Datei nicht umwandeln. "
+                    f"Nächster Schritt: {womit} und mit «visbox --selbsttest» prüfen.")
+    satz = str(fehler)
+    if isinstance(fehler, ImporteurError) and not any(
+            z in satz for z in ("/", "\\", "Traceback", "\n")):
+        return satz  # schon ein Satz ohne Pfad, etwa «Blender konnte x nicht lesen: …»
+    pruefen = "Nächster Schritt: die Einrichtung mit «visbox --selbsttest» prüfen"
+    if isinstance(fehler, subprocess.TimeoutExpired):
+        return f"Die Umwandlung hat ihr Zeitlimit überschritten. {pruefen}."
+    if isinstance(fehler, OSError) or teil is None:
+        ursache = getattr(fehler, "strerror", None) or type(fehler).__name__
+        return (f"Anlegen ist beim Lesen oder Schreiben gescheitert ({ursache}). "
+                f"{pruefen}, dazu Rechte und freien Platz des Projektordners.")
+    # Die erste Zeile unter der Überschrift ist die Diagnose des Runners; sie kommt nur
+    # mit, wenn sie weder Pfad noch Traceback ist.
+    zeilen = str(fehler).splitlines()
+    diagnose = zeilen[1].strip() if len(zeilen) > 1 else ""
+    if not diagnose or any(z in diagnose for z in ("/", "\\", "Traceback", "File \"")):
+        diagnose = ""
+    else:
+        diagnose = f" Befund: {diagnose[:200].rstrip('.')}."
+    womit = "IFC-Umgebung" if teil == "IFC-Umgebung" else teil
+    return (f"Die Umwandlung mit {womit} ist gescheitert.{diagnose} {pruefen} "
+            f"und die Datei im CAD neu ausgeben.")

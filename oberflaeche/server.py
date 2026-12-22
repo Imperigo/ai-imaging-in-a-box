@@ -50,6 +50,7 @@ import shutil
 import os
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -67,7 +68,7 @@ import inspect                                                  # noqa: E402
 import aiimaging                                                # noqa: E402
 from aiimaging import (arbeitsgang, assistent, geraetebuch, glbbox, heimnetz,  # noqa: E402
                        heimstand, importeur, kette, knotenweg, kopplung, mappenpaket,
-                       modellladen, projekt, render)
+                       modellladen, projekt, render, seams)
 
 #: Nur die eigene Maschine. Siehe Modulkopf.
 VORGABE_ADRESSE = "127.0.0.1"
@@ -2789,13 +2790,23 @@ class Flaeche(BaseHTTPRequestHandler):
         if not ordner or not modell:
             self._fehler("Es fehlt der Projektordner oder die Modelldatei.")
             return
+        if not (isinstance(ordner, str) and isinstance(modell, str)
+                and isinstance(wunsch.get("einstellungen") or {}, dict)
+                and "\0" not in ordner + modell):
+            self._fehler("Ordner und Modell sind Text ohne Nullzeichen, "
+                         "Einstellungen ein Objekt.")
+            return
         try:
             ergebnis = arbeitsgang.lege_an(
                 Path(ordner), Path(modell), name=wunsch.get("name"),
                 einstellungen=wunsch.get("einstellungen") or {})
-        except (arbeitsgang.ArbeitsgangError, projekt.ProjektError,
-                importeur.ImporteurError) as fehler:
+        except (arbeitsgang.ArbeitsgangError, projekt.ProjektError) as fehler:
             self._fehler(str(fehler))
+            return
+        except (importeur.ImporteurError, seams.SeamError, OSError,
+                subprocess.SubprocessError) as fehler:
+            # A1196: auch ohne Werkzeug eine ganze Antwort, mit Satz und ohne Pfad.
+            self._fehler(importeur.satz_zum_fehlschlag(modell, fehler))
             return
         # ABGELEHNT IST KEIN FEHLER, sondern ein Befund — und er steht im Projekt. Ihn
         # hier zu einem Fehler zu machen hiesse, dem Benutzer die Mappe wegzunehmen, in
