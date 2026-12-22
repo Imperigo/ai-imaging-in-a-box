@@ -21,6 +21,7 @@ from aiimaging import bericht_pdf, projekt
 from conftest import _mini_png
 from test_a0851_klick_zum_bild import (  # noqa: F401
     _Flaeche, _mappe_mit, browser, server_modul)
+from test_a1299_bericht_tempo import _png
 import test_a1210_bericht_pdf as a1210
 
 #: Wörter, die ein Urteil behaupten. «NICHT GEPRÜFT» wäre keines, kommt hier aber auch nicht vor.
@@ -204,8 +205,8 @@ def test_eine_fehlende_unterlage_steht_nicht_als_bestanden_da(server_modul, mapp
 
 
 def test_ein_bild_das_sich_nicht_laden_laesst_traegt_kein_urteil(server_modul, mappe, tab):  # noqa: F811
-    """Die Datei ist da, aber kein Bild (0 Byte nach einem Absturz), oder sie ging eben weg."""
-    (mappe / _namen(mappe)[1]).write_bytes(b"")
+    """Der Server hält die Datei für heil, der Browser lehnt sie ab, oder sie ging eben weg."""
+    (mappe / _namen(mappe)[1]).write_bytes(_png(0, 8, 2, 8, b"kein Strom"))
     with _Flaeche(server_modul, mappe) as adresse:
         tab.gehe(adresse)
         tab.warte_auf(FERTIG)

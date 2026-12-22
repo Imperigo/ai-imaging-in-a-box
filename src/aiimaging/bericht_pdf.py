@@ -50,6 +50,7 @@ import re
 import struct
 import sys
 import tempfile
+import time
 import zlib
 from pathlib import Path
 
@@ -167,6 +168,7 @@ class _Seite:
         self.ops: list[bytes] = []
         self.y = _HOEHE - _RAND
         self.bild: str | None = None   # Name der Bildressource, wenn es eine gibt
+        self.ohne: str | None = None   # "fehlt" oder "unlesbar", wenn es kein Bild gibt
 
     def platz(self) -> float:
         return self.y - _UNTEN
@@ -254,6 +256,100 @@ def _png_direkt(pfad: Path) -> dict | None:
         return None
     return {"breite": breite, "hoehe": hoehe, "kanaele": kanaele, "daten": bytes(idat),
             "alpha": None, "direkt": True}
+
+
+#: Schon geprüfte Bilddateien: Pfad → (Grösse, Zeiten, Nummer) und das Ergebnis.
+_GEPRUEFT: dict[str, tuple] = {}
+
+
+def bild_mangel(pfad) -> str | None:
+    """Warum diese Datei kein heiles Bild ist, oder ``None`` (A1374).
+
+    Erkannt wird am Inhalt, nicht an der Endung. PNG: Kopf, Bilddaten, Schlussblock und die
+    Prüfsumme jedes tragenden Blocks; das fängt leere, abgeschnittene und beschädigte Dateien.
+    JPEG und WebP: Anfang und Ende. Entpackt wird nicht, damit eine Mappe mit vielen Bildern
+    schnell aufgeht. Aus demselben Grund gilt ein Ergebnis, solange sich die Datei nicht ändert.
+    """
+    try:
+        s = os.stat(pfad)
+        stand = (s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino)
+        alt = _GEPRUEFT.get(str(pfad))
+        if alt is not None and alt[0] == stand:
+            return alt[1]
+        mangel = _inhalt_mangel(Path(pfad).read_bytes())
+    except OSError:
+        return "die Datei lässt sich nicht lesen"
+    # EINE EBEN GESCHRIEBENE Datei wird nicht gemerkt: Sie kann sich im selben Takt der Uhr
+    # noch einmal ändern, und Grösse und Zeit sähen gleich aus.
+    if abs(time.time_ns() - max(s.st_mtime_ns, s.st_ctime_ns)) > 2_000_000_000:
+        if len(_GEPRUEFT) >= 5000:
+            _GEPRUEFT.clear()
+        _GEPRUEFT[str(pfad)] = (stand, mangel)
+    return mangel
+
+
+def _inhalt_mangel(daten: bytes, *, entpacken: bool = False) -> str | None:
+    from aiimaging import bildlesen  # noqa: PLC0415
+
+    kaputt = "die Datei ist abgeschnitten oder beschädigt"
+    if not daten:
+        return "die Datei ist leer"
+    if daten[:2] == b"\xff\xd8":                       # JPEG: nach den Bilddaten das Ende
+        return None if daten.rfind(b"\xff\xd9") > daten.rfind(b"\xff\xda") > 0 else kaputt
+    if daten[:4] == b"RIFF" and daten[8:12] == b"WEBP":
+        return None if len(daten) >= 8 + int.from_bytes(daten[4:8], "little") else kaputt
+    if daten[:8] != bildlesen.PNG_SIGNATUR:
+        return kaputt if bildlesen.PNG_SIGNATUR.startswith(daten[:8]) else "die Datei ist kein Bild"
+    sicht, p, gesehen, idat = memoryview(daten), 8, set(), bytearray()
+    while p + 12 <= len(daten):
+        laenge, typ = int.from_bytes(sicht[p:p + 4], "big"), bytes(sicht[p + 4:p + 8])
+        ende = p + 12 + laenge
+        if ende > len(daten) or (not gesehen and typ != b"IHDR"):
+            return kaputt
+        # Klein geschriebene Blöcke sind Beiwerk; ein Browser zeigt das Bild auch ohne sie.
+        if typ[:1].isupper() and zlib.crc32(sicht[p + 4:ende - 4]) != int.from_bytes(
+                sicht[ende - 4:ende], "big"):
+            return kaputt
+        gesehen.add(typ)
+        if typ == b"IDAT" and entpacken:
+            idat += sicht[p + 8:ende - 4]
+        if typ == b"IEND":
+            if b"IDAT" not in gesehen:
+                return kaputt
+            if entpacken:
+                return None if _strom_ganz(daten, idat) else kaputt
+            return None
+        p = ende
+    return kaputt
+
+
+def _strom_ganz(daten: bytes, idat) -> bool:
+    """Ob der gepackte Strom eines PNG aufgeht und so viele Zeilen gibt, wie der Kopf sagt."""
+    breite, hoehe, bit, farbtyp, _k, _f, verschraenkt = struct.unpack(">IIBBBBB", daten[16:29])
+    kanaele = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(farbtyp)
+    if not (breite and hoehe and kanaele):
+        return False
+    zeile = 1 + (breite * kanaele * bit + 7) // 8
+    # Verschränkt liegen sieben Teilbilder hintereinander; ihre Länge rechnet hier niemand nach.
+    erwartet = 1 if verschraenkt else hoehe * zeile
+    if erwartet > 1100 * len(idat):                     # mehr gibt zlib nicht her
+        return False
+    entpacker = zlib.decompressobj()
+    try:
+        roh = entpacker.decompress(idat)
+    except zlib.error:
+        return False
+    return entpacker.eof and len(roh) >= erwartet and (
+        bool(verschraenkt) or max(roh[:erwartet:zeile]) <= 4)
+
+
+def _ist_kaputt(pfad: Path) -> bool:
+    """Ob ein Bild, das der Bericht nicht setzen konnte, wirklich kaputt ist. Ein heiles, das er
+    bloss nicht setzen kann (Palette, JPEG), behält sein Urteil."""
+    try:
+        return _inhalt_mangel(pfad.read_bytes(), entpacken=True) is not None
+    except OSError:
+        return True
 
 
 def _bild_fehlt(wurzel: Path, name) -> str | None:
@@ -390,21 +486,21 @@ def _bilder(projekt: dict) -> list:
     return list(bilder) if isinstance(bilder, list) else []
 
 
-def _deckblatt(projekt: dict, wurzel: Path) -> _Seite:
+def _deckblatt(projekt: dict, ohne: list) -> _Seite:
+    """``ohne`` sagt je Bild, was :func:`_bildseite` fand: ``"fehlt"``, ``"unlesbar"``, ``None``."""
     from aiimaging import __version__  # noqa: PLC0415
 
     bilder = _bilder(projekt)
     zahl = {"bestanden": 0, "nicht bestanden": 0}
-    fehlen = 0
-    for eintrag in bilder:
-        # OHNE BILD KEIN URTEIL (A1361): Ein fehlendes Bild zählt in keiner der beiden Zahlen.
-        if isinstance(eintrag, dict) and _bild_fehlt(wurzel, eintrag.get("bild")):
-            fehlen += 1
+    fehlen, unlesbar = ohne.count("fehlt"), ohne.count("unlesbar")
+    for eintrag, mangel in zip(bilder, ohne):
+        # OHNE BILD KEIN URTEIL (A1361, A1374): Es zählt in keiner der beiden Zahlen.
+        if mangel:
             continue
         wort = _urteil(eintrag) if isinstance(eintrag, dict) else ""
         if wort in zahl:
             zahl[wort] += 1
-    rest = len(bilder) - zahl["bestanden"] - zahl["nicht bestanden"] - fehlen
+    rest = len(bilder) - zahl["bestanden"] - zahl["nicht bestanden"] - fehlen - unlesbar
     seite = _Seite()
     seite.zeile(_kodiere("Prüfbericht"), fett=True, groesse=20, abstand=22)
     seite.luecke(10)
@@ -413,7 +509,9 @@ def _deckblatt(projekt: dict, wurzel: Path) -> _Seite:
     seite.absatz(f"{len(bilder)} {'Bild' if len(bilder) == 1 else 'Bilder'}: "
                  f"{zahl['bestanden']} bestanden, {zahl['nicht bestanden']} nicht bestanden, "
                  f"{rest} ohne Urteil"
-                 + (f", {fehlen} ohne Bilddatei (Bild fehlt)." if fehlen else "."))
+                 + (f", {fehlen} ohne Bilddatei (Bild fehlt)" if fehlen else "")
+                 + (f", {unlesbar} mit unlesbarer Bilddatei (Bild nicht lesbar)" if unlesbar else "")
+                 + ".")
     nummer = (projekt.get("modell") or {}).get("fassung")
     seite.absatz(f"Modellfassung der Mappe: "
                  f"{nummer if isinstance(nummer, int) and nummer >= 1 else 1}.")
@@ -448,12 +546,16 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     else:
         seite.luecke(6)
         seite.absatz(f"Bild nicht lesbar: {warum}.", hoechstens=2)
+        if fehlt:
+            seite.ohne = "fehlt"
+        elif _ist_kaputt(wurzel / name):
+            seite.ohne = "unlesbar"
     seite.luecke(8)
 
     urteil, grund = _urteil(eintrag), _angabe(herkunft.get("grund"))
-    if fehlt and urteil in ("bestanden", "nicht bestanden"):
+    if seite.ohne and urteil in ("bestanden", "nicht bestanden"):
         # Ohne Bild kein Urteil (A1361). «nicht gemessen» und «Entwurf» behaupten keines.
-        urteil = "Bild fehlt"
+        urteil = "Bild fehlt" if fehlt else "Bild nicht lesbar"
         grund = "Liegt die Datei wieder an ihrem Ort, steht hier das frühere Urteil."
     seite.zeile(_kodiere(f"Urteil: {urteil}"), fett=True, groesse=12, abstand=16)
     # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen) und Marke.
@@ -486,9 +588,10 @@ def baue(projekt: dict, wurzel) -> bytes:
         raise BerichtError(f"Ein Projekt ist ein Wörterbuch — war {type(projekt).__name__}.")
     wurzel = Path(wurzel)
     bilder_res: dict[str, dict] = {}
-    seiten = [_deckblatt(projekt, wurzel)]
+    seiten = []
     for index, eintrag in enumerate(_bilder(projekt)):
         seiten.append(_bildseite(projekt, index, eintrag, wurzel, bilder_res))
+    seiten.insert(0, _deckblatt(projekt, [s.ohne for s in seiten]))
 
     objekte: list[bytes] = []          # Objekt n steht an Stelle n-1
 
