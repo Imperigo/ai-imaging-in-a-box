@@ -255,7 +255,8 @@ class _Ausfuehren:
         elif "-c" in argv:
             vorspann = "import importlib.metadata as _m\n"
             if self.fassung:
-                vorspann += f"_m.version = lambda n: {self.fassung!r}\n"
+                vorspann += ("import sys\nsys.modules['rhino3dm'] = sys\n"   # A1365: der Rhino-Leser hat seine eigene Fassung
+                             f"_m.version = lambda n: {{'rhino3dm': '9.2.0'}}.get(n, {self.fassung!r})\n")
             else:
                 vorspann += "def _f(n):\n    raise _m.PackageNotFoundError(n)\n_m.version = _f\n"
             r = subprocess.run([sys.executable, "-I", "-c", vorspann + argv[argv.index("-c") + 1],
@@ -341,7 +342,7 @@ def test_satz1_jeder_der_sechs_bausteine_ist_geholt_oder_mit_satz_verlangt(gehol
         if zustand == "verlangt":
             assert "https://" in rest and len(rest) > 40, f"{schluessel}: verlangt ohne Satz und Bezugsort: {rest!r}"
     assert zeilen["sprache"][0] == "verlangt"
-    assert [s for s, (z, _) in zeilen.items() if z == "geholt"] == ["blender", "ifc", "himmel", "material"]
+    assert [s for s, (z, _) in zeilen.items() if z == "geholt"] == ["blender", "ifc", "himmel", "material", "rhino"]
     assert zeilen["umfeld"][0] == "verlangt" and "AIIMAGING_UMFELD_ORDNER" in zeilen["umfeld"][1]
 
 
@@ -560,7 +561,7 @@ def test_satz2_ein_fehler_der_ifc_umgebung_bricht_nur_sie_ab(server, tmp_path, m
     assert [zeilen[s][0] for s in ("blender", "himmel", "material")] == ["geholt"] * 3, zeilen
     assert "IFC-Umgebung" in fehler and "Nächster Schritt" in fehler, fehler
     pip = [a for a in pip_fehler.aufrufe if "install" in a]
-    assert len(pip) == 1 and "--require-hashes" in pip[0] and "--isolated" in pip[0], pip
+    assert len(pip) == 2 and "--require-hashes" in pip[0] and "--isolated" in pip[0], pip
 
 
 #: Die Argumente, mit denen das Modul pip für die IFC-Umgebung aufruft (Erlaubnisliste, A1232 R2, E4). Ein
@@ -576,7 +577,7 @@ def test_a1232r2_pip_bekommt_genau_diese_argumente_und_keinen_fremden_index(serv
     rc, _, fehler = _holen(_lauf(server, ausfuehren=aus))
     assert rc == 0, fehler[-800:]
     pip = [a for a in aus.aufrufe if "pip" in a and "--version" not in a]
-    assert len(pip) == 1, pip
+    assert len(pip) == 2, pip
     argv = pip[0]
     assert argv[1:1 + len(PIP_ARGUMENTE)] == PIP_ARGUMENTE, f"pip-Argumente weichen von der Erlaubnisliste ab: {argv}"
     assert len(argv) == 1 + len(PIP_ARGUMENTE) + 1, f"zusätzliche Argumente: {argv[1 + len(PIP_ARGUMENTE) + 1:]}"

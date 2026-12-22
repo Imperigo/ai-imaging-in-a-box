@@ -664,7 +664,7 @@ def test_holen_holt_jeden_baustein_und_der_zweite_lauf_nichts_neu(server, tmp_pa
     assert B.holen(lauf) == 0
     aus = capsys.readouterr().out
     assert _bericht(aus) == {"blender": "geholt", "ifc": "geholt", "himmel": "geholt", "material": "geholt",
-                             "umfeld": "verlangt", "sprache": "verlangt"}, aus
+                             "rhino": "geholt", "umfeld": "verlangt", "sprache": "verlangt"}, aus
     o = tmp_path / "bausteine"
     assert os.access(o / "blender" / "blender-5.2.2-linux-x64" / "blender", os.X_OK)
     assert (o / "material" / "sichtbeton__Concrete037_1K-JPG_Color.jpg").is_file()
@@ -683,7 +683,7 @@ def test_pip_laeuft_ohne_konfiguration_proxy_und_mit_festem_index(server, tmp_pa
     aus = _Ausfuehren()
     B.holen(_lauf(server, tmp_path, ausfuehren=aus))
     pip = [a for a, _ in aus.aufrufe if "install" in a]
-    assert len(pip) == 1
+    assert len(pip) == 2
     for teil in ("-I", "--isolated", "--require-hashes", "--only-binary=:all:", "--no-input"):
         assert teil in pip[0], teil
     assert pip[0][pip[0].index("--index-url") + 1] == "https://pypi.org/simple"

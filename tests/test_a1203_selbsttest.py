@@ -23,7 +23,7 @@ WURZEL = Path(__file__).resolve().parents[1]
 SRC = WURZEL / "src"
 
 BAUSTEINE = ("Blender", "IFC-Umgebung", "torch", "Grafikkarte", "Gewichte", "Assistent",
-             "Himmelsbilder", "Texturen")
+             "Himmelsbilder", "Texturen", "Rhino-Leser")
 SCHRITT = "Nächster Schritt:"
 
 #: Die Gewichte-Zeile aus A1178, Wortlaut vor dem neuen Zusatz. Sie steht unverändert da.
@@ -98,7 +98,7 @@ def ollama_stellvertreter():
 
 
 def _alles_da(tmp_path: Path, ollama: str) -> dict:
-    """Stellvertreter für alle acht Bausteine; keiner startet je etwas Echtes."""
+    """Stellvertreter für alle neun Bausteine; keiner startet je etwas Echtes."""
     _, render, stimmung = _kern()
     env = _grundumgebung(tmp_path)
     bin_ = tmp_path / "bin"
@@ -108,6 +108,7 @@ def _alles_da(tmp_path: Path, ollama: str) -> dict:
     env["AIIMAGING_BLENDER"] = str(bin_ / "blender")
     _ausfuehrbar(tmp_path / "ifc" / "bin" / "python")
     env["AIIMAGING_IFC_PYTHON"] = str(tmp_path / "ifc" / "bin" / "python")
+    env["AIIMAGING_3DM_PYTHON"] = str(_ausfuehrbar(tmp_path / "3dm" / "bin" / "python"))
     # torch als Attrappe, die beim Laden laut scheitert: der Selbsttest darf nur nachsehen
     torch = tmp_path / "pp" / "torch"
     torch.mkdir(parents=True)

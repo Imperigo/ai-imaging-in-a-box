@@ -324,6 +324,7 @@ NAECHSTER_SCHRITT = {
                      "AIIMAGING_HIMMEL_ORDNER nennt, und sie setzen, wenn sie fehlt.",
     "Texturen": "die elf Materialien von ambientCG in den Ordner legen, den die Umgebungsvariable "
                 "AIIMAGING_MATERIAL_ORDNER nennt, und sie setzen, wenn sie fehlt.",
+    "Rhino-Leser": "ihn einrichten, wie es in HINWEIS-LIZENZEN.txt im Abschnitt «Rhino-Leser» steht.",
 }
 
 
@@ -333,7 +334,7 @@ BEFEHL_BAUSTEINE = "visbox --nur-bausteine"
 #: Die Bausteine, die :data:`BEFEHL_BAUSTEINE` holt, und die Variable, die ihren Ort nennt.
 GEHOLTE_BAUSTEINE = {"Blender": "AIIMAGING_BLENDER", "IFC-Umgebung": "AIIMAGING_IFC_PYTHON",
                      "Himmelsbilder": "AIIMAGING_HIMMEL_ORDNER",
-                     "Texturen": "AIIMAGING_MATERIAL_ORDNER"}
+                     "Texturen": "AIIMAGING_MATERIAL_ORDNER", "Rhino-Leser": "AIIMAGING_3DM_PYTHON"}
 
 #: Die Namen, die :func:`_orte_der_bausteine` gesetzt hat; alle anderen hat der Nutzer gesetzt.
 _GESETZTE_ORTE: set[str] = set()
@@ -369,7 +370,7 @@ def _bausteine_holen() -> int:
               "Nächster Schritt: «visbox --selbsttest» nennt je Baustein den Weg von Hand.")
         return 2
     from aiimaging import bausteine
-    return bausteine.main([])
+    return bausteine.main(["--fragen"] if _jemand_da() else [])
 
 
 def _schritt(name: str) -> str:
@@ -412,8 +413,8 @@ def _geprueft(name: str, frage) -> None:
 def _selbsttest() -> int:
     """Eine Zeile je Baustein, dazu der Modellordner. Endet immer mit 0.
 
-    Acht Bausteine (A1203, A1341): Blender, IFC-Umgebung, torch, Grafikkarte, Gewichte, Assistent,
-    Himmelsbilder, Texturen. Jede Lücke nennt den nächsten Schritt. Es wird nur nachgesehen: nichts
+    Neun Bausteine (A1203, A1341, A1365): Blender, IFC-Umgebung, torch, Grafikkarte, Gewichte, Assistent,
+    Himmelsbilder, Texturen, Rhino-Leser. Jede Lücke nennt den nächsten Schritt. Es wird nur nachgesehen: nichts
     gestartet, nichts geladen, nichts geholt. Jeder Baustein wird einzeln abgefragt.
     """
     import aiimaging
@@ -455,6 +456,15 @@ def _selbsttest() -> int:
                             for g in ("vorschau", "voll"))
             return klein == gross == von, f"Texturen für die Vorschau (1K) {klein}/{von}, für das volle Bild (2K) {gross}/{von}."
 
+        def rhino():
+            from aiimaging import bausteine, importeur
+            try:
+                da = bausteine.leser_da(importeur.finde_3dm_python(), importeur.LESER_3DM_FASSUNG.split(".")[0])
+            except importeur.ImporteurError:
+                da = False
+            return da, ("Rhino-Dateien (.3dm) öffnen direkt." if da else
+                        "Das ist kein Fehler: Nur wer Rhino-Dateien (.3dm) direkt öffnen will, braucht ihn.")
+
         _geprueft("Blender", blender)
         _geprueft("IFC-Umgebung", ifc)
         _geprueft("torch", torch)
@@ -462,6 +472,7 @@ def _selbsttest() -> int:
         _geprueft("Assistent", assistent_)
         _geprueft("Himmelsbilder", himmel)
         _geprueft("Texturen", texturen)
+        _geprueft("Rhino-Leser", rhino)
     try:
         wurzel, herkunft = render.modellwurzel()
         print(f"  Modellordner: {wurzel} (Herkunft: {herkunft})")
@@ -603,8 +614,8 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--nur", nargs="+", metavar="NAME", default=None,
                     help="Mit --gewichte: nur diese Gewichte")
     ap.add_argument("--nur-bausteine", action="store_true",
-                    help="Blender, IFC-Umgebung, Himmelsbilder und Texturen holen (nur, was fehlt) und enden; "
-                         "nur unter Linux")
+                    help="Blender, IFC-Umgebung, Himmelsbilder, Texturen und Rhino-Leser holen (nur, was fehlt; erst "
+                         "Quelle, Grösse und Lizenz, dann die Frage) und enden; nur unter Linux")
     ap.add_argument("--kette", metavar="MAPPE", default=None,
                     help="Die Vorführkette einer Mappe ohne Rückfrage fahren und enden: je Standpunkt eine "
                          "Variantenreihe mit Urteil, danach der Bericht als PDF")

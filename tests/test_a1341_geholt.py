@@ -274,7 +274,7 @@ def test_die_ansage_nennt_die_groesse_vor_dem_ersten_abruf(server, heim, monkeyp
     lauf = B.dataclasses.replace(t._lauf(server), dateien=B.DATEIEN)
     offen = B.fehlt(lauf)
     assert offen["himmel"] == (16, sum(f.groesse for f in B.DATEIEN if f.schluessel == "himmel"))
-    summe = sum(f.groesse for f in B.DATEIEN) + B.IFC_GROESSE
+    summe = sum(f.groesse for f in B.DATEIEN) + B.IFC_GROESSE + B.RHINO_GROESSE
     assert B.umfang(lauf, offen).startswith(f"rund {-(-summe // 10**6)} MB: Blender 384 MB, IFC-Umgebung 65 MB, "
                                             "Himmelsbilder 184 MB (16 Dateien), Texturen 363 MB (22 Dateien)")
 
