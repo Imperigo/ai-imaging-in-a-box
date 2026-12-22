@@ -13,6 +13,7 @@ import json
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -26,7 +27,7 @@ from test_a0851_klick_zum_bild import _Flaeche, _Offen, server_modul  # noqa: F4
 from test_a1197_z_oben import SZENE_Y_OBEN, _schreibe
 from test_a1339_gleicher_name import (  # noqa: F401 (Vorrichtungen)
     FENSTER, _abzug, _antworte, _frage, _lade, _ruf, _sende, _stand, browser, haeuser, lage)
-from test_a1383_grosse_ifc import ENDLOS, IFC, OBJ, _ifc_python, _lebt, _warte, umwandler  # noqa: F401
+from test_a1383_grosse_ifc import ENDLOS, FERTIG, IFC, OBJ, _ifc_python, _lebt, _warte, umwandler  # noqa: F401
 
 WURZEL = Path(__file__).resolve().parents[1]
 BEFEHL = "«visbox --nur-bausteine»"
@@ -172,6 +173,23 @@ def test_die_unbrauchbare_umgebung_bleibt_liegen_bis_die_neue_steht(tmp_path, sc
     assert (tmp_path / "ifc-venv-alt-2" / "eigenes.txt").read_text() == "bleibt"
     assert "«ifc-venv-alt-2»" in capsys.readouterr().out
     assert len(list(tmp_path.iterdir())) == 3
+
+
+def test_scheitert_das_einsetzen_steht_die_bisherige_umgebung_wieder_da(tmp_path, monkeypatch):
+    alt = tmp_path / "ifc-venv"
+    (alt / "bin").mkdir(parents=True)
+    (alt / "eigenes.txt").write_text("bleibt")
+    echt = os.rename
+
+    def rename(von, nach):
+        if Path(nach) == alt and Path(von).name == "ifc-venv":
+            raise PermissionError(13, "gesperrt")
+        echt(von, nach)
+    monkeypatch.setattr(bausteine.os, "rename", rename)
+    with pytest.raises(OSError):
+        bausteine.hole_ifc(bausteine.Lauf(ordner=tmp_path, ausfuehren=_Pip("")))
+    assert (alt / "eigenes.txt").read_text() == "bleibt"
+    assert [p.name for p in tmp_path.iterdir()] == ["ifc-venv"]
 
 
 # ---------------------------------------------------------------- Satz 2: der Arbeitsspeicher
@@ -398,6 +416,233 @@ def test_was_das_laden_selbst_anlegt_zaehlt_dazu(ort, rest):
     mappe = _angefangen(ort)
     (mappe / rest).write_bytes(b"x")
     assert modellladen.angefangen(mappe)["datei"] == "haus.ifc"
+
+
+def _weiter(mappe) -> str:
+    return "knoten/modell-laden?weiter=" + urllib.parse.quote(str(mappe))
+
+
+#: Was während der Umwandlung jemand anderes in die Mappe legt, auch unter Namen, die der Umwandler benutzt.
+FREMDES = {"Offerte.pdf": b"mein", "Fotos/a.jpg": b"mein", "quelle/f1/plan.pdf": b"mein",
+           "modell.glb": struct.pack("<4sII", b"glTF", 2, 16) + b"mein",
+           "modell_import.json": b'{"mein": 1}', "tmpab_1cd2e.tmp": b"mein"}
+LEGT_HIN = ("for n, b in FREMDES.items():\n    z = pathlib.Path(glb).parent / n\n"
+            "    z.parent.mkdir(parents=True, exist_ok=True); z.write_bytes(b)\n")
+
+
+LIEGT = " Die Mappe «haus» bleibt liegen: Darin ist «{}», und ob das von Visbox stammt, ist nicht sicher."
+
+
+@pytest.mark.parametrize("name", FREMDES)
+@pytest.mark.parametrize("zweiter", [True, False], ids=["noch einmal laden", "erstes Laden"])
+def test_scheitert_ein_versuch_bleibt_was_andere_hingelegt_haben(umwandler, adresse, ort, zweiter, name):  # noqa: F811
+    umwandler(LEGT_HIN.replace("FREMDES", repr({name: FREMDES[name]})) + "raise MemoryError()")
+    mappe = _angefangen(ort) if zweiter else ort / "haus"
+    if zweiter:
+        assert _ruf(adresse, _weiter(mappe), b"")[0] == 202
+        satz = _stand(adresse)["laden"]["satz"]
+    else:
+        satz = _lade(adresse, IFC, "haus.ifc")["satz"]
+    assert satz == SPEICHER + ("" if zweiter else LIEGT.format(Path(name).name))
+    assert (mappe / name).read_bytes() == FREMDES[name]
+    if zweiter:
+        assert (mappe / "quelle" / "f1" / "haus.ifc").read_bytes() == IFC
+
+
+@pytest.mark.parametrize("zweiter", [True, False], ids=["noch einmal laden", "erstes Laden"])
+def test_liegt_die_projektdatei_eines_anderen_da_wird_nichts_entfernt(umwandler, ort, zweiter):  # noqa: F811
+    umwandler("(pathlib.Path(glb).parent / 'projekt.json').write_text('fremd'); " + GANZE_GLB + "raise MemoryError()")
+    mappe = _angefangen(ort) if zweiter else ort / "haus"
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["satz"].startswith(SPEICHER)
+    assert sorted(_abzug(mappe)) == ["modell.glb", "projekt.json", "quelle/f1/haus.ifc"]
+    assert (mappe / "projekt.json").read_text() == "fremd"
+
+
+def test_eine_fremde_glb_bleibt_auch_wenn_das_schreiben_noch_scheitert(umwandler, ort):  # noqa: F811
+    """Der Umwandler meldet «schreiben», baut die glb im Speicher und kommt nicht mehr dazu."""
+    fremd = {"modell.glb": FREMDES["modell.glb"]}
+    umwandler(LEGT_HIN.replace("FREMDES", repr(fremd)) + "time.sleep(1.5); melde('schreiben'); raise MemoryError()")
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["satz"] == SPEICHER + LIEGT.format("modell.glb")
+    assert (ort / "haus" / "modell.glb").read_bytes() == fremd["modell.glb"]
+
+
+def _phasen(tmp_path, monkeypatch, lauf, frist):
+    """Die echte Aufsicht über einem kleinen Prozess; gibt die weitergegebenen Phasen und die Ausnahme zurück."""
+    monkeypatch.setattr(seams, "AUFSICHT_TAKT_S", 1.0)
+    programm = tmp_path / "lauf.py"
+    programm.write_text("import sys, time\ndef sag(p):\n    print(" + repr(seams.FORTSCHRITT_ZEILE)
+                        + " + '{\"phase\": \"' + p + '\"}', file=sys.stderr, flush=True)\n" + lauf)
+    phasen, fehler = [], None
+    with seams.aufsicht(lambda stand: phasen.append(stand["phase"])):
+        try:
+            seams._starte_beaufsichtigt([sys.executable, str(programm)], frist)
+        except subprocess.TimeoutExpired as e:
+            fehler = e
+    return phasen, fehler
+
+
+def test_die_letzte_phase_geht_nicht_verloren_wenn_der_umwandler_gleich_endet(tmp_path, monkeypatch):
+    assert _phasen(tmp_path, monkeypatch, "sag('oeffnen'); sag('schreiben')", 30) == (["schreiben"], None)
+    assert _phasen(tmp_path, monkeypatch, "sag('schreiben'); time.sleep(1.5)", 30) == (["schreiben"], None), "einmal"
+
+
+def test_nach_einem_abbruch_kommt_keine_phase_mehr(tmp_path, monkeypatch):
+    # Der erste Blick (nach 1 s) sieht «oeffnen», der zweite (nach 2 s) bricht ab; «schreiben» kommt beim Beenden.
+    echt = subprocess.Popen.kill
+
+    def kill(prozess):
+        (tmp_path / "ende").touch()
+        time.sleep(0.5)
+        echt(prozess)
+    monkeypatch.setattr(subprocess.Popen, "kill", kill)
+    phasen, fehler = _phasen(tmp_path, monkeypatch, "import pathlib\nsag('oeffnen')\n"
+                             f"while not pathlib.Path({str(tmp_path / 'ende')!r}).exists(): time.sleep(0.02)\n"
+                             "sag('schreiben'); time.sleep(60)", 1.5)
+    assert fehler is not None and phasen == ["oeffnen"]
+    assert (tmp_path / "ende").exists()
+
+
+def test_ohne_die_meldung_bleibt_eine_ganze_glb_liegen_und_der_satz_sagt_es(umwandler, ort):  # noqa: F811
+    """Niemand weiss, von wem sie ist. Die Quelldatei bleibt dabei, das Laden lässt sich nachholen."""
+    umwandler(GANZE_GLB.replace("melde('schreiben'); ", "") + "raise MemoryError()")
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["satz"] == SPEICHER + LIEGT.format("modell.glb")
+    assert sorted(_abzug(ort / "haus")) == ["modell.glb", "quelle/f1/haus.ifc"]
+    assert modellladen.angefangen(ort / "haus")["datei"] == "haus.ifc"
+    umwandler("pass")
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["mappe"] == ort / "haus"
+
+
+GANZE_GLB = ("melde('schreiben'); pathlib.Path(glb).write_bytes(b'glTF' + bytes([2, 0, 0, 0, 16, 0, 0, 0]) "
+             "+ b'ganz')\n")
+
+
+@pytest.mark.parametrize("wie", ["mitten im Schreiben", "ganz geschrieben", "abgelehnt", "Fehler im Bericht",
+                                 "nach dem Schreiben"])
+@pytest.mark.parametrize("zweiter", [True, False], ids=["noch einmal laden", "erstes Laden"])
+def test_scheitert_ein_versuch_geht_was_er_selbst_schrieb(umwandler, ort, monkeypatch, zweiter, wie):  # noqa: F811
+    """Sonst läge eine Mappe da, die aussieht wie eine Arbeit, oder eine halbe glb füllte die Platte."""
+    umwandler({"mitten im Schreiben": "pathlib.Path(glb).write_bytes(b'glTF' + bytes([2, 0, 0, 0, 99, 0, 0, 0]) "
+               "+ b'x'); raise MemoryError()", "ganz geschrieben": GANZE_GLB + "raise MemoryError()"}.get(
+                   wie, GANZE_GLB + f"return {FERTIG!r} | {{'glb_path': glb}}"))
+    if wie == "nach dem Schreiben":
+        def voll(*a, **k):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(projekt, "speichere", voll)
+    elif wie in ("abgelehnt", "Fehler im Bericht"):
+        echt = modellladen.arbeitsgang.lege_an
+
+        def lege_an(*a, **k):
+            r = echt(*a, **k)
+            b = r["import_bericht"]
+            neu = {"status": "abgelehnt", "grund": "Taugt nicht."} if wie == "abgelehnt" else {
+                "bericht": {"status": "error", "error": "Taugt nicht."}}
+            return {**r, "import_bericht": {**b, **neu}}
+        monkeypatch.setattr(modellladen.arbeitsgang, "lege_an", lege_an)
+    mappe = _angefangen(ort) if zweiter else ort / "haus"
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["stand"] == "fehler"
+    assert (list(_abzug(mappe)) == ["quelle/f1/haus.ifc"]) if zweiter else not mappe.exists()
+
+
+def test_zwei_visbox_auf_demselben_ordner(umwandler, ort):  # noqa: F811
+    """Die zweite hält das laufende Laden der ersten nicht für abgebrochen. Es entstehen zwei heile Mappen."""
+    ordner = umwandler("import time\nif not (hier / 'erste').exists():\n    (hier / 'erste').touch()\n"
+                       "    while not (hier / 'los').exists(): time.sleep(0.05)\nelse: raise MemoryError()")
+    erste = subprocess.Popen([sys.executable, "-c", (
+        "import sys; sys.path.insert(0, sys.argv[1]); from aiimaging import modellladen as m\n"
+        "print(m.lade(sys.argv[2], 'haus.ifc', bytes.fromhex(sys.argv[3]))['stand'])"),
+        str(WURZEL / "src"), str(ort / "Start"), IFC.hex()], stdout=subprocess.PIPE, text=True)
+    try:
+        _warte(lambda: (ordner / "erste").exists())
+        assert modellladen.angefangen(ort / "haus") is None
+        satz = modellladen.lade(ort / "Start", "haus.ifc", IFC, wieder_in=ort / "haus")["satz"]
+        assert satz.startswith("Diese Mappe lädt gerade eine andere Visbox")
+        vorher = _abzug(ort / "haus")
+        assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["satz"] == SPEICHER
+        assert _abzug(ort / "haus") == vorher and [p.name for p in ort.iterdir() if p.name != "Start"] == ["haus"]
+        umwandler("pass")
+        assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["mappe"].name == "haus-2"
+        (ordner / "los").touch()
+        assert erste.communicate(timeout=60)[0].strip() == "geladen"
+    finally:
+        erste.kill()
+        erste.wait()
+    for name in ("haus", "haus-2"):
+        assert projekt.oeffne(ort / name)["projekt"] and (ort / name / "modell.glb").is_file()
+
+
+def test_zwei_neue_im_selben_augenblick_bekommen_zwei_mappen(umwandler, ort, monkeypatch):  # noqa: F811
+    """Beide fanden den Namen frei; die andere war schneller."""
+    umwandler("pass")
+    echt = modellladen.ziel_fuer
+
+    def ziel_fuer(eltern, name, **k):
+        ziel = echt(eltern, name, **k)
+        monkeypatch.setattr(modellladen, "ziel_fuer", echt)
+        (ziel[0] / "quelle" / "f1").mkdir(parents=True)
+        return ziel
+    monkeypatch.setattr(modellladen, "ziel_fuer", ziel_fuer)
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["mappe"].name == "haus-2"
+    assert _abzug(ort / "haus") == {}
+
+
+def test_ein_verweis_ins_leere_haelt_das_laden_nicht_auf(umwandler, ort):  # noqa: F811
+    umwandler("pass")
+    (ort / "haus").symlink_to(ort / "weg")
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["stand"] == "fehler"
+    assert (ort / "haus").is_symlink() and not (ort / "weg").exists()
+
+
+def test_waehrend_eines_ladens_beginnt_kein_zweites(umwandler, adresse, ort):  # noqa: F811
+    ordner = umwandler("import time\n(hier / 'da').touch()\nwhile not (hier / 'los').exists(): time.sleep(0.05)")
+    offen = _angefangen(ort, name="turm.ifc", mappe="turm")
+    assert _sende(adresse, IFC, "haus.ifc")[0] == 202
+    try:
+        _warte(lambda: (ordner / "da").exists())
+        code, d = _ruf(adresse, _weiter(offen), b"")
+        assert code == 409 and "gerade eine andere Datei geladen" in d["fehler"]
+        assert _ruf(adresse, _weiter(ort / "haus"), b"")[0] == 409
+    finally:
+        (ordner / "los").touch()
+    _warte(lambda: _stand(adresse)["laden"]["stand"] != "laeuft")
+    assert _stand(adresse)["laden"]["mappe"] == "haus" and list(_abzug(offen)) == ["quelle/f1/turm.ifc"]
+
+
+def test_ein_teil_mit_fremdem_anfang_bleibt_unberuehrt(umwandler, ort):  # noqa: F811
+    umwandler("pass")
+    mappe = _angefangen(ort, b"ISO-10303-21;\nein anderes Haus", "haus.ifc.teil")
+    vorher = _abzug(mappe)
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["mappe"].name == "haus-2"
+    assert _abzug(mappe) == vorher
+
+
+@pytest.mark.parametrize("byte", [250, 251, 255])
+def test_lange_dateinamen_laden_wie_bisher(umwandler, ort, monkeypatch, byte):  # noqa: F811
+    umwandler("pass")
+    name = "ä" * 110 + "x" * (byte - 224) + ".ifc"
+    assert len(name.encode()) == byte
+    r = modellladen.lade(ort / "Start", name, IFC)
+    assert r["stand"] == "geladen", r["satz"]
+    assert [p.name for p in (r["mappe"] / "quelle" / "f1").iterdir()] == [name]
+    # Bricht schon das Ablegen ab, macht dieselbe Datei dieselbe Mappe fertig.
+    ablage = r["mappe"] / "quelle" / "f1"
+    (r["mappe"] / projekt.PROJEKTDATEI).unlink()
+    (ablage / name).rename(ablage / modellladen._teilname(name))
+    assert modellladen.lade(ort / "Start", name, IFC)["mappe"] == r["mappe"]
+    assert [p.name for p in ablage.iterdir()] == [name]
+
+
+@pytest.mark.parametrize("name", [".DS_Store", ".directory"])
+@pytest.mark.parametrize("wo", ["", "quelle", "quelle/f1"])
+def test_was_der_dateimanager_hinlegt_zaehlt_nicht_und_bleibt(umwandler, ort, name, wo):  # noqa: F811
+    umwandler("raise MemoryError()")
+    mappe = _angefangen(ort)
+    (mappe / wo / name).write_bytes(b"x")
+    vorher = _abzug(mappe)
+    assert modellladen.angefangen(mappe)["datei"] == "haus.ifc"
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["satz"] == SPEICHER and _abzug(mappe) == vorher
+    umwandler("pass")
+    assert modellladen.lade(ort / "Start", "haus.ifc", IFC)["mappe"] == mappe
+    assert (mappe / wo / name).read_bytes() == b"x"
 
 
 def test_eine_fertige_und_eine_leere_mappe_sind_nicht_angefangen(umwandler, ort):  # noqa: F811

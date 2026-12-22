@@ -67,6 +67,7 @@ def umwandler(tmp_path, monkeypatch):
             "import json, shutil, sys\n"
             "if 'raeume' in sys.argv[1]:\n"
             "    print(json.dumps({'status': 'ok', 'raeume': [], 'n_raeume': 0})); sys.exit(0)\n"
+            f"print({seams.FORTSCHRITT_ZEILE + json.dumps({'phase': 'schreiben'})!r}, file=sys.stderr)\n"
             f"shutil.copy({str(ordner / 'vorlage.glb')!r}, sys.argv[3])\n"
             f"b = {voll!r} | {{'glb_path': sys.argv[3]}}\n"
             "print(json.dumps(b)); sys.exit(0 if b['status'] == 'ok' else 1)\n", encoding="utf-8")
