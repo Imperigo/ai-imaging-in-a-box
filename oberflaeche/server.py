@@ -118,6 +118,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import stat
 import struct
 import subprocess
 import tempfile
@@ -1149,6 +1150,10 @@ class FlaechenError(Exception):
     """Eine Anfrage, die diese Fläche nicht beantwortet — mit einem Satz für einen Menschen."""
 
 
+class BildnameUnlesbar(FlaechenError):
+    """Der Name selbst taugt nicht: Er ist beschädigt oder zeigt aus der Mappe heraus (A1484)."""
+
+
 def bildpfad(ordner, name: str) -> Path:
     """Den Pfad zu einem Bild **innerhalb** des Projektordners — oder eine Absage.
 
@@ -1196,13 +1201,19 @@ def bildpfad(ordner, name: str) -> Path:
     roh = Path(name)
 
     if roh.is_absolute() or ".." in roh.parts:
-        raise FlaechenError(
+        raise BildnameUnlesbar(
             f"{name!r} zeigt aus dem Projektordner heraus. Diese Fläche liefert nur, was "
             f"im Projekt selbst liegt.")
 
-    ziel = (wurzel / roh).resolve()
+    # NULLZEICHEN, HALBES ZEICHEN, 300 ZEICHEN: Solche Namen nimmt das Dateisystem gar nicht erst
+    # an. Das ist ein kaputter Name und kein kaputter Dienst (A1484).
+    kein_name = f"{str(name)[:60]!r} ist kein Name, den es als Datei geben kann."
+    try:
+        ziel = (wurzel / roh).resolve()
+    except (ValueError, OSError, RuntimeError):
+        raise BildnameUnlesbar(kein_name) from None
     if ziel != wurzel and wurzel not in ziel.parents:
-        raise FlaechenError(
+        raise BildnameUnlesbar(
             f"{name!r} liegt nicht im Projektordner. (Ein Verweis darin kann anderswohin "
             f"zeigen — darum wird der aufgelöste Pfad verglichen, nicht der Name.)")
 
@@ -1211,12 +1222,25 @@ def bildpfad(ordner, name: str) -> Path:
             f"{ziel.suffix or 'ohne Endung'} wird nicht als Bild ausgeliefert. "
             f"Erlaubt sind: {', '.join(sorted(BILDTYPEN))}.")
 
-    if not ziel.is_file():
+    # Erst hier, denn ausserhalb der Mappe wird nicht einmal nachgesehen, ob es etwas gibt.
+    try:
+        da = stat.S_ISREG(ziel.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        da = False
+    except (ValueError, OSError):
+        raise BildnameUnlesbar(kein_name) from None
+    if not da:
         raise FlaechenError(
             f"{name!r} steht in der Mappe, die Datei gibt es nicht (mehr). Das Projekt "
             f"nennt sie weiter — gelöscht wird hier nichts hinter dem Rücken.")
 
     return ziel
+
+
+def _zeigbar(name) -> str:
+    """Ein beschädigter Name, wie ihn jede Seite anzeigen kann: ohne Steuerzeichen, gekürzt."""
+    text = "".join(z if z.isprintable() else "\ufffd" for z in str(name))
+    return text if len(text) <= 80 else text[:79] + "…"
 
 
 #: So viele Abschnitte liest die Suche nach den Massen höchstens. Eine echte Datei hat vor den
@@ -1602,15 +1626,20 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
     # gestellt worden. Das ist dieselbe Dreiteilung wie ueberall sonst.
     vorhanden = lesbar = None
     geaendert = False
+    name_kaputt = False
     if ordner is not None and eintrag.get("bild"):
         try:
             datei = bildpfad(ordner, str(eintrag["bild"]))
             befund = bericht_pdf.bild_befund(eintrag, datei)
             vorhanden, lesbar = True, befund != "unlesbar"
             geaendert = befund == "geaendert" and urteil is not None
+        except BildnameUnlesbar:
+            vorhanden, name_kaputt = False, True
         except FlaechenError:
             vorhanden = False
-    if vorhanden is False:
+    if name_kaputt:
+        urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILDNAME_UNLESBAR
+    elif vorhanden is False:
         # OHNE BILD KEIN URTEIL (A1361): In der Mappe bleibt es stehen und gilt wieder, sobald
         # die Datei an ihrem Ort liegt. Kein neues Zeichen, damit aeltere Apps es lesen.
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_FEHLT
@@ -1635,7 +1664,7 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         # Satz an dieser Stelle waere bequem und in der Haelfte der Faelle falsch.
         satz = (eintrag.get("herkunft") or {}).get("grund") or "NICHT GEMESSEN."
     return {
-        "bild": eintrag.get("bild"),
+        "bild": _zeigbar(eintrag["bild"]) if name_kaputt else eintrag.get("bild"),
         "schicht": eintrag.get("schicht"),
         "zeichen": zeichen,
         "satz": satz,
@@ -1648,6 +1677,7 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         "vorhanden": vorhanden,
         **({"lesbar": False} if lesbar is False else {}),
         **({"geaendert": True} if geaendert else {}),
+        **({"name_unlesbar": True} if name_kaputt else {}),
         # DAS GEERBTE URTEIL BLEIBT EIN EIGENES FELD (E20). Es in `zeichen` zu mischen
         # hiesse, ein Bild der zweiten Stufe als geprueft anzuzeigen — genau der Fehler,
         # gegen den dieses Projekt seit Wochen anschreibt.
@@ -1687,6 +1717,10 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
 #: Der Satz am Bild, dessen Datei fehlt (A1361). Kein Wort darin klingt nach einem Urteil.
 SATZ_BILD_FEHLT = ("Bild fehlt: Die Datei liegt nicht in der Mappe. Liegt sie wieder an ihrem "
                    "Ort, gilt wieder, was in der Mappe zu ihm steht.")
+
+
+#: Ebenso, wenn schon der Name in der Mappe nicht taugt (A1484). :func:`sicht` hängt die Zahl an.
+SATZ_BILDNAME_UNLESBAR = "Bild fehlt: Sein Name in der Mappe ist beschädigt oder zeigt aus ihr heraus."
 
 
 #: Ebenso, wenn die Datei da ist, aber leer oder beschaedigt (A1374).
@@ -2154,6 +2188,22 @@ def sicht(ordner) -> dict:
         riss["grund"] = SATZ_GRUNDRISS_OHNE_OBEN
     bericht_pdf.bilder_vorauslesen(p.get("bilder"), ordner)
 
+    # DIE FASSUNG AN JEDEM BILD (A1339): Ein Urteil gilt für das Modell, gegen das geprüft
+    # wurde. `zeichen` bleibt, wie es ist; ob es zum heutigen Modell gehört, steht daneben.
+    bilder = [{**_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or []),
+               **_fassung_fuer_die_flaeche(p, i)}
+              for i, b in enumerate(p.get("bilder") or [])]
+    try:
+        json.dumps(bilder, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        # EIN HALBES ZEICHEN im Namen steht auch in Unterlage und Herkunft; so ginge die Antwort nie hinaus.
+        bilder = json.loads(json.dumps(bilder, ensure_ascii=False).encode("utf-8", "replace"))
+    kaputt = [b for b in bilder if b.get("name_unlesbar")]
+    n_unlesbar = len(kaputt)
+    for b in kaputt:
+        b["satz"] += (" Das betrifft 1 Bild dieser Mappe." if n_unlesbar == 1
+                      else f" Das betrifft {n_unlesbar} Bilder dieser Mappe.")
+
     return {
         "name": p.get("name"),
         "ordner": str(ordner),
@@ -2177,11 +2227,7 @@ def sicht(ordner) -> dict:
         "knotenbaum_fehler": baum_fehler,
         "bedienfelder": [{**f, "achse": achse, "fest": _achse_der_mappe(einfuhr, {})} if f["name"] == "up_axis" else f
                          for f in bedienfelder(p.get("einstellungen") or {}, graph, glb=glb)],
-        # DIE FASSUNG AN JEDEM BILD (A1339): Ein Urteil gilt für das Modell, gegen das geprüft
-        # wurde. `zeichen` bleibt, wie es ist; ob es zum heutigen Modell gehört, steht daneben.
-        "bilder": [{**_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or []),
-                    **_fassung_fuer_die_flaeche(p, i)}
-                   for i, b in enumerate(p.get("bilder") or [])],
+        "bilder": bilder,
         # DIE SKIZZEN, unveraendert aus der Mappe. Kein Urteil, keine Umrechnung — die
         # Flaeche reicht durch, was die Bibliothek fuehrt.
         "skizzen": p.get("skizzen") or [],
@@ -2191,6 +2237,7 @@ def sicht(ordner) -> dict:
         # BREITE UND HOEHE JE BILD, neben den Bildern und nicht als Feld an ihnen:
         # Deren Felder liest auch die App.
         "bildmasse": _masse_der_bilder(ordner, p.get("bilder") or []),
+        "bilder_mit_unlesbarem_namen": n_unlesbar,
         # WAS DIESE FLAECHE NICHT KANN, steht in ihr selbst und nicht nur im LIESMICH.
         # Eine Flaeche, die ihre Grenzen nur in einer Datei daneben nennt, hat sie fuer
         # ihren Benutzer nicht genannt.
