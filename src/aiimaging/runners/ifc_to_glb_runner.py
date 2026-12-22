@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -746,28 +747,79 @@ KOERPER = ("IfcSolidModel", "IfcBooleanResult", "IfcCsgPrimitive3D", "IfcTessell
 NICHT_DAS_BAUTEIL = frozenset({"Box", "Clearance", "Reference"})
 
 
-def _hat_koerper(produkt) -> bool:
-    """Trägt das Bauteil in der Datei einen Körper? Nur dann fehlt etwas, wenn keiner entsteht
-    (A1421): Eine Wand, die nur eine Achse hat, sieht auch im CAD niemand als Wand."""
+def _koerper(produkt):
+    """Die Körper in den Darstellungen eines Bauteils oder einer Öffnung, einer nach dem andern."""
     gesehen: set[int] = set()
+    halte: list = []                      # sonst gibt Python eine `id` ein zweites Mal aus
 
-    def koerper(items) -> bool:
+    def koerper(items):
         for item in items or ():
             if id(item) in gesehen or len(gesehen) > 10_000:     # eine Karte, die sich selbst enthält
                 continue
             gesehen.add(id(item))
             halte.append(item)
             if any(item.is_a(k) for k in KOERPER):
+                yield item
+            elif item.is_a("IfcMappedItem"):
+                yield from koerper(item.MappingSource.MappedRepresentation.Items)
+            elif item.is_a("IfcGeometricSet"):
+                yield from koerper(item.Elements)
+
+    for d in produkt.Representation.Representations or ():
+        if d.RepresentationIdentifier not in NICHT_DAS_BAUTEIL:
+            yield from koerper(d.Items)
+
+
+def _hat_koerper(produkt) -> bool:
+    """Trägt das Bauteil in der Datei einen Körper? Nur dann fehlt etwas, wenn keiner entsteht
+    (A1421): Eine Wand, die nur eine Achse hat, sieht auch im CAD niemand als Wand."""
+    return next(_koerper(produkt), None) is not None
+
+
+#: So nennt ifcopenshell im Protokoll ein Bauteil, dessen Öffnungen es nicht abziehen konnte, und
+#: eine Form, die es nicht bilden konnte (gemessen am 22.12.2026). 0.8.5 beginnt die Zeile mit
+#: «[Error] [Zeit]», 0.9.0 mit «[error] [GEO192] [Zeit]».
+ABZUG_GESCHEITERT = re.compile(
+    r"^\[error\](?: \[[^\]\n]*\])* Opening subtraction failed for \d+ openings\s*\n#(\d+)=", re.M | re.I)
+FORM_GESCHEITERT = re.compile(r"(?:Failed to convert|No operation defined for):\s*\n#(\d+)=")
+
+
+def ohne_oeffnungen(modell, gebaut: set, protokoll: str) -> dict[str, int]:
+    """Wie viele Bauteile stehen, aber mit mindestens einer geschlossenen Öffnung (A1431), je Typ.
+
+    ifcopenshell liefert eine solche Wand ohne Fehler, einfach zu. Es steht nur im Protokoll: Der
+    Abzug ist gescheitert, oder die Form der Öffnung selbst. ``gebaut`` sind die Kennungen der
+    Bauteile in der glb; was ganz fehlt, zählt schon ``fehlende_bauteile``. Eine Wand aus Schichten
+    hat keinen eigenen Körper, ihre Öffnungen gehen durch die Teile; gezählt wird die Wand.
+    """
+    def steht(bauteil) -> bool:
+        zerlegt = getattr(bauteil, "IsDecomposedBy", None) or ()
+        return bauteil.id() in gebaut or any(t.id() in gebaut for r in zerlegt for t in r.RelatedObjects)
+
+    def gescheitert(form) -> bool:
+        while form is not None:           # vom Ergebnis zum Körper, von dem abgezogen wird
+            if form.id() in formen:
                 return True
-            if item.is_a("IfcMappedItem") and koerper(item.MappingSource.MappedRepresentation.Items):
-                return True
-            if item.is_a("IfcGeometricSet") and koerper(item.Elements):
-                return True
+            form = getattr(form, "FirstOperand", None)
         return False
 
-    halte: list = []                      # sonst gibt Python eine `id` ein zweites Mal aus
-    return any(d.RepresentationIdentifier not in NICHT_DAS_BAUTEIL and koerper(d.Items)
-               for d in produkt.Representation.Representations or ())
+    betroffen = {}
+    for nr in {int(n) for n in ABZUG_GESCHEITERT.findall(protokoll)} & gebaut:
+        bauteil = modell.by_id(nr)
+        if not getattr(bauteil, "HasOpenings", None):
+            bauteil = next((r.RelatingObject for r in getattr(bauteil, "Decomposes", None) or ()
+                            if getattr(r.RelatingObject, "HasOpenings", None)), bauteil)
+        betroffen[bauteil.id()] = bauteil
+    formen = {int(n) for n in FORM_GESCHEITERT.findall(protokoll)}
+    for r in modell.by_type("IfcRelVoidsElement") if formen else ():
+        bauteil, oeffnung = r.RelatingBuildingElement, r.RelatedOpeningElement
+        if (bauteil.id() not in betroffen and getattr(oeffnung, "Representation", None)
+                and any(map(gescheitert, _koerper(oeffnung))) and steht(bauteil)):
+            betroffen[bauteil.id()] = bauteil
+    zahl: dict[str, int] = {}
+    for bauteil in betroffen.values():
+        zahl[bauteil.is_a()] = zahl.get(bauteil.is_a(), 0) + 1
+    return dict(sorted(zahl.items()))
 
 
 def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
@@ -807,6 +859,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     ohne_geometrie: dict[str, int] = {}
     # Davon die, bei denen wirklich etwas fehlt: Die Datei trägt einen Körper, die glb nicht.
     fehlende_bauteile: dict[str, int] = {}
+    gebaut: set[int] = set()
 
     def fehlt(produkt, zaehler: dict[str, int]) -> None:
         for z in (zaehler, fehlende_bauteile) if _hat_koerper(produkt) else (zaehler,):
@@ -900,6 +953,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         else:
             n_ohne_stil += 1
         n_elemente += 1
+        gebaut.add(produkt.id())
         n_dreiecke += len(flaechen)
         # Der groesste gemessene Fehler dieser Woche: Die Kamera rahmt die Huellbox der
         # GANZEN SZENE, die Maske deckt nur das Bauwerk. Auf einer Platte mit zehnfacher
@@ -919,7 +973,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     # VERSCHLUCKT: Geht mitten in einem Bauteil der Speicher aus, liefert ifcopenshell es trotzdem,
     # zum Beispiel eine Wand ohne ihre Öffnungen. Das steht nur in seinem Protokoll (gemessen am
     # 22.12.2026 mit ifcopenshell 0.8.5).
-    if "bad_alloc" in ifcopenshell.get_log():
+    protokoll = ifcopenshell.get_log()
+    if "bad_alloc" in protokoll:
         raise MemoryError("bad_alloc")
 
     if n_elemente == 0:
@@ -1006,6 +1061,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         "geometrie_fehler": dict(sorted(geometrie_fehler.items())),
         "ohne_geometrie": dict(sorted(ohne_geometrie.items())),
         "fehlende_bauteile": dict(sorted(fehlende_bauteile.items())),
+        "ohne_oeffnungen": ohne_oeffnungen(modell, gebaut, protokoll),
         # Merkmale an den Knoten (kind, openingType, role, ifc_type, PredefinedType) und
         # Durchlass an Glas-Materialien — siehe knoten_merkmale / glb_nachtragen.
         "knoten_mit_merkmalen": nachgetragen["knoten"],
