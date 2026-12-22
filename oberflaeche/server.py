@@ -67,9 +67,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import inspect                                                  # noqa: E402
 
 import aiimaging                                                # noqa: E402
-from aiimaging import (arbeitsgang, assistent, bericht_pdf, geraetebuch, glbbox,  # noqa: E402
-                       heimnetz, heimstand, importeur, kette, knotenweg, kopplung, mappenpaket,
-                       modellladen, projekt, render, seams)
+from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts,  # noqa: E402
+                       geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur, kette,
+                       knotenweg, kopplung, mappenpaket, modellladen, projekt, render, seams)
 
 #: Nur die eigene Maschine. Siehe Modulkopf.
 VORGABE_ADRESSE = "127.0.0.1"
@@ -532,7 +532,8 @@ def _satz_inzwischen_geaendert(felder: list[str], jetzt: dict) -> str:
         if f in ("auge", "blick_auf"):
             wer, wert = "der Standpunkt", None
         else:
-            wer, wert = ("der Prompt" if f == "prompt" else f"«{f}»"), jetzt.get(f)
+            wer = {"prompt": "der Prompt", "up_axis": "was oben ist"}.get(f, f"«{f}»")
+            wert = jetzt.get(f)
         if any(t.startswith(wer) for t in teile):
             continue
         if f in ("auge", "blick_auf") or isinstance(wert, (dict, list)):
@@ -1505,6 +1506,138 @@ def grundriss(glb, up_axis) -> dict:
     }
 
 
+#: Warum sich nicht messen liess, was oben ist, je ``grund`` aus :mod:`aiimaging.hochachse`.
+#: Eigene Sätze, weil die der Messung für den geschrieben sind, der sie nachrechnet.
+SAETZE_NICHT_MESSBAR = {
+    hochachse.KEINE_KNOTEN: "Es enthält keinen Körper.",
+    hochachse.OHNE_GRENZEN: "Bei einem Teil der Körper fehlen die Abmessungen.",
+    hochachse.KEINE_AUSDEHNUNG: "Es ist in einer Richtung ganz flach.",
+    hochachse.KEIN_GELAENDE: "Es fehlt eine flache Geländeplatte, an der man es erkennt.",
+    hochachse.MEHRDEUTIG: "Es hat grosse Platten in verschiedenen Richtungen, und welche davon "
+                          "das Gelände ist, zeigt die Form nicht.",
+    hochachse.AUSSERHALB_DES_VERTRAGS: "Die grösste flache Platte steht darin so, dass weder Y "
+                                       "noch Z oben wäre.",
+}
+SATZ_NICHT_LESBAR = "Die Datei liess sich dafür nicht lesen."
+SATZ_WAHL = ("Wähle, was oben ist. Rhino und SketchUp arbeiten mit Z oben, manche Exporte drehen "
+             "das Modell aber auf Y oben.")
+#: Beim Rechnen, im Knotenbaum und am Grundriss, solange niemand gesagt hat, was oben ist.
+SATZ_ZUERST_OBEN = "Wähle zuerst unter «Modell», was oben ist. Vorher wird nicht gerechnet."
+SATZ_BAUM_OHNE_OBEN = ("Wähle zuerst unter «Modell», was oben ist. Danach steht hier, was "
+                       "gerechnet würde.")
+SATZ_GRUNDRISS_OHNE_OBEN = "Wähle zuerst oben unter «Modell», was oben ist."
+#: :mod:`aiimaging.glbbox` zeichnet das Bauwerk nur für Y oben und sagt das mit Feldnamen.
+SATZ_GRUNDRISS_Z_OBEN = ("Für ein Modell mit Z oben gibt es hier noch keinen Grundriss. Ohne eigenen "
+                         "Standpunkt wird frontal von Süden gerechnet.")
+
+
+def _achse_der_mappe(einfuhr: dict, einstellungen: dict) -> str | None:
+    """``"Y"``, ``"Z"`` oder ``None``: womit diese Mappe rechnet, wenn jetzt jemand rechnet.
+
+    Die Angabe geht vor, wie in :func:`aiimaging.arbeitsgang.rechne`; gedeutet wird sie von
+    :func:`aiimaging.contracts.normalize_up_axis`. Eine unbrauchbare gilt als keine.
+    """
+    angabe = einstellungen.get("up_axis")
+    if not angabe and einfuhr.get("hochachse_steht_fest"):
+        angabe = einfuhr.get("hochachse")
+    try:
+        return contracts.normalize_up_axis(angabe) if angabe else None
+    except contracts.ContractError:
+        return None
+
+
+def _hoehensatz(glb) -> str:
+    """«Mit Y oben ist das Modell 15.5 m hoch, mit Z oben 30 m.», oder nichts.
+
+    Die Höhe seines Hauses kennt ein Architekt, die Achsen einer Datei nicht. Sind beide
+    Höhen gleich, hilft der Satz nicht und fällt weg.
+    """
+    try:
+        hoehen = [f"{box[1][2] - box[0][2]:.1f}".removesuffix(".0")
+                  for box in (glbbox.szenenbox(glb, up_axis=a) for a in ("Y", "Z")) if box]
+    except (glbbox.GlbError, OSError):
+        return ""
+    if len(hoehen) != 2 or hoehen[0] == hoehen[1]:
+        return ""
+    # Festes Leerzeichen: Zahl und Einheit brechen in der schmalen Spalte nicht auseinander.
+    return f"Mit Y oben ist das Modell {hoehen[0]}\u00a0m hoch, mit Z oben {hoehen[1]}\u00a0m."
+
+
+def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
+    """Was die Seite zur Frage «Was ist oben?» zeigt (A1198): Vorschlag, Wahl oder Angabe.
+
+    Gemessen wird in :mod:`aiimaging.hochachse`; hier entsteht nur der Satz. **Der Vorschlag
+    entscheidet nichts:** Er steht nirgends als Einstellung, bis ihn jemand bestätigt. Eine
+    grosse Wand ohne Gelände täuscht die Messung nämlich, und das sagt der Satz dazu.
+
+    Returns:
+        ``None``, wenn es nichts zu fragen gibt (keine Geometrie, oder die Achse steht in der
+        Datei fest). Sonst ``{achse, vorschlag, satz, knoepfe}``: ``achse`` ist die angegebene,
+        ``vorschlag`` die gemessene, wenn noch keine angegeben ist, ``knoepfe`` eine Liste aus
+        ``{achse, text}``.
+    """
+    if not glb or einfuhr.get("hochachse_steht_fest"):
+        return None
+    try:
+        befund = hochachse.hochachse_aus_geometrie(glb)
+        gemessen = befund["achse"]
+        warum = SAETZE_NICHT_MESSBAR.get(befund["grund"], "")
+    except (glbbox.GlbError, OSError):
+        gemessen, warum = None, SATZ_NICHT_LESBAR
+    achse = _achse_der_mappe(einfuhr, einstellungen)
+
+    if achse:
+        andere = "Z" if achse == "Y" else "Y"
+        saetze = [f"Gerechnet wird mit {achse} oben, wie angegeben."]
+        if gemessen == achse:
+            saetze.append("Die Messung am Gelände sagt dasselbe.")
+        elif gemessen:
+            saetze.append(f"Gemessen am Gelände ist aber {gemessen} oben.")
+        return {"achse": achse, "vorschlag": None, "satz": " ".join(saetze),
+                "knoepfe": [] if gemessen == achse else
+                           [{"achse": andere, "text": f"Zu {andere} oben wechseln"}]}
+    if gemessen:
+        andere = "Z" if gemessen == "Y" else "Y"
+        saetze = [f"Vorschlag: {gemessen} ist oben. So liegt das Gelände im Modell flach.",
+                  _hoehensatz(glb),
+                  "Hat das Modell kein Gelände, kann eine grosse Wand die Messung täuschen.",
+                  "Gerechnet wird erst, wenn du bestätigst."]
+        knoepfe = [{"achse": gemessen, "text": f"Ja, {gemessen} ist oben"},
+                   {"achse": andere, "text": f"Nein, {andere} ist oben"}]
+    else:
+        saetze = ["Was oben ist, lässt sich an diesem Modell nicht messen.", warum,
+                  _hoehensatz(glb), SATZ_WAHL]
+        knoepfe = [{"achse": a, "text": f"{a} ist oben"} for a in ("Y", "Z")]
+    return {"achse": None, "vorschlag": gemessen, "satz": " ".join(t for t in saetze if t),
+            "knoepfe": knoepfe}
+
+
+def _ohne_achsenhinweise(einfuhr: dict) -> dict:
+    """Der Import ohne die zwei Sätze zur Achse, die :func:`oben` ersetzt.
+
+    Sie stehen seit dem Anlegen in der Mappe und kommen aus dem Einlass: einer nennt das
+    fehlende Feld im Dateiformat, der andere sagt noch einmal, dass die Achse offen ist.
+    """
+    hinweise = [h for h in einfuhr.get("hinweise") or []
+                if "Up-Achsen-Feld" not in h
+                and not h.startswith("Welche Achse oben ist, steht in dieser Datei nicht fest")]
+    return {**einfuhr, "hinweise": hinweise} if "hinweise" in einfuhr else einfuhr
+
+
+def _fehlt_oben(ordner, einstellungen: dict) -> bool:
+    """Ob dieser Lauf an der offenen Achse scheitern müsste, gefragt **vor** dem Lauf.
+
+    Sonst räumt der Dienst die Grafikkarte, startet, und erst dann kommt die Absage.
+    """
+    try:
+        p = projekt.oeffne(Path(ordner))["projekt"]
+    except projekt.ProjektError:
+        return False                     # den Grund dafür sagt der Lauf selbst
+    einfuhr = p.get("import") or {}
+    gemischt = {**(p.get("einstellungen") or {}), **einstellungen}
+    return bool(einfuhr.get("glb")) and not _achse_der_mappe(einfuhr, gemischt)
+
+
 def sicht(ordner) -> dict:
     """Alles, was die Seite über ein Projekt zeigt — in einem Stück.
 
@@ -1539,13 +1672,24 @@ def sicht(ordner) -> dict:
             # beschrieben, was entstehen soll». Ein vorangestelltes `KettenError:` macht
             # daraus wieder eine Programmmeldung, und die Zielgruppe hoert bei
             # Programmmeldungen auf zu lesen.
-            baum_fehler = str(fehler)
+            #
+            # FEHLT NUR, WAS OBEN IST (A1198), steht der Weg dorthin da statt des Feldnamens.
+            baum_fehler = (SATZ_BAUM_OHNE_OBEN
+                           if not _achse_der_mappe(einfuhr, args) and "up_axis" in str(fehler)
+                           else str(fehler))
         except Exception as fehler:
             # ALLES ANDERE MIT TYPNAMEN, und das ist kein Widerspruch: Ein Fehler, den
             # dieses Projekt nicht vorhergesehen hat, ist fuer niemanden geschrieben. Dann
             # ist der Typ die einzige Spur, und sie wegzulassen hiesse, die Fehlersuche
             # gegen die Lesbarkeit einer Meldung zu tauschen, die ohnehin nicht hilft.
             baum_fehler = f"{type(fehler).__name__}: {fehler}"
+
+    achse = _achse_der_mappe(einfuhr, p.get("einstellungen") or {})
+    riss = grundriss(glb, achse)
+    if glb and not achse:
+        riss["grund"] = SATZ_GRUNDRISS_OHNE_OBEN
+    elif achse == "Z" and not riss["bbox"] and "up_axis" in riss["grund"]:
+        riss["grund"] = SATZ_GRUNDRISS_Z_OBEN
 
     return {
         "name": p.get("name"),
@@ -1561,11 +1705,14 @@ def sicht(ordner) -> dict:
             "einlass": (p.get("modell") or {}).get("einlass") or {},
             "fassung": projekt.modellfassung(p),
         },
-        "import": einfuhr,
+        "import": _ohne_achsenhinweise(einfuhr),
+        # WAS IST OBEN? (A1198) Der Vorschlag vor dem ersten Rechnen, mit seinen Knoepfen.
+        "oben": oben(glb, einfuhr, p.get("einstellungen") or {}),
         "einstellungen": p.get("einstellungen") or {},
         "knotenbaum": baum,
         "knotenbaum_fehler": baum_fehler,
-        "bedienfelder": bedienfelder(p.get("einstellungen") or {}, graph, glb=glb),
+        "bedienfelder": [{**f, "achse": achse} if f["name"] == "up_axis" else f
+                         for f in bedienfelder(p.get("einstellungen") or {}, graph, glb=glb)],
         # DIE FASSUNG AN JEDEM BILD (A1339): Ein Urteil gilt für das Modell, gegen das geprüft
         # wurde. `zeichen` bleibt, wie es ist; ob es zum heutigen Modell gehört, steht daneben.
         "bilder": [{**_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or []),
@@ -1575,10 +1722,7 @@ def sicht(ordner) -> dict:
         # Flaeche reicht durch, was die Bibliothek fuehrt.
         "skizzen": p.get("skizzen") or [],
         # DER GRUNDRISS, damit der Standpunkt anklickbar wird statt tippbar.
-        "grundriss": grundriss(
-            glb,
-            (p.get("einstellungen") or {}).get("up_axis")
-            or (einfuhr.get("hochachse") if einfuhr.get("hochachse_steht_fest") else None)),
+        "grundriss": riss,
         "laeufe": p.get("laeufe") or [],
         # WAS DIESE FLAECHE NICHT KANN, steht in ihr selbst und nicht nur im LIESMICH.
         # Eine Flaeche, die ihre Grenzen nur in einer Datei daneben nennt, hat sie fuer
@@ -3204,6 +3348,12 @@ class Flaeche(BaseHTTPRequestHandler):
             # aber am Prompt-Knoten, nicht in den Einstellungen — und «Hochachse setzen» kam mit
             # «prompt fehlt» zurueck. Fuer die PROBE steht dann ein Platzhalter da; gespeichert
             # wird er nicht. Wer ausdruecklich einen leeren Prompt setzt, bleibt abgewiesen.
+            # UND SIE DARF IHREN PROMPT BEKOMMEN, BEVOR JEMAND SAGT, WAS OBEN IST (A1198). Auch hier
+            # steht der Platzhalter nur in der Probe: Gerechnet wird ohne Angabe nicht
+            # (`_fehlt_oben`), und eine gespeicherte, die niemand deuten kann, bleibt, wie sie ist.
+            # Schickt jemand an der Seite vorbei eine unlesbare Achse, sagt es die Bibliothek.
+            if not _achse_der_mappe(einfuhr, probe) and not neu_werte.get("up_axis"):
+                probe["up_axis"] = "Y"
             if "prompt" not in neu_werte and not str(probe.get("prompt") or "").strip():
                 probe["prompt"] = PROBE_PROMPT
             try:
@@ -3457,6 +3607,8 @@ class Flaeche(BaseHTTPRequestHandler):
             b = _lies_bestellung(wunsch, skizzenlauf=False)
         except FlaechenError as fehler:
             return {"fehler": str(fehler)}, 400
+        if _fehlt_oben(ordner, b["einstellungen"]):
+            return {"fehler": SATZ_ZUERST_OBEN}, 400
 
         # WIE VIELE SCHRITTE ES INSGESAMT WERDEN, muss VOR dem Lauf feststehen — sonst
         # gibt es einen Zaehler ohne Nenner, und ein Zaehler ohne Nenner ist eine Zahl
@@ -3605,6 +3757,9 @@ class Flaeche(BaseHTTPRequestHandler):
             b = _lies_bestellung(wunsch, skizzenlauf=True)
         except FlaechenError as fehler:
             self._fehler(str(fehler))
+            return
+        if _fehlt_oben(ordner, b["einstellungen"]):
+            self._fehler(SATZ_ZUERST_OBEN)
             return
 
         gesamt = _schritte_gesamt(Path(ordner), b["einstellungen"], entwurf=b["entwurf"])
@@ -3836,6 +3991,9 @@ def modell_laden_sicht(stand: dict | None, zuletzt_geoeffnet=None) -> dict:
     sicht = None
     if stand:
         sicht = {k: v for k, v in stand.items() if k not in ("begonnen", "mappe_pfad")}
+        # DER EXPORTWEG AUS RHINO nennt das Feld der Kette beim Namen; hier liest ihn ein Mensch.
+        for a in ("Y", "Z"):
+            sicht["satz"] = str(sicht.get("satz") or "").replace(f"up_axis='{a}'", f"«{a} oben»")
         sicht["seit_s"] = round(time.monotonic() - stand["begonnen"], 1)
         geladen = stand.get("mappe_pfad")
         veraltet = bool(geladen and stand.get("zuletzt_geoeffnet")

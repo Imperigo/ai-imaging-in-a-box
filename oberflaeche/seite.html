@@ -225,12 +225,13 @@
   .felder { margin: 8px 0 10px 12px; padding-left: 12px; border-left: 2px solid var(--rand);
             display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; }
   .felder label { font-size: 13px; color: var(--leise); font-family: ui-monospace, Menlo, monospace; }
-  .felder input { width: 100%; font-size: 13px; padding: 5px 8px; }
+  .felder input, .felder select { width: 100%; font-size: 13px; padding: 5px 8px; }
   /* GESETZT SIEHT ANDERS AUS ALS VORGEGEBEN. Sonst weiss nach einer Woche niemand mehr,
      was er selbst entschieden hat und was das Programm mitbringt. */
   .felder input.gesetzt { border-color: var(--leise); color: var(--schrift); }
   .felder input:not(.gesetzt) { color: var(--leise); font-style: italic; }
   .knopfzeile { margin-top: 10px; display: flex; gap: 8px; align-items: center; }
+  #oben .knopfzeile { flex-wrap: wrap; }
   /* VERBORGEN HEISST UNSICHTBAR (A0846). `display` an einer Klasse steht ueber der Regel des
      Browsers fuer `[hidden]` — ohne diese Zeile standen alle zugeklappten Felder offen da und
      «Gewaehlte als Ebenen rechnen» auch ohne wartende Skizze. Gemessen in Chromium:
@@ -522,6 +523,27 @@ function zahlText(score, schwelle) {
   return {score: s, schwelle: t};
 }
 
+/** WAS IST OBEN? (A1198) Satz und Knoepfe kommen fertig vom Server; erst ein Klick macht aus
+ *  dem Vorschlag eine Angabe, auf demselben Weg wie jede andere Einstellung. */
+function zeigeOben(oben) {
+  const block = feld("div", oben.achse ? "satz" : "meldung");
+  block.id = "oben";
+  block.append(feld("div", null, oben.satz));
+  if (oben.knoepfe.length) {
+    const zeile = feld("div", "knopfzeile");
+    for (const k of oben.knoepfe) {
+      const knopf = feld("button", null, k.text);
+      knopf.type = "button";
+      knopf.dataset.achse = k.achse;
+      knopf.addEventListener("click", () => einstellungenSchicken({up_axis: k.achse},
+        "Soll deine Wahl gelten, drücke unter «Modell» noch einmal."));
+      zeile.append(knopf);
+    }
+    block.append(zeile);
+  }
+  return block;
+}
+
 function zeigeModell(d) {
   const ziel = $("modell");
   ziel.replaceChildren();
@@ -533,9 +555,10 @@ function zeigeModell(d) {
     ["Format", d.modell.einlass.format || d["import"].format],
     ["Weg herein", d["import"].weg],
     ["Hochachse", d["import"].hochachse_steht_fest
-       ? d["import"].hochachse
-       : (d.einstellungen.up_axis ? d.einstellungen.up_axis + " (angegeben)" : "nicht bekannt")],
+       ? d["import"].hochachse + " oben"
+       : (d.oben && d.oben.achse ? d.oben.achse + " oben (angegeben)" : "noch nicht gewählt")],
   ]));
+  if (d.oben) ziel.append(zeigeOben(d.oben));
 
   // DER ZUSTAND DES MODELLS steht als Satz da und nicht als Farbe. Ein geaendertes
   // Modell haelt hier nichts an — es wird gemeldet, wie in der Bibliothek auch.
@@ -559,6 +582,7 @@ function zeigeModell(d) {
  *  so ist die Luecke entstanden, in der elf Bestellungen nicht erreichbar waren.
  */
 function eingabe(f) {
+  if (f.name === "up_axis") return achsenwahl(f);
   const e = feld("input");
   e.dataset.name = f.name;
   e.value = f.gesetzt ? alsText(f.wert) : "";
@@ -573,6 +597,28 @@ function eingabe(f) {
   });
   return e;
 }
+
+/** Die Hochachse hat zwei Werte: eine Auswahl statt eines Feldes, in das man sich vertippt. */
+function achsenwahl(f) {
+  const e = feld("select");
+  e.dataset.name = f.name;
+  for (const [wert, text] of [["", "nicht angegeben"], ["Y", "Y oben"], ["Z", "Z oben"]]) {
+    const o = feld("option", null, text);
+    o.value = wert;
+    e.append(o);
+  }
+  // DIE DEUTUNG KOMMT VOM SERVER. Der erste Buchstabe genuegt nicht: «Zeichnung» waere sonst Z.
+  // Was er nicht deuten kann, steht als «nicht angegeben» da und bleibt unangetastet, bis
+  // jemand waehlt.
+  e.value = f.gesetzt && f.achse ? f.achse : "";
+  e.dataset.geladen = e.value;
+  e.dataset.merk = "einstellung:" + f.name;
+  e.addEventListener("input", zeigeOffeneEingaben);
+  return e;
+}
+
+/** Wie ein Bedienfeld heisst. Der Name der Kette, ausser wo ihn ein Architekt lesen muss. */
+function feldname(name) { return name === "up_axis" ? "Hochachse" : name; }
 
 function alsText(w) {
   if (w === null || w === undefined) return "";
@@ -636,7 +682,7 @@ function zeigeBaum(d) {
 
     const felder = feld("div", "felder");
     felder.hidden = true;
-    const eingaben = eigene.map((f) => [feld("label", null, f.name), eingabe(f)]);
+    const eingaben = eigene.map((f) => [feld("label", null, feldname(f.name)), eingabe(f)]);
     felder.append(...eingaben.flat());
     feldgruppen.push({marke, eingaben: eingaben.map(([, e]) => e)});
     if (eigene.length) {
@@ -658,7 +704,7 @@ function zeigeBaum(d) {
     const felder = feld("div", "felder");
     for (const f of ohneKnoten) {
       felder.append(feld("label", null,
-        f.wirkt_auf === "unbekannt" ? f.name + " ?" : f.name));
+        f.wirkt_auf === "unbekannt" ? feldname(f.name) + " ?" : feldname(f.name)));
       const e = eingabe(f);
       felder.append(e);
       feldgruppen.push({marke: null, eingaben: [e]});
@@ -761,7 +807,7 @@ function eingabenZurueck(gemerkt) {
     }
     if (m.cursor) {
       e.focus({preventScroll: true});
-      if (e.type !== "checkbox") e.setSelectionRange(...m.cursor);
+      if (e.type === "text") e.setSelectionRange(...m.cursor);
     }
   }
 }
@@ -854,7 +900,7 @@ async function einstellungenSchicken(werte, nachKonflikt) {
     // KEINE ANTWORT IST KEIN GRUND, und «Failed to fetch» liest niemand (A1353). Die Seite weiss
     // nur, was sie geschickt hat, also nennt sie das.
     const angaben = Object.entries(werte).map(([name, wert]) =>
-      "«" + name + "» " + (wert === null ? "(leer)" : "(" + alsText(wert).slice(0, 40) + ")"));
+      "«" + feldname(name) + "» " + (wert === null ? "(leer)" : "(" + alsText(wert).slice(0, 40) + ")"));
     sageUebernahme("Die Änderung liess sich nicht speichern, die Visbox hat nicht geantwortet. " +
       "Entweder läuft sie nicht mehr, oder eine dieser Angaben passt nicht: " +
       angaben.join(", ") + ".", true);
