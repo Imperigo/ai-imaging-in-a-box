@@ -748,7 +748,11 @@ NICHT_DAS_BAUTEIL = frozenset({"Box", "Clearance", "Reference"})
 
 
 def _koerper(produkt):
-    """Die Körper in den Darstellungen eines Bauteils oder einer Öffnung, einer nach dem andern."""
+    """Die Körper in den Darstellungen eines Bauteils oder einer Öffnung, einer nach dem andern.
+
+    Ein Verweis ins Leere kostet kein Modell: Fehlt einer Karte ihre Quelle, steht sie selbst für
+    den Körper, der hier sein sollte und sich nicht bilden lässt.
+    """
     gesehen: set[int] = set()
     halte: list = []                      # sonst gibt Python eine `id` ein zweites Mal aus
 
@@ -761,7 +765,11 @@ def _koerper(produkt):
             if any(item.is_a(k) for k in KOERPER):
                 yield item
             elif item.is_a("IfcMappedItem"):
-                yield from koerper(item.MappingSource.MappedRepresentation.Items)
+                quelle = getattr(item.MappingSource, "MappedRepresentation", None)
+                if quelle is None:
+                    yield item
+                else:
+                    yield from koerper(quelle.Items)
             elif item.is_a("IfcGeometricSet"):
                 yield from koerper(item.Elements)
 
@@ -784,42 +792,74 @@ ABZUG_GESCHEITERT = re.compile(
 FORM_GESCHEITERT = re.compile(r"(?:Failed to convert|No operation defined for):\s*\n#(\d+)=")
 
 
-def ohne_oeffnungen(modell, gebaut: set, protokoll: str) -> dict[str, int]:
-    """Wie viele Bauteile stehen, aber mit mindestens einer geschlossenen Öffnung (A1431), je Typ.
+def _alle(anfang, naechste):
+    """``anfang`` und alles, was ``naechste`` davon aus erreicht, jedes einmal, auch bei Kreisen."""
+    offen, gesehen = [anfang], set()
+    while offen:
+        ding = offen.pop()
+        if ding is not None and ding.id() not in gesehen:
+            gesehen.add(ding.id())
+            yield ding
+            offen += naechste(ding)
+
+
+def _teile(bauteil) -> list:
+    return [t for r in getattr(bauteil, "IsDecomposedBy", None) or () for t in r.RelatedObjects or ()]
+
+
+def _ganzes(bauteil) -> list:
+    return [r.RelatingObject for r in getattr(bauteil, "Decomposes", None) or ()]
+
+
+def _tragende(form) -> list:
+    """Die Teile einer Form, ohne die ihr etwas fehlt. Bei einer Differenz ist es nur der Körper,
+    von dem abgezogen wird: Scheitert der andere, wird die Öffnung grösser, nicht kleiner."""
+    beide = getattr(form, "Operator", None) in ("UNION", "INTERSECTION")
+    return [getattr(form, "TreeRootExpression", None), getattr(form, "FirstOperand", None),
+            getattr(form, "SecondOperand", None) if beide else None]
+
+
+def ohne_oeffnungen(modell, gebaut: set, protokoll: str) -> tuple[dict[str, int], bool]:
+    """Wie viele Bauteile stehen, aber mit mindestens einer geschlossenen Öffnung (A1431), je Typ,
+    und ob jede Öffnung geprüft ist.
 
     ifcopenshell liefert eine solche Wand ohne Fehler, einfach zu. Es steht nur im Protokoll: Der
     Abzug ist gescheitert, oder die Form der Öffnung selbst. ``gebaut`` sind die Kennungen der
     Bauteile in der glb; was ganz fehlt, zählt schon ``fehlende_bauteile``. Eine Wand aus Schichten
-    hat keinen eigenen Körper, ihre Öffnungen gehen durch die Teile; gezählt wird die Wand.
+    hat keinen eigenen Körper, ihre Öffnungen gehen durch die Teile; gezählt wird die Wand, das
+    oberste Bauteil mit Öffnungen.
+
+    DIESE SUCHE KOSTET NIE EIN MODELL: Was sich nicht lesen lässt, gilt als nicht geprüft.
     """
-    def steht(bauteil) -> bool:
-        zerlegt = getattr(bauteil, "IsDecomposedBy", None) or ()
-        return bauteil.id() in gebaut or any(t.id() in gebaut for r in zerlegt for t in r.RelatedObjects)
+    betroffen: dict = {}
+    geprueft = True
 
-    def gescheitert(form) -> bool:
-        while form is not None:           # vom Ergebnis zum Körper, von dem abgezogen wird
-            if form.id() in formen:
-                return True
-            form = getattr(form, "FirstOperand", None)
-        return False
+    def vermerke(bauteil) -> None:
+        oberstes = [b for b in _alle(bauteil, _ganzes) if getattr(b, "HasOpenings", None)] or [bauteil]
+        betroffen[oberstes[-1].id()] = oberstes[-1].is_a()
 
-    betroffen = {}
-    for nr in {int(n) for n in ABZUG_GESCHEITERT.findall(protokoll)} & gebaut:
-        bauteil = modell.by_id(nr)
-        if not getattr(bauteil, "HasOpenings", None):
-            bauteil = next((r.RelatingObject for r in getattr(bauteil, "Decomposes", None) or ()
-                            if getattr(r.RelatingObject, "HasOpenings", None)), bauteil)
-        betroffen[bauteil.id()] = bauteil
-    formen = {int(n) for n in FORM_GESCHEITERT.findall(protokoll)}
-    for r in modell.by_type("IfcRelVoidsElement") if formen else ():
-        bauteil, oeffnung = r.RelatingBuildingElement, r.RelatedOpeningElement
-        if (bauteil.id() not in betroffen and getattr(oeffnung, "Representation", None)
-                and any(map(gescheitert, _koerper(oeffnung))) and steht(bauteil)):
-            betroffen[bauteil.id()] = bauteil
+    try:
+        formen = {int(n) for n in FORM_GESCHEITERT.findall(protokoll)}
+        faelle = [(modell.by_id, nr) for nr in {int(n) for n in ABZUG_GESCHEITERT.findall(protokoll)} & gebaut]
+        faelle += [(None, r) for r in (modell.by_type("IfcRelVoidsElement") if formen else ())]
+    except Exception:                                 # noqa: BLE001
+        return {}, False
+    for hole, ding in faelle:
+        try:
+            if hole:
+                vermerke(hole(ding))
+                continue
+            bauteil, oeffnung = ding.RelatingBuildingElement, ding.RelatedOpeningElement
+            if (bauteil is not None and getattr(oeffnung, "Representation", None)
+                    and any(f.id() in formen for k in _koerper(oeffnung) for f in _alle(k, _tragende))
+                    and any(b.id() in gebaut for b in _alle(bauteil, _teile))):
+                vermerke(bauteil)
+        except Exception:                             # noqa: BLE001 — ein kaputter Verweis
+            geprueft = False
     zahl: dict[str, int] = {}
-    for bauteil in betroffen.values():
-        zahl[bauteil.is_a()] = zahl.get(bauteil.is_a(), 0) + 1
-    return dict(sorted(zahl.items()))
+    for art in betroffen.values():
+        zahl[art] = zahl.get(art, 0) + 1
+    return dict(sorted(zahl.items())), geprueft
 
 
 def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
@@ -1002,6 +1042,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     szene.export(glb_path)
     nachgetragen = glb_nachtragen(glb_path, merkmale_je_knoten, durchlass_je_material, stoffe)
 
+    halb, geprueft = ohne_oeffnungen(modell, gebaut, protokoll)
+
     # WAS DER DATEI FEHLT — gezählt, nicht vermutet (auf-20261022-331).
     bestand = {t: len(modell.by_type(t)) for t in (
         "IfcWall", "IfcWallStandardCase", "IfcSlab", "IfcRoof", "IfcOpeningElement",
@@ -1061,7 +1103,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         "geometrie_fehler": dict(sorted(geometrie_fehler.items())),
         "ohne_geometrie": dict(sorted(ohne_geometrie.items())),
         "fehlende_bauteile": dict(sorted(fehlende_bauteile.items())),
-        "ohne_oeffnungen": ohne_oeffnungen(modell, gebaut, protokoll),
+        "ohne_oeffnungen": halb,
+        "oeffnungen_ungeprueft": not geprueft,
         # Merkmale an den Knoten (kind, openingType, role, ifc_type, PredefinedType) und
         # Durchlass an Glas-Materialien — siehe knoten_merkmale / glb_nachtragen.
         "knoten_mit_merkmalen": nachgetragen["knoten"],

@@ -1450,7 +1450,8 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = OBERGRENZE_IFC_S,
         bericht = json.loads(ergebnis.stdout)
     except json.JSONDecodeError as e:
         raise SeamError(f"Runner lieferte kein JSON: {e}\n{ergebnis.stdout[:400]}") from e
-    satz = (satz_fehlende_bauteile(bericht.get("fehlende_bauteile"), bericht.get("ohne_oeffnungen"))
+    satz = (satz_fehlende_bauteile(bericht.get("fehlende_bauteile"), bericht.get("ohne_oeffnungen"),
+                                   bericht.get("oeffnungen_ungeprueft") is True)
             if isinstance(bericht, dict) else "")
     if satz:                              # zuvorderst: Es wiegt schwerer als eine fehlende Farbe
         bericht["warnungen"] = [satz, *(bericht.get("warnungen") or ())]
@@ -1459,7 +1460,7 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = OBERGRENZE_IFC_S,
 
 #: So beginnt der Satz zu fehlenden Bauteilen. Daran erkennt ihn die Fläche in der Mappe wieder.
 FEHLT_ANFANG = "ACHTUNG: "
-FEHLT_ENDE = "im Modell. Die IFC enthält sie, ihre Form liess sich aber nicht bilden."
+FEHLT_ENDE = "im Modell."
 
 #: IFC-Typen, wie sie im Büro heissen: Einzahl, Mehrzahl. Was hier fehlt, ist «übrig».
 BAUTEIL_NAMEN = {
@@ -1506,25 +1507,31 @@ def _bauteile_gezaehlt(je_typ) -> tuple[str, int, str]:
             "ihre" if summe > 1 or arten[0][0][0] in WEIBLICH else "seine")
 
 
-def satz_fehlende_bauteile(fehlend, ohne_oeffnungen=None) -> str:
+def satz_fehlende_bauteile(fehlend, ohne_oeffnungen=None, ungeprueft: bool = False) -> str:
     """Was dem Modell fehlt, für den Menschen (A1421): «ACHTUNG: 8 Wände fehlen im Modell. …».
 
     ``fehlend`` zählt je IFC-Typ die Bauteile, die in der Datei einen Körper haben und in der glb
     nicht, ``ohne_oeffnungen`` die, die dastehen, aber mit einer geschlossenen Öffnung (A1431).
-    ``""``, wenn nichts fehlt. Beides steht in **einem** Satzblock, mit :data:`FEHLT_ANFANG` und
+    ``ungeprueft`` heisst: Die Suche nach solchen Öffnungen ging nicht oder nicht ganz.
+    ``""``, wenn nichts fehlt. Alles steht in **einem** Satzblock, mit :data:`FEHLT_ANFANG` und
     :data:`FEHLT_ENDE`: Die Fläche liest aus der Mappe nur einen Hinweis.
     """
     ganz, n_ganz, _ = _bauteile_gezaehlt(fehlend)
     halb, _, ihre = _bauteile_gezaehlt(ohne_oeffnungen)
     if not ganz and not halb:
-        return ""
+        return (f"{FEHLT_ANFANG}Öffnungen nicht geprüft. Vielleicht steht eine Wand ohne ihre Öffnung "
+                f"{FEHLT_ENDE} Alles andere ist da und lässt sich rechnen. Nächster Schritt: im Modell "
+                f"nachsehen, ob jede Tür und jedes Fenster offen ist." if ungeprueft else "")
+    form = "Die IFC enthält sie, ihre Form liess sich aber nicht bilden. "
     zu = "Mindestens eine Öffnung ist dort ganz oder teilweise zu. "
     if ganz:
-        text = f"{ganz} {'fehlt' if n_ganz == 1 else 'fehlen'} {FEHLT_ENDE} "
+        text = f"{ganz} {'fehlt' if n_ganz == 1 else 'fehlen'} {FEHLT_ENDE} {form}"
         if halb:
             text += f"Dazu {halb} ohne {ihre} Öffnungen. {zu}"
     else:
-        text = f"{halb} ohne {ihre} Öffnungen {FEHLT_ENDE} {zu}"
+        text = f"{halb} ohne {ihre} Öffnungen {FEHLT_ENDE} {form}{zu}"
+    if ungeprueft:
+        text += "Die übrigen Öffnungen sind nicht alle geprüft. "
     return (f"{FEHLT_ANFANG}{text}Alles andere ist da und lässt sich rechnen. "
             f"Nächster Schritt: diese Bauteile im CAD prüfen und die IFC neu ausgeben.")
 
