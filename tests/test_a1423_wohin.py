@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 import urllib.parse
 
 import pytest
@@ -32,6 +33,9 @@ GEBLIEBEN = "Bilder und Skizzen bleiben in der Mappe «Umbau»."
 def _oeffne(adresse, mappe) -> None:
     code, d = _ruf(adresse, "api/projekt?ordner=" + urllib.parse.quote(str(mappe)))
     assert code == 200, d
+    # Der Server antwortet, bevor er die Mappe vermerkt (A1481). Die zweite Anfrage wartet in der Reihe,
+    # bis das geschehen ist.
+    assert _ruf(adresse, "api/projekt")[1]["ordner"] == str(mappe)
 
 
 def _laden(adresse) -> dict:
@@ -139,6 +143,28 @@ def test_gibt_es_schon_eine_mappe_dieser_datei_steht_sie_zur_wahl(lage, haeuser)
     assert _mappen(ort) == ["Umbau", "haus"]
 
 
+def test_die_mappe_mit_genau_dieser_datei_geht_vor(lage, haeuser):
+    adresse, mappe, ort = lage
+    for haus in haeuser:                  # «haus» bekommt das eine, «haus-2» das andere
+        _oeffne(adresse, mappe)
+        _lade(adresse, haus, DATEI)
+        _antworte(adresse, "neue_mappe")
+    for haus, name in zip(haeuser, ("haus", "haus-2")):
+        _oeffne(adresse, mappe)
+        _lade(adresse, haus, DATEI)
+        assert _frage(adresse)["vorhanden"]["mappe"] == name
+
+
+def test_gross_und_klein_macht_keinen_neuen_namen(lage, haeuser):
+    """Neben der offenen «Haus» an einem anderen Ort hiesse «haus» am Mac gleich."""
+    adresse, mappe, ort = lage
+    offen = ort.parent / "b" / "Haus"
+    offen.parent.mkdir()
+    _oeffne(adresse, shutil.move(mappe, offen))
+    _lade(adresse, haeuser[1], "haus.glb")
+    assert _frage(adresse)["neue_mappe"] == "haus-2"
+
+
 def test_die_neue_mappe_ist_immer_eine_eigene(lage, haeuser):
     """Auch wenn «haus» genau diese Datei schon trägt: Der Knopf sagt «haus-2»."""
     adresse, mappe, ort = lage
@@ -187,7 +213,8 @@ def test_die_neue_mappe_sagt_was_in_der_alten_blieb_und_es_geht_zurueck(lage, ha
     assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("haus")
     neu = _abzug(ort / "haus")
     assert _ruf(adresse, "knoten/modell-laden?zurueck=falsch", b"")[0] == 409
-    assert _ruf(adresse, f"knoten/modell-laden?zurueck={laden['kennung']}", b"")[0] == 200
+    code, d = _ruf(adresse, f"knoten/modell-laden?zurueck={laden['kennung']}", b"")
+    assert code == 200 and d["laden"]["veraltet"] and not d["laden"]["zuletzt_geoeffnet"]
     assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("Umbau")
     assert _abzug(mappe) == alt and _abzug(ort / "haus") == neu, "zurück ändert an keiner Mappe etwas"
 
@@ -221,8 +248,10 @@ def test_ersetzen_behaelt_alles_und_das_alte_modell_bleibt_liegen(lage, haeuser,
     neu = _abzug(mappe)
     assert all(neu[n] == alt[n] for n in alt if n.endswith((".png", "knotengraph.json")))
     assert neu[f"quelle/f2/{DATEI}"] == haeuser[welche] and _mappen(ort) == ["Umbau"]
-    if welche:          # dieselbe Datei läge sonst zweimal da (A1339)
+    if welche:
         assert neu[f"quelle/f1/{DATEI}"] == haeuser[0], "das alte Modell bleibt liegen"
+    else:
+        assert f"quelle/f1/{DATEI}" not in neu, "dieselbe Datei läge zweimal da (A1339)"
 
 
 def test_ersetzen_auch_mit_einer_datei_die_anders_heisst(lage, haeuser):
@@ -330,10 +359,11 @@ def test_ersetzen_geht_in_die_offene_und_nicht_in_die_angefangene(abgebrochen, h
     assert _fassung(mappe) == 2 and _abzug(ort / "haus") == vorher and _mappen(ort) == ["Umbau"]
 
 
-def test_eine_angefangene_die_heisst_wie_die_offene_wird_es_nicht(abgebrochen, haeuser):
-    """Zwei «haus» könnte niemand auseinanderhalten."""
+@pytest.mark.parametrize("name", ["haus", "Haus"])
+def test_eine_angefangene_die_heisst_wie_die_offene_wird_es_nicht(abgebrochen, haeuser, name):
+    """Zwei «haus» könnte niemand auseinanderhalten, und «Haus» ist am Mac dasselbe."""
     adresse, mappe, ort = abgebrochen
-    offen = ort.parent / "woanders" / "haus"
+    offen = ort.parent / "woanders" / name
     offen.parent.mkdir()
     shutil.copytree(mappe, offen)
     _oeffne(adresse, offen)
@@ -406,18 +436,76 @@ def test_von_zwei_mappen_gleichen_namens_ist_die_der_ansicht_gemeint(lage, haeus
 
 
 def test_ohne_kennzeichen_wird_bei_zwei_gleichen_namen_nicht_geraten(lage, haeuser):
-    """Eine ältere Ansicht, oder eine von vor dem Neustart des Servers."""
+    """Eine ältere Ansicht nennt nur den Namen."""
     adresse, mappe, ort = lage
     andere = ort.parent / "b" / "Umbau"
     shutil.copytree(mappe, andere)
     shutil.copytree(mappe, andere.parent / "Dritte")
     _oeffne(adresse, andere.parent / "Dritte")
     vorher = _abzug(ort.parent)
-    code, d = _schicke(adresse, haeuser[1], mappe=b"Umbau", ort=b"unbekannt")
+    code, d = _schicke(adresse, haeuser[1], mappe=b"Umbau")
     assert code == 409 and "mehrere Mappen namens «Umbau»" in d["fehler"] and _abzug(ort.parent) == vorher
 
 
+def test_nach_einem_neustart_wird_nicht_geraten(lage, haeuser):
+    """Die Ansicht zeigt «Umbau» ausserhalb der bekannten Orte; seither öffnete ein anderes Gerät die
+    gleichnamige. Der neu gestartete Server kennt das Kennzeichen nicht mehr."""
+    adresse, mappe, ort = lage
+    shutil.copytree(mappe, ort.parent / "b" / "Umbau")
+    vorher = _abzug(ort.parent)
+    code, d = _schicke(adresse, haeuser[1], mappe=b"Umbau", ort=b"von-vor-dem-neustart")
+    assert code == 409 and "Lade die Seite neu" in d["fehler"] and _abzug(ort.parent) == vorher
+    assert _frage(adresse) is None
+
+
+def test_oeffnet_waehrend_des_ladens_jemand_eine_mappe_antwortet_der_server(
+        lage, haeuser, server_modul, monkeypatch):
+    adresse, _, _ = lage
+    orte = {}
+
+    class Dazwischen(str):
+        """Beim Vergleich kommt eine neue Mappe dazu, wie wenn ein anderer Faden sie einträgt."""
+        __hash__ = str.__hash__
+
+        def __eq__(self, anderes):
+            orte.setdefault("dazu", "neu")
+            return str.__eq__(self, anderes)
+
+    ansicht = _ort(adresse)
+    orte.update({"fremd": Dazwischen("fremd"), **server_modul.Flaeche.orte})
+    monkeypatch.setattr(server_modul.Flaeche, "orte", orte)
+    assert _schicke(adresse, haeuser[1], mappe=b"Umbau", ort=ansicht)[0] == 202
+    assert "dazu" in orte and _frage(adresse)["mappe"] == "Umbau"
+
+
 # ---------------------------------------------------------------------------- die Web-Seite
+
+#: ``window.brich`` lässt die Anfragen ausfallen, auf die es zutrifft.
+_AUSFALL = """(() => { const alt = window.fetch; window.brich = () => false;
+  window.fetch = (weg, o) => window.brich(String(weg && weg.url || weg), (o && o.method) || 'GET')
+    ? Promise.reject(new TypeError('Netz weg')) : alt(weg, o); return 1; })()"""
+
+
+@pytest.mark.parametrize("gesehen", [True, False], ids=["satz-und-knopf", "nichts"])
+def test_nach_einem_aussetzer_steht_wieder_was_dort_stand(browser, lage, haeuser, gesehen):
+    adresse, _, _ = lage
+    with _Offen(browser, adresse, 1024, 640) as tab:
+        if gesehen:
+            _lade(adresse, haeuser[1], DATEI)
+            tab.werte("window.dispatchEvent(new Event('focus'))")
+            tab.warte_auf("!document.getElementById('modellfrage').hidden")
+            tab.klicke("#modellfrage button[data-antwort=neue_mappe]")
+            tab.warte_auf("!!document.querySelector('#ladesatz .zurueck')", 30)
+        satz = "document.getElementById('ladesatz').textContent"
+        vorher = tab.werte(satz)
+        tab.werte(_AUSFALL)
+        tab.werte("(window.brich = (weg) => weg.includes('modell-laden'), 1)")
+        tab.warte_auf(f"{satz}.includes('nicht abfragen')", 15)
+        tab.werte("(window.brich = () => false, 1)")
+        tab.warte_auf(f"!{satz}.includes('nicht abfragen')", 15)
+        assert tab.werte(satz) == vorher
+        assert tab.werte("!!document.querySelector('#ladesatz .zurueck')") is gesehen
+
 
 @pytest.mark.parametrize("groesse", FENSTER, ids=["1024x640", "1440x900"])
 def test_die_web_seite_fragt_sagt_wohin_und_fuehrt_zurueck(browser, lage, haeuser, groesse):
@@ -517,3 +605,59 @@ def test_der_modell_knoten_fragt_sagt_wohin_und_fuehrt_zurueck(
         assert not tab.werte("!!document.querySelector('[data-testid=modell-zurueck]')")
         tab.warte_auf(f"!{unten}")
     assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("Umbau") and _mappen(ort) == ["Umbau", "haus"]
+
+
+def _in_die_neue(tab, haeuser, tmp_path) -> None:
+    """Aus der offenen «Umbau» in die neue «haus», bis der Knopf zurück dasteht."""
+    datei = tmp_path / "neu" / DATEI
+    datei.parent.mkdir()
+    datei.write_bytes(haeuser[1])
+    tab.warte_auf("!!document.querySelector('[data-testid=modell-mappe]')", 30)
+    _waehle_datei(tab, datei)
+    tab.warte_auf("!!document.querySelector('[data-testid=modell-antwort-neue_mappe]')", 30)
+    tab.klicke("[data-testid=modell-antwort-neue_mappe]")
+    tab.warte_auf("!!document.querySelector('[data-testid=modell-zurueck]')", 30)
+    tab.warte_auf("!!document.querySelector('[data-testid=prompt-text]')", 30)
+    tab.werte(_AUSFALL)
+
+
+_TIPPE = """(() => { const feld = document.querySelector('[data-testid=prompt-text]');
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(feld, 'Merksatz');
+  feld.dispatchEvent(new Event('input', {bubbles: true}));
+  feld.dispatchEvent(new FocusEvent('focusout', {bubbles: true})); return 1; })()"""
+
+
+def _hat_merksatz(mappe) -> bool:
+    graph = mappe / "knotengraph.json"
+    return graph.exists() and "Merksatz" in graph.read_text(encoding="utf-8")
+
+
+def test_zurueck_sichert_zuerst_die_letzte_aenderung(browser, lage, haeuser, tmp_path):
+    adresse, mappe, ort = lage
+    with _knotenansicht(browser, adresse, (1440, 900)) as tab:
+        _in_die_neue(tab, haeuser, tmp_path)
+        # Geht es nicht, bleibt die Mappe mit der Änderung offen, auch am Heim-PC.
+        tab.werte("(window.brich = (weg, wie) => wie === 'POST' && weg.includes('/graph'), 1)")
+        tab.werte(_TIPPE)
+        tab.klicke("[data-testid=modell-zurueck]")
+        tab.warte_auf("/letzte Änderung ist nicht gesichert/.test(document.querySelector('[data-testid=modell-satz]').title)", 15)
+        assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("haus") and not _hat_merksatz(ort / "haus")
+        tab.werte("(window.brich = () => false, 1)")
+        tab.klicke("[data-testid=modell-zurueck]")
+        tab.warte_auf("/«Umbau»/.test((document.querySelector('[data-testid=modell-mappe]') || {}).textContent)", 30)
+        assert _hat_merksatz(ort / "haus")
+        time.sleep(2)                     # länger als die Sekunde bis zum nächsten Sichern
+    assert not _hat_merksatz(mappe)
+
+
+@pytest.mark.parametrize("was", ["/mappe", "/modell.glb"])
+def test_laesst_sich_die_bisherige_nicht_lesen_steht_nicht_weiter_die_andere_da(
+        browser, lage, haeuser, tmp_path, was):
+    adresse, _, _ = lage
+    with _knotenansicht(browser, adresse, (1440, 900)) as tab:
+        _in_die_neue(tab, haeuser, tmp_path)
+        tab.werte(f"(window.brich = (weg) => weg.includes('{was}'), 1)")
+        tab.klicke("[data-testid=modell-zurueck]")
+        tab.warte_auf("/Lade die Seite neu/.test((document.querySelector('[data-testid=meldung-fehler]') || {}).innerText)", 15)
+        assert "«haus»" not in tab.werte("(document.querySelector('[data-testid=modell-mappe]') || {}).textContent || ''")
+    assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("Umbau")

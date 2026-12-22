@@ -10,6 +10,8 @@ import {
   setzeModellLadeZustand,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
 import { ladeMappe, ladeWirt } from '../src/mappe';
+import { legeGraphen, renderGraphen, sichereBeiAenderung, sichereJetzt } from '../src/graph-sichern';
+import type { VisGraph } from '@kosmo/kernel';
 
 /**
  * A1423: Heisst die offene Mappe anders als die Datei, stellt der Knoten dieselbe Rückfrage mit anderen
@@ -113,4 +115,39 @@ describe('A1423 · Laden sagt wohin', () => {
     expect(modellLadeStand().zustand).toMatchObject({ stand: 'geladen', mappe: 'Umbau' });
     expect(q('modell-zurueck')).toBeNull();
   }, 20000);
+});
+
+describe('A1423 · vor dem Weg zurück ist alles gesichert', () => {
+  const aendere = (id: string) =>
+    legeGraphen([{ id, kind: 'visgraph', name: id, nodes: [{ id: 'n1', type: 'prompt', x: 0, y: 0, params: { text: 'Hof' } }], edges: [] } as unknown as VisGraph]);
+
+  it('wartet auch auf eine Änderung, die während des Sicherns dazukam', async () => {
+    const gesendet: string[] = [];
+    const antworten: ((a: Response) => void)[] = [];
+    const ab = sichereBeiAenderung((rumpf) => { gesendet.push(rumpf); return new Promise<Response>((r) => antworten.push(r)); }, 60000);
+    let fertig = false;
+    aendere('erste');
+    const warten = sichereJetzt().then(() => { fertig = true; });
+    aendere('zweite');
+    void sichereJetzt();
+    antworten[0]!(json({ stand: 's1' }));
+    await vi.waitFor(() => expect(gesendet).toHaveLength(2));
+    expect(fertig).toBe(false);
+    expect(gesendet[1]).toBe(JSON.stringify({ graphen: renderGraphen() }));
+    antworten[1]!(json({ stand: 's2' }));
+    await warten;
+    // Nichts Neues: Es wird nichts geschickt. Abgemeldet: Niemand sichert mehr.
+    await sichereJetzt();
+    ab();
+    aendere('dritte');
+    await sichereJetzt();
+    expect(gesendet).toHaveLength(2);
+  });
+
+  it('weist der Heim-PC ab, sagt der Fehler warum', async () => {
+    const ab = sichereBeiAenderung(async () => json({ fehler: 'Ein anderes Gerät hat gesichert.' }, 409), 60000);
+    aendere('vierte');
+    await expect(sichereJetzt()).rejects.toThrow('nicht gesichert, darum bleibt diese Mappe offen. Ein anderes Gerät hat gesichert.');
+    ab();
+  });
 });

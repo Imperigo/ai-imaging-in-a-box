@@ -2622,7 +2622,8 @@ async function ladestandHolen() { return (await fetch("/knoten/modell-laden")).j
 async function ladenNachsehen() {
   if (document.hidden) return;
   try {
-    const d = await ladestandHolen(), l = d.laden;
+    const d = await ladestandHolen(), l = d.laden, ziel = $("ladesatz");
+    if (ziel.dataset.bild === "aussetzer") { ziel.textContent = ""; delete ziel.dataset.bild; }
     const laeuft = !!l && l.stand === "laeuft";
     // EINE OFFENE RUECKFRAGE (A1339) IMMER, auch wenn das Laden schneller war als das Nachsehen.
     if (d.rueckfrage && d.rueckfrage.kennung !== beantworteteFrage) zeigeModellfrage(d.rueckfrage);
@@ -2636,7 +2637,9 @@ async function ladenNachsehen() {
     // Der Satz einer Rueckfrage schickt auf die Web-Seite, und die ist schon offen.
     zeigeLadesatz(l);
   } catch (f) {
+    // Beim naechsten gelungenen Nachsehen steht wieder, was hier stand, samt Knopf (A1423).
     $("ladesatz").textContent = "Der Stand des Ladens liess sich nicht abfragen: " + f;
+    $("ladesatz").dataset.bild = "aussetzer";
   }
 }
 
