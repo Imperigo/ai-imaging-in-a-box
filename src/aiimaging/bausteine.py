@@ -58,6 +58,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import select
 import shlex
 import shutil
@@ -1064,6 +1065,13 @@ def hole_material(lauf: Lauf) -> None:
 
 #: Solange ein Lauf den Rhino-Leser einrichtet, hält er diese Datei gesperrt; darin steht, wie weit er ist (A1390).
 RHINO_SPERRE = ".rhino-sperre"
+#: Das Kennzeichen im halben Ordner: eine Zufallszahl, die auch in der Sperrdatei steht (A1465). Name und Dateinummer
+#: allein hat auch ein Ordner, den jemand nach einem harten Abbruch von Hand am selben Ort anlegt. Die Datei ist zugleich
+#: die Standardeingabe jedes Prozesses, den die Einrichtung startet; seine Kinder erben sie.
+RHINO_MARKE = ".visbox-angelegt"
+#: Was ``venv`` und pip selbst in den Ordner legen. Alles andere hat jemand dazugetan.
+RHINO_EIGENES = frozenset({RHINO_MARKE, "bin", "include", "lib", "lib64", "share", "pyvenv.cfg", ".gitignore"})
+RHINO_PAKETE = re.compile(r"(rhino3dm|pip|setuptools|pkg_resources|_distutils_hack|distutils-precedence|__pycache__)([-.].*)?")
 
 
 def _freier_name(p: Path) -> Path:
@@ -1131,20 +1139,21 @@ def _rhino_sperre(ordner: Path, anlegen: bool = True):
 
 
 def _merken(fd: int, **stand) -> None:
-    """In der Sperrdatei festhalten, was dieser Lauf angelegt hat (``bau``, ``ino``) und ob es fertig ist (``ziel``: wohin
-    der bisherige Ordner kommt). Ohne Angaben: nichts mehr offen. Ein halb geschriebener Stand gilt als keiner."""
+    """In der Sperrdatei festhalten, was dieser Lauf angelegt hat (``bau``, ``ino``, ``marke``) und ob es fertig ist
+    (``ziel``: wohin der bisherige Ordner kommt). Ohne Angaben: nichts mehr offen. Ein halb geschriebener Stand gilt als keiner."""
     roh = json.dumps(stand).encode("ascii") if stand else b""
     os.pwrite(fd, roh, 0)
     os.ftruncate(fd, len(roh))
     os.fsync(fd)
 
 
-def _gemerkt(fd: int) -> tuple[str, int, str | None] | None:
+def _gemerkt(fd: int) -> tuple[str, int, str | None, str] | None:
+    """``(bau, ino, ziel, marke)``; ``marke`` ist leer, wenn eine ältere Fassung geschrieben hat."""
     try:
         d = json.loads(os.pread(fd, 4096, 0))
-        bau, ino, ziel = d["bau"], d["ino"], d.get("ziel")
+        bau, ino, ziel, marke = d["bau"], d["ino"], d.get("ziel"), d.get("marke", "")
         if type(ino) is int and all(name_ok(n) and n.startswith("3dm-venv") for n in (bau, ziel or bau)):
-            return bau, ino, ziel
+            return bau, ino, ziel, marke if re.fullmatch(r"[0-9a-f]{32}", marke) else ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return None
@@ -1157,16 +1166,28 @@ def _ino(p: Path) -> int | None:
         return None
 
 
-def _bau_anhalten(bau: Path) -> None:
-    """Was noch in den halben Ordner schreibt, anhalten: ``venv`` startet die Einrichtung von pip als eigenen Prozess,
-    und der überlebt das Ende seines Elternprozesses (A1390). Erkannt wird er am Pfad des Ordners in seinem Aufruf."""
-    marke, ende = os.fsencode(bau), time.monotonic() + 10
+def _kennzeichnen(bau: Path, marke: str) -> None:
+    fd = os.open(bau / RHINO_MARKE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with open(fd, "w", encoding="ascii") as f:
+        f.write(marke)
+
+
+def _bau_anhalten(marke: str) -> None:
+    """Was die Einrichtung selbst gestartet hat und noch in den halben Ordner schreibt, anhalten: ``venv`` startet die
+    Einrichtung von pip als eigenen Prozess, und der überlebt das Ende seines Elternprozesses (A1390).
+
+    Erkannt wird er am Kennzeichen als Standardeingabe, nicht am Pfad in seinem Aufruf: Den hat auch ein Editor, in dem
+    jemand eine Datei aus dem Ordner offen hat (A1465)."""
+    ende = time.monotonic() + 10
 
     def gehoert(pid: str) -> bool:
-        with contextlib.suppress(OSError), open(f"/proc/{pid}/cmdline", "rb") as f:
-            return any(w == marke or w.startswith(marke + b"/") for w in f.read().split(b"\0"))
+        eingabe = f"/proc/{pid}/fd/0"
+        with contextlib.suppress(OSError):
+            if stat.S_ISREG((s := os.stat(eingabe)).st_mode) and s.st_size == len(marke):   # nie ein Terminal, nie eine Pipe
+                with open(os.open(eingabe, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
+                    return f.read(len(marke)) == marke.encode("ascii")
         return False
-    while time.monotonic() < ende:
+    while marke and time.monotonic() < ende:
         try:
             laufend = [n for n in os.listdir("/proc") if n.isdigit() and int(n) != os.getpid() and gehoert(n)]
         except OSError:
@@ -1184,14 +1205,52 @@ def _bau_anhalten(bau: Path) -> None:
         time.sleep(0.05)
 
 
-def _bau_weg(fd: int, bau: Path, ino: int) -> None:
-    """Den halben Ordner entfernen, den Visbox selbst angelegt hat, und nur diesen: Name und Dateinummer müssen stimmen."""
+def _bau_eigen(bau: Path, marke: str) -> bool:
+    """Ob der halbe Ordner nachweislich von Visbox stammt und nichts darin liegt, was jemand dazutat (A1465).
+
+    Auch wer ``python -m venv`` noch einmal über denselben Ordner laufen lässt, hat ihn sich genommen: Das Kennzeichen
+    bleibt dabei stehen, aber «pyvenv.cfg» nennt dann nicht mehr den Namen, den Visbox angibt."""
+    def lies(name: str) -> str:
+        fd = os.open(bau / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)   # eine Pipe wartete sonst
+        with open(fd, encoding="utf-8") as f:
+            return f.read(65536)
+    try:
+        if not marke or lies(RHINO_MARKE) != marke or not RHINO_EIGENES.issuperset(os.listdir(bau)):
+            return False
+        # ``venv`` schreibt die Datei in einem Zug; leer ist sie nur nach einem Abbruch genau darin.
+        if (bau / "pyvenv.cfg").exists() and (cfg := lies("pyvenv.cfg")) and "prompt = '3dm-venv'" not in cfg:
+            return False
+        return all(RHINO_PAKETE.fullmatch(p.name) for p in bau.glob("lib/python*/site-packages/*"))
+    except (OSError, ValueError):
+        return False
+
+
+def _bau_weg(fd: int, bau: Path, ino: int, marke: str) -> str:
+    """Den halben Ordner entfernen, den Visbox selbst angelegt hat, und nur diesen. Was nicht nachweislich von ihr stammt,
+    bleibt; dann kommt der Satz dazu zurück (A1465)."""
+    _bau_anhalten(marke)
+    satz = ""
     if _ino(bau) == ino:
-        _bau_anhalten(bau)
-        shutil.rmtree(bau, ignore_errors=True)
-    if _ino(bau) != ino:
+        if _bau_eigen(bau, marke):
+            # DAS KENNZEICHEN ZULETZT: Bricht das Wegräumen ab, erkennt der nächste Lauf den Rest noch.
+            for p in bau.iterdir():
+                if p.is_dir() and not p.is_symlink():
+                    shutil.rmtree(p, ignore_errors=True)
+                elif p.name != RHINO_MARKE:
+                    _weg(p)
+            with contextlib.suppress(OSError):
+                if os.listdir(bau) == [RHINO_MARKE]:
+                    os.unlink(bau / RHINO_MARKE)
+                    os.rmdir(bau)
+        else:
+            was = ("ein Rhino-Leser, der" if any(bau.glob("lib/python*/site-packages/rhino3dm-*.dist-info/RECORD")) else
+                   "eine Umgebung ohne Rhino-Leser, die" if (bau / "pyvenv.cfg").exists() else "etwas, das")
+            satz = (f"Ein früherer Lauf brach beim Einrichten des Rhino-Lesers ab. Im Ordner «{bau.name}» liegt {was} "
+                    "nicht nachweislich von Visbox stammt; gelöscht wird dort nichts, der Inhalt bleibt liegen.")
+    if satz or _ino(bau) != ino:
         with contextlib.suppress(OSError):
             _merken(fd)
+    return satz
 
 
 def _pfade_nachfuehren(ordner: Path, von: Path, nach: Path) -> None:
@@ -1241,10 +1300,10 @@ def _alten_weglegen(bau: Path, venv: Path, ziel: Path) -> Path | None:
     return ziel
 
 
-def _einsetzen(fd: int, bau: Path, venv: Path, ziel: Path) -> Path | None:
+def _einsetzen(fd: int, bau: Path, venv: Path, ziel: Path, marke: str) -> Path | None:
     """Der fertige neue Leser kommt an seinen Platz (A1390). Zurück: wo der bisherige liegt."""
     _pfade_nachfuehren(bau, bau, venv)
-    _merken(fd, bau=bau.name, ino=_ino(bau), ziel=ziel.name)
+    _merken(fd, bau=bau.name, ino=_ino(bau), ziel=ziel.name, marke=marke)
     if not _vertauschen(bau, venv):   # in zwei Schritten; bricht es dazwischen ab, vollendet ihn rhino_aufraeumen
         os.rename(venv, ziel)
         try:
@@ -1256,31 +1315,50 @@ def _einsetzen(fd: int, bau: Path, venv: Path, ziel: Path) -> Path | None:
     if liegt != bau:
         with contextlib.suppress(OSError):   # getauscht ist schon
             _merken(fd)
+            _weg(venv / RHINO_MARKE)   # ERST DANACH: Solange der Vermerk steht, weist das Kennzeichen den Ordner aus
     return liegt
 
 
 def rhino_aufraeumen(ordner: Path) -> str:
     """Einen hart beendeten Lauf aufräumen, damit am Platz des Lesers ein ganzer steht (A1390); der Satz dazu oder leer.
 
-    Halbfertiges von Visbox selbst fällt weg. War der neue fertig, der Wechsel aber nicht, wird er vollendet. Läuft gerade
-    ein anderer Lauf, geschieht nichts."""
+    Halbfertiges von Visbox selbst fällt weg. War der neue fertig, der Wechsel aber nicht, wird er vollendet, sofern der
+    neue startet; nach einem Stromausfall kann er beschädigt sein, und dann gilt der bisherige (A1465). Läuft gerade ein
+    anderer Lauf, geschieht nichts."""
     try:
         with _gesperrt(), _rhino_sperre(ordner, anlegen=False) as fd:
             if not (stand := _gemerkt(fd)):
                 return ""
-            venv, bau, ino = ordner / "3dm-venv", ordner / stand[0], stand[1]
+            venv, bau, ino, marke = ordner / "3dm-venv", ordner / stand[0], stand[1], stand[3]
             if bau == venv and any(venv.glob("lib/python*/site-packages/rhino3dm-*.dist-info/RECORD")):
+                _bau_anhalten(marke)
                 _merken(fd)   # inzwischen steht ein Leser darin, vielleicht von Hand: kein halber Ordner mehr
+                _weg(venv / RHINO_MARKE)
                 return ""
             if stand[2] is None or (_ino(venv) != ino and os.path.lexists(venv)):
-                _bau_weg(fd, bau, ino)
+                return _bau_weg(fd, bau, ino, marke)
+            ziel, getauscht = ordner / stand[2], _ino(venv) == ino
+            neu, bisher = (venv, bau) if getauscht and os.path.lexists(bau) else (venv if getauscht else bau, ziel)
+            if _ino(neu) != ino:
                 return ""
-            if _ino(venv) != ino:
-                if _ino(bau) != ino:
-                    return ""
+            fassung = next(b.fassung for b in BAUSTEINE if b.schluessel == "rhino").split()[-1]
+            if os.path.lexists(bisher) and not leser_da(neu / "bin" / "python", fassung):
+                if bisher == bau:
+                    if not _vertauschen(venv, bau):
+                        return ""
+                else:
+                    if getauscht:
+                        os.rename(venv, bau)
+                    os.rename(ziel, venv)
+                    _pfade_nachfuehren(venv, ziel, venv)
+                satz = _bau_weg(fd, bau, ino, marke)
+                return ("Ein früherer Lauf brach mitten im Wechsel des Rhino-Lesers ab, und der neue startet nicht. Der "
+                        "bisherige steht wieder an seinem Platz." + (f" {satz}" if satz else ""))
+            if not getauscht:
                 os.rename(bau, venv)
-            if (liegt := _alten_weglegen(bau, venv, ordner / stand[2])) != bau:
+            if (liegt := _alten_weglegen(bau, venv, ziel)) != bau:
                 _merken(fd)
+                _weg(venv / RHINO_MARKE)
             return ("Ein früherer Lauf brach mitten im Wechsel des Rhino-Lesers ab; Visbox hat ihn vollendet."
                     + (f" Der bisherige liegt im Ordner «{liegt.name}»." if liegt else ""))
     except (OSError, Fehler):
@@ -1292,9 +1370,10 @@ def hole_rhino(lauf: Lauf) -> None:
 
     Hierher führt nur, was ``da`` als unbrauchbar kennt. Liegt am Platz schon etwas, entsteht der neue vollständig daneben
     und wird erst eingesetzt, wenn er startet; der bisherige Ordner bleibt unter eigenem Namen liegen (A1390)."""
-    def tun(argv: list[str], env: dict, frist: int) -> str | None:
+    def tun(argv: list[str], env: dict, frist: int, eingabe: Path | None = None) -> str | None:
         try:
-            r = lauf.ausfuehren(argv, capture_output=True, text=True, env=env, timeout=frist)
+            with open(eingabe or os.devnull, "rb") as f:
+                r = lauf.ausfuehren(argv, capture_output=True, text=True, env=env, timeout=frist, stdin=f)
         except (OSError, subprocess.SubprocessError) as e:
             return type(e).__name__
         if r.returncode == 0:
@@ -1326,29 +1405,40 @@ def hole_rhino(lauf: Lauf) -> None:
             if _voll(e):
                 raise
             raise Fehler(anlegen + type(e).__name__) from None
-        ino = _ino(bau)
+        ino, marke = _ino(bau), secrets.token_hex(16)
         try:
-            _merken(sperre, bau=bau.name, ino=ino)
-            if (grund := tun([lauf.python, "-I", "-m", "venv", str(bau), "--prompt", venv.name], _sauber_env(), 600)) is not None:
+            _kennzeichnen(bau, marke)
+        except BaseException:   # noch ist nichts darin als das Kennzeichen
+            _weg(bau / RHINO_MARKE)
+            with contextlib.suppress(OSError):
+                os.rmdir(bau)
+            raise
+        try:
+            _merken(sperre, bau=bau.name, ino=ino, marke=marke)
+            if (grund := tun([lauf.python, "-I", "-m", "venv", str(bau), "--prompt", venv.name], _sauber_env(), 600, bau / RHINO_MARKE)) is not None:
                 raise Fehler(anlegen + grund)
             with tempfile.TemporaryDirectory(prefix="visbox-rhino-") as tmp:
                 anf = Path(tmp) / "anforderungen-rhino.txt"
                 anf.write_text(lauf.rhino_anforderungen, encoding="utf-8")
                 grund = tun([str(bau / "bin" / "python"), "-I", "-m", "pip", "install", "--isolated", "--no-input",
                              "--disable-pip-version-check", "--require-hashes", "--only-binary=:all:", "--index-url", PIP_INDEX,
-                             "-r", str(anf)], pip_umgebung(), 900)
+                             "-r", str(anf)], pip_umgebung(), 900, bau / RHINO_MARKE)
             if grund is not None:
                 raise Fehler(f"pip hat den Rhino-Leser nicht installiert (Netz oder zu wenig Platz): {grund}")
             if not leser_da(bau / "bin" / "python", lauf.b("rhino").fassung.split()[-1], lauf.ausfuehren):
                 raise Fehler("der Rhino-Leser startet nach der Installation nicht")
             with _gesperrt():
                 if bau == venv:
-                    _merken(sperre)
+                    with contextlib.suppress(OSError):   # der Leser steht; die Sperrdatei macht daraus keinen Fehlschlag
+                        _merken(sperre)
+                        _weg(venv / RHINO_MARKE)
                     return
-                liegt = _einsetzen(sperre, bau, venv, vorhanden[1] if vorhanden else _freier_name(venv.with_name("3dm-venv-alt")))
+                liegt = _einsetzen(sperre, bau, venv, vorhanden[1] if vorhanden else _freier_name(venv.with_name("3dm-venv-alt")), marke)
         except BaseException:
             with _gesperrt():
-                _bau_weg(sperre, bau, ino)
+                satz = _bau_weg(sperre, bau, ino, marke)
+            if satz:
+                print(f"  {satz}", flush=True)
             if vorhanden:
                 print("  Der bisherige Rhino-Leser steht unverändert an seinem Platz.", flush=True)
             raise

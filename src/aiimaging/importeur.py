@@ -63,6 +63,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from aiimaging import einlass, konversionstreue, seams
@@ -384,7 +385,8 @@ def finde_3dm_python() -> str:
 
     ordner = bausteine.datenordner() / "visbox" / "bausteine"
     if not (ordner / "3dm-venv").exists():   # ein abgebrochener Wechsel lässt den fertigen Leser daneben liegen (A1390)
-        bausteine.rhino_aufraeumen(ordner)
+        if satz := bausteine.rhino_aufraeumen(ordner):
+            print(satz, file=sys.stderr, flush=True)
     for kandidat in (ordner / "3dm-venv" / "bin" / "python",
                      Path(__file__).resolve().parents[2] / ".venv-3dm" / "bin" / "python"):
         if kandidat.exists():
