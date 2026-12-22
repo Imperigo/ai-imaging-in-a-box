@@ -2130,6 +2130,14 @@ WEGTAFEL_LESEN = {
 WEGE_NEBENHER = frozenset({("POST", WEG_ASSISTENT), ("GET", WEG_HEIM)})
 
 
+def _brueckenteile(pfad: str) -> list[str]:
+    """«/bruecke/jobs/<id>/approve» → ``["jobs", "<id>", "approve"]``, ein Schrägstrich am Ende zählt
+    nicht. So zerlegt auch :meth:`Flaeche._knotenweg_handeln`: Wer hier anders vergliche, läse in
+    der Reihe (A1470)."""
+    return [t for t in pfad[len(WEG_BRUECKE):].split("/") if t] \
+        if pfad.startswith(WEG_BRUECKE + "/") else []
+
+
 def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
     """Geht dieser Weg **ohne** die Reihe — und nimmt sie nur für seinen kurzen Schritt?
 
@@ -2152,15 +2160,14 @@ def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
     Kennwort, und das Gerätebuch hat eine eigene Sperre (siehe :meth:`Flaeche._bediene`).
     """
     if methode == "POST":
-        return pfad in (WEG_BRUECKE + "/jobs", WEG_KNOTEN_MODELL_LADEN)
+        return pfad == WEG_KNOTEN_MODELL_LADEN or _brueckenteile(pfad) == ["jobs"]
     if methode != "GET":
         return False
     if pfad in (WEG_KNOTEN_MODELL, WEG_KNOTEN_MAPPE, WEG_KNOTEN_SKIZZE, WEG_BILD,
                 WEG_KNOTEN_STANDPUNKTE, WEG_KNOTEN_MAPPEN, WEG_KNOTEN_MAPPE_PAKET,
                 WEG_KNOTEN_MAPPE_DATEI, WEG_BERICHT):
         return True
-    teile = [t for t in pfad[len(WEG_BRUECKE):].split("/") if t] \
-        if pfad.startswith(WEG_BRUECKE + "/") else []
+    teile = _brueckenteile(pfad)
     return len(teile) == 4 and teile[0] == "jobs" and teile[2] == "artifacts"
 
 #: Der Satz, wenn schon eine Frage läuft. **Abgewiesen, nicht gewartet:** Eine zweite
@@ -2660,7 +2667,7 @@ class Flaeche(BaseHTTPRequestHandler):
             hoechstens = VERBINDEN_HOECHSTENS
         elif weg == WEG_KNOTEN_GRAPH:
             hoechstens = knotenweg.GRAPH_HOECHSTENS
-        elif _ist_knotenweg(weg) and not weg.endswith(("/approve", "/cancel")):
+        elif _ist_knotenweg(weg) and _brueckenteile(weg)[2:] not in (["approve"], ["cancel"]):
             return
         if 0 <= laenge <= hoechstens:
             self._rumpf = self._nimm_rumpf(laenge)
