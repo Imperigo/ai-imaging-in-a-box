@@ -76,8 +76,9 @@ from datetime import datetime, timedelta
 
 __all__ = [
     "FRIST_S", "PIN_STELLEN", "VERSUCHE",
-    "DROSSEL_ANGEFORDERT_S", "FRIST_ANGEFORDERT_S", "VERSUCHE_ANGEFORDERT",
-    "SATZ_FUER_DEN_MAC_ANGEFORDERT", "naechste_anforderung_in",
+    "DROSSEL_ANGEFORDERT_S", "DROSSEL_HOECHSTENS_S", "FRIST_ANGEFORDERT_S",
+    "UNGENUTZT_FREI", "VERSUCHE_ANGEFORDERT",
+    "SATZ_FUER_DEN_MAC_ANGEFORDERT", "drossel_nach", "naechste_anforderung_in",
     "GRUND_ABGELAUFEN", "GRUND_AUFGEBRAUCHT", "GRUND_FALSCH", "GRUND_VERBRAUCHT",
     "SATZ_FUER_DAS_GERAET",
     "SATZ_FUER_DAS_GERAET_VOM_MAC",
@@ -125,6 +126,12 @@ VERSUCHE_ANGEFORDERT = 3
 #: Versuchen: Wer raten will, bekommt drei Versuche je 30 s, und jede neue Zahl erscheint
 #: als Mitteilung am Bildschirm des Heim-PC — jemand im Raum sieht, dass geraten wird.
 DROSSEL_ANGEFORDERT_S = 30.0
+
+#: Die Obergrenze über die Zeit (A1470): Drei Versuche je 30 s, ohne Ende, treffen in rund 80 Tagen
+#: mit 50 %. Nach so vielen Zahlen, die niemand gebraucht hat, wächst darum die Wartezeit.
+UNGENUTZT_FREI = 10
+#: Länger als eine Stunde wartet niemand. Das sind höchstens 24 Zahlen am Tag, in 30 Tagen rund 0,2 %.
+DROSSEL_HOECHSTENS_S = 3600.0
 
 STAND_OFFEN = "offen"
 STAND_ABGELAUFEN = "abgelaufen"
@@ -318,6 +325,20 @@ def naechste_anforderung_in(letzte_um, *, jetzt=None,
         return 0.0
     rest = float(letzte_um) + float(drossel_s) - _uhr(jetzt)
     return max(0.0, rest)
+
+
+def drossel_nach(ungenutzt: int) -> float:
+    """Die Drossel nach so vielen angeforderten Zahlen, die seit der letzten gebrauchten kamen.
+
+    Zuerst :data:`DROSSEL_ANGEFORDERT_S`. Ab :data:`UNGENUTZT_FREI` beginnt sie bei der Frist einer
+    angeforderten Zahl und verdoppelt sich je weitere, bis :data:`DROSSEL_HOECHSTENS_S`. Weil sie
+    dann nie kürzer ist als die Frist, ersetzt auch keine angeforderte Zahl mehr eine, die noch gilt.
+    """
+    darueber = int(ungenutzt) - UNGENUTZT_FREI
+    if darueber < 0:
+        return DROSSEL_ANGEFORDERT_S
+    # Der Exponent ist begrenzt: 2.0 ** 1100 wäre ein OverflowError.
+    return min(DROSSEL_HOECHSTENS_S, FRIST_ANGEFORDERT_S * 2.0 ** min(darueber, 16))
 
 
 def schliesse(kopplung: Kopplung) -> None:
