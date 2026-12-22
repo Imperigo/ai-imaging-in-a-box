@@ -115,6 +115,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
@@ -1134,6 +1135,76 @@ def bildpfad(ordner, name: str) -> Path:
     return ziel
 
 
+def _jpeg_masse(datei) -> tuple[int, int] | None:
+    """Breite und Höhe eines JPEG, so gedreht, wie der Browser es zeigt (EXIF)."""
+    gedreht = False
+    datei.seek(2)
+    while datei.read(1) == b"\xff":
+        art = datei.read(1)
+        while art == b"\xff":                             # Füllbytes vor der Marke
+            art = datei.read(1)
+        laenge = int.from_bytes(datei.read(2), "big") - 2
+        if laenge < 0 or art == b"\xda":                  # keine Länge, oder schon die Bilddaten
+            return None
+        ende = datei.tell() + laenge
+        if b"\xc0" <= art <= b"\xcf" and art not in (b"\xc4", b"\xc8", b"\xcc"):
+            hoehe, breite = struct.unpack(">xHH", datei.read(5))
+            return (hoehe, breite) if gedreht else (breite, hoehe)
+        if art == b"\xe1" and datei.read(6) == b"Exif\0\0":
+            tiff = datei.read(laenge - 6)
+            reihe = "<" if tiff[:2] == b"II" else ">"
+            ort = struct.unpack_from(reihe + "I", tiff, 4)[0]
+            for k in range(struct.unpack_from(reihe + "H", tiff, ort)[0]):
+                marke, wert = struct.unpack_from(reihe + "H6xH", tiff, ort + 2 + 12 * k)
+                if marke == 0x0112:
+                    gedreht = 5 <= wert <= 8
+        datei.seek(ende)
+    return None
+
+
+def bildmasse(pfad) -> tuple[int, int] | None:
+    """``(breite, hoehe)`` aus dem Kopf einer Bilddatei, oder ``None``, wenn er sie nicht hergibt.
+
+    Die Seite hält damit den Platz eines Bildes frei, bevor es geladen ist (A1432). Erkannt wird
+    am Inhalt, nicht an der Endung, wie in :func:`aiimaging.bericht_pdf.bild_mangel`.
+    """
+    try:
+        with open(pfad, "rb") as datei:
+            kopf = datei.read(30)
+            if kopf[:8] == b"\x89PNG\r\n\x1a\n":
+                masse = struct.unpack_from(">II", kopf, 16)
+            elif kopf[:2] == b"\xff\xd8":
+                masse = _jpeg_masse(datei)
+            elif kopf[8:16] == b"WEBPVP8 ":
+                masse = tuple(z & 0x3FFF for z in struct.unpack_from("<HH", kopf, 26))
+            elif kopf[8:16] == b"WEBPVP8L":
+                z = struct.unpack_from("<I", kopf, 21)[0]
+                masse = (z & 0x3FFF) + 1, (z >> 14 & 0x3FFF) + 1
+            elif kopf[8:16] == b"WEBPVP8X" and len(kopf) == 30:
+                masse = tuple(int.from_bytes(kopf[i:i + 3], "little") + 1 for i in (24, 27))
+            else:
+                masse = None
+    except (OSError, struct.error):
+        return None
+    return masse if masse and all(masse) else None
+
+
+def _masse_der_bilder(ordner, eintraege) -> dict:
+    """Je Bild der Mappe ``[breite, hoehe]``; was fehlt oder sie nicht hergibt, steht nicht da."""
+    masse = {}
+    for eintrag in eintraege:
+        if not eintrag.get("bild"):
+            continue
+        name = str(eintrag["bild"])
+        try:
+            gelesen = bildmasse(bildpfad(ordner, name))
+        except FlaechenError:
+            continue
+        if gelesen:
+            masse[name] = list(gelesen)
+    return masse
+
+
 
 # ======================================================================================
 # Was die Fläche zu sehen bekommt — und es kommt vollständig aus der Bibliothek
@@ -1977,6 +2048,9 @@ def sicht(ordner) -> dict:
         # DER GRUNDRISS, damit der Standpunkt anklickbar wird statt tippbar.
         "grundriss": riss,
         "laeufe": p.get("laeufe") or [],
+        # BREITE UND HOEHE JE BILD, neben den Bildern und nicht als Feld an ihnen:
+        # Deren Felder liest auch die App.
+        "bildmasse": _masse_der_bilder(ordner, p.get("bilder") or []),
         # WAS DIESE FLAECHE NICHT KANN, steht in ihr selbst und nicht nur im LIESMICH.
         # Eine Flaeche, die ihre Grenzen nur in einer Datei daneben nennt, hat sie fuer
         # ihren Benutzer nicht genannt.
