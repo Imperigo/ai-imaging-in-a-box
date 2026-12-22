@@ -20,8 +20,8 @@
 # rote Tore zu uebersehen. Die 108 Befunde sind als eigener Posten notiert, nicht als
 # Torwaechter eingesetzt.
 #
-# Keine GPU, kein Blender, kein `.venv-ifc`. Die Proben laufen ohne all das — 45 von
-# ihnen melden sich dann als uebersprungen, und genau das ist der Beleg dafuer, dass der
+# Keine GPU, kein Blender, kein `.venv-ifc`. Die Proben laufen ohne all das. Ein Teil von
+# ihnen meldet sich dann als uebersprungen, und genau das ist der Beleg dafuer, dass der
 # Kern eine Bibliothek ist (Regel 4). Waere hier Blender noetig, waere die Regel verletzt.
 
 name: Proben
@@ -46,11 +46,19 @@ permissions:
 
 jobs:
   proben:
-    name: Proben ohne GPU, ohne Blender
+    name: Proben ohne GPU, ohne Blender (Teil ${{ matrix.teil }} von 4)
     runs-on: ubuntu-latest
-    # GESETZT, nicht gemessen: Der ganze Lauf dauert hier rund zwei Minuten. Fuenfzehn
-    # geben Luft fuer eine langsamere Maschine und schneiden einen haengenden Lauf ab,
-    # statt ihn sechs Stunden stehen zu lassen (die Vorgabe von GitHub).
+    # VIER TEILE (A1300, 22.12.2026): Als ein Job brach der Lauf bei rund 42 Prozent an der
+    # Zeitgrenze ab, ohne eine rote Probe. Welche Datei wohin gehoert, rechnet
+    # `tools/proben_teil.py` aus gemessenen Dauern; eine Liste pflegt niemand. Ohne
+    # `fail-fast`, damit ein roter Teil die anderen nicht abbricht und alle Roten dastehen.
+    strategy:
+      fail-fast: false
+      matrix:
+        teil: [1, 2, 3, 4]
+    # GESETZT, nicht gemessen: Fuenfzehn Minuten je Teil geben Luft fuer eine langsamere
+    # Maschine und schneiden einen haengenden Lauf ab, statt ihn sechs Stunden stehen zu
+    # lassen (die Vorgabe von GitHub).
     timeout-minutes: 15
 
     steps:
@@ -85,10 +93,16 @@ jobs:
         # beim ersten abbricht, faehrt danach so oft, wie es Fehler gibt.
         # DIE ROTEN PROBEN ALS HINWEIS (14.10.2026): Die Cloud-Sitzung liest nur die Hinweise
         # eines Laufs, nicht sein Protokoll — ohne diese Zeilen hiess Rot dort «exit code 1».
+        # ERST DIE LISTE, DANN PYTEST: Ohne Dateinamen fuehre pytest die ganze Sammlung. Darum
+        # bricht der Schritt ab, wenn die Liste scheitert oder leer ist.
         shell: bash
         run: |
           set -o pipefail
-          python -m pytest -q -rf 2>&1 | tee proben.log || {
+          liste="$(python tools/proben_teil.py ${{ matrix.teil }} 4)"
+          test -n "$liste"
+          dateien=()
+          while IFS= read -r d; do dateien+=("$d"); done <<< "$liste"
+          python -m pytest -q -rf "${dateien[@]}" 2>&1 | tee proben.log || {
             grep -E "^(FAILED|ERROR) " proben.log | head -30 | while IFS= read -r z; do echo "::error::${z:0:400}"; done
             exit 1
           }
@@ -97,9 +111,30 @@ jobs:
         # KEIN TOR, sondern eine Auskunft — darum `continue-on-error`. Sie steht hier,
         # weil dieses Werkzeug ohnehin gelesen wird, bevor jemand einen Auftrag schreibt,
         # und weil im Lauf sichtbar sein soll, was gerade bei wem liegt.
-        if: always()
+        if: always() && matrix.teil == 1
         continue-on-error: true
         run: python tools/einbau.py
+
+  gesamt:
+    # DER EINE NAME, an dem man den Probenlauf abliest (A1300). `always()`, weil ein Job hinter
+    # einem roten sonst uebersprungen wird, und uebersprungen sieht nicht rot aus. Gruen nur bei
+    # `success`: fehlgeschlagen, abgebrochen und uebersprungen zaehlen alle als rot.
+    name: Proben
+    needs: proben
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Alle vier Teile gruen?
+        env:
+          ERGEBNIS: ${{ needs.proben.result }}
+        shell: bash
+        run: |
+          if [ "$ERGEBNIS" != "success" ]; then
+            echo "::error::Probenlauf nicht gruen: $ERGEBNIS"
+            exit 1
+          fi
 
   knoten:
     name: Knotenansicht - Proben, Typen, Bau gleich eingecheckt
