@@ -127,6 +127,10 @@ def test_jede_art_der_kette_hat_ihre_zeile_zum_hochzaehlen():
 #: A0065 (31.10.2026, G-A0051 R4 Mangel 3): render und nachrender hochgezählt — ein alter Treffer
 #: im Speicher lieferte sonst ein Bild ohne angekommenen Beauty-Render. Ansage an den Heim-PC.
 HOCHGEZAEHLT_A0065 = {kette.ART_RENDER, kette.ART_NACHRENDER}
+#: A1403 (22.12.2026): multipass hochgezählt — seit A1394 und A1397 wird ein Modell mit Z oben bei
+#: gleichen Parametern anders gerahmt, und ein alter Treffer zeigte das falsche Bild weiter.
+HOCHGEZAEHLT_A1403 = {kette.ART_MULTIPASS}
+HOCHGEZAEHLT = HOCHGEZAEHLT_A0065 | HOCHGEZAEHLT_A1403
 
 
 def test_heute_steht_jede_art_auf_der_anfangsfassung():
@@ -134,17 +138,18 @@ def test_heute_steht_jede_art_auf_der_anfangsfassung():
     eine Art hochzählt, passt diese Zeile an — bewusst, und mit Ansage an die HomeStation.
     """
     assert all(f == FASSUNG_ANFANG for a, f in FASSUNGEN.items()
-               if a not in HOCHGEZAEHLT_A0065), FASSUNGEN
+               if a not in HOCHGEZAEHLT), FASSUNGEN
     assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 1 for a in HOCHGEZAEHLT_A0065), FASSUNGEN
+    assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 1 for a in HOCHGEZAEHLT_A1403), FASSUNGEN
 
 
-@pytest.mark.parametrize("art", sorted(HOCHGEZAEHLT_A0065))
+@pytest.mark.parametrize("art", sorted(HOCHGEZAEHLT))
 def test_hochgezaehlte_art_hat_ihren_alten_knotenhash_verloren(art):
     """A0065: Der alte Schlüssel trifft nicht mehr — genau das soll das Hochzählen."""
     assert kette._knoten_hash(probeknoten(art), ["aaa"]) != ALTE_KNOTENHASHES[art]
 
 
-@pytest.mark.parametrize("art", sorted(set(ALTE_KNOTENHASHES) - HOCHGEZAEHLT_A0065))
+@pytest.mark.parametrize("art", sorted(set(ALTE_KNOTENHASHES) - HOCHGEZAEHLT))
 def test_unveraenderte_art_behaelt_ihren_alten_knotenhash(art):
     """Je Art festgeschrieben: der Schlüssel, den der Zwischenspeicher der Mappe heute
     schon unter sich hat. Rechnet ``_knoten_hash`` bei der Anfangsfassung anders, wäre der
@@ -161,8 +166,9 @@ def test_hochgezaehlte_art_bekommt_einen_neuen_hash_die_anderen_nicht(monkeypatc
     """Genau eine Art — nicht der ganze Speicher. Das ist der Unterschied zu einem
     geänderten ``HASH_SCHEMA_ID``."""
     # A0065: Ausgangslage «alles auf der Anfangsfassung» ausdrücklich herstellen — render steht
-    # seither selbst auf ANFANG + 1, die Probe gilt dem Hochzählen genau einer Art.
+    # seither selbst auf ANFANG + 1, die Probe gilt dem Hochzählen genau einer Art. A1403: multipass ebenso.
     monkeypatch.setitem(FASSUNGEN, kette.ART_RENDER, FASSUNG_ANFANG)
+    monkeypatch.setitem(FASSUNGEN, kette.ART_MULTIPASS, FASSUNG_ANFANG)
     monkeypatch.setitem(FASSUNGEN, kette.ART_NACHRENDER, FASSUNG_ANFANG + 1)
 
     for art, alt in ALTE_KNOTENHASHES.items():
@@ -264,10 +270,12 @@ def einstellungen(tmp_path):
                 samples=128, kamera="sSE", out_dir="/irgendwo")
 
 
-def test_multipass_schluessel_des_abholers_bleibt_bitgleich(einstellungen):
+def test_multipass_schluessel_des_abholers_bleibt_bitgleich(einstellungen, monkeypatch):
     """Auch der zweite Speicher — der des Abholers — verliert bei der Anfangsfassung
     nichts. Der Pfad zählt nicht, nur der Inhalt; darum ist der Wert über ``tmp_path``
     hinweg fest."""
+    # A1403: multipass steht seither auf ANFANG + 1; die Ausgangslage ausdrücklich herstellen.
+    monkeypatch.setitem(FASSUNGEN, ART_MULTIPASS, FASSUNG_ANFANG)
     assert (abholer.multipass_schluessel(einstellungen, blender="Blender 4.2.1 LTS")
             == ALTER_MULTIPASS_SCHLUESSEL)
 

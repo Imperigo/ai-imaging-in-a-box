@@ -313,7 +313,12 @@ EINGABEDATEIEN: dict[str, tuple[str, ...]] = {
 #: auf, damit der Ort zum Hochzählen nicht erst gesucht werden muss.
 FASSUNGEN: dict[str, int] = {
     ART_GEOMETRIE: FASSUNG_ANFANG,
-    ART_MULTIPASS: FASSUNG_ANFANG,
+    # A1403, 22.12.2026: hochgezaehlt, weil seit A1394 und A1397 ein Modell mit Z oben bei GLEICHEN
+    # Parametern anders gerahmt wird (Haus statt Gelaende, richtig auch in Gruppen). Ein alter Treffer
+    # im Speicher der Mappe zeigte sonst weiter das Haus zu klein oder von unten, und niemand saehe es.
+    # Ansage an den Heim-PC: jede Mappe und der Speicher des Abholers rechnen den Blender-Schritt und
+    # alles danach beim naechsten Mal einmal neu, auch bei Y oben.
+    ART_MULTIPASS: FASSUNG_ANFANG + 1,
     # A0065 (G-A0051 R4, Mangel 3), 31.10.2026: hochgezaehlt, weil seit A0051b/c und A0065 ein
     # Render- oder Nachrender-Knoten bei GLEICHEN Parametern kein Bild mehr liefert, wenn der
     # Beauty-Render nicht ankam (Engstelle in `render.rendere`, Nachrender nur fuer Skizzen). Ein
