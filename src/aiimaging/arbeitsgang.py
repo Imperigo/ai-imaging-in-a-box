@@ -410,7 +410,10 @@ def _summe(p: dict) -> str | None:
 
 def _sperrzeichen(wurzel: Path) -> str:
     """``-`` und das Zeichen der Laufsperre, die gerade in der Mappe liegt; leer ohne Sperre."""
-    inhalt = _lies_sperre(wurzel / SPERRDATEI)
+    return _zeichen(_lies_sperre(wurzel / SPERRDATEI))
+
+
+def _zeichen(inhalt: str | None) -> str:
     return "-" + hashlib.sha256(inhalt.encode("utf-8")).hexdigest()[:8] if inhalt else ""
 
 
@@ -420,8 +423,8 @@ def ersetzen_laeuft(wurzel, rest: Path) -> bool:
     Lässt sich nicht sagen, ob er noch lebt, gilt er bis zur Frist als laufend, wie überall.
     """
     pfad = Path(wurzel) / SPERRDATEI
-    zeichen, inhalt = _sperrzeichen(Path(wurzel)), _lies_sperre(pfad)
-    if not zeichen or not inhalt or not rest.stem.endswith(zeichen):
+    inhalt = _lies_sperre(pfad)          # einmal: Danach kann schon die nächste dort liegen
+    if not inhalt or not rest.stem.endswith(_zeichen(inhalt)):
         return False
     lage, alter = _sperrlage(inhalt), _sperralter(pfad)
     return lage == LAGE_LEBT or (lage == LAGE_UNBEKANNT and (alter is None or alter <= SPERRFRIST_S))
@@ -486,10 +489,16 @@ def _lege_daneben(ort: Path, beiseite: Path) -> None:
     except (OSError, NotImplementedError):                  # nicht jedes Dateisystem kann das
         teil = beiseite.with_name(_VORIGE_GLB + _TEIL + beiseite.suffix)
         try:
-            shutil.copy2(ort, teil, follow_symlinks=False)
-            if not teil.is_symlink():                       # erst ganz auf der Platte, dann der Name
-                with open(teil, "rb+") as datei:
-                    os.fsync(datei.fileno())
+            if ort.is_symlink():
+                shutil.copy2(ort, teil, follow_symlinks=False)
+            else:
+                # ERST GANZ AUF DER PLATTE, dann Rechte und Name: Ein schreibgeschütztes Modell
+                # liesse sich danach nicht mehr zum Schreiben öffnen.
+                with open(ort, "rb") as von, open(teil, "wb") as nach:
+                    shutil.copyfileobj(von, nach)
+                    nach.flush()
+                    os.fsync(nach.fileno())
+                _still(shutil.copystat, ort, teil)         # manches Laufwerk kennt keine Rechte
             os.replace(teil, beiseite)
         except BaseException:
             _still(teil.unlink, missing_ok=True)
@@ -524,6 +533,9 @@ def neuer_ordner(eltern: Path, name: str) -> Path:
 
 def raeume_ordner(ordner: Path) -> None:
     """Einen selbst angelegten Ordner unter ``quelle/`` wieder entfernen."""
+    for datei in ordner.glob("*"):
+        if not datei.is_symlink():
+            _still(datei.chmod, 0o700)     # Windows löscht nichts Schreibgeschütztes
     shutil.rmtree(ordner, ignore_errors=True)
     _still(ordner.parent.rmdir)                              # nur, wenn quelle/ sonst leer ist
 
@@ -558,6 +570,7 @@ def _bewahre_auf(p: dict, wurzel: Path, ziel: Path, neu: dict) -> Path | None:
             os.fsync(nach.fileno())            # sonst fehlte sie nach einem Stromausfall
         if not filecmp.cmp(ziel, kopie, shallow=False):
             raise OSError("die Kopie ist nicht dieselbe Datei")
+        _still(shutil.copymode, ziel, kopie)   # war das Modell schreibgeschützt, bleibt es das
         return kopie
     except OSError as fehler:
         if ordner:
@@ -816,6 +829,9 @@ SPERRE_LEER_WARTEN_S = 2.0
 #: Wie oft nachgesehen wird, wenn die Sperre beim Hinsehen gerade verschwindet.
 SPERRE_VERSUCHE = 50
 
+#: So lange (Sekunden) muss eine Laufmarke belegt bleiben, bis ihr Lauf als lebend gilt.
+SPERRE_BLICK_WARTEN_S = 0.2
+
 #: Die offenen Laufmarken dieses Programms: Sperrdatei → (Griff, Marke, Inhalt der Sperre).
 _GEHALTEN: dict[str, tuple] = {}
 
@@ -921,7 +937,14 @@ def _sperrlage(inhalt: str) -> str:
     except (OSError, ValueError, KeyError, TypeError):
         return LAGE_UNBEKANNT
     try:
-        if _sperre_griff(griff):
+        # AUCH WER NUR NACHSIEHT, hält die Marke einen Augenblick. Belegt ist sie erst, wenn sie
+        # es bleibt. Gewartet wird nur hier, nie auf den Lauf einer anderen Mappe (A1460).
+        ende = time.monotonic() + SPERRE_BLICK_WARTEN_S
+        while not _sperre_griff(griff):
+            if time.monotonic() >= ende:
+                break
+            time.sleep(0.005)
+        else:
             return LAGE_VORBEI
         # DIE MARKE LEBT. Steht in der Sperre etwas anderes, als ihr Lauf geschrieben hat,
         # ist sie nicht mehr seine: Dann entscheidet die Frist.

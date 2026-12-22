@@ -44,20 +44,20 @@ def ifc(tmp_path, monkeypatch) -> Path:
 
 def test_ohne_hartverweise_bleibt_keine_halbe_datei(mappe, ifc, monkeypatch):
     vorher = _abzug(mappe)
-    echt = shutil.copy2
+    echt = shutil.copyfileobj
 
     def link(*_, **__):
         raise OSError(errno.EPERM, "Operation not permitted")
 
-    def copy2(von, nach, **kw):
-        if Path(nach).parent != mappe:
-            return echt(von, nach, **kw)
-        Path(nach).write_bytes(ALT[:50])
+    def copyfileobj(von, nach, *rest):
+        if Path(nach.name).parent != mappe:
+            return echt(von, nach, *rest)
+        nach.write(ALT[:50])
         assert not list(mappe.glob(".modell-vorig-f1*")), "nach einem Abbruch gälte sie als ganz"
         raise VOLL
 
     monkeypatch.setattr(os, "link", link)
-    monkeypatch.setattr(shutil, "copy2", copy2)
+    monkeypatch.setattr(shutil, "copyfileobj", copyfileobj)
     with pytest.raises(OSError) as fehler:
         arbeitsgang.ersetze_modell(mappe, ifc)
     assert fehler.value.errno == errno.ENOSPC and _abzug(mappe) == vorher
