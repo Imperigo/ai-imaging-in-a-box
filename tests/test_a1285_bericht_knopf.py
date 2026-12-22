@@ -4,6 +4,9 @@ Der Bericht selbst (Inhalt, Seiten, Marken) gehört A1210 und wird dort geprüft
 um den Weg von der Seite bis zur Datei: der Knopf, ``GET /api/bericht`` und der Dateiname. Die
 Datei muss byte-gleich mit ``bericht_pdf.baue`` sein, und die Mappe bleibt, wie sie war.
 
+Dazu zwei Zusätze aus der Prüfung von A1288 (Sätze 9 und 10): Keine fremde Seite setzt die
+Visbox in einen Rahmen, und ein iPad auf dem direkten Weg liest wieder den Satz zum Koppeln.
+
 Gefahren in Chromium ohne Kopf gegen den echten ``server.py`` auf 127.0.0.1, mit synthetischen
 Mappen (Regel 3) und dem DevTools-Teil aus A0851, ohne neue Abhängigkeit (E8). Ohne Chromium
 überspringen nur die Browser-Proben; die Proben am Weg selbst laufen immer.
@@ -18,11 +21,13 @@ import re
 import threading
 import time
 import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from aiimaging import bericht_pdf, projekt
+from aiimaging import bericht_pdf, geraetebuch, projekt
 from test_a0851_klick_zum_bild import (_Flaeche, _mappe_mit, _Offen, browser,  # noqa: F401
                                        server_modul)
 
@@ -50,11 +55,11 @@ def _abdruck(mappe: Path) -> dict:
             if p.is_file() else "ordner" for p in sorted(mappe.rglob("*"))}
 
 
-def _frage(adresse: str, weg: str, **koepfe):
+def _frage(adresse: str, weg: str, methode: str = "GET", **koepfe):
     """Status, alle Kopfzeilen als Paare, Rumpf."""
     leitung = http.client.HTTPConnection(urllib.parse.urlparse(adresse).netloc, timeout=20)
     try:
-        leitung.request("GET", weg, headers=koepfe)
+        leitung.request(methode, weg, headers=koepfe)
         antwort = leitung.getresponse()
         return antwort.status, antwort.getheaders(), antwort.read()
     finally:
@@ -431,3 +436,151 @@ def test_wechselt_die_mappe_waehrend_des_baus_gehoert_der_satz_zur_neuen(
         _klicke(tab)
         assert [p.name for p in ablage.warte(2)] == ["Pruefbericht Erste.pdf",
                                                      "Pruefbericht Zweite.pdf"]
+
+
+# =========================================================== Satz 9: kein Rahmen um die Visbox
+
+IPAD = {"X-Geraet": "ipad"}
+
+
+def _rahmenschutz(koepfe) -> tuple:
+    return tuple([w for k, w in koepfe if k.lower() == name]
+                 for name in ("x-frame-options", "content-security-policy"))
+
+
+@pytest.mark.parametrize("methode, weg, koepfe, status", [
+    ("GET", "/", {}, 200),
+    ("GET", "/api/projekt", {}, 200),
+    ("GET", "/api/hallo", {}, 200),
+    ("GET", "/api/bericht", {}, 200),
+    ("GET", "/bild?name={bild}", {}, 200),
+    ("GET", "/knoten", {}, 301),
+    ("GET", "/knoten/", {}, 200),
+    ("GET", "/koppeln", {}, 404),
+    ("GET", "/gibt-es-nicht", {}, 404),
+    ("GET", "/", {"Host": "fremd.beispiel"}, 403),
+    ("GET", "/", IPAD, 410),
+    ("POST", "/api/abbrechen", {"Origin": "http://fremd.beispiel"}, 403),
+    ("PUT", "/", {}, 501),
+], ids=lambda w: str(w) if isinstance(w, (str, int)) else "")
+def test_jede_antwort_verbietet_den_fremden_rahmen(
+        server_modul, tmp_path, methode, weg, koepfe, status):  # noqa: F811
+    mappe = _mappe(tmp_path, bilder=1)
+    bild = projekt.oeffne(mappe)["projekt"]["bilder"][0]["bild"]
+    weg = weg.format(bild=urllib.parse.quote(bild, safe=""))
+    with _Flaeche(server_modul, mappe) as adresse:
+        ist, zeilen, _ = _frage(adresse, weg, methode, **koepfe)
+    assert ist == status
+    assert _rahmenschutz(zeilen) == (["SAMEORIGIN"], ["frame-ancestors 'self'"])
+
+
+def test_auch_das_anmeldefenster_steht_in_keinem_fremden_rahmen(server_modul):  # noqa: F811
+    server = server_modul.baue_server(anschluss=0, kennwort=KENNWORT)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        status, zeilen, _ = _frage(f"http://127.0.0.1:{server.server_address[1]}/", "/")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 401
+    assert _rahmenschutz(zeilen) == (["SAMEORIGIN"], ["frame-ancestors 'self'"])
+
+
+def _rahmen(tab) -> list[str]:
+    """Die Adressen der geladenen Rahmen, wie Chromium sie nennt."""
+    baum = tab.rufe("Page.getFrameTree")["frameTree"]
+    return [k["frame"]["url"] for k in baum.get("childFrames", [])]
+
+
+def _gesperrte_rahmen(browser, tab) -> list[tuple]:  # noqa: F811
+    """Einen gesperrten Rahmen führt Chromium als eigenes Ziel, unter der verlangten Adresse.
+    Darum hier aus dem Rahmen selbst: was wirklich darin steht."""
+    with urllib.request.urlopen(f"http://127.0.0.1:{browser.anschluss}/json/list", timeout=10) as a:
+        ziele = [z for z in json.loads(a.read()) if z["type"] == "iframe"]
+    funde = []
+    for ziel in ziele:
+        innen = type(tab)(type(tab.draht)(ziel["webSocketDebuggerUrl"]))
+        try:
+            funde.append((ziel["url"], innen.werte("location.href"),
+                          innen.werte("document.querySelectorAll('button, canvas').length")))
+        finally:
+            innen.draht.schliesse()
+    return sorted(funde)
+
+
+def test_eine_seite_von_einem_anderen_anschluss_bekommt_einen_leeren_rahmen(
+        browser, server_modul, tmp_path):  # noqa: F811
+    mappe = _mappe(tmp_path, bilder=1)
+    with _Flaeche(server_modul, mappe) as adresse:
+        class Fremd(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                if self.path == "/":
+                    self.wfile.write(
+                        "<!doctype html><title>lädt</title><body onload=\"document.title='da'\">"
+                        f"<iframe src='{adresse}'></iframe><iframe src='{adresse}knoten/'></iframe>"
+                        "<iframe src='/eigene'></iframe>".encode())
+
+            def log_message(self, *_):
+                pass
+
+        fremd = ThreadingHTTPServer(("127.0.0.1", 0), Fremd)
+        threading.Thread(target=fremd.serve_forever, daemon=True).start()
+        ursprung = f"http://127.0.0.1:{fremd.server_address[1]}"
+        tab, kennung = browser.neuer_tab()
+        try:
+            tab.fenster(1024, 640)
+            tab.gehe(ursprung + "/")
+            tab.warte_auf("document.title === 'da'")
+            # Der dritte Rahmen zeigt, dass die Probe einen geladenen Rahmen auch sähe.
+            assert _rahmen(tab) == [ursprung + "/eigene"]
+            leer = "chrome-error://chromewebdata/"
+            assert _gesperrte_rahmen(browser, tab) == [(adresse, leer, 0),
+                                                       (adresse + "knoten/", leer, 0)]
+        finally:
+            browser.schliesse_tab(tab, kennung)
+            fremd.shutdown()
+            fremd.server_close()
+
+
+def test_die_visbox_kann_eine_eigene_seite_einbetten(browser, server_modul, tmp_path):  # noqa: F811
+    mappe = _mappe(tmp_path, bilder=1)
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse) as tab:
+        tab.werte("""(() => { const r = document.createElement('iframe');
+            r.id = 'eigen'; r.src = '/'; document.body.append(r); })()""")
+        tab.warte_auf("!!document.getElementById('eigen').contentDocument"
+                      f"?.querySelector('{KNOPF}')")
+        assert _rahmen(tab) == [adresse]
+
+
+# ============================================================ Satz 10: das iPad auf direktem Weg
+
+UEBER_TAILSCALE = {"Host": "rechner.beispiel-netz.ts.net", "X-Forwarded-For": "192.0.2.7"}
+
+
+@pytest.mark.parametrize("methode, weg", [
+    ("GET", "/api/projekt"), ("GET", "/api/heim"), ("POST", "/api/rechne"),
+    ("POST", "/api/kopplung")])
+@pytest.mark.parametrize("koepfe", [UEBER_TAILSCALE, {"Host": "192.0.2.10:8731"}],
+                         ids=["Tailscale", "Adresse"])
+def test_ein_ipad_auf_direktem_weg_liest_den_satz_zum_koppeln(
+        server_modul, tmp_path, methode, weg, koepfe):  # noqa: F811
+    with _Flaeche(server_modul, _mappe(tmp_path, bilder=1)) as adresse:
+        status, _, rumpf = _frage(adresse, weg, methode, **IPAD, **koepfe)
+    assert status == 410
+    assert json.loads(rumpf) == {"fehler": geraetebuch.SATZ_DIREKT_BEENDET}
+
+
+def test_die_ausnahme_fuer_das_ipad_oeffnet_nichts(server_modul, tmp_path):  # noqa: F811
+    """Ueber den Mac oder ohne Gerätekopf gilt die Host-Regel weiter, und eine fremde Seite
+    bekommt auch mit dem Gerätekopf ihren eigenen Satz."""
+    with _Flaeche(server_modul, _mappe(tmp_path, bilder=1)) as adresse:
+        for koepfe in ({}, {**IPAD, "X-Geraet-Weg": "mac"}, {"X-Geraet": "mac"}):
+            status, _, rumpf = _frage(adresse, "/api/projekt", **koepfe, **UEBER_TAILSCALE)
+            assert status == 403 and "Weiterleitung" in json.loads(rumpf)["fehler"], koepfe
+        status, _, rumpf = _frage(adresse, "/api/rechne", "POST", **IPAD,
+                                  Origin="http://fremd.beispiel")
+        assert status == 403 and "anderen Webseite" in json.loads(rumpf)["fehler"]
+        assert _frage(adresse, "/api/hallo", **IPAD, **UEBER_TAILSCALE)[0] == 200

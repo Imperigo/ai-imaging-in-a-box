@@ -1935,6 +1935,16 @@ class Flaeche(BaseHTTPRequestHandler):
         # bei der Suche, wen er vor sich hat, auch hinter einer Weiterleitung ohne Kennwort.
         if self.command == "GET" and weg == WEG_HALLO:
             return True
+        # DER DIREKTE WEG DES IPAD ENDET (Entscheid 118a, 21.10.2026): Ein iPad spricht nur
+        # noch ueber den Mac (dessen Vermittlung setzt `X-Geraet-Weg: mac`). Kommt es direkt,
+        # bekommt es 410 mit dem Satz, was zu tun ist — vor Anmeldung und Kopplung, damit auch
+        # ein altes Koppeln direkt am Heim-PC nicht mehr geht. Ohne Geraetekopf (Mac-App,
+        # Visbox-Seite, KosmoOrbit, Werkzeuge der HomeStation) aendert sich nichts.
+        # Es steht auch vor der Host-Regel: Ueber Tailscale ohne Kennwort las es sonst den Satz
+        # zur Weiterleitung, der erst im zweiten Schritt zum Mac fuehrt (A1285).
+        if geraetebuch.direkt_vom_ipad(self._kopf(KOPF_GERAET), self._kopf(KOPF_WEG)):
+            self._fehler(geraetebuch.SATZ_DIREKT_BEENDET, 410)
+            return False
         # OHNE KENNWORT NUR UNTER DER EIGENEN ADRESSE (A1288), auch beim Lesen. Das Hallo oben ist
         # ausgenommen: Der Mac findet damit einen Heim-PC unter dessen Tailscale-Namen. Eine
         # weitergeleitete Anfrage bekommt den Satz, der dort weiterhilft.
@@ -1947,14 +1957,6 @@ class Flaeche(BaseHTTPRequestHandler):
                              f"http://127.0.0.1:{self.server.server_address[1]} an dem Rechner, "
                              f"auf dem {NAME} läuft, oder starte den Server mit "
                              f"--kennwort-erzeugen.", 403)
-            return False
-        # DER DIREKTE WEG DES IPAD ENDET (Entscheid 118a, 21.10.2026): Ein iPad spricht nur
-        # noch ueber den Mac (dessen Vermittlung setzt `X-Geraet-Weg: mac`). Kommt es direkt,
-        # bekommt es 410 mit dem Satz, was zu tun ist — vor Anmeldung und Kopplung, damit auch
-        # ein altes Koppeln direkt am Heim-PC nicht mehr geht. Ohne Geraetekopf (Mac-App,
-        # Visbox-Seite, KosmoOrbit, Werkzeuge der HomeStation) aendert sich nichts.
-        if geraetebuch.direkt_vom_ipad(self._kopf(KOPF_GERAET), self._kopf(KOPF_WEG)):
-            self._fehler(geraetebuch.SATZ_DIREKT_BEENDET, 410)
             return False
         if self.kennwort is None and _ueber_weiterleitung(self.headers):
             self._fehler_weiterleitung()
@@ -2043,6 +2045,15 @@ class Flaeche(BaseHTTPRequestHandler):
         Der Satz kommt aus der Bibliothek — sie hat ihn für einen Menschen geschrieben.
         """
         self._sende({"fehler": satz}, code)
+
+    def end_headers(self) -> None:
+        """**Keine fremde Seite zeigt diese Fläche in einem Rahmen** (A1285): Ein Klick in einem
+        unsichtbaren Rahmen käme für den Browser von der eigenen Seite, und die Sperre aus A1288
+        griffe nicht. Hier, weil jede Antwort hier durchkommt, auch die der Basisklasse. Die
+        eigene Seite darf sich einbetten, sie könnte ohnehin alles, was der Rahmen kann."""
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+        super().end_headers()
 
     def log_message(self, format, *args):           # noqa: A002 — Signatur der Basisklasse
         """Still. Eine Oberfläche, die bei jedem Klick eine Zeile ins Terminal schreibt,
