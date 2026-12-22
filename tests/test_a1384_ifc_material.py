@@ -210,6 +210,8 @@ if "gleichnamig" in faelle:
         q = quader(); f.createIfcStyledItem(q, [stil("Weiss", None, f.createIfcSurfaceStyleRendering(
             f.createIfcColourRgb(None, 1., 1., 1.), durch, None, None, None, None, None, None, "FLAT"))], None)
         teil(name, [q])
+if "viele" in faelle:
+    for k in range(48): teil(f"Teil {k}", [quader()], mat(f"Stoff {k:02d}"))
 if "moebel" in faelle: teil("Tisch", [quader()], mat("Eiche"), "IfcFurniture")
 if "platte" in faelle:
     teil("Platte", [quader()], schichten(mat("Beton", (.5, .5, .5)), mat("Terrain", (.5, .5, .5))), "IfcSlab")
@@ -469,3 +471,41 @@ def test_die_kennzeichen_der_glb_sind_die_die_blender_liest(monkeypatch, tmp_pat
     assert {t[1] for t in teile} == {"Eiche", "Beton + Terrain"}
     namen, _ = _gewaehlt(monkeypatch, tmp_path, *teile, boden="fichte", uebrige="fichte")
     assert sorted(namen) == ["Materialwahl_boden", "Materialwahl_uebrige"]
+
+
+@pytest.mark.parametrize("gewaehlt", [False, True])
+def test_ein_dach_mit_einer_schicht_vegetation_ist_kein_baum(monkeypatch, tmp_path, gewaehlt):
+    """Das Umfeld blendet Bäume des Modells aus; ein Gründach verschwände mit. Ein Baum, der so
+    heisst, und ein Baum-Material von vorher bleiben Bäume."""
+    from test_n5_glas_bericht import _Material, _mesh, _runner as blender, _wahl
+    dach, baum, alt = objekte = [
+        _mesh("IfcRoof_Dach_1", materialien=[_Material("Beton + Vegetation", **OHNE)]),
+        _mesh("IfcBuildingElementProxy_Baum_2", materialien=[_Material("Holz", **OHNE)]),
+        _mesh("Kegel", materialien=[_Material("Baum_Laub")])]
+    b = blender(monkeypatch, objekte)
+    if gewaehlt:                    # das gewählte Material trägt den alten Namen als Ursprung weiter
+        b._materialien_setzen(_wahl(tmp_path, dach="fichte"))
+        assert dach.material_slots[0].material.name == "Materialwahl_dach"
+    ist_baum = [b._maske_modul().ist_modellbaum(b._namen_fuer_maske(o)) for o in (dach, baum, alt)]
+    assert ist_baum == [False, True, True]
+
+
+@mit_ifc
+def test_viele_namen_ohne_farbe_bleiben_einzeln_und_nehmen_die_wahl_an(monkeypatch, tmp_path):
+    """So sind Projekt 1 und 3 gebaut (Zählung am Gerät, 22.12.2026): nur Proxys, viele Namen, keine
+    Farbe. Jeder Name bleibt ein eigenes Material, auch nach der Wahl; keines sperrt sie."""
+    bericht, js = _wandle(tmp_path, "viele")
+    namen = [f"Stoff {k:02d}" for k in range(48)]
+    assert sorted(m["name"] for m in js["materials"]) == namen
+    assert all(m["extras"] == OHNE for m in js["materials"])
+    assert any("MATERIAL OHNE FARBE: 48 von 48" in w for w in bericht["warnungen"])
+    from test_n5_glas_bericht import _Material, _mesh, _runner as blender, _wahl
+    stoffe = js["materials"]
+    objekte = [_mesh(k["name"], materialien=[_Material((m := stoffe[js["meshes"][k["mesh"]][
+        "primitives"][0]["material"]])["name"], **m["extras"])]) for k in js["nodes"] if "mesh" in k]
+    b = blender(monkeypatch, objekte)
+    befund = b._materialien_setzen(_wahl(tmp_path, uebrige="fichte"))["arten"]["uebrige"]
+    assert befund["objekte"] == 48 and befund["datei_material_behalten"] == 0
+    gesetzt = [o.material_slots[0].material for o in objekte]
+    assert {m.name for m in gesetzt} == {"Materialwahl_uebrige"}
+    assert sorted(m[b.URSPRUNG_MARKE] for m in gesetzt) == namen

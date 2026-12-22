@@ -1876,7 +1876,10 @@ def _ersetze_slots(obj, neues_material, behalten=None) -> int:
     for slot in belegt:
         if behalten is not None and behalten(slot.material):
             continue
+        zugewiesen = _traegt(slot.material, ZUGEWIESEN_MARKE)
         slot.material = neues_material(slot.material.get(URSPRUNG_MARKE, slot.material.name))
+        if zugewiesen:                     # das Kennzeichen gehört zum Namen und reist mit ihm
+            slot.material[ZUGEWIESEN_MARKE] = True
         n += 1
     return n
 
@@ -3088,7 +3091,8 @@ def _namen_fuer_maske(obj) -> list:
     namen = [obj.name, getattr(obj.data, "name", None)]
     for slot in getattr(obj, "material_slots", ()) or ():
         m = slot.material
-        if m is not None:
+        # EINE SCHICHT «VEGETATION» MACHT DAS DACH NICHT ZUM BAUM (A1384): Er würde ausgeblendet.
+        if m is not None and not _traegt(m, ZUGEWIESEN_MARKE):
             namen.append(m.get(URSPRUNG_MARKE) or m.name)
     return [str(n) for n in namen if n]
 
