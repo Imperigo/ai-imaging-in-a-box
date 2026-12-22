@@ -1498,5 +1498,17 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
     # Eine Diagnose gibt es nur aus dem Bericht des IFC-Runners. Schrieb Blender keinen
     # Bericht, ist sein Ausgabetext zufällig («Read prefs: …») und kein Befund.
     grund = _grund(diagnose.group(1), name) if diagnose else ""
+    if diagnose and teil == "der IFC-Umgebung":
+        # A1354: «beschädigt» nur, wenn der Leser an der Datei scheiterte; fehlt ein Paket, ist
+        # sie heil. Der Leser meldet einen kaputten Kopf als «parse» oder als nackte Schlüsselzahl.
+        if re.search(r"\b(?:ModuleNotFound|Import)Error\b", diagnose.group(1)):
+            return (f"Die IFC-Umgebung ist unvollständig, mit der Datei hat das nichts zu tun. "
+                    f"Nächster Schritt: den Zusatz neu installieren (unter Linux im entpackten "
+                    f"Visbox-Ordner im Terminal «./install-linux.sh --nur-bausteine» starten), "
+                    f"danach Visbox neu starten und {selbsttest}.")
+        if re.search(r"\bparse\b|\bKeyError: \d+", diagnose.group(1)):
+            grund = f"Die Datei ist beschädigt oder unvollständig{f' ({grund})' if grund else ''}"
+        elif "keine Geometrie" in grund:
+            grund = f"In der Datei steht kein Bauteil mit einer Form ({grund})"
     return (f"Die Umwandlung mit {teil} ist gescheitert.{f' Befund: {grund}.' if grund else ''} "
             f"{NEU_AUSGEBEN} Bleibt der Fehler, die Einrichtung {selbsttest}.")
