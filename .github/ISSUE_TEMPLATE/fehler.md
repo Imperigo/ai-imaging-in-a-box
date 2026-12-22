@@ -57,9 +57,10 @@ enthält keine IFC-Datei, sie wird erzeugt:
 
 | | |
 |---|---|
-| Betriebssystem und Hardware | <!-- z. B. macOS 15, M1 Max --> |
+| Fassung von Visbox | <!-- `visbox --version`; ohne installiertes Paket Commit oder Datum --> |
+| Betriebssystem und Hardware | <!-- z. B. Ubuntu 24.04, 32 GB; macOS 15, M1 Max --> |
+| Grafikkarte | <!-- Modell und Speicher, z. B. RTX 4090, 24 GB; oder: keine --> |
 | Python | <!-- python3 --version --> |
-| Fassung von Visbox | <!-- Commit oder Datum --> |
 | Blender | <!-- blender --version, falls beteiligt --> |
 | IFC-Umgebung (`.venv-ifc`) angelegt? | <!-- ja / nein --> |
 | GPU und Modellgewichte vorhanden? | <!-- ja / nein --> |
@@ -69,6 +70,17 @@ Die letzte Zeile ist wichtiger, als sie aussieht: Die Testsammlung und die ganze
 QA-Kette laufen ohne GPU. Wenn ein Fehler NUR mit Gewichten auftritt, ist das eine
 andere Ecke des Programms als einer, der auch ohne auftritt.
 -->
+
+Ausgabe von `visbox --version` und `visbox --selbsttest`. Der Selbsttest nennt Ordner in
+Ihrem Heim; diese Zeile (Linux, macOS) setzt dort `~` ein:
+`visbox --selbsttest | sed "s#$HOME#~#g"`
+
+```
+(hier einfügen)
+```
+
+**Pfade mit Benutzernamen und echte Projektdaten gehören nicht hierher:** Lesen Sie die
+Ausgabe durch, bevor Sie sie absenden (Regel 3).
 
 ## Wo es passiert ist
 

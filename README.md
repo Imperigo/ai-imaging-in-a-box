@@ -195,7 +195,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **18558**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **18593**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---
@@ -259,6 +259,7 @@ eine, die nach Vollständigkeit aussieht.
 |---|---|
 | **[`docs/SOFTWARE_VON_GRUND_AUF.md`](docs/SOFTWARE_VON_GRUND_AUF.md)** | **1 · Zuerst lesen: Wie man eine Software von Grund auf baut** — die Grundkonzepte, ohne technische Tiefe (Anhang B der Arbeit) |
 | [`docs/README.md`](docs/README.md) | **Die Karte aller Dokumente** — welches man liest, wenn man etwas Bestimmtes sucht |
+| [`docs/FEHLER_MELDEN.md`](docs/FEHLER_MELDEN.md) · [English](docs/FEHLER_MELDEN.en.md) | **Einen Fehler melden**: wo, was dazugehört, was nicht |
 | [`docs/PRODUKT_DIE_SCHRITTE.md`](docs/PRODUKT_DIE_SCHRITTE.md) | **Was Visbox heute kann, Schritt für Schritt** — für den Owner geschrieben, in jeder Bau-Sitzung fortgeschrieben |
 | [`docs/PLAN.md`](docs/PLAN.md) | Vorgehensplan, Phasen 0–4, **offene Wissensschulden** — in jeder Sitzung fortgeschrieben |
 | [`docs/PLAN_AB_2026-09-01.md`](docs/PLAN_AB_2026-09-01.md) | **Der Plan ab 1.9.2026: Rückstand zuerst** — zwei Wochen nichts Neues bauen |

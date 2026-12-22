@@ -1,0 +1,8 @@
+# Die Auswahlseite «New issue»: nur mit Vorlage, und Sicherheitslücken nicht öffentlich.
+blank_issues_enabled: false
+# Das Ziel ist die allgemeine Anleitung von GitHub: Ein Verweis hier muss vollständig sein, und
+# die volle Adresse von SECURITY.md trüge einen Kontonamen vor dem Repo-Namen (Regel 3).
+contact_links:
+  - name: Sicherheitslücke melden / Security vulnerability
+    url: https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately
+    about: Nicht als Issue. Es gilt SECURITY.md in diesem Repo; der Knopf erklärt den vertraulichen Weg. / Not as an issue. See SECURITY.md in this repository (German); the button explains the private channel.
