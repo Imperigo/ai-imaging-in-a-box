@@ -11,6 +11,7 @@ import { haengeKiAn } from '../src/ki-wirt';
 import { haengeWirtAn } from '../src/wirt-bruecke';
 import {
   alsVerlauf,
+  FRIST_STAND_MS,
   haengeBrowserAssistentAn,
   laenge,
   NACHRICHT_HOECHSTENS,
@@ -42,7 +43,7 @@ let graphId = '';
 let nodeId = '';
 let fragen: Anfrage[] = [];
 let standFragen = 0;
-let heim: () => Promise<Response>;
+let heim: (abbruch?: AbortSignal | null) => Promise<Response>;
 let ab: (() => void)[] = [];
 
 const g = () => useKosmoGespraech.getState();
@@ -57,7 +58,7 @@ const schiebe = (x: number) => ({ werkzeug: 'vis_nodeSchieben', argumente: { gra
 const holen = ((ziel: string, wie?: RequestInit) => {
   if (ziel === WEG_HEIM) {
     standFragen += 1;
-    return heim();
+    return heim(wie?.signal);
   }
   expect(ziel).toBe(WEG_ASSISTENT);
   return new Promise<Response>((ja, nein) => {
@@ -105,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   ab.reverse().forEach((f) => f());
   ab = [];
+  document.body.replaceChildren();
   delete (window as unknown as { webkit?: unknown }).webkit;
   leereKiZustand();
   vi.useRealTimers();
@@ -183,6 +185,82 @@ describe('die Regeln des Gesprächs', () => {
     sendeAnKosmo('Hallo');
     await fragen[0]!.antworte({ antwort: '  ' });
     expect(g().beitraege.at(-1)!.text).toBe(SATZ_OHNE_TEXT);
+  });
+});
+
+describe('eine Frage scheitert (A1287)', () => {
+  /** Das Eingabefeld von `KosmoPanel`: Es nimmt die Frage nur zurück, wenn nichts anderes darin steht. */
+  const feld = (text: string) => {
+    const e = document.createElement('textarea');
+    e.dataset['testid'] = 'kosmo-input';
+    e.value = text;
+    document.body.append(e);
+    return e;
+  };
+
+  it.each([
+    ['keine Antwort', (f: Anfrage) => f.brichAb(), 'Der Heim-PC antwortete nicht.'],
+    ['Satz des Servers', (f: Anfrage) => f.antworte({ fehler: 'Gerade rechnet ein Bild.' }, 400), 'Gerade rechnet ein Bild.'],
+  ])('%s, inzwischen weitergetippt: die Frage steht im Hinweis, und er behauptet nicht, sie liege im Feld', async (_, tu, anfang) => {
+    await haengeAn();
+    sendeAnKosmo('Meine Frage');
+    feld('Ein neuer Gedanke');
+    await tu(fragen[0]!);
+    expect(g().hinweis).toBe(`${anfang} Im Feld steht, was du inzwischen geschrieben hast. Deine Frage war: «Meine Frage»`);
+  });
+
+  it('auch wenn das Feld inzwischen gesperrt ist, zählt, was zuletzt darin stand', async () => {
+    await haengeAn();
+    const e = feld('');
+    sendeAnKosmo('Meine Frage');
+    e.value = 'Ein neuer Gedanke';
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.remove();
+    await fragen[0]!.brichAb();
+    expect(g().hinweis).toContain('«Meine Frage»');
+    // Die nächste Frage beginnt wieder mit leerem Feld.
+    sendeAnKosmo('Zweite');
+    await fragen[1]!.brichAb();
+    expect(g().hinweis).toBe(SATZ_KEINE_ANTWORT);
+  });
+
+  it.each([['leer', '  '], ['mit derselben Frage', 'Meine Frage']])('Feld %s: es bleibt beim Satz', async (_, text) => {
+    await haengeAn();
+    sendeAnKosmo('Meine Frage');
+    feld(text);
+    await fragen[0]!.brichAb();
+    expect(g().hinweis).toBe(SATZ_KEINE_ANTWORT);
+  });
+
+  it('lag schon ein Vorschlag vor, sagt es der Hinweis mit der Kennung der Karte', async () => {
+    await haengeAn();
+    sendeAnKosmo('Schieb ihn');
+    await fragen[0]!.antworte({ antwort: '', schritte_offen: [schiebe(500)] });
+    const kennung = offeneVorschlaege()[0]!.kennung;
+    await fragen[1]!.brichAb();
+    expect(g().hinweis).toBe(`${SATZ_KEINE_ANTWORT} Aus dieser Frage liegt schon ein Vorschlag als Karte vor (${kennung}). Entscheide zuerst darüber, sonst kommt er beim erneuten Senden doppelt.`);
+  });
+
+  it('ist die Karte schon entschieden, wird sie nicht mehr genannt', async () => {
+    await haengeAn();
+    sendeAnKosmo('Schieb ihn');
+    await fragen[0]!.antworte({ antwort: '', schritte_offen: [schiebe(500)] });
+    entscheide(offeneVorschlaege()[0]!.kennung, false);
+    await fragen[1]!.brichAb();
+    expect(g().hinweis).toBe(SATZ_KEINE_ANTWORT);
+  });
+
+  it('«Coop»: ein schon ausgeführter Schritt wird genannt, blosses Lesen nicht', async () => {
+    await haengeAn();
+    setzeModusVonApp('coop');
+    sendeAnKosmo('Schieb ihn');
+    await fragen[0]!.antworte({ antwort: '', schritte_offen: [{ werkzeug: 'graph_lesen', argumente: {} }] });
+    await fragen[1]!.brichAb();
+    expect(g().hinweis).toBe(SATZ_KEINE_ANTWORT);
+    sendeAnKosmo('Schieb ihn');
+    await fragen[2]!.antworte({ antwort: '', schritte_offen: [schiebe(700)] });
+    await fragen[3]!.brichAb();
+    expect(g().hinweis).toBe(`${SATZ_KEINE_ANTWORT} Aus dieser Frage ist schon etwas geändert; beim erneuten Senden geschieht es noch einmal.`);
   });
 });
 
@@ -316,6 +394,17 @@ describe('der Stand am Heim-PC', () => {
     heim = async () => json(BEREIT);
     await vi.advanceTimersByTimeAsync(STAND_ALLE_MS);
     expect(g().feldSatz).toBeNull();
+  });
+
+  it.each([[9_000, true], [FRIST_STAND_MS + 1_000, false]])('kommt der Stand erst nach %i ms, steht das Eingabefeld: %s', async (dauer, da) => {
+    heim = (abbruch) => new Promise<Response>((ja, nein) => {
+      setTimeout(() => ja(json(BEREIT)), dauer);
+      abbruch!.addEventListener('abort', () => nein(new DOMException('zu spät', 'AbortError')));
+    });
+    await haengeAn();
+    await vi.advanceTimersByTimeAsync(dauer);
+    expect(g().feldSatz).toBe(da ? null : SATZ_HEIM_STUMM);
+    expect(FRIST_STAND_MS).toBe(12_000);
   });
 
   it('bei geschlossenem Feld wird der Heim-PC nicht gefragt', async () => {

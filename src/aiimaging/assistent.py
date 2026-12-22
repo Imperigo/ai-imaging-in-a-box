@@ -644,15 +644,18 @@ def stand(*, sprachmodell=None, bild_rechnet: bool = False,
         vorhanden = modell.vorhandene()
     except NichtErreichbar:
         return {"stand": STAND_AUS, "modell": name,
-                "satz": "Ollama antwortet am Heim-PC nicht — der Assistent ist aus. "
-                        "Starte Ollama am Heim-PC (dort: ollama serve), dann antwortet er. "
-                        "Bilder gehen trotzdem."}
+                "satz": "Der Assistent ist aus, weil das Programm Ollama am Heim-PC nicht läuft. "
+                        "Starte Ollama am Heim-PC; fehlt es, hol es auf ollama.com. Das "
+                        "Eingabefeld kommt dann von selbst. Bilder gehen auch ohne Assistent."}
     except AssistentError as fehler:
         return {"stand": STAND_AUS, "modell": name, "satz": str(fehler)}
     if not _enthalten(name, vorhanden):
+        # Die Grösse ist die der Vorgabe (``bausteine.py``); für ein anderes Modell steht keine da.
+        groesse = " (rund 9 GB)" if name == VORGABE_MODELL else ""
         return {"stand": STAND_FEHLT, "modell": name,
-                "satz": f"Das Sprachmodell {name} liegt am Heim-PC nicht vor "
-                        f"(dort: ollama pull {name})."}
+                "satz": f"Dem Assistenten fehlt noch sein Sprachmodell. Öffne am Heim-PC ein "
+                        f"Terminal, gib «ollama pull {name}» ein und warte, bis der Download "
+                        f"fertig ist{groesse}. Das Eingabefeld kommt dann von selbst."}
     if bild_rechnet:
         return {"stand": STAND_LAEDT, "modell": name, "satz": SATZ_BILD_RECHNET}
     if bildmodell_geladen:
@@ -1401,8 +1404,9 @@ WERKZEUGLISTE_ZEICHEN_HOECHSTENS = 120_000
 #: So viele Werkzeugschritte darf eine Frage machen — **gesetzt**. Danach antwortet das Modell
 #: ohne Werkzeuge (es bekommt keine mehr angeboten) und sagt, was es tat.
 SCHRITTE_HOECHSTENS = 12
-#: So lang darf das Ergebnis eines Schritts sein, das ans Modell geht — **gesetzt**; länger wird
-#: gekürzt (``graph_lesen`` eines grossen Graphen ist lang, das Kontextfenster nicht).
+#: So lang darf das Ergebnis eines Schritts sein, das ans Modell geht — **gesetzt** (das
+#: Kontextfenster ist begrenzt). ``graph_lesen`` geht verdichtet hinaus (:func:`_graph_fuers_modell`);
+#: was auch dann nicht passt, wird gekürzt, und das Modell erfährt es (A1287).
 ERGEBNIS_HOECHSTENS = 6000
 #: So lang darf eine Beschreibung sein.
 BESCHREIBUNG_HOECHSTENS = 4000
@@ -2379,7 +2383,165 @@ def pruefe_werkzeugliste(werkzeuge) -> list[dict]:
 
 
 def _kuerze(text: str, hoechstens: int) -> str:
-    return text if len(text) <= hoechstens else text[:hoechstens - 1] + "…"
+    """Höchstens so lang, und **nie still**: Am Ende steht, wie viel davon fehlt (A1287)."""
+    if len(text) <= hoechstens:
+        return text
+    ansage = " … [gekürzt: {} von " + f"{len(text)} Zeichen, der Rest fehlt]"
+    platz = hoechstens - len(ansage.format(hoechstens))
+    return text[:platz] + ansage.format(platz)
+
+
+# ------------------------------------------------------- der Graph, verdichtet (A1287)
+
+#: So liest das Modell die verdichtete Form; steht in jedem solchen Ergebnis.
+_LESART = "ein: Eingang → Kante [nodeId, Ausgang, edgeId] oder null; aus: Ausgänge"
+#: Die Köpfe der nicht offenen Graphen dürfen den Knoten höchstens so viel Platz nehmen.
+_KOEPFE_HOECHSTENS = 1500
+#: Platz für die Ansage, was fehlt, und den Rahmen des JSON-Objekts.
+_ANSAGE_PLATZ = 500
+SATZ_GRAPH_GROSS = "Der Graph ist gross; ich habe nur {} von {} Knoten gelesen."
+_SATZ_GRAPH_GROSS = re.compile(r"\s*" + SATZ_GRAPH_GROSS.replace("{}", r"\d+").replace(".", r"\.?"))
+
+
+def _dicht(wert) -> str:
+    return json.dumps(wert, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _knoten_dicht(k: dict) -> dict:
+    """Ein Knoten aus ``graphLesen`` ohne Doppeltes: Seine Ausgangskanten stehen am Eingang drüben."""
+    raus = {f: k[f] for f in ("nodeId", "typ", "label", "x", "y")}
+    ein = {e["name"]: [e["kante"][f] for f in ("von", "port", "edgeId")] if e["kante"] else None
+           for e in k["eingaenge"]}
+    raus.update({f: w for f, w in (("ein", ein), ("aus", [a["name"] for a in k["ausgaenge"]])) if w})
+    # Alles Übrige bleibt, wie es kam, auch was erst später dazukommt; nur Leeres fällt weg.
+    raus.update({f: w for f, w in k.items()
+                 if f not in raus and f not in ("eingaenge", "ausgaenge")
+                 and w is not None and w is not False and w != {} and w != []})
+    return raus
+
+
+def _graph_dicht(g: dict) -> dict:
+    knoten = [_knoten_dicht(k) for k in g["knoten"]]
+    am_eingang = {kante[2] for k in knoten for kante in k.get("ein", {}).values() if kante}
+    # Ein Knoten ohne Katalogeintrag hat keine Eingänge: Seine Kanten stehen nur in der Liste.
+    weitere = [[e[f] for f in ("from", "fromPort", "to", "toPort", "edgeId")]
+               for e in g["kanten"] if e["edgeId"] not in am_eingang]
+    return {"graphId": g["graphId"], "name": g["name"], "gezeigt": g["gezeigt"],
+            "anzahlKnoten": len(knoten), **({"weitereKanten": weitere} if weitere else {}),
+            "knoten": knoten}
+
+
+def _graph_fuers_modell(text: str, hoechstens: int) -> tuple[str, dict] | None:
+    """Das Ergebnis von ``graph_lesen``, wie es ans Modell geht, und was davon ankommt.
+
+    **Warum (Gegenlesung A1284, Befund 1):** Bei 6000 Zeichen brach der Text ab. Ab etwa 13 Knoten
+    fehlten die zuletzt gesetzten, ein zweiter Graph ganz, und niemand erfuhr es.
+
+    Zuerst wird nur verdichtet. Reicht das nicht, fallen der Reihe nach die Hilfetexte des Katalogs
+    und die Lage der Knoten weg; danach bleiben ganze Knoten weg, der offene Graph kommt zuerst. Was
+    fehlt, steht unter «gekürzt». Zurück kommt ``(text, {graphId: (alle, gelesene)})`` mit den
+    Kennungen der Knoten, oder ``None``, wenn der Text nicht die Form von ``graphLesen`` hat.
+    """
+    try:
+        daten = json.loads(text)
+        graphen = sorted((_graph_dicht(g) for g in daten["graphen"]), key=lambda g: not g["gezeigt"])
+        if not graphen:
+            return None
+        alle = {g["graphId"]: frozenset(k["nodeId"] for k in g["knoten"]) for g in graphen}
+        katalog = daten.get("katalog") or []
+        kurz_katalog = [{f: w for f, w in t.items() if f != "hilfe"} for t in katalog]
+        weiteres = {f: w for f, w in daten.items() if f not in ("graphen", "katalog") and w is not None}
+        ohne_lage = [{**g, "knoten": [{f: w for f, w in k.items() if f not in ("x", "y")}
+                                      for k in g["knoten"]]} for g in graphen]
+
+        def setze(fehlt: list[str], gr: list[dict], kat: list[dict], mehr: dict) -> str:
+            return _dicht({**({"gekürzt": "; ".join(fehlt)} if fehlt else {}), "lesart": _LESART,
+                           "graphen": gr, **({"katalog": kat} if kat else {}), **mehr})
+
+        keine_hilfe = ["ohne die Hilfetexte im Katalog"] if katalog else []
+        keine_lage = [*keine_hilfe, "ohne die Lage x/y der Knoten"]
+        for fehlt, gr, kat in (([], graphen, katalog), (keine_hilfe, graphen, kurz_katalog),
+                               (keine_lage, ohne_lage, kurz_katalog)):
+            ganz = setze(fehlt, gr, kat, weiteres)
+            if len(ganz) <= hoechstens:
+                return ganz, {g: (k, k) for g, k in alle.items()}
+        teile = _an_knotengrenzen(ohne_lage, kurz_katalog, weiteres, hoechstens - _ANSAGE_PLATZ)
+        gezeigt, katalog_da, mehr, kanten_fehlen = teile
+        gelesen = {g["graphId"]: frozenset(k["nodeId"] for k in g["knoten"]) for g in gezeigt}
+        x, y = (sum(map(len, n.values())) for n in (gelesen, alle))
+        fehlt = [*([f"nur {x} von {y} Knoten, die übrigen fehlen hier"] if x < y else []), *keine_lage]
+        if len(gezeigt) < len(graphen):
+            fehlt.append(f"nur {len(gezeigt)} von {len(graphen)} Graphen")
+        if len(katalog_da) < len(katalog):
+            fehlt.append(f"nur {len(katalog_da)} von {len(katalog)} Knotentypen im Katalog")
+        if kanten_fehlen:
+            fehlt.append("ohne weitereKanten")
+        if len(mehr) < len(weiteres):
+            fehlt.append("ohne weitere Angaben zum Projekt")
+        if len(graphen) > 1:
+            fehlt.append("graph_lesen mit graphId liest einen Graph allein")
+        return (setze(fehlt, gezeigt, katalog_da, mehr),
+                {g: (k, gelesen.get(g, frozenset())) for g, k in alle.items()})
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+def _an_knotengrenzen(graphen: list[dict], katalog: list[dict], weiteres: dict,
+                      platz: int) -> tuple[list[dict], list[dict], dict, bool]:
+    """Was in ``platz`` Zeichen geht, je Stück ganz oder gar nicht.
+
+    Zuerst der offene Graph und die Köpfe der übrigen, dann die Knoten in ihrer Reihenfolge, dann
+    der Katalog (ist er verlangt, bleibt ihm höchstens die Hälfte frei) und das Weitere. Ein Knoten,
+    der allein zu lang ist (ein sehr langer Bildtext), verdrängt die nächsten nicht.
+    """
+    def nimm(stueck, grenze: int) -> bool:
+        nonlocal platz
+        laenge = len(_dicht(stueck)) + 1
+        if platz - laenge < grenze:
+            return False
+        platz -= laenge
+        return True
+
+    gezeigt, kanten_fehlen = [], False
+    koepfe_bis = platz - _KOEPFE_HOECHSTENS
+    for g in graphen:
+        kopf = {f: w for f, w in g.items() if f != "weitereKanten"} | {"knoten": []}
+        if nimm(kopf, 0 if not gezeigt else koepfe_bis):
+            gezeigt.append((g, kopf))
+    fuer_katalog = min(sum(len(_dicht(t)) + 1 for t in katalog), platz // 2)
+    for g, kopf in gezeigt:
+        kopf["knoten"] = [k for k in g["knoten"] if nimm(k, fuer_katalog)]
+    for g, kopf in gezeigt:
+        if "weitereKanten" in g:
+            if nimm({"weitereKanten": g["weitereKanten"]}, fuer_katalog):
+                kopf["weitereKanten"] = g["weitereKanten"]
+            else:
+                kanten_fehlen = True
+    katalog_da = [t for t in katalog if nimm(t, 0)]
+    mehr = {f: w for f, w in weiteres.items() if nimm({f: w}, 0)}
+    return [kopf for _, kopf in gezeigt], katalog_da, mehr, kanten_fehlen
+
+
+def _mit_lesestand(text: str, getan: list[dict]) -> str:
+    """Sagt dem Architekten, wenn das Modell nicht alle Knoten zu lesen bekam (A1287).
+
+    Der Kern zählt über alle Schritte der Frage: Las das Modell einen Graph allein nach, zählen
+    dessen Knoten mit. Einen Satz mit anderen Zahlen (aus dem Verlauf abgeschrieben) ersetzt er.
+    """
+    alle: dict[str, frozenset] = {}
+    gelesen: dict[str, frozenset] = {}
+    for sch in getan:
+        if (lesung := sch["lesung"]) is None:
+            continue
+        if "graphId" not in sch["argumente"]:
+            alle = {}                                     # nennt jeden Graph, den es noch gibt
+        for g, (knoten, da) in lesung.items():
+            alle[g] = knoten
+            gelesen[g] = gelesen.get(g, frozenset()) | da
+    x = sum(len(gelesen[g] & knoten) for g, knoten in alle.items())
+    y = sum(len(knoten) for knoten in alle.values())
+    text = _SATZ_GRAPH_GROSS.sub("", text).strip() or "Fertig."
+    return text if x == y else f"{text} {SATZ_GRAPH_GROSS.format(x, y)}"
 
 
 def _pruefe_schritte(schritte, namen) -> list[dict]:
@@ -2397,8 +2559,11 @@ def _pruefe_schritte(schritte, namen) -> list[dict]:
                 or not isinstance(sch.get("ergebnis"), str)):
             raise AssistentError("Ein Schritt ist {«werkzeug» aus der Liste, «argumente»: {…}, "
                                  "«ergebnis»: Text}.")
+        dicht = (_graph_fuers_modell(sch["ergebnis"], ERGEBNIS_HOECHSTENS)
+                 if sch["werkzeug"] == "graph_lesen" else None)
+        ergebnis, lesung = dicht or (sch["ergebnis"], None)
         raus.append({"werkzeug": sch["werkzeug"], "argumente": sch.get("argumente") or {},
-                     "ergebnis": _kuerze(sch["ergebnis"], ERGEBNIS_HOECHSTENS)})
+                     "ergebnis": _kuerze(ergebnis, ERGEBNIS_HOECHSTENS), "lesung": lesung})
     return raus
 
 
@@ -2491,7 +2656,8 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
                 nachrichten.append({"role": "assistant", "content": inhalt})
                 nachrichten.append({"role": "user", "content": SATZ_BILD_ANSTOSS})
                 continue
-            return {"antwort": _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech)}
+            return {"antwort": _mit_lesestand(
+                _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech), getan)}
         offen, abgewiesen = [], []
         for aufruf in aufrufe:
             funktion = aufruf.get("function") if isinstance(aufruf, dict) else None
@@ -2582,15 +2748,16 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
         for name, grund in abgewiesen:
             nachrichten.append({"role": "tool", "tool_name": name, "content": f"Abgewiesen: {grund}"})
     if antwort:
-        return {"antwort": _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech)}
+        return {"antwort": _mit_lesestand(
+            _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech), getan)}
     if abgelaufen or not abgewiesen:
         raise AssistentError(SATZ_FRIST_ABGELAUFEN)
     # Auch dieser Ausgang trägt den Freigabesatz (auf-20261021-320, B3).
     # Auch hier nicht der Abweisungstext an das Modell (322 B1), sondern was nicht vorliegt.
-    return {"antwort": _mit_freigabesatz(
+    return {"antwort": _mit_lesestand(_mit_freigabesatz(
         "Dazu fand ich kein passendes Werkzeug — nicht vorgeschlagen: "  # klein nach «—» (323 B3)
         + _satz_nicht_vorgeschlagen([abgewiesen[-1][0]]).removeprefix("Nicht vorgeschlagen: "),
-        nachricht)}
+        nachricht), getan)}
 
 
 # =========================================================================== anwenden
