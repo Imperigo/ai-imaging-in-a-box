@@ -525,6 +525,7 @@ function eingabe(f) {
   const e = feld("input");
   e.dataset.name = f.name;
   e.value = f.gesetzt ? alsText(f.wert) : "";
+  e.dataset.geladen = e.value;   // woran `uebernehmen` erkennt, was DU geaendert hast (A1338)
   e.placeholder = f.vorgabe === null || f.vorgabe === undefined
     ? "nicht gesetzt" : alsText(f.vorgabe);
   if (f.gesetzt) e.classList.add("gesetzt");
@@ -628,9 +629,48 @@ function zeigeBaum(d) {
   zeile.append(feld("span", "satz",
     "Leer lassen heisst: es gilt die Vorgabe des Programms."));
   ziel.append(zeile);
+  const satz = feld("div", "satz");
+  satz.id = "uebernahmestand";
+  satz.role = "status";
+  ziel.append(satz);
 }
 
-/** Alle Felder einsammeln und der Bibliothek vorlegen.
+// WAS DIESES FENSTER ZULETZT GESEHEN HAT (A1338): die Einstellungen aus der letzten Antwort.
+// Jede Aenderung nennt dem Server, welchen Wert sie ersetzen will; steht dort inzwischen ein
+// anderer, sagt er es, statt ihn zu ueberschreiben.
+let geseheneEinstellungen = {};
+
+/** Die Eingabefelder, die sich seit dem Laden geaendert haben. */
+function geaenderteFelder() {
+  return [...document.querySelectorAll(".felder [data-name]")]
+    .filter((e) => e.value.trim() !== e.dataset.geladen.trim());
+}
+
+/** Was mit der Eingabe geschah: im Kopf und beim Knopf, denn der Kopf ist dort oft nicht zu sehen. */
+function sageUebernahme(satz, nichtUebernommen = false) {
+  $("stand").textContent = satz;
+  const unten = $("uebernahmestand");
+  if (unten) { unten.textContent = satz; unten.className = nichtUebernommen ? "meldung" : "satz"; }
+}
+
+/** Den neuen Stand zeigen, ohne die Eingabe in diesem Fenster zu verlieren (A1338). */
+async function ladenMitEingaben() {
+  const getippt = new Map(geaenderteFelder().map((e) => [e.dataset.name, e.value]));
+  const auge = riss.auge, ziel = riss.ziel;
+  await laden();
+  for (const e of document.querySelectorAll(".felder [data-name]")) {
+    if (!getippt.has(e.dataset.name)) continue;
+    e.value = getippt.get(e.dataset.name);
+    e.classList.toggle("gesetzt", e.value.trim() !== "");
+    e.closest(".felder").hidden = false;
+  }
+  if (auge && riss.bbox) { riss.auge = auge; riss.ziel = ziel; zeichneRiss(); zeigeRisssatz(); }
+}
+
+/** Die geaenderten Felder einsammeln und der Bibliothek vorlegen.
+ *
+ *  NUR DIE GEAENDERTEN (A1338). Alle zu schicken hiess: Ein Fenster, das laenger offen war,
+ *  loeschte Prompt und Standpunkt, die inzwischen in einem anderen gesetzt worden waren.
  *
  *  GEPRUEFT WIRD NICHT HIER. Der Server baut die Kette mit den neuen Werten; baut sie
  *  nicht, kommt der Satz der Bibliothek zurueck und es wird NICHTS gespeichert. Eine
@@ -638,28 +678,44 @@ function zeigeBaum(d) {
  */
 async function uebernehmen() {
   const werte = {};
-  for (const e of document.querySelectorAll(".felder input")) {
-    werte[e.dataset.name] = ausText(e.value);
+  for (const e of geaenderteFelder()) werte[e.dataset.name] = ausText(e.value);
+  if (!Object.keys(werte).length) {
+    await laden();
+    sageUebernahme("Du hast hier nichts geändert. Zu sehen ist der heutige Stand der Mappe.");
+    return;
   }
-  await einstellungenSchicken(werte);
+  await einstellungenSchicken(werte,
+    "Sie steht noch im Feld. Soll sie gelten, drücke noch einmal «Einstellungen übernehmen».");
 }
 
 /** Einstellungen an die Bibliothek geben. Getrennt von `uebernehmen`, damit auch der
  *  Grundriss denselben Weg nimmt — *zwei Wege, dieselbe Sache, und einer davon
  *  veraltet.* */
-async function einstellungenSchicken(werte) {
-  $("stand").textContent = "übernimmt …";
+async function einstellungenSchicken(werte, nachKonflikt) {
+  sageUebernahme("übernimmt …");
+  const gesehen = {};
+  for (const name of [...Object.keys(werte), "auge", "blick_auf"]) {
+    const wert = geseheneEinstellungen[name];
+    gesehen[name] = wert === undefined ? null : wert;
+  }
   try {
     const antwort = await fetch("/api/einstellungen", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ordner: zielMappe(), einstellungen: werte}),
+      body: JSON.stringify({ordner: zielMappe(), einstellungen: werte, gesehen}),
     });
     const d = await antwort.json();
-    if (d.fehler) { $("stand").textContent = d.fehler; return; }
+    if (d.geaendert) {
+      await ladenMitEingaben();
+      sageUebernahme(d.fehler + " " + nachKonflikt, true);
+      return "geaendert";
+    }
+    if (d.fehler) { sageUebernahme(d.fehler, true); return "fehler"; }
     await laden();
-    $("stand").textContent = "Einstellungen übernommen.";
+    sageUebernahme("Einstellungen übernommen.");
+    return "gut";
   } catch (f) {
-    $("stand").textContent = "Die Änderung liess sich nicht speichern: " + f;
+    sageUebernahme("Die Änderung liess sich nicht speichern: " + f, true);
+    return "fehler";
   }
 }
 
@@ -1167,6 +1223,7 @@ async function laden(verlangt) {
     }
     offeneMappe = ordner || d.ordner || "";
     offenerOrdner = d.ordner || null;
+    geseheneEinstellungen = d.einstellungen || {};
     // Der Satz zum letzten Lauf nennt seine Mappe, sobald eine andere offen ist (A1291).
     if (letzterStand && !letzterStand.laeuft) zeigeLauf(letzterStand);
     zeigeRechnen();
@@ -1539,10 +1596,12 @@ async function rissUebernehmen() {
     blick_auf: [riss.ziel[0], riss.ziel[1], mitte],
   };
   $("rissstatus").textContent = "Übernimmt …";
-  await einstellungenSchicken(neu);
+  const ausgang = await einstellungenSchicken(neu,
+    "Deine zwei Punkte stehen noch da. Sollen sie gelten, drücke noch einmal «Standpunkt übernehmen».");
   // DIE ANTWORT STEHT AUCH AN DER AKTION. `einstellungenSchicken` schreibt sie wie bisher in
   // den Kopf (gemeinsamer Weg mit «Einstellungen übernehmen»); hier wird sie nur gelesen.
   const antwort = $("stand").textContent;
+  if (ausgang === "geaendert") { $("rissstatus").textContent = antwort; return; }
   $("rissstatus").textContent = antwort === "Einstellungen übernommen."
     ? "Standpunkt übernommen: Standort und Blickziel stehen in den Einstellungen."
     : "Nicht übernommen: " + antwort + " Prüfe Punkte und Augenhöhe und drücke noch einmal «Standpunkt übernehmen».";
