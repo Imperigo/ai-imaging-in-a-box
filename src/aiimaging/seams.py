@@ -1422,9 +1422,59 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = OBERGRENZE_IFC_S,
             f"{_fehlertext(ergebnis)}"
         )
     try:
-        return json.loads(ergebnis.stdout)
+        bericht = json.loads(ergebnis.stdout)
     except json.JSONDecodeError as e:
         raise SeamError(f"Runner lieferte kein JSON: {e}\n{ergebnis.stdout[:400]}") from e
+    satz = satz_fehlende_bauteile(bericht.get("fehlende_bauteile")) if isinstance(bericht, dict) else ""
+    if satz:                              # zuvorderst: Es wiegt schwerer als eine fehlende Farbe
+        bericht["warnungen"] = [satz, *(bericht.get("warnungen") or ())]
+    return bericht
+
+
+#: So beginnt der Satz zu fehlenden Bauteilen. Daran erkennt ihn die Fläche in der Mappe wieder.
+FEHLT_ANFANG = "ACHTUNG: "
+FEHLT_ENDE = "im Modell. Die IFC enthält sie, ihre Form liess sich aber nicht bilden."
+
+#: IFC-Typen, wie sie im Büro heissen: Einzahl, Mehrzahl. Was hier fehlt, ist «übrig».
+BAUTEIL_NAMEN = {
+    "IfcWall": ("Wand", "Wände"), "IfcWallStandardCase": ("Wand", "Wände"),
+    "IfcCurtainWall": ("Vorhangfassade", "Vorhangfassaden"),
+    "IfcSlab": ("Decke oder Platte", "Decken oder Platten"), "IfcRoof": ("Dach", "Dächer"),
+    "IfcWindow": ("Fenster", "Fenster"), "IfcDoor": ("Tür", "Türen"),
+    "IfcColumn": ("Stütze", "Stützen"), "IfcBeam": ("Träger", "Träger"),
+    "IfcMember": ("Stab oder Profil", "Stäbe oder Profile"), "IfcPlate": ("Blech oder Tafel", "Bleche oder Tafeln"),
+    "IfcStair": ("Treppe", "Treppen"), "IfcStairFlight": ("Treppenlauf", "Treppenläufe"),
+    "IfcRamp": ("Rampe", "Rampen"), "IfcRampFlight": ("Rampenlauf", "Rampenläufe"),
+    "IfcRailing": ("Geländer", "Geländer"), "IfcCovering": ("Bekleidung", "Bekleidungen"),
+    "IfcFooting": ("Fundament", "Fundamente"), "IfcPile": ("Pfahl", "Pfähle"),
+    "IfcFurniture": ("Möbel", "Möbel"), "IfcFurnishingElement": ("Möbel", "Möbel"),
+    "IfcSite": ("Gelände", "Gelände"), "IfcGeographicElement": ("Gelände", "Gelände"),
+}
+
+
+def satz_fehlende_bauteile(fehlend) -> str:
+    """Was dem Modell fehlt, für den Menschen (A1421): «ACHTUNG: 8 Wände fehlen im Modell. …».
+
+    ``fehlend`` zählt je IFC-Typ die Bauteile, die in der Datei einen Körper haben und in der glb
+    nicht. Genannt werden die drei häufigsten Arten. ``""``, wenn nichts fehlt.
+    """
+    uebrig = ("übriges Bauteil", "übrige Bauteile")
+    je_name: dict[tuple[str, str], int] = {}
+    for typ, zahl in fehlend.items() if isinstance(fehlend, dict) else ():
+        if type(zahl) is int and zahl > 0:
+            name = BAUTEIL_NAMEN.get(typ, uebrig)
+            je_name[name] = je_name.get(name, 0) + zahl
+    if not je_name:
+        return ""
+    # Bei gleicher Zahl nach dem Namen; das Übrige immer zuletzt.
+    arten = sorted(je_name.items(), key=lambda e: (e[0] == uebrig, -e[1], e[0]))
+    if len(arten) > 4:
+        arten = [*arten[:3], (("weiteres Bauteil", "weitere Bauteile"), sum(z for _, z in arten[3:]))]
+    teile = [f"{zahl} {name[zahl > 1]}" for name, zahl in arten]
+    liste = " und ".join(filter(None, [", ".join(teile[:-1]), teile[-1]]))
+    fehlt = "fehlt" if sum(je_name.values()) == 1 else "fehlen"
+    return (f"{FEHLT_ANFANG}{liste} {fehlt} {FEHLT_ENDE} Alles andere ist da und lässt sich rechnen. "
+            f"Nächster Schritt: diese Bauteile im CAD prüfen und die IFC neu ausgeben.")
 
 
 def _fehlertext(ergebnis, bericht=None) -> str:

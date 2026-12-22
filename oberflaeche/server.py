@@ -1860,6 +1860,13 @@ def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
             "knoepfe": knoepfe}
 
 
+def _fehlende_bauteile(ordner) -> str:
+    """Der Satz zu fehlenden Bauteilen, wie er seit dem Laden in der Mappe steht, sonst ``""``."""
+    einfuhr = projekt.oeffne(ordner)["projekt"].get("import") or {}
+    return next((h for h in einfuhr.get("hinweise") or () if isinstance(h, str)
+                 and h.startswith(seams.FEHLT_ANFANG) and seams.FEHLT_ENDE in h), "")
+
+
 def _ohne_achsenhinweise(einfuhr: dict) -> dict:
     """Der Import ohne die zwei Sätze zur Achse, die :func:`oben` ersetzt.
 
@@ -2832,6 +2839,10 @@ class Flaeche(BaseHTTPRequestHandler):
                 # DER PFAD BLEIBT HIER: Die Seite braucht nur, OB es ein Modell gibt. Ein
                 # Plattenpfad im Browser traegt den Rechnernamen nach aussen (Regel 3).
                 antwort["glb"] = bool(antwort["glb"])
+                # WAS DEM MODELL FEHLT (A1421), steht am Knoten auch nach dem Neuladen. Wurde die
+                # glb inzwischen ersetzt, gilt der Satz dazu und nicht mehr der vom Laden.
+                if antwort["glb"] and not antwort["glb_stand"]["satz"]:
+                    antwort["glb_stand"]["satz"] = _fehlende_bauteile(ordner)
                 self._sende(antwort)
             elif pfad == WEG_KNOTEN_MODELL_LADEN:
                 self._sende({**modell_laden_sicht(type(self).modell_laden,

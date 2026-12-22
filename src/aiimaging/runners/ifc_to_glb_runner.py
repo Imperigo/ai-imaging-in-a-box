@@ -738,6 +738,38 @@ def _ende_mit_dem_aufrufer() -> None:
     threading.Thread(target=warte, daemon=True).start()
 
 
+#: Was in einer IFC ein Körper ist, samt Untertypen. Linien, Punkte und Texte sind keiner.
+KOERPER = ("IfcSolidModel", "IfcBooleanResult", "IfcCsgPrimitive3D", "IfcTessellatedItem",
+           "IfcFaceBasedSurfaceModel", "IfcShellBasedSurfaceModel", "IfcSectionedSpine", "IfcSurface")
+
+#: Darstellungen, deren Körper nicht das Bauteil selbst ist: Hüllkasten, Freiraum, Hilfsgeometrie.
+NICHT_DAS_BAUTEIL = frozenset({"Box", "Clearance", "Reference"})
+
+
+def _hat_koerper(produkt) -> bool:
+    """Trägt das Bauteil in der Datei einen Körper? Nur dann fehlt etwas, wenn keiner entsteht
+    (A1421): Eine Wand, die nur eine Achse hat, sieht auch im CAD niemand als Wand."""
+    gesehen: set[int] = set()
+
+    def koerper(items) -> bool:
+        for item in items or ():
+            if id(item) in gesehen or len(gesehen) > 10_000:     # eine Karte, die sich selbst enthält
+                continue
+            gesehen.add(id(item))
+            halte.append(item)
+            if any(item.is_a(k) for k in KOERPER):
+                return True
+            if item.is_a("IfcMappedItem") and koerper(item.MappingSource.MappedRepresentation.Items):
+                return True
+            if item.is_a("IfcGeometricSet") and koerper(item.Elements):
+                return True
+        return False
+
+    halte: list = []                      # sonst gibt Python eine `id` ein zweites Mal aus
+    return any(d.RepresentationIdentifier not in NICHT_DAS_BAUTEIL and koerper(d.Items)
+               for d in produkt.Representation.Representations or ())
+
+
 def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     """Konvertiert IFC (IFC4 oder IFC2X3) → glb (Y-up) und liefert einen Report.
 
@@ -773,6 +805,13 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     # ein Bauteil, dessen Geometrie ifcopenshell nicht bilden konnte, verschwand spurlos.
     geometrie_fehler: dict[str, int] = {}
     ohne_geometrie: dict[str, int] = {}
+    # Davon die, bei denen wirklich etwas fehlt: Die Datei trägt einen Körper, die glb nicht.
+    fehlende_bauteile: dict[str, int] = {}
+
+    def fehlt(produkt, zaehler: dict[str, int]) -> None:
+        for z in (zaehler, fehlende_bauteile) if _hat_koerper(produkt) else (zaehler,):
+            z[produkt.is_a()] = z.get(produkt.is_a(), 0) + 1
+
     merkmale_je_knoten: dict[str, dict] = {}
     durchlass_je_material: dict[str, float] = {}
     zu_bauen = []
@@ -793,14 +832,18 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         melde("bauteile", nummer, len(zu_bauen))
         try:
             form = ifcopenshell.geom.create_shape(einst, produkt)
-        except Exception:
+        except MemoryError:
+            raise                         # nie ein halbes Modell, das «ok» heisst (A1421)
+        except Exception as fehler:
+            if "bad_alloc" in str(fehler):
+                raise MemoryError("bad_alloc") from fehler
             # Nicht-geometrische Produkte und echte Fehler landen hier — gezählt, je Typ.
-            geometrie_fehler[produkt.is_a()] = geometrie_fehler.get(produkt.is_a(), 0) + 1
+            fehlt(produkt, geometrie_fehler)
             continue
         ecken = np.asarray(form.geometry.verts, dtype="float64").reshape(-1, 3)
         flaechen = np.asarray(form.geometry.faces, dtype="int64").reshape(-1, 3)
         if len(ecken) == 0 or len(flaechen) == 0:
-            ohne_geometrie[produkt.is_a()] = ohne_geometrie.get(produkt.is_a(), 0) + 1
+            fehlt(produkt, ohne_geometrie)
             continue
         # DIE STILE DER DATEI, UND NUR SIE (F6, 08.10.2026). Je Flaeche sagt
         # `material_ids`, welches Material sie traegt. Ein Bauteil mit nur einem Material
@@ -873,6 +916,12 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
 
     if zu_bauen:
         melde("bauteile", len(zu_bauen), len(zu_bauen))
+    # VERSCHLUCKT: Geht mitten in einem Bauteil der Speicher aus, liefert ifcopenshell es trotzdem,
+    # zum Beispiel eine Wand ohne ihre Öffnungen. Das steht nur in seinem Protokoll (gemessen am
+    # 22.12.2026 mit ifcopenshell 0.8.5).
+    if "bad_alloc" in ifcopenshell.get_log():
+        raise MemoryError("bad_alloc")
+
     if n_elemente == 0:
         return {
             "status": "error",
@@ -956,6 +1005,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         # Was die Umwandlung nicht bilden konnte — je Typ, statt still verworfen.
         "geometrie_fehler": dict(sorted(geometrie_fehler.items())),
         "ohne_geometrie": dict(sorted(ohne_geometrie.items())),
+        "fehlende_bauteile": dict(sorted(fehlende_bauteile.items())),
         # Merkmale an den Knoten (kind, openingType, role, ifc_type, PredefinedType) und
         # Durchlass an Glas-Materialien — siehe knoten_merkmale / glb_nachtragen.
         "knoten_mit_merkmalen": nachgetragen["knoten"],
