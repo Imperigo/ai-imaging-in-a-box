@@ -38,6 +38,7 @@ KENNWORT = "nur-fuer-diese-probe"
 KNOPF = "#berichtladen"
 SATZ = "document.getElementById('berichtsatz').textContent"
 GESPERRT = f"document.querySelector('{KNOPF}').disabled"
+UNTERLAGE_DA = "document.getElementById('unterlagenbild').complete"
 FOKUS = f"document.activeElement === document.querySelector('{KNOPF}')"
 
 
@@ -106,7 +107,12 @@ class _Ablage:
 
 
 def _klicke(tab) -> None:
+    # Das Bild der Unterlage steht über dem Knopf und schiebt ihn 505 px nach unten, sobald es da ist (A1422).
+    tab.warte_auf(UNTERLAGE_DA)
     tab.werte(f"document.querySelector('{KNOPF}').scrollIntoView({{block: 'center'}})")
+    assert tab.werte(f"""(() => {{ const k = document.querySelector('{KNOPF}'), r = k.getBoundingClientRect();
+        return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === k; }})()"""), \
+        "der Klick träfe den Knopf nicht"
     tab.klicke(KNOPF)
 
 
@@ -365,7 +371,30 @@ def test_ein_unlesbares_bild_verhindert_den_bericht_nicht(
 
 # ============================================ Satz 5: nichts geschrieben, Anmeldung, nebenher
 
-def test_der_download_aendert_die_mappe_nicht(browser, server_modul, tmp_path):  # noqa: F811
+@pytest.fixture(params=[False, True], ids=["wie es kommt", "das Bild darüber kommt spät"])
+def spaetes_bild(request, server_modul, monkeypatch):  # noqa: F811
+    """Erzwingt, was sonst nur unter Last vorkommt (A1422): Das Bild der Unterlage steht über dem Knopf und
+    braucht erst Platz, wenn es da ist. Es kommt nach dem Hinscrollen, spätestens nach einer Sekunde."""
+    if not request.param:
+        return
+    frei, hole, klicke = threading.Event(), server_modul.Flaeche.do_GET, a0851._Tab.klicke
+
+    def spaeter(anfrage):
+        if anfrage.path.startswith("/bild"):
+            frei.wait(1)
+        hole(anfrage)
+
+    def erst_das_bild(tab, selektor):
+        frei.set()
+        tab.warte_auf(UNTERLAGE_DA)
+        klicke(tab, selektor)
+
+    monkeypatch.setattr(server_modul.Flaeche, "do_GET", spaeter)
+    monkeypatch.setattr(a0851._Tab, "klicke", erst_das_bild)
+
+
+def test_der_download_aendert_die_mappe_nicht(
+        browser, server_modul, tmp_path, spaetes_bild):  # noqa: F811
     mappe = _mappe(tmp_path)
     with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse) as tab:
         ablage = _Ablage(tab, tmp_path / "geladen")
@@ -374,6 +403,15 @@ def test_der_download_aendert_die_mappe_nicht(browser, server_modul, tmp_path): 
         _klicke(tab)
         ablage.warte()
         assert _abdruck(mappe) == vorher
+
+
+def test_liegt_etwas_ueber_dem_knopf_sagt_die_probe_es(browser, server_modul, tmp_path):  # noqa: F811
+    """A1422: Ein Klick daneben hiess vorher «keine Datei geladen», fünfzehn Sekunden später."""
+    with _Flaeche(server_modul, _mappe(tmp_path)) as adresse, _Offen(browser, adresse) as tab:
+        tab.werte("(() => { const d = document.createElement('div');"
+                  " d.style = 'position: fixed; inset: 0'; document.body.append(d); })()")
+        with pytest.raises(AssertionError, match="träfe den Knopf nicht"):
+            _klicke(tab)
 
 
 def test_der_weg_verschiebt_die_zuletzt_geoeffnete_mappe_nicht(
