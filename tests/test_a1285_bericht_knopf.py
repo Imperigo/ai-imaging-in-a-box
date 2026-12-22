@@ -6,6 +6,8 @@ Datei muss byte-gleich mit ``bericht_pdf.baue`` sein, und die Mappe bleibt, wie 
 
 Dazu zwei Zusätze aus der Prüfung von A1288 (Sätze 9 und 10): Keine fremde Seite setzt die
 Visbox in einen Rahmen, und ein iPad auf dem direkten Weg liest wieder den Satz zum Koppeln.
+Aus der Gegenlesung kommen die Sätze 11 bis 13: die Rahmen-Probe in beiden Formen, in denen
+Chromium einen gesperrten Rahmen führt, die Herkunft auch beim Bericht, und Sätze, die stimmen.
 
 Gefahren in Chromium ohne Kopf gegen den echten ``server.py`` auf 127.0.0.1, mit synthetischen
 Mappen (Regel 3) und dem DevTools-Teil aus A0851, ohne neue Abhängigkeit (E8). Ohne Chromium
@@ -14,6 +16,7 @@ Mappen (Regel 3) und dem DevTools-Teil aus A0851, ohne neue Abhängigkeit (E8). 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
@@ -27,9 +30,9 @@ from pathlib import Path
 
 import pytest
 
+import test_a0851_klick_zum_bild as a0851
 from aiimaging import bericht_pdf, geraetebuch, projekt
-from test_a0851_klick_zum_bild import (_Flaeche, _mappe_mit, _Offen, browser,  # noqa: F401
-                                       server_modul)
+from test_a0851_klick_zum_bild import _Flaeche, _mappe_mit, _Offen, server_modul  # noqa: F401
 
 KENNWORT = "nur-fuer-diese-probe"
 KNOPF = "#berichtladen"
@@ -110,6 +113,42 @@ def _klicke(tab) -> None:
 def _kein_pfad(text: str, mappe: Path) -> None:
     assert str(mappe) not in text and str(mappe.parent) not in text, text
     assert not re.search(r"(?:[A-Za-z]:\\|(?:^|[\s«\"'])~?/\w)", text), text
+
+
+@contextlib.contextmanager
+def _chromium(*schalter):
+    """Ein eigenes Chromium, auf Wunsch mit weiteren Schaltern am Aufruf aus A0851."""
+    programm = a0851._chromium()
+    if programm is None:
+        pytest.skip("Kein Chromium auf diesem Rechner (CHROMIUM setzen); die Proben am Weg selbst "
+                    "laufen trotzdem.")
+    echt = a0851.subprocess.Popen
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(a0851.subprocess, "Popen",
+                  lambda befehl, **k: echt([befehl[0], *schalter, *befehl[1:]], **k))
+        b = a0851._Chromium(programm)
+    try:
+        yield b
+    finally:
+        # Kindprozesse schreiben kurz nach dem Ende noch ins Profil, dann ist es beim Abräumen
+        # «nicht leer». Das ist kein Befund an der Visbox: noch einmal, bis es weg ist.
+        try:
+            b.beende()
+        except OSError:
+            for _ in range(20):
+                time.sleep(0.25)
+                with contextlib.suppress(OSError):
+                    b.profil.cleanup()
+                if not Path(b.profil.name).exists():
+                    break
+            else:
+                raise
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with _chromium() as b:
+        yield b
 
 
 @pytest.fixture
@@ -486,63 +525,71 @@ def test_auch_das_anmeldefenster_steht_in_keinem_fremden_rahmen(server_modul):  
     assert _rahmenschutz(zeilen) == (["SAMEORIGIN"], ["frame-ancestors 'self'"])
 
 
-def _rahmen(tab) -> list[str]:
-    """Die Adressen der geladenen Rahmen, wie Chromium sie nennt."""
+def _rahmen(browser, tab) -> list[str]:  # noqa: F811
+    """Was in den Rahmen der Seite wirklich steht, je Rahmen die Adresse.
+
+    Einen gesperrten Rahmen führt Chromium je nach Fassung und Schalter im Baum der Seite oder
+    als eigenes Ziel. Das Ziel trägt die verlangte Adresse, auch wenn der Rahmen leer ist;
+    darum kommt sie dort aus dem Rahmen selbst.
+    """
     baum = tab.rufe("Page.getFrameTree")["frameTree"]
-    return [k["frame"]["url"] for k in baum.get("childFrames", [])]
-
-
-def _gesperrte_rahmen(browser, tab) -> list[tuple]:  # noqa: F811
-    """Einen gesperrten Rahmen führt Chromium als eigenes Ziel, unter der verlangten Adresse.
-    Darum hier aus dem Rahmen selbst: was wirklich darin steht."""
+    funde = [k["frame"]["url"] for k in baum.get("childFrames", [])]
     with urllib.request.urlopen(f"http://127.0.0.1:{browser.anschluss}/json/list", timeout=10) as a:
         ziele = [z for z in json.loads(a.read()) if z["type"] == "iframe"]
-    funde = []
     for ziel in ziele:
         innen = type(tab)(type(tab.draht)(ziel["webSocketDebuggerUrl"]))
         try:
-            funde.append((ziel["url"], innen.werte("location.href"),
-                          innen.werte("document.querySelectorAll('button, canvas').length")))
+            funde.append(innen.werte("location.href"))
         finally:
             innen.draht.schliesse()
     return sorted(funde)
 
 
+@contextlib.contextmanager
+def _fremde_seite(browser, rumpf: str = ""):  # noqa: F811
+    """Ein Tab mit einer Seite von einem anderen Anschluss; ``/eigene`` ist ihre zweite."""
+    class Fremd(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            if self.path == "/":
+                self.wfile.write(("<!doctype html><title>lädt</title>"
+                                  "<body onload=\"document.title='da'\">" + rumpf).encode())
+
+        def log_message(self, *_):
+            pass
+
+    fremd = ThreadingHTTPServer(("127.0.0.1", 0), Fremd)
+    threading.Thread(target=fremd.serve_forever, daemon=True).start()
+    ursprung = f"http://127.0.0.1:{fremd.server_address[1]}"
+    tab, kennung = browser.neuer_tab()
+    try:
+        tab.fenster(1024, 640)
+        tab.gehe(ursprung + "/")
+        tab.warte_auf("document.title === 'da'")
+        yield tab, ursprung
+    finally:
+        browser.schliesse_tab(tab, kennung)
+        fremd.shutdown()
+        fremd.server_close()
+
+
+@pytest.fixture(params=[(), ("--disable-site-isolation-trials",)], ids=["eigenes Ziel", "im Baum"])
+def beide_formen(request):
+    with _chromium(*request.param) as b:
+        yield b
+
+
 def test_eine_seite_von_einem_anderen_anschluss_bekommt_einen_leeren_rahmen(
-        browser, server_modul, tmp_path):  # noqa: F811
+        beide_formen, server_modul, tmp_path):  # noqa: F811
     mappe = _mappe(tmp_path, bilder=1)
-    with _Flaeche(server_modul, mappe) as adresse:
-        class Fremd(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
-                self.end_headers()
-                if self.path == "/":
-                    self.wfile.write(
-                        "<!doctype html><title>lädt</title><body onload=\"document.title='da'\">"
-                        f"<iframe src='{adresse}'></iframe><iframe src='{adresse}knoten/'></iframe>"
-                        "<iframe src='/eigene'></iframe>".encode())
-
-            def log_message(self, *_):
-                pass
-
-        fremd = ThreadingHTTPServer(("127.0.0.1", 0), Fremd)
-        threading.Thread(target=fremd.serve_forever, daemon=True).start()
-        ursprung = f"http://127.0.0.1:{fremd.server_address[1]}"
-        tab, kennung = browser.neuer_tab()
-        try:
-            tab.fenster(1024, 640)
-            tab.gehe(ursprung + "/")
-            tab.warte_auf("document.title === 'da'")
-            # Der dritte Rahmen zeigt, dass die Probe einen geladenen Rahmen auch sähe.
-            assert _rahmen(tab) == [ursprung + "/eigene"]
-            leer = "chrome-error://chromewebdata/"
-            assert _gesperrte_rahmen(browser, tab) == [(adresse, leer, 0),
-                                                       (adresse + "knoten/", leer, 0)]
-        finally:
-            browser.schliesse_tab(tab, kennung)
-            fremd.shutdown()
-            fremd.server_close()
+    with _Flaeche(server_modul, mappe) as adresse, _fremde_seite(
+            beide_formen, f"<iframe src='{adresse}'></iframe><iframe src='{adresse}knoten/'>"
+                          "</iframe><iframe src='/eigene'></iframe>") as (tab, ursprung):
+        # Der eigene Rahmen zeigt, dass die Probe einen geladenen auch sähe.
+        assert _rahmen(beide_formen, tab) == ["chrome-error://chromewebdata/"] * 2 + [
+            ursprung + "/eigene"]
 
 
 def test_die_visbox_kann_eine_eigene_seite_einbetten(browser, server_modul, tmp_path):  # noqa: F811
@@ -552,7 +599,7 @@ def test_die_visbox_kann_eine_eigene_seite_einbetten(browser, server_modul, tmp_
             r.id = 'eigen'; r.src = '/'; document.body.append(r); })()""")
         tab.warte_auf("!!document.getElementById('eigen').contentDocument"
                       f"?.querySelector('{KNOPF}')")
-        assert _rahmen(tab) == [adresse]
+        assert _rahmen(browser, tab) == [adresse]
 
 
 # ============================================================ Satz 10: das iPad auf direktem Weg
@@ -584,3 +631,175 @@ def test_die_ausnahme_fuer_das_ipad_oeffnet_nichts(server_modul, tmp_path):  # n
                                   Origin="http://fremd.beispiel")
         assert status == 403 and "anderen Webseite" in json.loads(rumpf)["fehler"]
         assert _frage(adresse, "/api/hallo", **IPAD, **UEBER_TAILSCALE)[0] == 200
+
+
+# ================================================== Satz 12: keine fremde Seite, ein Bau zur Zeit
+
+@pytest.fixture
+def gezaehlt(server_modul, monkeypatch):  # noqa: F811
+    """Zählt die Bauten und wie viele davon höchstens zugleich liefen."""
+    class Stand:
+        rufe = laufend = hoechstens = 0
+
+    stand, echt, sperre = Stand(), bericht_pdf.baue, threading.Lock()
+
+    def baue(*angaben):
+        with sperre:
+            stand.rufe += 1
+            stand.laufend += 1
+            stand.hoechstens = max(stand.hoechstens, stand.laufend)
+        try:
+            time.sleep(0.2)
+            return echt(*angaben)
+        finally:
+            with sperre:
+                stand.laufend -= 1
+
+    monkeypatch.setattr(bericht_pdf, "baue", baue)
+    return stand
+
+
+def test_eine_fremde_seite_loest_keinen_bericht_aus(
+        browser, server_modul, tmp_path, gezaehlt):  # noqa: F811
+    """Zwölf Aufrufe zugleich, dazu als Bild und als Sprung auf die Adresse."""
+    with _Flaeche(server_modul, _mappe(tmp_path, bilder=1)) as adresse, \
+            _fremde_seite(browser) as (tab, _):
+        ziel = json.dumps(adresse + "api/bericht")
+        assert tab.werte(f"""Promise.all([...Array(12).keys()].map((i) =>
+            fetch({ziel} + "?ordner=&n=" + i, {{mode: "no-cors", credentials: "include"}})
+              .then(() => 1, () => 0))).then((x) => x.reduce((a, b) => a + b))""") == 12
+        assert tab.werte(f"""new Promise((fertig) => {{ const b = new Image();
+            b.onload = () => fertig("geladen"); b.onerror = () => fertig("leer");
+            b.src = {ziel}; }})""") == "leer"
+        tab.werte(f"location.href = {ziel}")
+        tab.warte_auf("/anderen Webseite/.test((document.body || {}).textContent || '')")
+    assert gezaehlt.rufe == 0
+
+
+@pytest.mark.parametrize("koepfe, status", [
+    ({"Sec-Fetch-Site": "cross-site"}, 403), ({"Sec-Fetch-Site": "same-site"}, 403),
+    ({"Origin": "http://127.0.0.1:9"}, 403), ({"Origin": "null"}, 403),
+    ({"Sec-Fetch-Site": "same-origin"}, 200), ({"Sec-Fetch-Site": "none"}, 200), ({}, 200)],
+    ids=["fremd", "anderer Anschluss", "Origin fremd", "Origin null", "eigen", "Adresszeile",
+         "ohne Angabe"])
+def test_der_bericht_folgt_der_herkunftsregel_der_auftraege(
+        server_modul, tmp_path, gezaehlt, koepfe, status):  # noqa: F811
+    mappe = _mappe(tmp_path, bilder=1)
+    with _Flaeche(server_modul, mappe) as adresse:
+        ist, _, rumpf = _frage(adresse, _weg(mappe), **koepfe)
+        assert ist == status and gezaehlt.rufe == (status == 200)
+        if status == 403:
+            assert "anderen Webseite" in json.loads(rumpf)["fehler"]
+        # Die übrigen Lesewege bleiben, wie A1288 sie gelassen hat.
+        assert _frage(adresse, "/api/fortschritt", **koepfe)[0] == 200
+
+
+def test_zwei_eigene_fenster_bekommen_nacheinander_ihren_bericht(
+        browser, server_modul, tmp_path, gehalten):  # noqa: F811
+    erste, zweite = _mappe(tmp_path / "a", "Erste", 1), _mappe(tmp_path / "b", "Zweite", 1)
+    with _Flaeche(server_modul, erste) as adresse, _Offen(browser, adresse) as eins, \
+            _Offen(browser, adresse) as zwei:
+        zwei.werte(f"laden({json.dumps(str(zweite))})")
+        zwei.warte_auf("offeneMappe === " + json.dumps(str(zweite)))
+        ablage = _Ablage(eins, tmp_path / "geladen")
+        zwei.rufe("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(ablage.ort))
+        _klicke(eins)
+        assert gehalten.begonnen.wait(10)
+        _klicke(zwei)
+        time.sleep(0.7)
+        assert len(gehalten.rufe) == 1, "der zweite Bau wartet nicht"
+        assert "entsteht" in zwei.werte(SATZ)
+        assert _frage(adresse, "/api/fortschritt")[0] == 200, "der Wartende hält den Server auf"
+        gehalten.frei.set()
+        assert [p.read_bytes() for p in ablage.warte(2)] == [_soll(erste), _soll(zweite)]
+        assert len(gehalten.rufe) == 2 + 2      # zwei Bauten und zweimal das Soll der Probe
+
+
+def test_nach_einem_gescheiterten_bau_kommt_der_naechste(
+        server_modul, tmp_path, monkeypatch, gezaehlt):  # noqa: F811
+    mappe, antworten = _mappe(tmp_path, bilder=1), []
+    with _Flaeche(server_modul, mappe) as adresse:
+        with monkeypatch.context() as m:
+            m.setattr(bericht_pdf, "baue", lambda *_: 1 / 0)
+            assert _frage(adresse, _weg(mappe))[0] == 500
+        faeden = [threading.Thread(target=lambda: antworten.append(_frage(adresse, _weg(mappe))))
+                  for _ in range(3)]
+        for f in faeden:
+            f.start()
+        for f in faeden:
+            f.join(20)
+    assert [a[0] for a in antworten] == [200] * 3 and gezaehlt.hoechstens == 1
+
+
+def test_die_datei_geht_in_stuecken_ueber_die_leitung(
+        server_modul, tmp_path, monkeypatch):  # noqa: F811
+    """Im Heimnetz gilt die Frist je Schreibvorgang: Ein grosser Bericht in einem Stück risse ab."""
+    gross, stuecke = bytes(range(256)) * 14000, []       # rund 3,5 MB
+    monkeypatch.setattr(bericht_pdf, "baue", lambda *_: gross)
+    echt = server_modul.Flaeche.setup
+
+    def setup(anfrage):
+        echt(anfrage)
+        schreibe = anfrage.wfile.write
+        anfrage.wfile.write = lambda b: (stuecke.append(len(b)), schreibe(b))[1]
+
+    monkeypatch.setattr(server_modul.Flaeche, "setup", setup)
+    mappe = _mappe(tmp_path, bilder=1)
+    with _Flaeche(server_modul, mappe) as adresse:
+        status, zeilen, rumpf = _frage(adresse, _weg(mappe))
+    assert status == 200 and rumpf == gross
+    assert dict(zeilen)["Content-Length"] == str(len(gross))
+    assert max(stuecke) <= 1024 * 1024, stuecke
+
+
+# =========================================================== Satz 13: der Satz stimmt immer
+
+def _oeffne(tab, mappe) -> None:
+    """Wie von Hand: Pfad ins Feld, Klick auf «Öffnen», warten bis der Kopf fertig ist."""
+    tab.werte(f"document.getElementById('ordner').value = {json.dumps(str(mappe))};"
+              "document.getElementById('laden').click()")
+    tab.warte_auf("!/lädt/.test(document.getElementById('stand').textContent)")
+
+
+def test_nach_dem_laden_steht_der_name_des_berichts(browser, server_modul, tmp_path):  # noqa: F811
+    with _Flaeche(server_modul, _mappe(tmp_path, bilder=1)) as adresse, \
+            _Offen(browser, adresse) as tab:
+        ablage = _Ablage(tab, tmp_path / "geladen")
+        _klicke(tab)
+        ablage.warte()
+        tab.warte_auf(f"!/entsteht/.test({SATZ})")
+        assert tab.werte(SATZ) == "Bericht fertig: Pruefbericht Atelier.pdf"
+
+
+def test_der_fehler_verschwindet_mit_dem_neuen_oeffnen(browser, server_modul, tmp_path):  # noqa: F811
+    mappe = _mappe(tmp_path, bilder=1)
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse) as tab:
+        weg = mappe.rename(tmp_path / "woanders")
+        _klicke(tab)
+        tab.warte_auf(SATZ + ".startsWith('Kein Bericht')", frist=5)
+        satz = tab.werte(SATZ)
+        _oeffne(tab, mappe)
+        assert tab.werte(SATZ) == satz, "die Mappe fehlt noch, der Satz gilt weiter"
+        weg.rename(mappe)
+        _oeffne(tab, mappe)
+        assert tab.werte(SATZ) == ""
+
+
+def test_wer_waehrend_des_baus_zurueckkommt_liest_dass_er_entsteht(
+        browser, server_modul, tmp_path, gehalten):  # noqa: F811
+    erste, zweite = _mappe(tmp_path / "a", "Erste", 1), _mappe(tmp_path / "b", "Zweite", 1)
+    with _Flaeche(server_modul, erste) as adresse, _Offen(browser, adresse) as tab:
+        ablage = _Ablage(tab, tmp_path / "geladen")
+        # Auch die Mappe vom Start trägt hier ihren Pfad, wie nach jedem Öffnen von Hand.
+        _oeffne(tab, erste)
+        _klicke(tab)
+        assert gehalten.begonnen.wait(10)
+        _oeffne(tab, zweite)
+        assert tab.werte(SATZ) == ""
+        _oeffne(tab, erste)
+        assert tab.werte(SATZ) == "Der Bericht entsteht …"
+        _oeffne(tab, erste)
+        assert tab.werte(SATZ) == "Der Bericht entsteht …", "auch nach erneutem Öffnen derselben"
+        gehalten.frei.set()
+        ablage.warte()
+        tab.warte_auf(SATZ + " === 'Bericht fertig: Pruefbericht Erste.pdf'", frist=5)

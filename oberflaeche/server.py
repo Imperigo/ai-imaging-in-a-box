@@ -1631,8 +1631,8 @@ def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
       ``GET /bild`` und die Bilder eines Auftrags (``/bruecke/jobs/<id>/artifacts/<name>``)
       **lesen nur** — eine Datei oder die Projektdatei, die atomar geschrieben wird
       (``projekt.speichere``: daneben, dann umbenannt). Sie laufen ganz draussen.
-    * ``GET /api/bericht`` (A1285) liest ebenfalls nur, rechnet aber je Bild rund eine
-      Drittelsekunde (gemessen bei 1600x1000). Unter der Reihe stünde der Server so lange.
+    * ``GET /api/bericht`` (A1285) liest ebenfalls nur, rechnet aber je Bild bis zu
+      einigen Sekunden. Unter der Reihe stünde der Server so lange.
 
     Die Tür läuft für diese Wege ebenfalls draussen: Sie vergleicht für sie nur Kopf und
     Kennwort, und das Gerätebuch hat eine eigene Sperre (siehe :meth:`Flaeche._bediene`).
@@ -1896,6 +1896,9 @@ class Flaeche(BaseHTTPRequestHandler):
     #: zusammen mit dem Blick auf den Laufstand — so kann zwischen «läuft ein Lauf?» und
     #: «die Frage beginnt» kein Lauf starten, und umgekehrt.
     frage_laeuft = threading.Lock()
+    #: Ein Bericht zur Zeit (A1285): Jeder hält die Bilder seiner Mappe entpackt im Speicher.
+    #: Wer danach kommt, wartet und bekommt seinen; der übrige Server wartet nicht mit.
+    bericht_laeuft = threading.Lock()
 
     @property
     def server_version(self) -> str:
@@ -1925,7 +1928,8 @@ class Flaeche(BaseHTTPRequestHandler):
         weg = urllib.parse.urlparse(self.path).path
         # DIE FREMDE SEITE ZUERST (A1288), vor Anmeldung und Kopplung: Auch die Wege, die ohne
         # Kennwort offen sind, loesen etwas aus, und eine 401 oeffnete ihr ein Anmeldefenster.
-        if self.command == "POST" and _von_fremder_seite(self.headers):
+        # Der Bericht ist ein GET, rechnet aber: Auch ihn bestellt nur die eigene Seite (A1285).
+        if (self.command == "POST" or weg == WEG_BERICHT) and _von_fremder_seite(self.headers):
             self._fehler(f"Diese Anfrage kam von einer anderen Webseite. {NAME} nimmt Aufträge "
                          f"nur von der eigenen Seite an: Öffne {NAME} in einem eigenen Tab und "
                          f"starte dort.", 403)
@@ -2184,7 +2188,8 @@ class Flaeche(BaseHTTPRequestHandler):
             self._fehler("Es ist keine Mappe offen. Öffne zuerst eine.", 404)
             return
         try:
-            roh = bericht_pdf.baue(projekt.oeffne(ordner)["projekt"], ordner)
+            with Flaeche.bericht_laeuft:
+                roh = bericht_pdf.baue(projekt.oeffne(ordner)["projekt"], ordner)
         except projekt.ProjektError:
             self._fehler("Die Mappe ist nicht mehr da oder ihre Projektdatei lässt sich nicht "
                          "lesen. Öffne die Mappe neu.", 404)
@@ -2291,7 +2296,9 @@ class Flaeche(BaseHTTPRequestHandler):
         # Wie bei den Bildern: ein neuer Lauf, ein neuer Bau — nichts aus dem Speicher.
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(roh)
+        # In Stücken: Die Frist im Heimnetz (HEIMNETZ_FRIST_S) gilt je Schreibvorgang.
+        for ab in range(0, len(roh), 1024 * 1024):
+            self.wfile.write(roh[ab:ab + 1024 * 1024])
 
     def _sende_datei_strom(self, pfad: Path, typ: str) -> None:
         """Eine Datei in Stücken ausliefern — für Modelle, die nicht in den Speicher gehören."""

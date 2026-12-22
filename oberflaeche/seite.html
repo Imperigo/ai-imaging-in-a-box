@@ -1029,7 +1029,7 @@ function zeigeBericht(d) {
   if (leer) {
     $("berichtsatz").textContent = "Der Prüfbericht braucht mindestens ein Bild.";
   } else if (warGesperrt || berichtMappe !== offeneMappe) {
-    $("berichtsatz").textContent = "";
+    $("berichtsatz").textContent = berichtEntsteht.has(zielMappe()) ? "Der Bericht entsteht …" : "";
   }
   berichtMappe = offeneMappe;
 }
@@ -1063,7 +1063,7 @@ async function berichtLaden() {
     weg.click();
     // Nicht sofort freigeben: Der Browser liest die Datei erst nach dem Klick.
     setTimeout(() => URL.revokeObjectURL(weg.href), 60000);
-    sage("Heruntergeladen: " + name);
+    sage("Bericht fertig: " + name);
   } catch (f) {
     sage("Kein Bericht: Der Dienst antwortet nicht. Läuft Visbox noch?");
   } finally {
@@ -1141,6 +1141,7 @@ function zeigeRechnen() {
 
 /** «Öffnen» (Knopf und Eingabetaste): erst ein gelungenes Laden macht das Feld zur Mappe. */
 function oeffnen() {
+  berichtMappe = null;            // gelingt es, gilt der alte Satz neben dem Bericht nicht mehr
   return laden($("ordner").value.trim());
 }
 
