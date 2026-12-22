@@ -411,6 +411,49 @@ def test_passen_mehrere_lesungen_nicht_faellt_die_aelteste_weg_und_die_zahl_stim
     assert {"role": "user", "content": "Vergleiche die vier."} in m.gesehen[0]
 
 
+#: So gross, wie der Kern die Werkzeugliste der echten Seite schätzt (rund 4700 Token).
+WERKZEUGE_ECHT = WERKZEUGE_LANG + [{**WERKZEUGE[-1], "name": "vis_nodeMehr", "description": "Setzt etwas. " * 90}]
+AUFTRAG = [{"von": "mensch", "text": "Setz bitte am zweiten Render-Knoten die Stimmung auf Abend."},
+           {"von": "assistent", "text": "Soll ich dafür einen neuen Stimmungs-Knoten setzen?"}]
+
+
+def _bestaetigt(verlauf, *graphen) -> tuple[dict, list[dict], list[str]]:
+    """«Ja, mach das.» nach diesem Verlauf und diesen Lesungen: Antwort, Nachrichten, Ergebnisse."""
+    m = _Modell({"content": "Gut."})
+    antwort = assistent.frage(
+        "Ja, mach das.", verlauf, werkzeuge=WERKZEUGE_ECHT, sprachmodell=m,
+        schritte=[{"werkzeug": "graph_lesen", "argumente": {}, "ergebnis": _text(g)} for g in graphen])
+    (nachrichten,) = m.gesehen
+    gebraucht = _token(WERKZEUGE_ECHT) + sum(assistent._token_geschaetzt(n["content"]) for n in nachrichten)
+    assert gebraucht <= assistent.KONTEXT_TOKEN - assistent.ANTWORT_TOKEN
+    return antwort, nachrichten, [n["content"] for n in nachrichten if n["role"] == "tool"]
+
+
+@pytest.mark.parametrize("knoten, lesungen", [(30, 2), (27, 3), (16, 4)])
+def test_der_auftrag_bleibt_auch_wenn_das_modell_mehrmals_liest(knoten, lesungen):
+    g = _graph(1, knoten)
+    antwort, nachrichten, texte = _bestaetigt(AUFTRAG, *[g] * lesungen)
+    assert [n["content"] for n in nachrichten[1:3]] == [b["text"] for b in AUFTRAG]
+    assert "ältesten" not in nachrichten[0]["content"], "es fehlt kein Beitrag"
+    assert "älteres Ergebnis" in texte[0], "die Probe braucht eine Anfrage, die nicht ganz passt"
+    assert _gelesene(json.loads(texte[-1])) == [k["nodeId"] for k in g["knoten"]]
+    assert antwort["antwort"] == "Gut.", "das letzte Lesen ist vollständig"
+
+
+def test_aelterer_verlauf_faellt_vor_einem_ergebnis_und_fuellt_den_freien_platz():
+    alt = [{"von": ("mensch", "assistent")[i % 2], "text": f"Beitrag {i}. " + "Hofseite und Dach, " * 60 + "Ende."}
+           for i in range(24)]
+    auftrag = [{**AUFTRAG[0], "text": AUFTRAG[0]["text"] + " Am Hof." * 300}, AUFTRAG[1]]
+    _, nachrichten, texte = _bestaetigt(alt + auftrag, *[_graph(1, 8)] * 2)
+    verlauf = [n["content"] for n in nachrichten[1:] if n["role"] in ("user", "assistant") and n["content"]][:-1]
+    assert verlauf == [b["text"] for b in (alt + auftrag)[-len(verlauf):]] and 2 < len(verlauf) < 26
+    assert f"die ältesten {26 - len(verlauf)} Beiträge" in nachrichten[0]["content"]
+    assert not [t for t in texte if "älteres Ergebnis" in t]
+    frei = assistent.KONTEXT_TOKEN - assistent.ANTWORT_TOKEN - _token(WERKZEUGE_ECHT) - sum(
+        assistent._token_geschaetzt(n["content"]) for n in nachrichten)
+    assert frei < 2 * assistent._token_geschaetzt(alt[0]["text"]), "der freie Platz ist genutzt"
+
+
 def test_ungewoehnliche_angaben_eines_schritts_stoeren_das_schaetzen_nicht():
     for angaben in ({"x": float("nan")}, {"name": "\ud800"}):
         assert _frage(("vis_nodeParametrieren", angaben, "Gesetzt."))[0]["antwort"]
