@@ -52,6 +52,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -1170,6 +1171,35 @@ def bedienfelder(einstellungen: dict, graph=None, glb: str | None = None) -> lis
     return felder
 
 
+def _fassung_des_bildes(p: dict, stelle: int) -> int:
+    """Zu welcher Fassung des Modells das Bild an dieser Stelle gehört (A1339).
+
+    Gelesen wie im Prüfbericht (:func:`aiimaging.bericht_pdf._fassung`), damit Seite und PDF
+    dasselbe sagen. Eine Angabe kommt dazu: Wurde das Bild nach dem Wechsel noch einmal gerechnet,
+    steht es weiter an seiner alten Stelle, gehört aber zum neuen Modell.
+    """
+    eintrag = p["bilder"][stelle]
+    fassung = int(bericht_pdf._fassung(p, stelle, eintrag.get("herkunft") or {}).split()[-1])
+    if (eintrag.get("herkunft") or {}).get("modell_fassung") is None:
+        ersetzt = {v.get("fassung"): v.get("ersetzt") for v in (p.get("modell_fassungen") or [])
+                   if isinstance(v, dict)}
+        vermerkt = eintrag.get("zuletzt_vermerkt")
+        while isinstance(vermerkt, str) and isinstance(ersetzt.get(fassung), str) \
+                and vermerkt > ersetzt[fassung]:
+            fassung += 1
+    return fassung
+
+
+def _fassung_fuer_die_flaeche(p: dict, stelle: int) -> dict:
+    """Die Fassung des Bildes, und ob das heutige Modell dieselbe Datei ist: Dann gilt das Urteil
+    weiter. Verglichen hat :func:`modellladen.lade`, hier steht nur sein Vermerk."""
+    fassung = _fassung_des_bildes(p, stelle)
+    gleich = {v.get("fassung") for v in (p.get("modell_fassungen") or [])
+              if isinstance(v, dict) and v.get("gleicher_inhalt_wie_die_naechste") is True}
+    return {"modell_fassung": fassung,
+            "modell_gleich": all(f in gleich for f in range(fassung, projekt.modellfassung(p)))}
+
+
 def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None) -> dict:
     """Ein Bildeintrag, wie ihn die Seite braucht — **samt seinem Vorbehalt.**
 
@@ -1529,14 +1559,18 @@ def sicht(ordner) -> dict:
             "stand": auf["modell_stand"],
             "grund": auf["modell_grund"],
             "einlass": (p.get("modell") or {}).get("einlass") or {},
+            "fassung": projekt.modellfassung(p),
         },
         "import": einfuhr,
         "einstellungen": p.get("einstellungen") or {},
         "knotenbaum": baum,
         "knotenbaum_fehler": baum_fehler,
         "bedienfelder": bedienfelder(p.get("einstellungen") or {}, graph, glb=glb),
-        "bilder": [_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or [])
-                   for b in (p.get("bilder") or [])],
+        # DIE FASSUNG AN JEDEM BILD (A1339): Ein Urteil gilt für das Modell, gegen das geprüft
+        # wurde. `zeichen` bleibt, wie es ist; ob es zum heutigen Modell gehört, steht daneben.
+        "bilder": [{**_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or []),
+                    **_fassung_fuer_die_flaeche(p, i)}
+                   for i, b in enumerate(p.get("bilder") or [])],
         # DIE SKIZZEN, unveraendert aus der Mappe. Kein Urteil, keine Umrechnung — die
         # Flaeche reicht durch, was die Bibliothek fuehrt.
         "skizzen": p.get("skizzen") or [],
@@ -1908,6 +1942,9 @@ class Flaeche(BaseHTTPRequestHandler):
     #: laufenden, oder ``None``. Auf der Klasse wie ``zuletzt_geoeffnet`` — und nur EINES zur
     #: Zeit: Zwei Umwandlungen, die beide eine Mappe anlegen oder ersetzen, gäben zwei Stände.
     modell_laden = None
+    #: Die offene Rückfrage «gleicher Name, anderer Inhalt» (A1339), oder ``None``. Die Datei liegt
+    #: solange in einem Zwischenordner, den Python mit dem Objekt wegräumt.
+    modell_frage = None
     #: Der Faden, in dem das Laden läuft (für die Proben, die auf sein Ende warten).
     modell_faden = None
     #: Wann zuletzt eine Zahl angefordert und erzeugt wurde, auf der stetigen Uhr — für die
@@ -2398,8 +2435,9 @@ class Flaeche(BaseHTTPRequestHandler):
                 antwort["glb"] = bool(antwort["glb"])
                 self._sende(antwort)
             elif pfad == WEG_KNOTEN_MODELL_LADEN:
-                self._sende(modell_laden_sicht(type(self).modell_laden,
-                                               type(self).zuletzt_geoeffnet))
+                self._sende({**modell_laden_sicht(type(self).modell_laden,
+                                                  type(self).zuletzt_geoeffnet),
+                             "rueckfrage": _rueckfrage_sicht(type(self).modell_frage)})
             elif pfad in (WEG_KNOTEN_MAPPEN, WEG_KNOTEN_MAPPE_PAKET, WEG_KNOTEN_MAPPE_DATEI):
                 self._mappenpaket_lesen(pfad, frage or {})
             elif pfad == WEG_KNOTEN_STANDPUNKTE:
@@ -2486,6 +2524,12 @@ class Flaeche(BaseHTTPRequestHandler):
         Knotenansicht fragt mit ``GET`` nach, bis er nicht mehr «läuft».
         """
         klasse = type(self)
+        # DIE ANTWORT AUF DIE RUECKFRAGE (A1339) kommt ohne Datei, denn die liegt schon hier.
+        frage = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if "antwort" in frage:
+            with Flaeche.reihe:
+                self._modell_antwort({k: v[0] for k, v in frage.items()})
+            return
         laufend = klasse.modell_laden
         if laufend and laufend.get("stand") == "laeuft":
             self._fehler(f"Es wird schon eine Datei geladen («{laufend.get('datei')}»). "
@@ -2555,16 +2599,70 @@ class Flaeche(BaseHTTPRequestHandler):
             for offen in (self.ordner, klasse.zuletzt_geoeffnet):
                 if offen:
                     ersetzbar.discard(Path(offen).resolve())
+        self._starte_laden(start, dateiname, inhalt, am_mac, ersetzbar)
+
+    def _modell_antwort(self, wunsch: dict) -> None:
+        """``POST /knoten/modell-laden?kennung=…&antwort=…``: «neue Fassung», «neue Mappe» oder «nichts ändern» (A1339).
+
+        ``kennung`` nennt die Rückfrage, die die Seite zeigte: Ist inzwischen eine andere offen,
+        gilt die Antwort ihr nicht. Geladen wird im Hintergrund, wie bei ``modell-laden``.
+        """
+        klasse = type(self)
+        frage, antwort = klasse.modell_frage, wunsch.get("antwort")
+        if not frage or frage["kennung"] != wunsch.get("kennung"):
+            self._fehler("Diese Frage ist nicht mehr offen. Lade die Datei noch einmal.", 409)
+            return
+        if antwort == "nichts":
+            klasse.modell_frage = None
+            self._sende({"laden": None})
+            return
+        if antwort not in (modellladen.NEUE_FASSUNG, modellladen.NEUE_MAPPE):
+            self._fehler("Zur Wahl stehen: neue Fassung, neue Mappe, nichts ändern.")
+            return
+        if (klasse.modell_laden or {}).get("stand") == "laeuft":
+            self._fehler("Es wird gerade eine andere Datei geladen. Warte, bis sie da ist.", 409)
+            return
+        try:
+            heute = projekt.modellfassung(projekt.oeffne(frage["mappe"])["projekt"])
+            inhalt = frage["ablage"].joinpath("datei").read_bytes()
+        except (projekt.ProjektError, OSError):
+            heute = None
+        if heute is None or heute + 1 != frage["fassung"]:
+            klasse.modell_frage = None
+            self._fehler(f"Die Mappe «{frage['mappe'].name}» hat sich seither geändert. "
+                         "Lade die Datei noch einmal.", 409)
+            return
+        am_mac, ersetzbar = frage["am_mac"], frage["ersetzbar"]
+        if ersetzbar is not None and any(
+                offen and Path(offen).resolve() == frage["mappe"].resolve()
+                for offen in (self.ordner, klasse.zuletzt_geoeffnet)):
+            klasse.modell_frage = None
+            self._fehler(f"Die Mappe «{frage['mappe'].name}» ist inzwischen am Heim-PC offen. "
+                         "Lade die Datei am Mac noch einmal.", 409)
+            return
+        klasse.modell_frage = None
+        # EINE NEUE MAPPE GEHT NICHT IN DIE OFFENE AM MAC: Ohne `am_mac` holt der Mac sie nicht
+        # ab, sonst stünde dort doch das andere Haus.
+        nur_heim = ersetzbar is not None and antwort == modellladen.NEUE_MAPPE
+        self._starte_laden(frage["start"], frage["datei"], inhalt, None if nur_heim else am_mac,
+                           ersetzbar, nur_am_heim_pc=nur_heim, antwort=antwort,
+                           bevorzugt=frage["mappe"])
+
+    def _starte_laden(self, start, dateiname: str, inhalt: bytes, am_mac, ersetzbar, *,
+                      nur_am_heim_pc: bool = False, **wahl) -> None:
+        """Den Stand auf «läuft» setzen, den Faden starten, antworten."""
+        klasse = type(self)
         stand = {"kennung": secrets.token_hex(6), "stand": "laeuft", "datei": dateiname,
                  "schritt": "ablegen", "satz": f"«{dateiname}» wird geladen …",
                  "begonnen": time.monotonic()}
         if am_mac:
             stand["am_mac"] = am_mac
+        if nur_am_heim_pc:
+            stand["nur_am_heim_pc"] = True
         klasse.modell_laden = stand
         faden = threading.Thread(target=_lade_modell_im_hintergrund, name="modell-laden",
-                                 args=(klasse, start, dateiname, inhalt,
-                                       stand["kennung"]),
-                                 kwargs={"ersetzbar": ersetzbar}, daemon=True)
+                                 args=(klasse, start, dateiname, inhalt, stand["kennung"]),
+                                 kwargs={"ersetzbar": ersetzbar, **wahl}, daemon=True)
         klasse.modell_faden = faden
         faden.start()
         self._sende(modell_laden_sicht(stand), 202)
@@ -3752,8 +3850,48 @@ def modell_laden_sicht(stand: dict | None, zuletzt_geoeffnet=None) -> dict:
             "hoechstens_mb": modellladen.GROESSTE_DATEI_BYTE // (1024 * 1024), "laden": sicht}
 
 
+def _rueckfrage_sicht(frage: dict | None) -> dict | None:
+    """Was die Knöpfe brauchen, ohne Plattenpfad. ``am_mac`` nennt die Mappe am Mac, aus der die
+    Datei kam."""
+    if not frage:
+        return None
+    return {"kennung": frage["kennung"], "datei": frage["datei"], "mappe": frage["mappe"].name,
+            "fassung": frage["fassung"], "neue_mappe": frage["neue_mappe"],
+            "am_mac": frage["am_mac"]}
+
+
+def _lade_oder_frage(klasse, start, dateiname: str, inhalt: bytes, *, ersetzbar, antwort=None,
+                     bevorzugt=None, **mehr) -> dict:
+    """:func:`modellladen.lade`, und bei gleichem Namen mit anderem Inhalt die Rückfrage (A1339).
+
+    **Noch einmal laden ist nie eine Antwort.** Wer dieselbe Datei wieder schickt, sah die Frage
+    vielleicht nie: Die Verbindung brach ab, sie stand an einem anderen Gerät, oder die Anfrage
+    kam doppelt. Er bekommt dieselbe Frage noch einmal. Ersetzt wird nur über
+    :meth:`Flaeche._modell_antwort`, mit der Kennung der gezeigten Frage. Der Stand heisst
+    «fehler», denn ein anderes Wort kennt eine ältere Knotenansicht oder Mac-App nicht.
+    """
+    ergebnis = modellladen.lade(
+        start, dateiname, inhalt, ersetzbar=ersetzbar, am_mac=ersetzbar is not None,
+        bevorzugt=bevorzugt or klasse.zuletzt_geoeffnet or start, antwort=antwort, **mehr)
+    if ergebnis["stand"] != "frage":
+        return ergebnis
+    am_mac = (klasse.modell_laden or {}).get("am_mac")
+    neu = {"am_mac": am_mac, "ersetzbar": ersetzbar,
+           **{k: ergebnis[k] for k in ("mappe", "fassung", "abdruck")}}
+    offen = klasse.modell_frage
+    if not offen or any(offen[k] != neu[k] for k in neu):
+        halter = tempfile.TemporaryDirectory(prefix="visbox-modell-")
+        ablage = Path(halter.name)
+        (ablage / "datei").write_bytes(inhalt)
+        offen = klasse.modell_frage = {
+            **neu, "kennung": secrets.token_hex(6), "halter": halter, "ablage": ablage,
+            "datei": dateiname, "start": start, "neue_mappe": ergebnis["neue_mappe"]}
+    return {**ergebnis, "stand": "fehler", "mappe": None, "fassung": None,
+            "frage": offen["kennung"]}
+
+
 def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inhalt: bytes,
-                                kennung: str, *, ersetzbar=None) -> None:
+                                kennung: str, *, ersetzbar=None, **wahl) -> None:
     """Der Faden hinter ``POST /knoten/modell-laden``: ruft :func:`modellladen.lade` und
     schreibt den Stand zurück. Gelingt es, ist die Mappe danach die **zuletzt geöffnete**
     (Entscheid 85 B) — Knoten und Seite zeigen sie beide.
@@ -3772,10 +3910,12 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
                                    "satz": ereignis.get("satz") or klasse.modell_laden["satz"]}
 
     try:
-        ergebnis = modellladen.lade(start, dateiname, inhalt, melder=melder,
-                                    ersetzbar=ersetzbar, am_mac=ersetzbar is not None)
+        ergebnis = _lade_oder_frage(klasse, start, dateiname, inhalt, ersetzbar=ersetzbar,
+                                    melder=melder, **wahl)
     except modellladen.ModellLadenError as fehler:
         ergebnis = {"stand": "fehler", "satz": str(fehler), "mappe": None}
+    except OSError as fehler:
+        ergebnis = {"stand": "fehler", "satz": modellladen.satz_dateifehler(fehler), "mappe": None}
     except Exception as fehler:                    # noqa: BLE001 — der Faden sagt es, statt zu sterben
         ergebnis = {"stand": "fehler", "mappe": None,
                     "satz": f"Das Laden ist unerwartet gescheitert: {fehler}"}
@@ -3784,6 +3924,7 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
             "satz": ergebnis["satz"], "schritt": None,
             "dauer_s": ergebnis.get("dauer_s"), "herkunft": ergebnis.get("herkunft"),
             "ersetzt": bool(ergebnis.get("ersetzt")), "fassung": ergebnis.get("fassung"),
+            "frage": ergebnis.get("frage"),
             "mappe": None, "bauteile": None, "zuletzt_geoeffnet": ersetzbar is None}
     mappe = ergebnis.get("mappe")
     if ergebnis["stand"] == "geladen" and mappe:

@@ -143,6 +143,10 @@ export interface LadeStand {
   ersetzt?: boolean;
   /** Der Name der Mappe am Mac, aus der geladen wurde (`X-Mappe-Am-Mac`, Befund 304 B1). */
   am_mac?: string;
+  /** A1339: die Kennung der Rückfrage «gleicher Name, anderer Inhalt», wenn dieses Laden sie stellte. */
+  frage?: string | null;
+  /** A1339: Die neue Mappe zu einer Datei vom Mac liegt nur am Heim-PC, die offene am Mac bleibt. */
+  nur_am_heim_pc?: boolean;
 }
 
 export interface LadeSicht {
@@ -150,6 +154,8 @@ export interface LadeSicht {
   annehmen: string;
   hoechstens_mb: number;
   laden: LadeStand | null;
+  /** Die offene Rückfrage (A1339), dieselbe wie auf der Web-Seite. */
+  rueckfrage?: { kennung: string; datei: string; mappe: string; fassung: number; neue_mappe: string } | null;
 }
 
 /** Läuft die Seite auf dem Visbox-Server (unter `/knoten/`) bzw. in der Mac-App
@@ -482,6 +488,21 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
       if (!begonnen) return { stand: 'fehler', datei: datei.name, satz: 'Der Heim-PC hat das Laden nicht begonnen.' };
       return verfolge(begonnen, melde);
     },
+    // A1339: Nur die Kennung der gezeigten Frage macht aus einem Klick eine Antwort. Kommt keine
+    // Antwort zurück, bleibt die Frage stehen; der Heim-PC nimmt jede Kennung nur einmal an.
+    async antworten(frage, wahl, melde) {
+      let antwort: Response;
+      try {
+        antwort = await fetch(`./modell-laden?kennung=${encodeURIComponent(frage.kennung)}&antwort=${wahl}`, { method: 'POST' });
+      } catch {
+        return { stand: 'fehler', datei: frage.datei, satz: 'Der Heim-PC antwortet nicht.', frage };
+      }
+      if (!antwort.ok) return { stand: 'fehler', datei: frage.datei, satz: await fehlerSatz(antwort) };
+      const begonnen = ((await antwort.json()) as LadeSicht).laden;
+      if (begonnen) return verfolge(begonnen, melde);
+      // «Nichts ändern»: zurück zum Modell der Mappe, auch wenn sie erst nach der Wahl fertig geladen war.
+      return offeneAntwort ? zustandAusMappe(offeneAntwort) : null;
+    },
   };
 }
 
@@ -492,6 +513,7 @@ export async function verfolge(
 ): Promise<ModellLadeZustand> {
   const ende = Date.now() + NACHFRAGE_HOECHSTENS_MS;
   let jetzt: LadeStand = stand;
+  let rueckfrage: LadeSicht['rueckfrage'] = null;
   let fehlversuche = 0;
   while (jetzt.stand === 'laeuft') {
     melde({ stand: 'laeuft', datei: jetzt.datei, satz: laeuftSatz(jetzt) });
@@ -502,7 +524,9 @@ export async function verfolge(
     try {
       const antwort = await fetch('./modell-laden');
       if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
-      const neu = ((await antwort.json()) as LadeSicht).laden;
+      const sicht = (await antwort.json()) as LadeSicht;
+      const neu = sicht.laden;
+      rueckfrage = sicht.rueckfrage;
       if (!neu || neu.kennung !== stand.kennung) {
         return { stand: 'fehler', datei: stand.datei, satz: 'Der Heim-PC weiss von diesem Laden nichts mehr — vermutlich wurde er neu gestartet.' };
       }
@@ -515,7 +539,18 @@ export async function verfolge(
       }
     }
   }
-  if (jetzt.stand === 'fehler') return { stand: 'fehler', datei: jetzt.datei, satz: jetzt.satz };
+  if (jetzt.stand === 'fehler') {
+    if (!rueckfrage || rueckfrage.kennung !== jetzt.frage) return { stand: 'fehler', datei: jetzt.datei, satz: jetzt.satz };
+    const { neue_mappe: neueMappe, kennung, datei, mappe, fassung } = rueckfrage;
+    // Der Satz des Heim-PC schickt auf die Web-Seite; hier stehen die Knöpfe selbst.
+    const satz = `Nichts geändert. «${datei}» gibt es hier schon, mit anderem Inhalt.`;
+    return { stand: 'fehler', datei: jetzt.datei, satz, frage: { kennung, datei, mappe, fassung, neueMappe } };
+  }
+  // A1339: Die neue Mappe gehört nicht in die offene am Mac. Dort bleibt, was da ist.
+  if (jetzt.nur_am_heim_pc) {
+    const bleibt = offeneAntwort ? zustandAusMappe(offeneAntwort) : ({ stand: 'leer' } as const);
+    return { ...bleibt, satz: jetzt.satz };
+  }
 
   // SCHRITT 3 (21.10.2026): IN DER MAC-APP MIT MAPPE AM MAC kommt das Modell in DIESE Mappe —
   // die App holt es von der neuen Mappe am Heim-PC (`holeInDieMappeAmMac`).

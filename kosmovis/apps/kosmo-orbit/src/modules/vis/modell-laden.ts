@@ -45,7 +45,28 @@ export type ModellLadeZustand =
    *  Modell, das davor geladen war und weiter gilt (KV-STARTGRAPH, Visbox-Plan «Modell laden
    *  im Knoten»): eine unlesbare zweite Datei nimmt das erste Modell nicht weg, und der
    *  Knoten soll das sagen, statt nur den Fehler zu zeigen. */
-  | { stand: 'fehler'; satz: string; datei?: string; noch?: GeladenesModell };
+  | {
+      stand: 'fehler';
+      satz: string;
+      datei?: string;
+      noch?: GeladenesModell;
+      /** A1339 (Visbox): Der Name ist gleich, der Inhalt anders. Nichts ist geändert, der Knoten
+       *  stellt die Frage mit drei Knöpfen. */
+      frage?: ModellFrage;
+    };
+
+/** Die Rückfrage des Wirts vor dem Ersetzen (A1339). `kennung` geht mit der Antwort zurück. */
+export interface ModellFrage {
+  kennung: string;
+  datei: string;
+  mappe: string;
+  /** Die Nummer, die das Modell als neue Fassung bekäme. */
+  fassung: number;
+  /** So hiesse die neue Mappe. */
+  neueMappe: string;
+}
+
+export type ModellAntwort = 'neue_fassung' | 'neue_mappe' | 'nichts';
 
 /** Was von einem geladenen Modell genannt wird, wenn danach eine Datei nicht lesbar war. */
 export interface GeladenesModell {
@@ -67,6 +88,12 @@ export interface ModellLadeWirt {
    * zeigt der Knoten den Fehlertext als Zustand `fehler`.
    */
   laden(datei: File, melde: (zustand: ModellLadeZustand) => void): Promise<ModellLadeZustand>;
+  /** Beantwortet die Rückfrage (A1339). `null`: Es bleibt, wie es war. */
+  antworten?(
+    frage: ModellFrage,
+    antwort: ModellAntwort,
+    melde: (zustand: ModellLadeZustand) => void,
+  ): Promise<ModellLadeZustand | null>;
 }
 
 interface Stand {
@@ -121,12 +148,30 @@ export function abonniereModellLaden(h: () => void): () => void {
 export async function ladeModellDatei(datei: File): Promise<ModellLadeZustand | null> {
   const wirt = stand.wirt;
   if (!wirt || stand.zustand.stand === 'laeuft') return null;
+  return fuehreAus(datei, () => wirt.laden(datei, (zwischen) => setze({ zustand: zwischen })));
+}
+
+/**
+ * Die Antwort auf die Rückfrage im Modell-Knoten (A1339). Sie gilt der Frage, die gerade dasteht:
+ * Ohne Frage geschieht nichts, und während sie unterwegs ist, wird keine zweite angenommen.
+ */
+export async function beantworteModellFrage(antwort: ModellAntwort): Promise<ModellLadeZustand | null> {
+  const { wirt, zustand } = stand;
+  if (!wirt?.antworten || zustand.stand !== 'fehler' || !zustand.frage) return null;
+  const { frage, noch } = zustand;
+  const antworten = wirt.antworten.bind(wirt);
+  return fuehreAus({ name: frage.datei }, async () =>
+    (await antworten(frage, antwort, (zwischen) => setze({ zustand: zwischen })))
+      ?? (noch ? { stand: 'geladen', ...noch } : { stand: 'leer' }));
+}
+
+async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZustand>): Promise<ModellLadeZustand> {
   // Was jetzt gilt — bleibt es nach einem Fehler, nennt der Knoten es weiter.
   const vorher = geltendesModell(stand.zustand);
   setze({ zustand: { stand: 'laeuft', datei: datei.name, satz: `«${datei.name}» wird geladen …` } });
   let ende: ModellLadeZustand;
   try {
-    ende = await wirt.laden(datei, (zwischen) => setze({ zustand: zwischen }));
+    ende = await tu();
   } catch (fehler) {
     ende = {
       stand: 'fehler',
