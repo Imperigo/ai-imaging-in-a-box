@@ -75,7 +75,10 @@ def test_ist_der_zwilling_am_heim_pc_offen_entsteht_ein_neuer_und_der_stand_nenn
     s = _Server(server, start)
     _lade(s, "haus-am-hang.glb", _haus(30), KOPF)
     s.klasse.zuletzt_geoeffnet = str(start.parent / "haus-am-hang")
-    zweite = _lade(s, "haus-am-hang.glb", _haus(38), {**KOPF, "X-Mappe-Heim": "haus-am-hang"})
+    # Seit A1379 wird vorher gefragt.
+    frage = _lade(s, "haus-am-hang.glb", _haus(38), {**KOPF, "X-Mappe-Heim": "haus-am-hang"})
+    assert frage["stand"] == "fehler" and frage["ersetzt"] is False
+    zweite = _neue_fassung(s)
     assert zweite["mappe"] == "haus-am-hang-2" and zweite["ersetzt"] is False
     assert zweite["bauteile"] == 38 and zweite["am_mac"] == "haus-am-hang"
     assert projekt.modellfassung(projekt.oeffne(start.parent / "haus-am-hang")["projekt"]) == 1

@@ -110,14 +110,19 @@ def test_eine_vorher_geoeffnete_mappe_bleibt_die_zuletzt_geoeffnete(server, star
     assert s.klasse.zuletzt_geoeffnet == str(start.parent / "Altbau")
     assert s.get("/knoten/mappe")[1]["mappe"] == "Altbau"
     # Und auch als Zwilling genannt bekommt die zuletzt geoeffnete keine Fassung vom Mac.
-    laden = _lade(s, "Altbau.glb", _glb(ZWEI_TEILE), {**MAC, "X-Mappe-Heim": "Altbau"})
+    # Seit A1379 wird vorher gefragt.
+    frage = _lade(s, "Altbau.glb", _glb(ZWEI_TEILE), {**MAC, "X-Mappe-Heim": "Altbau"})
+    assert frage["stand"] == "fehler" and frage["ersetzt"] is False
+    laden = _neue_fassung(s)
     assert laden["mappe"] == "Altbau-2" and laden["ersetzt"] is False
     assert s.get("/knoten/mappe")[1]["fassung"] == 1
 
 
 def test_dieselbe_datei_wie_die_heim_mappe_wird_ein_zwilling_keine_fassung(server, start):
     s = _Server(server, start)
-    laden = _lade(s, "Startbau.glb", _glb(ZWEI_TEILE), MAC)
+    frage = _lade(s, "Startbau.glb", _glb(ZWEI_TEILE), MAC)        # seit A1379 wird vorher gefragt
+    assert frage["stand"] == "fehler" and frage["ersetzt"] is False
+    laden = _neue_fassung(s)
     assert laden["stand"] == "geladen" and laden["ersetzt"] is False
     assert laden["mappe"] == "Startbau-2" and laden["fassung"] == 1
     # Die Start-Mappe hat keine neue Fassung bekommen.
@@ -137,14 +142,20 @@ def test_der_genannte_zwilling_bekommt_die_neue_fassung(server, start):
     assert zweite["fassung"] == 2 and zweite["bauteile"] == 2
     assert s.klasse.zuletzt_geoeffnet is None
     # Ohne den Zwilling zu nennen: kein Hineinschreiben, eine neue Mappe daneben.
-    dritte = _lade(s, "Wohnhaus.glb", _glb(), MAC)
+    # Seit A1379 wird vorher gefragt.
+    frage = _lade(s, "Wohnhaus.glb", _glb(), MAC)
+    assert frage["stand"] == "fehler" and frage["ersetzt"] is False
+    dritte = _neue_fassung(s)
     assert dritte["mappe"] == "Wohnhaus-2" and dritte["ersetzt"] is False
 
 
 def test_der_zwilling_darf_nie_die_offene_mappe_sein(server, start):
     """Nennt der Mac die Start-Mappe als Zwilling, bekommt sie trotzdem keine Fassung."""
     s = _Server(server, start)
-    laden = _lade(s, "Startbau.glb", _glb(ZWEI_TEILE), {**MAC, "X-Mappe-Heim": "Startbau"})
+    # Seit A1379 wird vorher gefragt.
+    frage = _lade(s, "Startbau.glb", _glb(ZWEI_TEILE), {**MAC, "X-Mappe-Heim": "Startbau"})
+    assert frage["stand"] == "fehler" and frage["ersetzt"] is False
+    laden = _neue_fassung(s)
     assert laden["mappe"] == "Startbau-2" and laden["ersetzt"] is False
     assert projekt.modellfassung(projekt.oeffne(start)["projekt"]) == 1
 
