@@ -13,8 +13,9 @@
  *  - **Ein Bild entsteht nie hier.** Was rendert, bleibt auch in «Voll» eine Karte: Die Lage der
  *    Vollautomatik holt nur die Mac-App, `rufe` bekommt `null`. Danach gilt «Freigeben» am Knoten.
  *  - **Die Regeln** (wie in der App): eine Frage zur Zeit; in den Verlauf nur, was der Server
- *    beantwortete; eine gescheiterte Frage liegt wieder im Feld, der Satz des Servers im Hinweis; eine
- *    zu lange geht nicht hinaus. Wechselt die Mappe während einer Frage, läuft kein weiterer Schritt.
+ *    beantwortete; eine gescheiterte Frage liegt wieder im Feld (steht dort schon Neues, im Hinweis),
+ *    der Satz des Servers im Hinweis, samt dem, was aus der Frage schon vorliegt; eine zu lange geht
+ *    nicht hinaus. Wechselt die Mappe während einer Frage, läuft kein weiterer Schritt.
  *  - **Kein Kennwort in der Seite** (Entscheid 116 (6)): Der Aufruf geht an denselben Ursprung, die
  *    Anmeldung hängt der Browser an. Dieses Modul liest, speichert und sendet keine.
  *  - **Der Stand** kommt aus `GET /api/heim`, solange das Feld offen ist: beim Öffnen und danach alle
@@ -48,8 +49,8 @@ export const WEG_HEIM = '/api/heim';
 
 /** Wie oft der Stand nachgesehen wird, solange das Feld offen ist. */
 export const STAND_ALLE_MS = 8_000;
-/** Wie lange eine Antwort auf den Stand dauern darf. */
-export const FRIST_STAND_MS = 6_000;
+/** Wie lange eine Antwort auf den Stand dauern darf: Der Heim-PC braucht für `/api/heim` selbst bis etwa 9 s. */
+export const FRIST_STAND_MS = 12_000;
 /** Wie lange auf eine Antwort gewartet wird: wie die Mac-App (330 s, der Server begrenzt auf 240 s). */
 export const FRIST_FRAGE_MS = 330_000;
 
@@ -70,6 +71,16 @@ export const SATZ_MAPPE_GEWECHSELT =
   'Die Mappe wurde gewechselt, während der Assistent antwortete. Es wurde kein weiterer Schritt ausgeführt. ' +
   'Deine Frage steht wieder im Feld, schick sie für die jetzige Mappe noch einmal.';
 export const SATZ_KARTEN_VERWORFEN = 'Die Mappe wurde gewechselt. Die offenen Vorschläge gehörten zur vorigen Mappe und sind verworfen.';
+
+/** Der Teil eines Satzes, der nicht stimmt, wenn im Feld inzwischen etwas anderes steht. */
+const WIEDER_IM_FELD = /\s*Deine Frage steht wieder im Feld[^.]*\./;
+export const satzWeitergetippt = (satz: string, frage: string): string =>
+  `${satz.replace(WIEDER_IM_FELD, '')} Im Feld steht, was du inzwischen geschrieben hast. Deine Frage war: «${frage}»`;
+export const satzKarteLiegt = (kennungen: readonly string[]): string =>
+  kennungen.length === 1
+    ? ` Aus dieser Frage liegt schon ein Vorschlag als Karte vor (${kennungen[0]}). Entscheide zuerst darüber, sonst kommt er beim erneuten Senden doppelt.`
+    : ` Aus dieser Frage liegen schon Vorschläge als Karten vor (${kennungen.join(', ')}). Entscheide zuerst darüber, sonst kommen sie beim erneuten Senden doppelt.`;
+export const SATZ_SCHON_GEAENDERT = ' Aus dieser Frage ist schon etwas geändert; beim erneuten Senden geschieht es noch einmal.';
 
 /** Wie Python die Länge zählt (`len(str)`): in Unicode-Zeichen, nicht in JavaScripts halben Zeichen. */
 export function laenge(text: string): number {
@@ -193,6 +204,18 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
   /** Wie oft die Mappe wechselte: Eine Frage merkt sich die Zahl und vergleicht sie vor jedem Schritt. */
   let wechsel = 0;
   let abgemeldet = false;
+  /** Was zuletzt im Eingabefeld getippt wurde: Bei gesperrtem Feld ist das Element weg, der Text im Feld nicht. */
+  let getippt = '';
+  const merkeTippen = (e: Event): void => {
+    const ziel = e.target as HTMLTextAreaElement | null;
+    if (ziel?.dataset?.['testid'] === 'kosmo-input') getippt = ziel.value;
+  };
+  fenster.document.addEventListener('input', merkeTippen, true);
+  /** Steht im Feld etwas anderes als diese Frage? Dann nimmt `KosmoPanel` sie nicht zurück (`feldNachApp`). */
+  const weitergetippt = (nachricht: string): boolean => {
+    const jetzt = (fenster.document.querySelector<HTMLTextAreaElement>('[data-testid="kosmo-input"]')?.value ?? getippt).trim();
+    return jetzt !== '' && jetzt !== nachricht;
+  };
 
   const zeige = (neu: Partial<GespraechVonApp>): void => {
     if (abgemeldet) return;
@@ -204,15 +227,16 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
   /**
    * Holt das Neue in den sichtbaren Teil des Verlaufs: die offene Karte samt ihren Knöpfen, sonst den
    * Hinweis, sonst den letzten Beitrag. Im kleinsten Fenster (1024x640) läge «Anwenden» sonst unter dem
-   * Eingabefeld. Einen Takt später, wenn das Feld gezeichnet ist.
+   * Eingabefeld. Einen Takt später, wenn das Feld gezeichnet ist. Nach einem Fehler zuletzt der Hinweis,
+   * auch neben einer Karte: Er sagt, was mit der Frage ist.
    */
-  const insBild = (): void => {
+  const insBild = (fehler = false): void => {
     setTimeout(() => {
       if (abgemeldet) return;
       const alle = (testid: string) => [...fenster.document.querySelectorAll(`[data-testid="${testid}"]`)];
       const karte = alle('assistent-ki-karte')[0];
       const ziele = karte
-        ? [karte, karte.querySelector('[data-testid="assistent-ki-anwenden"]')]
+        ? [karte, karte.querySelector('[data-testid="assistent-ki-anwenden"]'), fehler ? alle('assistent-hinweis').at(-1) : null]
         : [alle('assistent-beitrag').at(-1), g.hinweis ? alle('assistent-hinweis').at(-1) : null];
       for (const ziel of ziele) ziel?.scrollIntoView?.({ block: 'nearest' });
     }, 0);
@@ -246,6 +270,8 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
     };
     const bitte = { nachricht, verlauf: alsVerlauf(verlauf.slice(verlaufAb)), werkzeuge };
     const schritte: (Schritt & { ergebnis: string })[] = [];
+    const kennungen: string[] = [];
+    getippt = '';
     zeige({ beitraege: [...verlauf, { von: 'mensch', text: nachricht }], wartet: true, hinweis: null, feld: insFeld('') });
     insBild();
     try {
@@ -266,6 +292,7 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
           pruefeWechsel();
           schrittzahl += 1;
           const kennung = `A-${schrittzahl}`;
+          kennungen.push(kennung);
           let ergebnis: string;
           try {
             ergebnis = schrittErgebnis(ki()!.rufe({ kennung, ...s, urheber: 'assistent' }, modusAus(), null), kennung);
@@ -276,9 +303,16 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
         }
       }
     } catch (fehler) {
-      const satz = fehler instanceof Absage ? fehler.message : SATZ_UNLESBAR;
+      let satz = fehler instanceof Absage ? fehler.message : SATZ_UNLESBAR;
+      if (weitergetippt(nachricht)) satz = satzWeitergetippt(satz, nachricht);
+      // Nach einem Wechsel der Mappe sind die Karten verworfen, und Getanes gehört zur vorigen Mappe.
+      if (wechsel === beimFragen) {
+        const liegen = (ki()?.offene() ?? []).map((k) => k.kennung).filter((k) => kennungen.includes(k));
+        if (liegen.length > 0) satz += satzKarteLiegt(liegen);
+        if (schritte.some((s) => s.ergebnis.startsWith('ANGEWENDET'))) satz += SATZ_SCHON_GEAENDERT;
+      }
       zeige({ beitraege: verlauf, wartet: false, hinweis: satz, feld: insFeld(roh) });
-      insBild();
+      insBild(true);
       // Woran es liegt, sagt oft der Stand (Ollama ist inzwischen aus): gleich nachsehen.
       void siehNach();
     }
@@ -327,6 +361,7 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
     abFeld();
     abMappe();
     abKarten();
+    fenster.document.removeEventListener('input', merkeTippen, true);
     registriereGespraechWeg(null);
   };
 }

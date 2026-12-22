@@ -269,7 +269,7 @@ def test_der_satz_zu_aus_nennt_den_naechsten_schritt():
             raise assistent.NichtErreichbar("aus")
     lage = assistent.stand(sprachmodell=Aus())
     assert lage["stand"] == assistent.STAND_AUS
-    assert "Starte Ollama am Heim-PC" in lage["satz"] and "ollama serve" in lage["satz"]
+    assert "Starte Ollama am Heim-PC" in lage["satz"] and "ollama.com" in lage["satz"]
 
 
 # ------------------------------------------------------------------------------------ Satz 5
