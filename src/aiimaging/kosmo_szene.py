@@ -2461,17 +2461,31 @@ def materialien_aus_szene(roh, *, guete=None, grundlage=None, ordner=None) -> di
         maengel.append(satz)
         endgueltig.append(satz)
         return antwort
+    # EIN MATERIAL BEIM NAMEN (A1420) — neben den Arten, mit derselben MaterialWahl je Name.
+    roh = dict(roh)
+    beim_namen = roh.pop(_materialwahl.JE_MATERIAL, None)
+    if beim_namen is not None and not (isinstance(beim_namen, dict) and beim_namen and all(
+            isinstance(n, str) and n.strip() and len(n) <= _materialwahl.NAME_HOECHSTENS
+            for n in beim_namen)):
+        maengel.append(f"'render.materialien.{_materialwahl.JE_MATERIAL}' ist kein Block "
+                       f"{{Materialname: MaterialWahl}} mit mindestens einem Eintrag.")
+        beim_namen = None
     fremd = sorted(k for k in roh if k not in _materialwahl.ARTEN)
     if fremd:
         maengel.append(f"Unbekannte Arten in 'render.materialien': {', '.join(fremd)}. "
                        f"Bekannt sind {', '.join(_materialwahl.ARTEN)}.")
     gewaehlt: dict = {}
     vorgaben: dict = {}
-    for art in _materialwahl.ARTEN:
-        wahl = roh.get(art)
-        if wahl is None:
+    je_name: dict = {}
+    je_vorgabe: dict = {}
+    for art, wahl, ziel, ziel_vorgaben, pfad in (
+            *((a, roh.get(a), gewaehlt, vorgaben, f"render.materialien.{a}")
+              for a in _materialwahl.ARTEN),
+            *((n, w, je_name, je_vorgabe,
+               f"render.materialien.{_materialwahl.JE_MATERIAL}['{n}']")
+              for n, w in sorted((beim_namen or {}).items()))):
+        if wahl is None and ziel is gewaehlt:
             continue
-        pfad = f"render.materialien.{art}"
         if not isinstance(wahl, dict):
             maengel.append(f"'{pfad}' ist {wahl!r} und keine MaterialWahl {{id, ...}}.")
             continue
@@ -2519,17 +2533,23 @@ def materialien_aus_szene(roh, *, guete=None, grundlage=None, ordner=None) -> di
                     toenung = {"farbe": t["farbe"].lower(), "staerke": staerke}
         if None in (massstab, drehung, relief):
             continue
-        gewaehlt[art] = {"id": kennung, "massstab_m": massstab, "drehungGrad": drehung,
+        ziel[art] = {"id": kennung, "massstab_m": massstab, "drehungGrad": drehung,
                          "relief": relief, "toenung": toenung}
-        vorgaben[art] = [f for f in ("massstab_m", "drehungGrad", "relief")
+        ziel_vorgaben[art] = [f for f in ("massstab_m", "drehungGrad", "relief")
                          if not _gesetzt(wahl, f)]
     if maengel:
         return antwort
+    if je_name:                           # ohne Wahl beim Namen bleibt der Block der bisherige
+        gewaehlt[_materialwahl.JE_MATERIAL] = je_name
+        vorgaben[_materialwahl.JE_MATERIAL] = je_vorgabe
     antwort["materialien"] = gewaehlt
     antwort["vorgaben"] = vorgaben
     if grundlage is None:
         dateien = {}
-        for art, wahl in gewaehlt.items():
+        for ziel, art, wahl in (*((dateien, a, w) for a, w in gewaehlt.items()
+                                  if a != _materialwahl.JE_MATERIAL),
+                                *((dateien.setdefault(_materialwahl.JE_MATERIAL, {}), n, w)
+                                  for n, w in je_name.items())):
             gefunden = _materialwahl.texturen(wahl["id"], guete=guete, ordner=ordner)
             if gefunden["satz"]:
                 if gefunden["satz"] not in fehlt:
@@ -2537,7 +2557,7 @@ def materialien_aus_szene(roh, *, guete=None, grundlage=None, ordner=None) -> di
                     maengel.append(gefunden["satz"])
                     endgueltig.append(gefunden["satz"])
                 continue
-            dateien[art] = gefunden
+            ziel[art] = gefunden
         antwort["dateien"] = dateien
     return antwort
 
@@ -3896,6 +3916,8 @@ def lies_szene(fremd: dict, *, streng: bool = True,
             maengel.append(satz)
             endgueltig.append(satz)
         for art, wahl in (material_block["materialien"] or {}).items():
+            if art == _materialwahl.JE_MATERIAL:
+                continue                  # je Kamera, nach der sichtbaren Flaeche (Abholer)
             satz, schon = _materialwahl.prompt_satz(art, wahl["id"], prompt_basis)
             prompt_zusaetze.append({"art": "material", "bauteil_art": art, "id": wahl["id"],
                                     "satz": satz, "schon_im_prompt": schon})
