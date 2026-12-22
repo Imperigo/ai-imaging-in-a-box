@@ -8,7 +8,9 @@ Drei Mängel am Stand davor, hier je zuerst rot belegt:
 3. Die Frist kannte den Takt nicht, mit dem der Abholer wirklich nachsieht.
 
 Der Abholer ist hier der echte Prozess (``tools/abholen.py``), der Server der echte Server.
-Ersetzt ist nur Blender: durch ein Programm, das sich meldet und dann stehen bleibt.
+Ersetzt ist Blender: durch ein Programm, das sich meldet und dann stehen bleibt.
+Nachgestellt ist auch die Grafikkarte (A1489, :func:`_umgebung`): Ob auf diesem Rechner gerade
+ein Render läuft, ändert das Ergebnis nicht, und die Probe entlädt hier kein Sprachmodell.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -27,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from aiimaging import abholer, bruecke, knotenweg
+from aiimaging import abholer, bruecke, knotenweg, render
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_abholer import _auftrag, _erfolg, _nie_aufgerufen  # noqa: E402
@@ -60,20 +63,50 @@ def ablage(tmp_path):
     return ordner
 
 
-@contextlib.contextmanager
-def _angehaltener_abholer(ablage: Path, tmp_path: Path):
-    """Der echte Abholer, festgehalten in der Rechenstufe seines ersten Auftrags."""
+def _karte(ordner: Path, frei_mib: int) -> Path:
+    """Ein Ordner mit einem ``nvidia-smi``, das eine Karte mit ``frei_mib`` freiem Speicher meldet."""
+    ordner.mkdir(exist_ok=True)
+    programm = ordner / "nvidia-smi"
+    programm.write_text(f'''#!/bin/sh
+case "$*" in
+    *memory.free*) echo {frei_mib} ;;
+    *memory.total*) echo 100000 ;;
+    *memory.used*) echo "0, {100_000 - frei_mib}" ;;
+    *utilization.gpu*) echo 0 ;;
+esac
+''', encoding="utf-8")
+    programm.chmod(0o755)
+    return ordner
+
+
+def _umgebung(tmp_path: Path, frei_mib: int = 99_000) -> dict:
+    """Die Umgebung für den echten Abholer und den echten Server, mit nachgestellter Karte.
+
+    Der Abholer gibt vor jedem Auftrag die Karte frei und entlädt dafür, was Ollama hält. An der
+    Adresse hier hört niemand, damit die Probe keinem anderen Programm sein Modell nimmt."""
+    karte = _karte(tmp_path / f"karte-{frei_mib}", frei_mib)
+    return {**os.environ, "PYTHONPATH": str(WURZEL / "src"), "AIIMAGING_OLLAMA": "http://127.0.0.1:9",
+            "PATH": os.pathsep.join([str(karte), os.environ.get("PATH", os.defpath)])}
+
+
+def _ersatz_blender(tmp_path: Path) -> tuple[Path, Path]:
     gerufen = tmp_path / "blender-gerufen"
     blender = tmp_path / "ersatz-blender"
     blender.write_text(f'#!/bin/sh\n: > "{gerufen}"\nexec sleep 600\n', encoding="utf-8")
     blender.chmod(0o755)
+    return blender, gerufen
+
+
+@contextlib.contextmanager
+def _angehaltener_abholer(ablage: Path, tmp_path: Path):
+    """Der echte Abholer, festgehalten in der Rechenstufe seines ersten Auftrags."""
+    blender, gerufen = _ersatz_blender(tmp_path)
     ausgabe = tmp_path / "abholer.log"
     with ausgabe.open("wb") as f:
         prozess = subprocess.Popen(
             [sys.executable, str(WURZEL / "tools" / "abholen.py"), "--store", str(ablage),
              "--out-wurzel", str(tmp_path / "bilder"), "--fremde-freigabe"],
-            env={**os.environ, "AIIMAGING_BLENDER": str(blender),
-                 "PYTHONPATH": str(WURZEL / "src")},
+            env={**_umgebung(tmp_path), "AIIMAGING_BLENDER": str(blender)},
             stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         def angehalten():
@@ -96,7 +129,7 @@ class _Server:
         self.prozess = subprocess.Popen(
             [sys.executable, str(WURZEL / "oberflaeche" / "server.py"), "--anschluss",
              str(self.port), "--auftragsablage", str(ablage)],
-            env={**os.environ, "HOME": str(heim), "PYTHONPATH": str(WURZEL / "src")},
+            env={**_umgebung(heim), "HOME": str(heim)},
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def abholer(self) -> dict:
@@ -150,6 +183,41 @@ def test_ein_mitten_im_auftrag_beendeter_abholer_steht(ablage, tmp_path, nr):
     assert danach["zustand"] == "steht"
     assert "mitten in einem Auftrag verstummt" in danach["grund"]
     assert danach["grund"].count(".") == 1 and danach["grund"].endswith("."), "ein Satz"
+
+
+@nur_posix
+@pytest.mark.parametrize("frei_mib", [500, 99_000, None], ids=["voll", "frei", "fehlt"])
+def test_wie_voll_die_karte_dieses_rechners_ist_spielt_keine_rolle(ablage, tmp_path, monkeypatch, frei_mib):
+    """A1489: Bei voller Karte erreichte der Abholer hier die Rechenstufe nie."""
+    if frei_mib is None:
+        rechner = tmp_path / "rechner"
+        rechner.mkdir()
+        (rechner / "sleep").symlink_to(shutil.which("sleep"))    # mehr braucht der Ersatz für Blender nicht
+        monkeypatch.setenv("PATH", str(rechner))
+    else:
+        monkeypatch.setenv("PATH", str(_karte(tmp_path / "rechner", frei_mib)), prepend=os.pathsep)
+    _auftrag(ablage)
+    with _angehaltener_abholer(ablage, tmp_path):
+        assert knotenweg.abholer_zustand(ablage)["zustand"] == "arbeitet"
+
+
+@nur_posix
+@pytest.mark.parametrize("lage", ["knapp", "voll"])
+def test_bei_voller_karte_rechnet_der_abholer_nicht_und_sagt_warum(ablage, tmp_path, lage):
+    """Was die nachgestellte freie Karte oben verdecken würde: Voll heisst nicht «bereit»."""
+    auftrag = _auftrag(ablage)
+    modell = abholer.gerechnetes_backbone(bruecke.lies_auftrag(auftrag, fremde_freigabe_gilt=True)["szene"])
+    frei = render.bildeingang_bedarf(modell)["verlangt_frei_mib"] - 1 if lage == "knapp" else 500
+    blender, gerufen = _ersatz_blender(tmp_path)
+    subprocess.run([sys.executable, str(WURZEL / "tools" / "abholen.py"), "--store", str(ablage),
+                    "--out-wurzel", str(tmp_path / "bilder"), "--fremde-freigabe"],
+                   env={**_umgebung(tmp_path, frei), "AIIMAGING_BLENDER": str(blender)},
+                   check=True, capture_output=True, timeout=120)
+    zettel = json.loads((auftrag / bruecke.DATEI_LAUFZETTEL).read_text(encoding="utf-8"))
+    assert not gerufen.exists() and str(frei) in zettel["message"]
+    # Zu wenig für diesen Lauf heisst abgewiesen, fast nichts frei heisst warten.
+    assert (zettel["status"], knotenweg.abholer_zustand(ablage)["zustand"]) == (
+        (bruecke.STATUS_ERROR, "laeuft_leer") if lage == "knapp" else (bruecke.STATUS_QUEUED, "wartet"))
 
 
 # --- Der Herzschlag -------------------------------------------------------------------
@@ -389,7 +457,7 @@ def test_der_echte_server_kennt_die_drei_lagen(ablage, tmp_path):
                                       "status": bruecke.STATUS_CANCELLED}), encoding="utf-8")
         subprocess.run([sys.executable, str(WURZEL / "tools" / "abholen.py"), "--store",
                         str(ablage), "--out-wurzel", str(tmp_path / "bilder")],
-                       env={**os.environ, "PYTHONPATH": str(WURZEL / "src")},
+                       env=_umgebung(tmp_path),
                        check=True, capture_output=True, timeout=120)
         leer = server.abholer()
         assert leer["zustand"] == "laeuft_leer"
