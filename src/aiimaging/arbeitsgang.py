@@ -61,8 +61,11 @@ import inspect
 import json
 import math
 import os
+import platform
+import re
 import secrets
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from aiimaging import bildlesen, bildschreiben, importeur, kette, projekt, render
@@ -287,7 +290,7 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
         pfad = projekt.speichere(p, wurzel)
         return {"projekt": p, "import_bericht": bericht, "pfad": pfad, "ersetzt": True}
     finally:
-        Path(sperre).unlink(missing_ok=True)
+        _gib_sperre_frei(sperre)
 
 
 def _raeume_zwischen_weg(wurzel: Path) -> None:
@@ -523,6 +526,150 @@ def _sperralter(pfad: Path) -> float | None:
     return min(alter) if alter else None
 
 
+#: Der Ordner dieses Benutzers auf diesem Rechner, in dem jeder laufende Lauf seine
+#: **Laufmarke** hält. Er liegt im Datenordner der Visbox, nie in der Mappe.
+LAUFMARKEN_ORDNER = "laufmarken"
+
+#: Wie lange auf den Inhalt einer leeren Sperre gewartet wird. Zwischen Anlegen und
+#: Schreiben liegen Millisekunden; danach stammt sie von einer vollen Platte oder einem
+#: Stromausfall und schützt niemanden.
+SPERRE_LEER_WARTEN_S = 2.0
+
+#: Wie oft nachgesehen wird, wenn die Sperre beim Hinsehen gerade verschwindet.
+SPERRE_VERSUCHE = 50
+
+#: Die offenen Laufmarken dieses Programms: Sperrdatei → (Griff, Marke, Inhalt der Sperre).
+_GEHALTEN: dict[str, tuple] = {}
+
+
+def _marken_ordner() -> Path:
+    ordner = render.anwendungsdaten_wurzel().parent / LAUFMARKEN_ORDNER
+    ordner.mkdir(parents=True, exist_ok=True)
+    return ordner
+
+
+def _sperre_griff(griff: int, *, warten: bool = False) -> bool:
+    """Eine offene Datei für dieses Programm sperren. ``False``: Jemand anders hält sie.
+
+    **Das Betriebssystem gibt sie frei, sobald der Prozess endet**, auch nach KILL oder
+    Absturz. Darum braucht es keine Prozessnummer: Eine wiederverwendete Nummer kann hier
+    nichts vortäuschen.
+    """
+    try:
+        import fcntl
+    except ImportError:                    # pragma: no cover — Windows
+        import msvcrt
+        os.lseek(griff, 1 << 30, os.SEEK_SET)     # hinter dem Inhalt: der bleibt lesbar
+        try:
+            msvcrt.locking(griff, msvcrt.LK_LOCK if warten else msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    try:
+        fcntl.flock(griff, fcntl.LOCK_EX | (0 if warten else fcntl.LOCK_NB))
+    except BlockingIOError:
+        return False
+    return True
+
+
+@contextmanager
+def _einer_nach_dem_andern():
+    """Nur ein Programm dieses Benutzers beurteilt und übernimmt gerade eine Sperre."""
+    griff = None
+    try:
+        try:
+            griff = os.open(_marken_ordner() / "uebernahme", os.O_CREAT | os.O_RDWR)
+            _sperre_griff(griff, warten=True)
+        except OSError:
+            pass                           # ohne Datenordner gilt ohnehin nur die Frist
+        yield
+    finally:
+        if griff is not None:
+            os.close(griff)
+
+
+def _rechnerkennung() -> str | None:
+    """Eine zufällige Kennung dieses Rechners für diesen Benutzer, oder ``None``.
+
+    **Gewürfelt, nicht abgeleitet:** In der Mappe steht damit nichts, woraus sich ein
+    Rechnername lesen liesse (Regel 3). Der Dateiname hier hängt am Rechnernamen, damit
+    ein auf zwei Rechner kopierter oder geteilter Heimatordner nicht für beide dieselbe
+    Kennung liefert.
+    """
+    try:
+        # NUR DER ERSTE TEIL: Ein Mac hängt je nach Netz eine andere Endung an.
+        abdruck = hashlib.sha256(platform.node().split(".")[0].encode("utf-8")).hexdigest()[:16]
+        datei = _marken_ordner() / f"rechner-{abdruck}"
+        for _ in range(2):
+            try:
+                kennung = datei.read_text(encoding="ascii")
+                if re.fullmatch(r"[0-9a-f]{32}", kennung):
+                    return kennung
+            except (FileNotFoundError, UnicodeDecodeError):
+                pass
+            daneben = datei.with_name(f"{datei.name}.{secrets.token_hex(8)}")
+            try:
+                daneben.write_text(secrets.token_hex(16), encoding="ascii")
+                os.replace(daneben, datei)
+            finally:
+                daneben.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return None
+
+
+#: Was :func:`_sperrlage` über eine vorgefundene Sperre sagt.
+LAGE_LEBT, LAGE_VORBEI, LAGE_UNBEKANNT = "lebt", "vorbei", "unbekannt"
+
+
+def _sperrlage(inhalt: str) -> str:
+    """Rechnet der Lauf noch, der diese Sperre geschrieben hat?
+
+    Beantwortbar ist das nur für diesen Rechner und diesen Benutzer. Ein anderer Rechner
+    am geteilten Laufwerk, ein anderer Benutzer und eine ältere Fassung der Visbox geben
+    ``unbekannt``, und dann gilt die Frist.
+    """
+    if not inhalt.strip("\0 \r\n\t"):
+        return LAGE_VORBEI                 # gewartet hat schon `_lies_sperre`
+    try:
+        satz = json.loads(inhalt)
+        marke = satz["marke"]
+        if (satz["rechner"] != _rechnerkennung()
+                or not re.fullmatch(r"[0-9a-f]{32}", marke)):
+            return LAGE_UNBEKANNT
+        griff = os.open(_marken_ordner() / marke, os.O_RDWR)
+    except FileNotFoundError:
+        return LAGE_VORBEI                 # der Lauf hat seine Marke selbst weggeräumt
+    except (OSError, ValueError, KeyError, TypeError):
+        return LAGE_UNBEKANNT
+    try:
+        if _sperre_griff(griff):
+            return LAGE_VORBEI
+        # DIE MARKE LEBT. Steht in der Sperre etwas anderes, als ihr Lauf geschrieben hat,
+        # ist sie nicht mehr seine: Dann entscheidet die Frist.
+        os.lseek(griff, 0, os.SEEK_SET)
+        return LAGE_LEBT if os.read(griff, 4096).decode("utf-8") == inhalt else LAGE_UNBEKANNT
+    except (OSError, ValueError):
+        return LAGE_UNBEKANNT
+    finally:
+        os.close(griff)
+
+
+def _lies_sperre(pfad: Path) -> str | None:
+    """Der Inhalt der Sperre, ``None``, wenn sie weg ist. Eine leere bekommt kurz Zeit."""
+    ende = time.monotonic() + SPERRE_LEER_WARTEN_S
+    while True:
+        try:
+            inhalt = pfad.read_bytes().decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return "nicht lesbar"          # kein JSON: Dann entscheidet die Frist
+        if inhalt.strip("\0 \r\n\t") or time.monotonic() >= ende:
+            return inhalt
+        time.sleep(0.05)
+
+
 def _nimm_sperre(wurzel: Path) -> Path:
     """Die Mappe für diesen Lauf sperren — oder begründet ablehnen.
 
@@ -541,45 +688,141 @@ def _nimm_sperre(wurzel: Path) -> Path:
     Eine Prüfung «gibt es die Datei schon?» mit anschliessendem Schreiben hätte genau
     dazwischen dieselbe Lücke wie das Problem, das sie lösen soll.
 
-    **Und eine liegengebliebene Sperre blockiert nicht ewig.** Stirbt ein Lauf, bleibt
-    seine Datei stehen; nach :data:`SPERRFRIST_S` darf der nächste sie übernehmen. *Eine
-    Sperre, die man nur von Hand lösen kann, wird von Hand gelöscht — und zwar auch dann,
-    wenn sie gerade zu Recht steht.*
+    **Eine liegengebliebene Sperre blockiert nicht** (22.12.2026). Bis dahin war die Mappe
+    nach einem Absturz vier Stunden zu. Jeder Lauf hält jetzt auf diesem Rechner eine
+    Laufmarke, die mit seinem Prozess endet (:func:`_sperrlage`): Ist sie frei, übernimmt
+    der nächste Lauf sofort. Eine leere Sperrdatei (volle Platte) sperrt ebenfalls nicht.
+    Lässt sich nicht sagen, ob der andere noch rechnet, gilt weiter :data:`SPERRFRIST_S`.
 
-    In der Datei stehen **Zeitpunkt und Prozessnummer, sonst nichts**: Kein Benutzer- und
-    kein Rechnername (Regel 3).
+    In der Datei stehen **Zeitpunkt, Prozessnummer und zwei gewürfelte Kennungen, sonst
+    nichts**: Kein Benutzer- und kein Rechnername (Regel 3).
 
     Raises:
-        ArbeitsgangError: Es läuft schon einer, und seine Sperre ist frisch.
+        ArbeitsgangError: Es läuft schon einer, oder es lässt sich nicht ausschliessen.
+        OSError: Die Sperre liess sich nicht schreiben. Dann bleibt keine zurück.
     """
-    import os
-
     pfad = Path(wurzel) / SPERRDATEI
-    try:
-        kennung = os.open(pfad, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        alter = _sperralter(pfad)
-        if alter is not None and alter > SPERRFRIST_S:
-            # UEBERNOMMEN, und es steht im Lauf. Wer spaeter sucht, warum zwei Laeufe
-            # dieselbe Mappe angefasst haben, findet hier den Grund.
-            pfad.unlink(missing_ok=True)
-            return _nimm_sperre(wurzel)
-        raise ArbeitsgangError(
-            f"In dieser Mappe läuft schon eine Rechnung"
-            + (f" (seit {alter / 60:.0f} Minuten)" if alter is not None else "")
-            + ".\n"
-            f"Zwei gleichzeitige Läufe schreiben beide in dieselbe Projektdatei, und der "
-            f"zweite überschriebe die Ergebnisse des ersten — BEIDE meldeten dabei "
-            f"Erfolg.\n"
-            f"Warten, bis der erste fertig ist. Ist er abgestürzt, wird die Sperre nach "
-            f"{SPERRFRIST_S // 3600} Stunden von selbst frei; wer nicht warten will, "
-            f"löscht {SPERRDATEI!r} in der Mappe.")
+    if _lege_sperre_an(pfad):
+        return pfad
+    with _einer_nach_dem_andern():
+        for _ in range(SPERRE_VERSUCHE):
+            if _lege_sperre_an(pfad):
+                return pfad
+            inhalt = _lies_sperre(pfad)
+            if inhalt is None:
+                time.sleep(0.02)           # eben frei geworden
+                continue
+            lage = _sperrlage(inhalt)
+            alter = _sperralter(pfad)
+            if lage == LAGE_UNBEKANNT and alter is not None and alter > SPERRFRIST_S:
+                lage = LAGE_VORBEI
+            if lage != LAGE_VORBEI:
+                if not pfad.exists():
+                    continue
+                raise ArbeitsgangError(_satz_gesperrt(lage, alter))
+            # NOCH DIESELBE? Zwischen Lesen und Urteil kann der Lauf geendet und ein
+            # anderer begonnen haben. Dessen Sperre wird nicht weggeräumt.
+            if _lies_sperre(pfad) == inhalt:
+                pfad.unlink(missing_ok=True)
+                _raeume_marke_weg(inhalt)
+    raise ArbeitsgangError(_satz_gesperrt(LAGE_UNBEKANNT, _sperralter(pfad)))
 
-    with os.fdopen(kennung, "w", encoding="utf-8") as datei:
-        # KEIN BENUTZER- UND KEIN RECHNERNAME (Regel 3, dieses Repo ist oeffentlich, und
-        # eine Mappe wandert mit).
-        json.dump({"begonnen": _jetzt_iso(), "pid": os.getpid()}, datei)
-    return pfad
+
+def _satz_gesperrt(lage: str, alter: float | None) -> str:
+    satz = ("In dieser Mappe läuft schon eine Rechnung"
+            + (f" (seit {max(alter, 0) / 60:.0f} Minuten)" if alter is not None else "")
+            + ".\nZwei gleichzeitige Läufe schreiben beide in dieselbe Projektdatei, und der "
+            "zweite überschriebe die Ergebnisse des ersten.\n")
+    if lage == LAGE_LEBT:
+        return satz + ("Sie rechnet auf diesem Rechner. Warten, bis sie fertig ist, oder sie "
+                       "dort anhalten.")
+    return satz + (
+        f"Begonnen hat sie ein anderer Rechner, ein anderer Benutzer oder eine ältere "
+        f"Fassung; ob sie noch rechnet, ist von hier aus nicht zu sehen. Warten, bis sie "
+        f"fertig ist. Ist sie abgestürzt, wird die Mappe nach {SPERRFRIST_S // 3600} Stunden "
+        f"von selbst frei; wer sicher ist, dass dort nichts mehr rechnet, löscht "
+        f"{SPERRDATEI!r} in der Mappe.")
+
+
+def _lege_sperre_an(pfad: Path) -> bool:
+    """Die Sperre anlegen, falls es keine gibt. ``False``: Es gibt schon eine."""
+    if pfad.exists():
+        return False
+    satz = {"begonnen": _jetzt_iso(), "pid": os.getpid()}
+    marke = griff = None
+    rechner = _rechnerkennung()
+    if rechner is not None:
+        satz.update(rechner=rechner, marke=secrets.token_hex(16))
+    inhalt = json.dumps(satz)
+    if rechner is not None:
+        # DIE MARKE VOR DER SPERRE: Sonst sähe der Nächste eine Sperre ohne Marke und
+        # hielte diesen Lauf für beendet.
+        try:
+            marke = _marken_ordner() / satz["marke"]
+            griff = os.open(marke, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            haelt = _sperre_griff(griff)
+            os.lseek(griff, 0, os.SEEK_SET)
+            os.write(griff, inhalt.encode("utf-8"))
+        except OSError:
+            haelt = False
+        if not haelt:
+            # OHNE MARKE NUR DIE FRIST, wie bei einem fremden Rechner.
+            _schliesse_marke(griff, marke)
+            marke = griff = None
+            inhalt = json.dumps({k: satz[k] for k in ("begonnen", "pid")})
+    steht = False
+    try:
+        try:
+            kennung = os.open(pfad, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            return False
+        try:
+            with os.fdopen(kennung, "w", encoding="utf-8") as datei:
+                # KEIN BENUTZER- UND KEIN RECHNERNAME (Regel 3, dieses Repo ist oeffentlich,
+                # und eine Mappe wandert mit).
+                datei.write(inhalt)
+        except BaseException:
+            # VOLLE PLATTE: Die eben angelegte leere Datei sperrte sonst die Mappe.
+            pfad.unlink(missing_ok=True)
+            raise
+        steht = True
+    finally:
+        if not steht:
+            _schliesse_marke(griff, marke)
+    alt = _GEHALTEN.pop(str(pfad), None)
+    if alt is not None:
+        _schliesse_marke(*alt[:2])
+    _GEHALTEN[str(pfad)] = (griff, marke, inhalt)
+    return True
+
+
+def _gib_sperre_frei(pfad: Path) -> None:
+    """Die eigene Sperre wegräumen, **erst die Datei, dann die Marke** — und nur die eigene."""
+    griff, marke, inhalt = _GEHALTEN.pop(str(pfad), (None, None, None))
+    try:
+        if inhalt is None or _lies_sperre(pfad) == inhalt:
+            Path(pfad).unlink(missing_ok=True)
+    finally:
+        _schliesse_marke(griff, marke)
+
+
+def _schliesse_marke(griff, marke) -> None:
+    if griff is not None:
+        os.close(griff)
+    if marke is not None:
+        try:
+            marke.unlink(missing_ok=True)
+        except OSError:
+            pass                           # eine Marke ohne Halter stört niemanden
+
+
+def _raeume_marke_weg(inhalt: str) -> None:
+    try:
+        marke = json.loads(inhalt)["marke"]
+        if re.fullmatch(r"[0-9a-f]{32}", marke):
+            (_marken_ordner() / marke).unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
 
 
 def _jetzt_iso() -> str:
@@ -1049,7 +1292,7 @@ def _unter_sperre(wurzel, **angaben) -> dict:
         # AUCH BEIM SCHEITERN. Eine Sperre, die ein abgebrochener Lauf stehenlaesst,
         # blockiert die Mappe fuer Stunden — und der naechste Mensch sieht nur, dass
         # nichts geht.
-        Path(sperre).unlink(missing_ok=True)
+        _gib_sperre_frei(sperre)
 
 
 def _raeume_der_mappe(p: dict) -> dict | None:
