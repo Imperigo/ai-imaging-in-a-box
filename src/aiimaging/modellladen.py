@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 import time
 import unicodedata
 from pathlib import Path
@@ -276,7 +277,10 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         eltern = Path(start_mappe).resolve().parent
     else:
         eltern = mappen_ordner()
-        eltern.mkdir(parents=True, exist_ok=True)
+        try:
+            eltern.mkdir(parents=True, exist_ok=True)
+        except OSError as fehler:
+            return _fehler(importeur.satz_zum_fehlschlag(dateiname, fehler), herkunft=herkunft)
     mappe, ersetzen = ziel_fuer(eltern, dateiname, ersetzbar=ersetzbar)
     fassung = (projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1) if ersetzen else 1
     ablage = mappe / QUELLORDNER / f"f{fassung}"
@@ -312,10 +316,18 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             ergebnis = arbeitsgang.lege_an(mappe, quelle, name=mappe.name, timeout=timeout,
                                            melder=schritte, _starte=_starte)
             angenommen = ergebnis["import_bericht"]["status"] == "ok"
-    except (arbeitsgang.ArbeitsgangError, projekt.ProjektError, importeur.ImporteurError,
-            seams.SeamError, OSError) as fehler:
+    except (arbeitsgang.ArbeitsgangError, projekt.ProjektError) as fehler:
         _raeume_auf(mappe if neu_angelegt else ablage)
         return _fehler(str(fehler), herkunft=herkunft)
+    except (importeur.ImporteurError, seams.SeamError, OSError, UnicodeError,
+            subprocess.SubprocessError) as fehler:
+        # A1292: derselbe Satz wie bei «Anlegen» (A1196), auch bei Fristablauf (dort blieb die
+        # halbe Mappe liegen). UnicodeError: eine Ausgabe des Werkzeugs, die kein UTF-8 ist.
+        _raeume_auf(mappe if neu_angelegt else ablage)
+        satz = importeur.satz_zum_fehlschlag(dateiname, fehler)
+        if importeur.NEU_AUSGEBEN.split(":")[0] not in satz:
+            satz = f"{satz}. {importeur.NEU_AUSGEBEN}"
+        return _fehler(satz, herkunft=herkunft)
 
     innen = (ergebnis["import_bericht"].get("bericht") or {}).get("status")
     if angenommen and neu_angelegt and innen not in (None, "ok"):

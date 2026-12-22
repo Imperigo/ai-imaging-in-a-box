@@ -56,15 +56,16 @@ Regel 4: Alles hier ist aus reinem Python aufrufbar, ohne Oberfläche.
 """
 from __future__ import annotations
 
+import errno
 import json
-import shutil
+import re
 import subprocess
 from pathlib import Path
 
 from aiimaging import einlass, konversionstreue, seams
 
 __all__ = [
-    "FASSUNGSABHAENGIG", "FORMATE_BLENDER", "ImporteurError", "WEGE", "WEG_BLENDER", "WEG_DURCHGEREICHT",
+    "FASSUNGSABHAENGIG", "FORMATE_BLENDER", "ImporteurError", "NEU_AUSGEBEN", "WEGE", "WEG_BLENDER", "WEG_DURCHGEREICHT",
     "WEG_IFC", "importiere", "kann_importieren", "satz_zum_fehlschlag", "weg_fuer_endung",
 ]
 
@@ -354,48 +355,93 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
                    bericht=bericht, hinweise=hinweise, treue=treue)
 
 
+#: Der nächste Schritt, wenn die Datei selbst nicht durchkam. Eine glb geht ohne Umwandlung durch.
+NEU_AUSGEBEN = ("Nächster Schritt: die Datei im CAD neu ausgeben, wenn möglich als glTF (.glb), "
+                "und noch einmal laden.")
+
+#: Zeilen, die keine Diagnose sind, sondern Rauschen eines Programms.
+_RAUSCHEN = re.compile(r"Exception ignored|Warning|\(keine Ausgabe\)|\.py\b|^None$|^File ")
+#: Wo ein Plattenpfad beginnt: ``/…``, ``~/…``, ``./…``, ``C:\\…``, ``\\\\Rechner…``.
+_PFADANFANG = r"(?<![\w.])(?:~|\.{1,2}|[A-Za-z]:)?[/\\]"
+
+
+def _grund(text: str, name: str) -> str:
+    """Die erste brauchbare Zeile aus der Meldung eines Runners, Pfade auf den Dateinamen
+    gekürzt. Leer, wenn keine da ist: lieber kein Grund als ein zufälliger."""
+    for zeile in text.split("Traceback")[0].splitlines():
+        # «RuntimeError: Error: …» — der Name der Ausnahme sagt dem Menschen nichts.
+        zeile = re.sub(r"^\s*(?:(?:\w*(?:Error|Exception)|Python):\s*)+", "", zeile).strip()
+        if not zeile or _RAUSCHEN.search(zeile):
+            continue
+        # Drei Schritte, weil Ordnernamen Leerzeichen haben: bis zum bekannten Dateinamen,
+        # sonst bis zum Anführungszeichen, sonst bis zum letzten Schrägstrich der Zeile.
+        zeile = re.sub(_PFADANFANG + ".*" + re.escape(name), lambda _: name, zeile)
+        zeile = re.sub(r"(['\"])[^'\"]*[/\\]([^'\"/\\]*)\1", r"\2", zeile)
+        zeile = re.sub(_PFADANFANG + r"(?:.*[/\\])?", "", zeile)
+        return "" if re.search(r"[/\\]", zeile) else zeile[:200].rstrip(" .")
+    return ""
+
+
 def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
-    """Der Satz fürs Anlegen, wenn die Umwandlung gar nicht zu einem Bericht kam.
+    """Der Satz für «Anlegen» und den Modell-Knoten, wenn die Umwandlung gar nicht zu einem
+    Bericht kam.
 
     Er nennt das fehlende Teil und den nächsten Schritt und **keinen Plattenpfad**: Die
     Meldungen aus :mod:`aiimaging.seams` tragen Pfade und Tracebacks. Ob das Werkzeug
-    fehlt, wird hier nachgesehen statt aus dem Fehlertext geraten.
+    fehlt, wird hier nachgesehen statt aus dem Fehlertext geraten, ausser es lief schon.
     """
-    teil, finde = {
-        WEG_IFC: ("IFC-Umgebung", seams.finde_ifc_python),
-        WEG_BLENDER: ("Blender", seams.finde_blender),
-    }.get(weg_fuer_endung(Path(modell).suffix), (None, None))
-    if finde is not None:
+    from aiimaging import heimstand  # noqa: PLC0415 — heimstand lädt dieses Modul mit
+
+    name = Path(modell).name
+    teil, finde, nachsehen, was, holen = {
+        WEG_IFC: ("der IFC-Umgebung", seams.finde_ifc_python, heimstand.ifc_umgebung,
+                  "ein Zusatz von Visbox, die IFC-Umgebung", "den Zusatz"),
+        WEG_BLENDER: ("Blender", seams.finde_blender, heimstand.blender,
+                      "das Programm Blender", "Blender"),
+    }.get(weg_fuer_endung(Path(modell).suffix), (None,) * 5)
+    selbsttest = "mit «visbox --selbsttest» prüfen"
+    werkzeug = None
+    # Ein Lauf mit Rückgabewert, Bericht oder Fristablauf beweist, dass das Werkzeug da ist.
+    diagnose = re.search(r"fehlgeschlagen \(Code -?\d+\):\s*(.*)", str(fehler), re.DOTALL)
+    lief = (diagnose or str(fehler).startswith("Runner lieferte kein JSON")
+            or isinstance(fehler, (ImporteurError, subprocess.TimeoutExpired)))
+    if teil is not None and not lief:
         try:
-            vorhanden = shutil.which(finde()) is not None
+            werkzeug = finde()
         except seams.SeamError:
-            vorhanden = False
-        if not vorhanden:
-            womit = ("die IFC-Umgebung nach der Installationsanleitung einrichten "
-                     "(unter Linux «./install-linux.sh --bausteine»)"
-                     if teil == "IFC-Umgebung" else
-                     "Blender nach der Installationsanleitung installieren")
-            return (f"{teil} fehlt, darum lässt sich diese Datei nicht umwandeln. "
-                    f"Nächster Schritt: {womit} und mit «visbox --selbsttest» prüfen.")
-    satz = str(fehler)
-    if isinstance(fehler, ImporteurError) and not any(
-            z in satz for z in ("/", "\\", "Traceback", "\n")):
-        return satz  # schon ein Satz ohne Pfad, etwa «Blender konnte x nicht lesen: …»
-    pruefen = "Nächster Schritt: die Einrichtung mit «visbox --selbsttest» prüfen"
+            return (f"Zum Umwandeln dieser Datei fehlt {was}. Nächster Schritt: {holen} "
+                    f"installieren (unter Linux im entpackten Visbox-Ordner im Terminal "
+                    f"«./install-linux.sh --nur-bausteine» starten und der Anzeige am Ende "
+                    f"folgen), danach Visbox neu starten und {selbsttest}.")
+        if not nachsehen()["da"]:
+            return (f"{teil.replace('der ', 'Die ')} ist eingestellt, aber das Programm fehlt am "
+                    f"eingestellten Ort oder lässt sich nicht starten. Nächster Schritt: im "
+                    f"Terminal «visbox --selbsttest» starten. Der Selbsttest nennt die "
+                    f"Einstellung; sie berichtigen und Visbox neu starten.")
     if isinstance(fehler, subprocess.TimeoutExpired):
-        return f"Die Umwandlung hat ihr Zeitlimit überschritten. {pruefen}."
+        return (f"Die Umwandlung hat das Zeitlimit überschritten und wurde abgebrochen. "
+                f"Nächster Schritt: ein kleineres Modell ausgeben, zum Beispiel ohne "
+                f"Möblierung, und noch einmal laden. Bleibt der Fehler, die Einrichtung "
+                f"{selbsttest}.")
+    if isinstance(fehler, OSError) and werkzeug is not None and fehler.filename == werkzeug:
+        return (f"Die Umwandlung mit {teil} ist gescheitert, das Programm startet nicht. "
+                f"Nächster Schritt: es neu installieren, dann Visbox neu starten und "
+                f"{selbsttest}.")
     if isinstance(fehler, OSError) or teil is None:
-        ursache = getattr(fehler, "strerror", None) or type(fehler).__name__
-        return (f"Anlegen ist beim Lesen oder Schreiben gescheitert ({ursache}). "
-                f"{pruefen}, dazu Rechte und freien Platz des Projektordners.")
-    # Die erste Zeile unter der Überschrift ist die Diagnose des Runners; sie kommt nur
-    # mit, wenn sie weder Pfad noch Traceback ist.
-    zeilen = str(fehler).splitlines()
-    diagnose = zeilen[1].strip() if len(zeilen) > 1 else ""
-    if not diagnose or any(z in diagnose for z in ("/", "\\", "Traceback", "File \"")):
-        diagnose = ""
-    else:
-        diagnose = f" Befund: {diagnose[:200].rstrip('.')}."
-    womit = "IFC-Umgebung" if teil == "IFC-Umgebung" else teil
-    return (f"Die Umwandlung mit {womit} ist gescheitert.{diagnose} {pruefen} "
-            f"und die Datei im CAD neu ausgeben.")
+        ursache = {errno.ENOSPC: ": Der Speicherplatz ist voll",
+                   errno.EACCES: ": Visbox hat dort keine Rechte",
+                   errno.EPERM: ": Visbox hat dort keine Rechte",
+                   errno.EROFS: ": Visbox darf dort nicht schreiben",
+                   }.get(getattr(fehler, "errno", None), "")
+        return (f"Das Modell liess sich nicht lesen oder ablegen{ursache}. Nächster Schritt: "
+                f"freien Platz und Rechte des Projektordners prüfen und noch einmal laden.")
+    satz = str(fehler)
+    kopf = f"Blender konnte {name} nicht lesen"
+    if isinstance(fehler, ImporteurError) and satz.startswith(kopf + ": "):
+        grund = _grund(satz[len(kopf) + 2:], name)
+        return f"{kopf}: {grund}" if grund else f"{kopf}. {NEU_AUSGEBEN}"
+    # Eine Diagnose gibt es nur aus dem Bericht des IFC-Runners. Schrieb Blender keinen
+    # Bericht, ist sein Ausgabetext zufällig («Read prefs: …») und kein Befund.
+    grund = _grund(diagnose.group(1), name) if diagnose else ""
+    return (f"Die Umwandlung mit {teil} ist gescheitert.{f' Befund: {grund}.' if grund else ''} "
+            f"{NEU_AUSGEBEN} Bleibt der Fehler, die Einrichtung {selbsttest}.")
