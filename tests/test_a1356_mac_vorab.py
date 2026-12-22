@@ -190,6 +190,21 @@ def test_das_blatt_ist_kurz_und_hat_seine_abschnitte_in_dieser_reihenfolge():
     assert len(_befehle()) == 3
 
 
+def test_das_blatt_nennt_nur_die_fassungen_der_pruefstrecke():
+    (zeile,) = re.findall(r"^Geprüft auf macOS (\d+) mit Python (.+?)\. ", _blatt(), re.M)
+    (auftrag,) = _ablauf()["jobs"].values()
+    assert (f"macos-{zeile[0]}", zeile[1].split(" und ")) == (
+        auftrag["runs-on"], auftrag["strategy"]["matrix"]["python"])
+
+
+def test_das_blatt_sagt_wie_lange_der_erste_start_dauert():
+    """Drei Mac-Läufe brauchten 35,6 bis 35,7 s bis zur ersten Antwort. Ohne den Satz hält man den
+    Verbindungsfehler im Browser für das Ende."""
+    text = " ".join(_abschnitt("Drei Befehle").split())
+    assert "Im Prüflauf brauchte der erste Start rund 36 Sekunden" in text
+    assert "Verbindungsfehler" in text
+
+
 def test_das_blatt_sagt_was_geht_und_was_nicht():
     geht, nicht = _abschnitt("Was am Mac geht"), _abschnitt("Was noch nicht geht")
     for wort in ("Fläche ansehen", "Mappen vom Heim-PC öffnen", "Bericht"):
@@ -285,6 +300,14 @@ def test_die_pruefstrecke_startet_nur_bei_ihren_pfaden_und_darf_nur_lesen():
     (auftrag,) = ablauf["jobs"].values()
     assert auftrag["runs-on"] == "macos-15" and "permissions" not in auftrag
     assert not any(s.get("continue-on-error") for s in auftrag["steps"])
+
+
+def test_die_pruefstrecke_misst_die_namensabfrage_erst_nach_dem_start():
+    """Davor gemessen, könnte das System die Antwort behalten, und der Start wäre schneller als beim Nutzer."""
+    laeufe = [s.get("run", "") for s in _schritte()]
+    (messung,) = [i for i, r in enumerate(laeufe) if "socket.getfqdn(" in r]
+    (start,) = [i for i, r in enumerate(laeufe) if "--ohne-abholer" in r]
+    assert messung > start
 
 
 def test_die_pruefstrecke_legt_das_archiv_ab():

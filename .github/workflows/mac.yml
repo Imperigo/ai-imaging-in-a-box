@@ -150,6 +150,18 @@ jobs:
           echo "Beendet mit Strg+C, Ausgang 0."
           ! curl -s -o /dev/null --max-time 5 http://127.0.0.1:8731/
 
+      - name: Wie lange die Abfrage des Rechnernamens dauert
+        # Der Start braucht am Mac rund 36 s, unter Linux unter 1 s. Vermutet wird diese Abfrage:
+        # http.server ruft sie beim Binden. Erst nach dem Start, sonst waere der Name schon bekannt.
+        run: |
+          python3 - <<'PY'
+          import socket, time
+          for _ in range(2):
+              t = time.monotonic()
+              socket.getfqdn("127.0.0.1")
+              print(f"getfqdn: {time.monotonic() - t:.2f} s", flush=True)
+          PY
+
       - name: Was Visbox gesagt hat
         if: always()
         run: cat "$RUNNER_TEMP/visbox.log" || true
