@@ -684,7 +684,9 @@ class Laufstand:
         # benutzt.
         self.sperre = sperre
         self.laeuft = True
-        self.ordner = str(ordner)
+        # GESCHRIEBEN WIE IN `sicht` (A1291): Die Seite vergleicht beide, um zu wissen, ob der
+        # Lauf zur offenen Mappe gehoert. «haus/» und «haus» sind dieselbe.
+        self.ordner = str(Path(ordner))
         self.kennung = secrets.token_hex(8)
         self.begonnen = time.time()
         self.schritte_gesamt = schritte_gesamt
@@ -3556,6 +3558,16 @@ def _schritte_gesamt(ordner, einstellungen: dict, *, entwurf: bool = False):
     return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert > 0 else None
 
 
+def _gruende(laeufe) -> str | None:
+    """Warum Läufe scheiterten — jeder Grund **einmal**, in der Reihenfolge der Läufe.
+
+    Eine volle Grafikkarte trifft meist alle Varianten einer Reihe; achtmal derselbe Satz
+    läse sich wie acht Fehler. Verschiedene Gründe stehen alle da. ``None``: keiner.
+    """
+    return "; ".join(dict.fromkeys(
+        lauf["error"] for lauf in laeufe if lauf.get("error"))) or None
+
+
 def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *,
                            entwurf: bool = False, varianten=None, skizze=None,
                            anweisung=None) -> None:
@@ -3591,11 +3603,17 @@ def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *
         else:
             ergebnis = arbeitsgang.rechne(
                 ordner, varianten=varianten, **gemeinsam, **einstellungen)
+        rote = [lauf for lauf in ergebnis.get("laeufe") or [ergebnis["lauf"]]
+                if lauf.get("status") == kette.STATUS_FEHLER]
+        status = ergebnis["lauf"].get("status")
         ergebnis_fuer_den_stand = {
-            "status": ergebnis["lauf"].get("status"),
+            # DIE REIHE IST SO GUT WIE IHRE SCHLECHTESTE VARIANTE (A1291, Befund 1 aus G-A1195):
+            # `lauf` ist nur der letzte. Scheiterte die erste von dreien, stand hier «ok», und
+            # die Seite zeigte ein gruenes «fertig» ohne Grund.
+            "status": kette.STATUS_FEHLER if rote and status == kette.STATUS_OK else status,
             "vermerkt": ergebnis["vermerkt"],
             "modell_stand": ergebnis["modell_stand"],
-            "error": ergebnis["lauf"].get("error"),
+            "error": _gruende([*rote, ergebnis["lauf"]]),
             # ANGEHALTEN IST NICHT GESCHEITERT (Entscheid 31) — und nicht fertig. Dazu,
             # wie viele Varianten gar nicht erst begannen: Sie fehlen, und das soll man
             # sehen, statt eine Reihe von zwei fuer eine Reihe von drei zu halten.
@@ -3603,6 +3621,9 @@ def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *
             "bilder": list(ergebnis.get("bilder") or []),
             "variantengruppe": ergebnis.get("variantengruppe"),
             "varianten_nicht_begonnen": ergebnis.get("varianten_nicht_begonnen"),
+            # `None` heisst: keine Reihe. Gefragt wird die Gruppe und nicht die Zahl der Laeufe,
+            # denn eine nach der ersten Variante angehaltene Reihe hat auch nur einen.
+            "varianten_gescheitert": len(rote) if ergebnis.get("variantengruppe") else None,
             # DER STANDPUNKT, DEN NIEMAND BESTELLT HAT (auf-20261007-262, Befund 1): Die
             # Bibliothek sagte ihn seit dem 07.10.2026 im Rueckgabewert — und hier fiel er
             # weg. `None`, wenn ein Standpunkt bestellt war.
