@@ -64,8 +64,9 @@ Qwen-Image-2.1, steht unter der Qwen Research License (nur Forschung oder Erprob
 Owner-Entscheid E128 zulässig mit Marke «Lizenz offen». Regel 1 der Repo-Regeln schliesst
 Non-Commercial-Lizenzen aus; die Qwen Research License (nur nicht-kommerziell, §2a) fällt darunter.
 Qwen-Image-2.1 ist deshalb **eine Ausnahme von Regel 1**, nur über E128 mit den drei Auflagen
-(bestellbar, nie Vorgabe; Marke bis ins Ergebnis; vor einer Veröffentlichung gelöst oder entfernt)
-eingebaut. Die neun übrigen Gewichte tragen keine Lizenz, die Regel 1 ausschliesst. Kein Gewicht ist
+(bestellbar, nie Vorgabe; Marke bis ins Ergebnis; «vor einer Veröffentlichung gelöst oder entfernt», für
+den Abruf erfüllt durch O-20261219-08 («Vorab Standard, 1.0 auf Wahl») und O-20261222-02, Abschnitt 6
+Punkt 3) eingebaut. Die neun übrigen Gewichte tragen keine Lizenz, die Regel 1 ausschliesst. Kein Gewicht ist
 gated, und jede Lizenzangabe der Registries stimmt mit Modellkarte und Lizenzdatei überein. Kein Urteil «Owner-Frage» bei den Gewichten selbst; die zwei Fragen zum Abruf sind am 19.12.2026
 entschieden (Abschnitte 6 und 7).
 
@@ -161,12 +162,13 @@ keine Lizenzdatei; zitiert ist der Wortlaut der MIT License, die das Front-Matte
 - **Weitere Pflichten und Folgen für den Nutzer beim Abruf:** Freistellung: «You will defend,
   indemnify and hold harmless us from and against any claim by any third party arising out of or
   related to your use or distribution of the Materials» (6d). Kündigung bei Verstoss, mit der Pflicht
-  «delete and cease use of the Materials» (7b). Alle Rechte erlöschen bei einer Klage gegen den
-  Herausgeber (5c).
-- **Urteil:** zulässig mit Marke «Lizenz offen», weil Owner-Entscheid E128 (30.09.2026) genau diesen
-  Eintrag regulär einbaut, nie als Vorgabe, mit Marke bis ins Ergebnis und mit Lösung vor einer
-  Veröffentlichung (`Backbone.lizenz_offen`, Antwort 5).
-- **Hinweissatz vor dem Abruf:** «Qwen-Image-2.1 von Qwen, rund 33,1 GB, aus der offiziellen Ablage auf Hugging Face. Lizenz offen: Qwen Research License, nur für Forschung oder Erprobung, keine kommerzielle Nutzung ohne eigene Lizenz des Herausgebers; mit dem Abruf gilt diese Lizenz als angenommen, und du stellst den Herausgeber von Ansprüchen Dritter aus deiner Nutzung frei; bei einem Verstoss endet das Recht, und die Gewichte sind zu löschen. Bilder aus diesem Modell tragen die Marke «Lizenz offen» und sind nicht zur Veröffentlichung freigegeben.»
+  «delete and cease use of the Materials» (7b). Alle Rechte erlöschen bei einer Klage oder einem anderen
+  Verfahren des Nutzers gegen den Herausgeber oder sonst jemanden, das geltend macht, die Materialien oder
+  ihre Ausgaben verletzten Schutzrechte des Nutzers (eigene oder von ihm lizenzierbare), ab dem Tag der
+  Einleitung (5c): «If you commence a lawsuit or other proceedings (including a cross-claim or counterclaim in a lawsuit) against us or any entity alleging that the Materials or any output therefrom, or any part of the foregoing, infringe any intellectual property or other right owned or licensable by you, then all licenses granted to you under this Agreement shall terminate as of the date such lawsuit or other proceeding is commenced or brought.»
+- **Urteil:** zulässig mit Marke Lizenz offen; Ausnahme von Regel 1 nur über E128, Auflage 3 für den
+  Abruf erfüllt durch O-20261219-08 und O-20261222-02.
+- **Hinweissatz vor dem Abruf:** «Qwen-Image-2.1 von Qwen, rund 33,1 GB, aus der offiziellen Ablage auf Hugging Face. Lizenz offen: Qwen Research License, nur für Forschung oder Erprobung, keine kommerzielle Nutzung ohne eigene Lizenz des Herausgebers; mit dem Abruf gilt diese Lizenz als angenommen, und du stellst den Herausgeber von Ansprüchen Dritter aus deiner Nutzung frei; bei einem Verstoss endet das Recht, und die Gewichte sind zu löschen. Bilder aus diesem Modell tragen die Marke «Lizenz offen» und sind nicht zur Veröffentlichung freigegeben. Ab der öffentlichen Visbox 1.0 ist Qwen-Image-2.1 nur auf ausdrückliche Wahl und mit Lizenzhinweis abrufbar.»
 
 ### G7 · SigLIP 2 base
 - **Nennung:** keine Pflicht beim Abruf; bei Weitergabe Lizenztext.
@@ -218,14 +220,10 @@ sie nicht anbieten. Lizenzen laut Registry, hier nicht neu geprüft.
    ist dort nachzuführen (ausserhalb dieses Auftrags, gemeldet).
 2. **G3 aus einer Ablage mit zehn Dateien.** Die Ablage hält 53,15 GB in zehn Fassungen; der Abruf muss
    genau die eine Datei holen, die `backbone.py` nennt, sonst lädt er das Achtfache.
-3. **G6 und der Abruf (Owner-Entscheid 19.12.2026).** Die Lizenz gilt durch Nutzung als angenommen
-   und verbietet kommerzielle Nutzung. Entschieden: Qwen-Image-2.1 bleibt **bis zur öffentlichen
-   Visbox 1.0 im Standard-Abruf**; **ab der öffentlichen 1.0 nur auf ausdrückliche Wahl** mit dem
-   Hinweissatz aus Abschnitt 4 und Bestätigung.
-   **Bezug E128 Auflage 3** («vor einer Veröffentlichung gelöst oder entfernt»): Der Hinweissatz G6
-   liest «Veröffentlichung» nur auf die Bilder. Die öffentliche 1.0 ist die Veröffentlichung im Sinn
-   von E128; bis dahin gilt der Standard-Abruf, ab dann ist die Lizenz gelöst oder das Gewicht aus dem
-   Standard-Abruf genommen (nur auf ausdrückliche Wahl, als Übergang, nicht als Lösung).
+3. Ab der öffentlichen Visbox 1.0 ist Qwen-Image-2.1 nur auf ausdrückliche Wahl und mit Lizenzhinweis
+   abrufbar (O-20261219-08). Der Owner hat festgehalten (O-20261222-02), dass dies E128 Auflage 3 für den
+   Abruf erfüllt: Visbox liefert das Gewicht nicht aus, der Nutzer holt es selbst und sieht vorher die
+   Lizenz.
 
 ## 7 · Code-Lizenz
 
