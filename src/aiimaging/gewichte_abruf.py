@@ -68,8 +68,7 @@ QWEN_NUR_AUF_WAHL = False
 #: ihr fehlt die Pipeline-Klasse von Qwen-Image-2.1. Eine Probe vergleicht sie mit der Datei: Trägt das
 #: Paket eine Fassung mit der Klasse, wird der Satz darunter auf "" gesetzt und fällt weg.
 DIFFUSERS_OHNE_QWEN = "0.39.0"
-QWEN_NICHT_RECHENBAR = ("     Wichtig: Das Linux-Paket der Visbox kann mit Qwen-Image-2.1 noch nicht rechnen. Die Dateien "
-                        "nützen dort erst mit einer neueren Visbox; bis dahin belegen sie nur Platz.\n")
+QWEN_NICHT_RECHENBAR = ""
 
 WERKSTATT = ".abruf-teil"
 #: So oft kommt Geladenes sicher auf die Platte, und so viel muss von einem Gewicht mindestens da sein,

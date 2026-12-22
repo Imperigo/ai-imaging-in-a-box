@@ -5,10 +5,14 @@
 # --only-binary=:all:, also nur geprüfte, fertig gebaute Wheels.
 #
 # Fassungen: die Pakete aus docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md in ihrer geprüften
-# Fassung (torch 2.13.0, diffusers 0.39.0, transformers 5.15.0, safetensors 0.8.0,
-# huggingface-hub 1.28.0, numpy 2.4.6, Pillow 12.3.0, hf-xet 1.6.0). Neu mit A1347 (O-20261222-13):
-# accelerate 1.15.0 mit psutil 7.2.2, ohne das kein Bildmodell ausgelagert werden kann
-# (docs/LIZENZPRUEFUNG_LINUX_2026-12.md, Zeilen 61 und 62, Abschnitt 4.6). Ausnahme tokenizers:
+# Fassung (torch 2.13.0, transformers 5.15.0, safetensors 0.8.0, numpy 2.4.6,
+# Pillow 12.3.0, hf-xet 1.6.0). Zwei sind seit A1347 angehoben (O-20261222-08):
+# diffusers 0.41.0, die erste Fassung mit der Klasse für Qwen-Image-2.1, und
+# huggingface-hub 1.32.0, die kleinste Fassung, die sie verlangt; Lizenz Apache-2.0 wie
+# bisher (docs/LIZENZPRUEFUNG_LINUX_2026-12.md, Zeilen 9 und 16). Drei sind mit A1347 neu (O-20261222-13):
+# torchvision 0.28.0 (die Fassung zu torch 2.13.0), ohne das der Prozessor von Qwen-Image-2.1
+# und Qwen-Image-Edit-2511 nicht lädt, und accelerate 1.15.0 mit psutil 7.2.2, ohne das kein
+# Bildmodell ausgelagert werden kann (dort Zeilen 61 bis 63, Abschnitt 4.6). Ausnahme tokenizers:
 # transformers 5.15.0 verlangt tokenizers <= 0.23.0, geprüft ist 0.23.1, eine 0.23.0 gibt
 # es nicht; genommen ist 0.22.2, die Fassung der Produktumgebung am Heim-PC (älter, nicht
 # neuer als geprüft). Die übrigen, von diesen nachgezogenen Pakete stehen auf der Fassung
@@ -234,9 +238,9 @@ cuda-pathfinder==1.6.0 \
     --hash=sha256:1503af579d8379c24bdd65528379bc57039b0455be9f5f9686cf8e473a1fce51
 cuda-toolkit==13.0.3.0 \
     --hash=sha256:d693caaa261214ddd7dbb60d68e71cbed884e68c2be7509778f3051da0b91c3f
-diffusers==0.39.0 \
-    --hash=sha256:14bb1d98c85a0e463d734c99aaa73b480a7bc9bad22af30fbf730ef8f09c1d67 \
-    --hash=sha256:912aca51b5787365110806e984d5555735bf8a461073bb8459029d0bca7870ef
+diffusers==0.41.0 \
+    --hash=sha256:69dcced7230b6bc0b70b5c6cfdff1aa62da487ab52ae74b642e46b1b9bfacc47 \
+    --hash=sha256:ea8918b7dfd92ce793b6db689a551b8cd25d52c6c0fcd3ade0706a5fd2a25990
 filelock==3.32.3 \
     --hash=sha256:0ffa185a3540854c95caa7fa76b76cb219d907415e2c5dc9af25fd970563487f \
     --hash=sha256:7f0ca4bcc0e181c60dbbd8aa9ab5b120ebb99e4e064e83636340056f833a1f09
@@ -270,9 +274,9 @@ httpcore==1.0.9 \
 httpx==0.28.1 \
     --hash=sha256:75e98c5f16b0f35b567856f597f06ff2270a374470a5c2392242528e3e3e42fc \
     --hash=sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad
-huggingface-hub==1.28.0 \
-    --hash=sha256:46a2e950c09234de54093d587d1675382f0d08dbd600d9fb599b5932f5b2c6cb \
-    --hash=sha256:58a8bacb03072edfc38067065e9dc24bbb34805410fcd36a1632de0b329660bb
+huggingface-hub==1.32.0 \
+    --hash=sha256:b0c7c80561969d9cdacdd55fce67ba9584cca0b9d4ea80957a3a5c1445fac5c8 \
+    --hash=sha256:ed70a45498abe86039df7c2f4e5f7575de524be908d3840e8f828d5525eafd6a
 idna==3.19 \
     --hash=sha256:5e0811a4383b21dc5838069f801c4fb62113b7447663d2530d2bd6e77b49bf15 \
     --hash=sha256:815e7be7a7806d54abb586dc943addc79e8b2ee16915059658cbeff4b1b43bf4
@@ -903,6 +907,31 @@ torch==2.13.0 \
     --hash=sha256:cc26eead4cf51d0b544e31e364dcf000846549c273bd148936fe9d24d29acb92 \
     --hash=sha256:d849b390e07d8d333ce8ecaf91b273c656c598379a19c9acf1318a883f6b391c \
     --hash=sha256:e76f9bcecc52b8ff711239a2f7547d5353df95878ab232f0773c1d95928b92f8
+torchvision==0.28.0 \
+    --hash=sha256:028a3d481b37d785605620d7cdad897064c5a55bae2aa1f2658766333e291940 \
+    --hash=sha256:09ce8f56e81f19b9c378ae7bb109f83f6659fd8bc3cd14241a48e4af46e9ed49 \
+    --hash=sha256:2a1ef4b6f4bf5828b48cfad97372c8982db906830884b2868ba5c3df937a7d81 \
+    --hash=sha256:3557cc7b539f46dabcda2b6f2b14017ccbeef024de466d4fc5835fc3f287f769 \
+    --hash=sha256:36beb0782976906069ca03d4c9aacaf4b6b838b06ed6c20960ea9c51cce7acdd \
+    --hash=sha256:3bd9dba55224a9db4a2d77f6feaa5651770d8c8e86d3d0ddb0fa6bec54c8712b \
+    --hash=sha256:46f581979c010ad6da6bd85ee602aa707e1ff44312670223b7a0ee517ad06d47 \
+    --hash=sha256:546fd85345cf8652f6cd099d4f9884b0ca5c2f3fae78689a21dd2f35ea6b622f \
+    --hash=sha256:5a38bc6da3d72621be003400b66f66a2b4c6d644fde05f680c2cb7ca8cf8dd6c \
+    --hash=sha256:5cf78ebc401ce64ae19b8c55de866bb836797d559a4de9c25ccbe74cfa642d3a \
+    --hash=sha256:62c7d110f86a039245b587e4fae60278c649f3bd42ff79cfbc1178eca4e72542 \
+    --hash=sha256:6dfb0f45e2b4ceb4e76f158c3fbb5f44387099f3c466e3423a09ab665a194aba \
+    --hash=sha256:7e80f543b22503d9415e126db5f0ff3917036925e38560ee6b9ae38c571a4002 \
+    --hash=sha256:7e9dd6f60d6e15f8dc27d4f877fdb6002fc70d70272412135f1c2ff9cfa08d3b \
+    --hash=sha256:7fad44dc9582570c7d92c4487d36ac46998f40cc39b438e8b8f5111a935ce4e8 \
+    --hash=sha256:83fe6c020866a85acd7d97deccc45ff11d66daf42916d04396a4309c66c0ccb8 \
+    --hash=sha256:87dc16b2df427c1318ad335f1e2be2b3b15b2cf20f7934c83b0505a48425ee5d \
+    --hash=sha256:89f90e29b0966352811b12589f3a3c61943bf2bb9487b9d7bbec10efb1096bb5 \
+    --hash=sha256:904cf89af220f8c6b2ed0296bb5065b474ce43b77558e48b2bf9de8b0ba17204 \
+    --hash=sha256:9a45ea67235d965ef52187130d20002a4de20c54ea3d927a24286961d268dc37 \
+    --hash=sha256:ad7b3a439265cc3739a4ab5b4c998c0e38ea99c0ee7ca4dea35c5d0b099ec237 \
+    --hash=sha256:bb6dd6918460ed89cc7644adcc2402991474d6933cf1ce92b390641cb233fddf \
+    --hash=sha256:d483b4aa3f5237569053f749cd1a2b5bb548ca456e40461a5dd087f21149d123 \
+    --hash=sha256:e9f54c30cd52e3ef7fd034cc69b7bb7e0964e1c8f8743e018ab92e95b40f9eee
 tqdm==4.70.0 \
     --hash=sha256:55b0b0dbd97462d06ebee91e4dac24ed4d4702be82b24f07e6c1d27e08cea220 \
     --hash=sha256:7f585706bfddbdebf89daac705b2dfcc16890130727d3197ca62c732b4310953

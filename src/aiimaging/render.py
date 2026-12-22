@@ -1106,8 +1106,7 @@ def _fehlende_pakete(eintrag, modell_wurzel=None) -> tuple[tuple[str, ...], str]
     fehlend, saetze = [], []
     if not _paket_da("torchvision") and _braucht_torchvision(eintrag, modell_wurzel):
         fehlend.append("torchvision")
-        saetze.append(f"In der Render-Umgebung fehlt torchvision, ohne dieses Paket lädt "
-                      f"{eintrag.name} nicht.")
+        saetze.append(f"{eintrag.name} lädt nur mit dem Paket torchvision, und das fehlt hier.")
     erwartet = _erwarteter_bedarf(eintrag)
     if erwartet is not None and not _paket_da("accelerate"):
         karte = _karte_gesamt_mib()
@@ -1117,8 +1116,10 @@ def _fehlende_pakete(eintrag, modell_wurzel=None) -> tuple[tuple[str, ...], str]
             fehlend.append("accelerate")
             saetze.append(f"{eintrag.name} braucht {verlangt / 1024:.1f} GiB Grafikspeicher, die Karte hat "
                           f"{karte / 1024:.1f} GiB. Einen Teil in den Arbeitsspeicher auslagern kann die "
-                          f"Visbox nur mit dem Paket accelerate, und das fehlt hier. Nächster Schritt: unter "
-                          f"Linux «./install-linux.sh» aus dem entpackten Paket erneut starten.")
+                          f"Visbox nur mit dem Paket accelerate, und das fehlt hier.")
+    if fehlend:
+        saetze.append("Nächster Schritt: unter Linux «./install-linux.sh» aus dem entpackten Paket erneut "
+                      "starten.")
     return tuple(fehlend), " ".join(saetze)
 
 

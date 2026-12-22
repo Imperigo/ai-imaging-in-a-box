@@ -2,7 +2,8 @@
 
 **Stand:** 2026-12-17 · **Auftrag:** A1183 «Linux-Paket lizenzgeprüft» · **Basis:** `fab/visbox/A1178-r3`
 (Kopf `a75631d9`), Liste `packaging/linux/anforderungen-linux.txt` (60 Pakete, je `==` mit Prüfsummen)
-**Nachtrag 2026-12-22 (A1347):** zwei Pakete neu (Zeilen 61 und 62, Abschnitt 4.6), zusammen 62 Pakete
+**Nachtrag 2026-12-22 (A1347):** zwei Fassungen angehoben (Zeilen 9 und 16), drei Pakete neu (Zeilen 61
+bis 63, Abschnitt 4.6), zusammen 63 Pakete
 **Prüfraster:** Regel 1 aus `CLAUDE.md` (permissiv, kein GPL/AGPL, LGPL nur hinter Prozessgrenze,
 Ausnahme 101 für Mitgeliefertes) und Owner-Entscheid O-20261217-01 (NVIDIA im Hinweis als «nicht
 ausgeliefert, vom Paketindex»). Dies ist keine Rechtsberatung, sondern eine technische Einordnung.
@@ -51,8 +52,8 @@ Python des Nutzers, werden nicht nachgeladen). Statisch gelinkte Rust-Kisten in 
 | Urteil | Zahl |
 |---|---|
 | zulässig | 33 |
-| zulässig mit Auflage | 29 |
-| **zusammen** | **62** |
+| zulässig mit Auflage | 30 |
+| **zusammen** | **63** |
 
 - **Kein GPL- oder AGPL-Fund** unter den 41 Neuzugängen. Die bekannten Funde der Binärprüfung
   (GPL-3.0-Lizenzdatei ohne Code in torch, `libgomp`/`libgfortran` mit GCC-Ausnahme,
@@ -85,14 +86,14 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | 6 | cuda-bindings | 13.3.1 | Expression `LicenseRef-NVIDIA-SOFTWARE-LICENSE` | «NVIDIA SOFTWARE LICENSE» (CUDA Python), 11 076 Byte | Wheel `cuda_bindings-13.3.1-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | O-20261217-01: im Hinweis «nicht ausgeliefert, vom Paketindex, Lizenz von NVIDIA»; `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 139 |
 | 7 | cuda-pathfinder | 1.6.0 | Expression `Apache-2.0` | Apache-2.0-Volltext, Copyright NVIDIA | Wheel `cuda_pathfinder-1.6.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig | im Hinweis bei den NVIDIA-Paketen geführt (Apache-2.0) |
 | 8 | cuda-toolkit | 13.0.3.0 | keine Angabe | keine; Wheel enthält nur `METADATA`, `WHEEL`, `RECORD` (Metapaket ohne Werk) | Wheel `cuda_toolkit-13.0.3.0-py2.py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | keine Lizenzangabe; Owner-Entscheid 17.12.2026: wie die NVIDIA-Pakete nach O-20261217-01 geführt (nicht ausgeliefert, vom Paketindex); `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 131 (dort 13.3.1) |
-| 9 | diffusers | 0.39.0 | License `Apache 2.0 License`; Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `diffusers-0.39.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 113 |
+| 9 | diffusers | 0.41.0 | License `Apache 2.0 License`; Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `diffusers-0.41.0-py3-none-any.whl` (METADATA, Lizenzdatei; SHA256 ea8918b7…, Abruf 2026-12-22) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 113 (dort 0.39.0); angehoben mit A1347 (O-20261222-08), Lizenzdatei Byte für Byte wie in 0.39.0 |
 | 10 | filelock | 3.32.3 | Expression `MIT`; Klassifikator `MIT License` | MIT-Text | Wheel `filelock-3.32.3-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 11 | fsspec | 2026.7.0 | Expression `BSD-3-Clause` | BSD-3-Clause-Text | Wheel `fsspec-2026.7.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 12 | h11 | 0.16.0 | License `MIT`; Klassifikator `MIT License` | MIT-Text | Wheel `h11-0.16.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 13 | hf-xet | 1.6.0 | Expression `Apache-2.0`; Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `hf_xet-1.6.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` (METADATA, Lizenzdatei) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 120; Rust-Fremdanteil dort offen (§6) |
 | 14 | httpcore | 1.0.9 | Expression `BSD-3-Clause`; Klassifikator `BSD License` | BSD-3-Clause-Text | Wheel `httpcore-1.0.9-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 15 | httpx | 0.28.1 | License `BSD-3-Clause`; Klassifikator `BSD License` | BSD-3-Clause-Text | Wheel `httpx-0.28.1-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
-| 16 | huggingface-hub | 1.28.0 | License `Apache-2.0`; Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `huggingface_hub-1.28.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 119 |
+| 16 | huggingface-hub | 1.32.0 | License `Apache-2.0`; Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `huggingface_hub-1.32.0-py3-none-any.whl` (METADATA, Lizenzdatei; SHA256 b0c7c805…, Abruf 2026-12-22) | zulässig | `docs/LIZENZPRUEFUNG_BINAER_2026-08-18.md` Z. 119 (dort 1.28.0); angehoben mit A1347 (O-20261222-08), Lizenzdatei Byte für Byte wie in 1.28.0 |
 | 17 | idna | 3.19 | Expression `BSD-3-Clause` | BSD-3-Clause-Text | Wheel `idna-3.19-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 18 | importlib-metadata | 9.0.0 | Expression `Apache-2.0` | Apache-2.0-Volltext | Wheel `importlib_metadata-9.0.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 19 | jinja2 | 3.1.6 | Klassifikator `BSD License` | BSD-3-Clause-Text | Wheel `jinja2-3.1.6-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
@@ -139,6 +140,7 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | 60 | zipp | 4.1.0 | Expression `MIT` | MIT-Text | Wheel `zipp-4.1.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 61 | accelerate | 1.15.0 | License `Apache`; Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `accelerate-1.15.0-py3-none-any.whl` (METADATA, Lizenzdatei; SHA256 97eacca0…, Abruf 2026-12-22) | zulässig | reines Python; neu mit A1347, Abschnitt 4.6 (auch zur Meldung CVE-2026-69112) |
 | 62 | psutil | 7.2.2 | License `BSD-3-Clause` | BSD-3-Clause-Text | Wheel `psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei; SHA256 076a2d2f…, Abruf 2026-12-22) | zulässig | von accelerate verlangt; C-Erweiterung eigenes Werk, kein `.libs/`; neu mit A1347 |
+| 63 | torchvision | 0.28.0 | License `BSD` | BSD-3-Clause-Text, nur für torchvision selbst; für sieben mitgelieferte Bibliotheken und giflib keine | Wheel `torchvision-0.28.0-cp311-cp311-manylinux_2_28_x86_64.whl` (SHA256 7e80f543…) und `…-cp312-cp312-…` (028a3d48…), METADATA, Lizenzdatei, Inhalt, Abruf 2026-12-22 | zulässig mit Auflage | gilt erst mit dem Ja des Owners; zwei Bibliotheken von NVIDIA ohne Lizenzdatei wie bei triton; Nennung im Hinweis Abschnitte 2 b und 4; Abschnitt 4.6 |
 
 ## 3 · Auflagen und wo sie erfüllt sind
 
@@ -151,6 +153,7 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | pillow | FreeType License: Nennung in der Dokumentation | Abschnitt 4, wörtlicher Satz |
 | numpy, torch | `libquadmath` (LGPL-2.1+, Ausnahme 101), `libgfortran` und `libgomp` (GPL-3.0+ mit GCC-Ausnahme), GPL-3.0-Text ohne Code in torch | Abschnitt 4; im Produkt-`NOTICE` schon geführt |
 | triton | rund 90 MB NVIDIA-Werkzeuge ohne eigene Lizenzdatei (Binärprüfung §4.5) | Abschnitt 2 «NVIDIA» |
+| torchvision | mitgelieferte Bibliotheken ohne Lizenztext im Wheel: IJG verlangt die Nennung der Independent JPEG Group, die übrigen den Erhalt ihres Hinweises; NVIDIA wie bei triton | Abschnitt 2 b (NVIDIA) und Abschnitt 4 (die übrigen, mit Bezugsort) |
 | tokenizers | Lizenztext fehlt im Wheel | Abschnitt 3, Apache-2.0 genannt |
 | shellingham (ISC), typing-extensions (PSF-2.0), regex (CNRI-Python) | Regel 1 nannte diese permissiven Lizenzen nicht wörtlich | Owner-Entscheid 17.12.2026: `CLAUDE.md` Regel 1 nennt sie seither (Abschnitt 5) |
 | setuptools (autocommand 2.2.2, LGPL-3.0) | Ausnahme 101 «Mitgeliefert»: unverändert, austauschbar, deklariert (Entscheid 17.12.2026) | Abschnitt 4, mit `AUFLOESUNG: Mitgeliefert`; dazu im Produkt-`NOTICE` |
@@ -222,15 +225,34 @@ Sammelzeile Z. 134 ohne Fassung und verweisen darauf. Die Angaben aus A1178
 mit den hier gelesenen Metadaten überein; neu ist die Lizenzdatei je Paket und der
 setuptools-Fund.
 
-### 4.6 accelerate und psutil (A1347, 22.12.2026)
+### 4.6 torchvision, accelerate und psutil (A1347, 22.12.2026)
 
 **Stand:** Der Owner hat am 22.12.2026 Ja gesagt (O-20261222-13).
 
-**Wozu:** `accelerate` trägt das Auslagern, wenn ein Bildmodell nicht ganz auf die Karte passt. Das betrifft
-auch das Vorgabe-Bildmodell auf einer Karte mit 24 GB. `psutil` verlangt es ohne Bedingung. Weitere Pakete
-ziehen die zwei nicht nach.
+**Wozu:** Der Prozessor von Qwen-Image-2.1 und Qwen-Image-Edit-2511 lädt ohne `torchvision` nicht.
+`accelerate` trägt das Auslagern, wenn ein Bildmodell nicht ganz auf die Karte passt; `psutil` verlangt es
+ohne Bedingung. `torchvision` 0.28.0 verlangt genau `torch==2.13.0`. Weitere Pakete ziehen die drei nicht nach.
 
-**Bekannte Sicherheitslücken** (Paketindex und OSV, 22.12.2026): accelerate 1.15.0 und psutil 7.2.2 keine.
+**Was im Wheel von torchvision mitkommt**, gelesen am Artefakt (cp311 und cp312 tragen unter
+`torchvision.libs/` Byte für Byte dieselben sieben Dateien). Eine Lizenzdatei liegt nur für torchvision selbst bei:
+
+| Datei | Werk und Fassung | woran gelesen | Lizenz, Quelle | Einordnung |
+|---|---|---|---|---|
+| `libjpeg.5980e1e3.so.8` | libjpeg-turbo 3.1.3 | Zeichenkette «libjpeg-turbo version 3.1.3» | IJG und BSD-3-Clause, SIMD-Teil Zlib; `LICENSE.md` am Tag 3.1.3 | permissiv, wie in Pillow (Zeile 42) |
+| `libpng16.1c0b398e.so.16` | libpng 1.6.56 | Zeichenkette «libpng version 1.6.56» | PNG Reference Library License version 2; `LICENSE` am Tag v1.6.56 | permissiv, wie in Pillow |
+| `libwebp.4fcc8f97.so.7`, `libsharpyuv.5a6b5d87.so.0` | libwebp 1.6.0, libsharpyuv 0.4.2 | Rückgabewert von `WebPGetEncoderVersion` und `SharpYuvGetVersion` | BSD-3-Clause, dazu eine Patentzusage; `COPYING`, `PATENTS` am Tag v1.6.0 | permissiv, wie in Pillow |
+| `libz.b9a71669.so.1` | zlib 1.3.2 | Zeichenkette «inflate 1.3.2» | Zlib; `LICENSE` am Tag v1.3.2 | permissiv, wie in Pillow |
+| in `image.so` statisch | giflib 5.2.2 | Symbole `DGif*`; Fassung aus dem Quellrepo am Tag v0.28.0 | MIT; `giflib/README` dort | permissiv |
+| `libcudart.faf08d9a.so.13` | NVIDIA CUDA Runtime 13.0 | SHA256 96c42e41…, Byte für Byte die Datei aus `nvidia-cuda-runtime` 13.0.96 (Zeile 29) | NVIDIA CUDA Toolkit EULA | proprietär, schon in der Liste |
+| `libnvjpeg.36e11081.so.13` | NVIDIA nvJPEG, CUDA 13.0 | Zeichenkette «release 13.0, V13.0.85» | NVIDIA CUDA Toolkit EULA | proprietär, neu |
+
+Kein GPL-, AGPL- oder LGPL-Fund. Das EULA im Paket `nvidia-cuda-runtime` 13.0.96 führt `libcudart.so` und
+`libnvjpeg.so` in Attachment A unter den Dateien, die weitergegeben werden dürfen. Visbox gibt sie nicht
+weiter: pip holt das Wheel beim Nutzer vom Paketindex. Der Fall gleicht `triton` (Zeile 56), das ebenfalls
+Dateien von NVIDIA ohne Lizenzdatei mitbringt. Darum das Urteil **«zulässig mit Auflage»**.
+
+**Bekannte Sicherheitslücken** (Paketindex und OSV, 22.12.2026): accelerate 1.15.0, psutil 7.2.2 und
+torchvision 0.28.0 keine.
 Darum 1.15.0 und nicht 1.14.0: Bis 1.14.0 gilt CVE-2026-69112 (GHSA-4j2p-28q2-5m79, Stufe mittel). Ein
 präparierter Gewichts-Index kann dort `load_checkpoint_in_model` und `load_checkpoint_and_dispatch` dazu
 bringen, fremde Dateien zu lesen oder stehen zu bleiben. Der Abschnitt, der die Namen aus dem Index liest, ist in

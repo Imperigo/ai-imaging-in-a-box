@@ -92,8 +92,8 @@ TOP = "blender-5.2.2-linux-x64"
 #: Länge und Prüfsumme des Hinweises, wie A1184 ihn eingespielt hat (Kopf d7537b53): der Teil zu den
 #: nachgeladenen Paketen aus A1183 (Abschnitte 1 bis 4) bleibt Byte für Byte, A1206 hängt nur an. A1355 hat darin allein die
 #: Grösse der Modellgewichte berichtigt (38 statt 10 GB).
-HINWEIS_BASIS_LAENGE = 9985
-HINWEIS_BASIS_SHA256 = "682f92ac2a81c9345e824bfa67c840661925da87f5733387526fd1023fe23b37"
+HINWEIS_BASIS_LAENGE = 11148
+HINWEIS_BASIS_SHA256 = "38c935e672194d6e1dd8b469059b2df69ec282950877ee0c7e1fa6aa74c43e21"
 
 
 def test_der_vorsatz_stimmt_mit_dem_modul_ueberein():

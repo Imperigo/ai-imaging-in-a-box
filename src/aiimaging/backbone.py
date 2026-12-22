@@ -1437,8 +1437,9 @@ _eintrag(Backbone(
     name="qwen-image-2.1",
     # Die Klasse, die `DiffusionPipeline.from_pretrained` fuer diese Gewichte sucht —
     # woertlich aus dem Fehler der Nachprobe (auf-20261001-230: «module diffusers has no
-    # attribute QwenImage21Pipeline»). Die Modellkarte verlangt dafuer eine diffusers aus
-    # dem Quellstand, nicht aus einer Freigabe (Kommentar unten).
+    # attribute QwenImage21Pipeline»). Veroeffentlicht ist sie ab diffusers 0.41.0 (0.39.0 und
+    # 0.40.0 kennen sie nicht, gelesen am 22.12.2026 an den Raedern vom Paketindex); das
+    # Linux-Paket legt 0.41.0 fest (A1347). Die Modellkarte verlangte noch den Quellstand.
     pipeline_klasse="QwenImage21Pipeline",
     # DIE FÜHRUNG, NACHGELESEN AM 06.10.2026 im Quellstand, mit dem der Heim-PC rechnet
     # (diffusers @031b279, pipeline_qwenimage21.py): Signatur `true_cfg_scale: float = 1.0`
@@ -1467,8 +1468,9 @@ _eintrag(Backbone(
     # nur mit eigener Lizenz auf Anfrage.
     kommerziell_nutzbar=False,
     # Kein ControlNet (Modellkarte nennt keines); Erzeugen UND Bearbeiten mit bis zu zehn
-    # Referenzbildern. Geladen ueber DiffusionPipeline -> QwenImage21Pipeline (diffusers aus
-    # git, laut Karte). Ob unser Bildeingang dort ankommt, ist UNGEMESSEN (auf-20260929-178).
+    # Referenzbildern. Geladen ueber DiffusionPipeline -> QwenImage21Pipeline (laut Karte
+    # diffusers aus git; veroeffentlicht ab 0.41.0, siehe oben). Ob unser Bildeingang dort
+    # ankommt, ist UNGEMESSEN (auf-20260929-178).
     konditionierung=KOND_INTEGRIERTES_EDIT,
     # GEMESSEN (auf-20260929-178, 30.09.2026): Die Schaetzung 16,8 GB lag daneben — ohne
     # Auslagerung schon beim Laden «out of memory» auf 32 GB. Mit enable_model_cpu_offload
