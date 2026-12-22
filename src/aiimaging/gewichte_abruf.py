@@ -45,6 +45,7 @@ import select
 import shutil
 import signal
 import ssl
+import stat
 import sys
 import time
 import urllib.error
@@ -82,6 +83,9 @@ APACHE_WORTLAUT = "https://www.apache.org/licenses/LICENSE-2.0"
 NEU_STARTEN = "Nächster Schritt: denselben Befehl noch einmal starten"
 ORDNER_GESPERRT = ("Der Modellordner lässt sich nicht beschreiben. Nächster Schritt: prüfen, ob das Laufwerk "
                    "angeschlossen ist, ob dort wirklich ein Ordner liegt und ob du darin Dateien anlegen darfst.")
+EINGEHAENGT = (f"In «{WERKSTATT}» im Modellordner liegt ein eingehängter oder verknüpfter Ordner. Die Visbox hat ihn "
+               "nicht angerührt. Nächster Schritt: ihn aushängen oder die Verknüpfung entfernen, dann denselben "
+               "Befehl noch einmal starten.")
 
 
 @dataclass(frozen=True)
@@ -821,6 +825,8 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
             raise ValueError(f"unzulässiger Pfad in der Tabelle: {pfad!r}")
     halb, ziel = werkstatt / g.schluessel, wurzel / g.schluessel
     try:
+        if _fremder_ort(halb):     # vor dem Laden: Umziehen dürfte das Gewicht so nicht
+            raise Fehler(EINGEHAENGT, weiter=True)
         if da := angefangen(g, wurzel):
             sag(f"{g.name}: {_mb(da, g)} liegen schon da. Die Visbox prüft sie und lädt nur den Rest.")
         fortschritt = _Fortschritt(g, sag)
@@ -831,7 +837,12 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
                          f"unverändert. {NEU_STARTEN}.", weiter=True)
         if ziel.is_dir():
             ziel.rmdir()           # leer, sonst wäre er oben nicht «fehlt»
+        if _fremder_ort(halb):
+            raise Fehler(EINGEHAENGT, weiter=True)
         _nur_dateien(halb, {d.pfad for d in g.dateien})      # der ganze Ordner zieht um: nur Geprüftes darf mit
+        if not all(_fertig(halb / d.pfad, d) for d in g.dateien):
+            raise Fehler("Während des Ladens wurde das Angefangene von aussen verändert: Eine geprüfte Datei fehlt. "
+                         f"Das Gewicht kam nicht in den Modellordner. {NEU_STARTEN}.", weiter=True)
         os.rename(halb, ziel)
         _ordner_sichern(wurzel)
         fortschritt.fertig()
@@ -844,21 +855,83 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
         raise _satz_zum_fehler(e) from e
     finally:
         if not angefangen(g, wurzel):
-            shutil.rmtree(halb, ignore_errors=True)
+            _entferne(halb)
 
 
 def _nur_dateien(ordner: Path, erlaubt: set[str]) -> None:
     """Alles aus ``ordner`` entfernen, was nicht unter ``erlaubt`` steht, samt den leeren Unterordnern (A1363).
 
-    Einem Verweis wird nicht gefolgt. Was sich nicht entfernen lässt, ist ein ``OSError``."""
+    Einem Verweis wird nicht gefolgt. Was sich nicht entfernen lässt, ist ein ``OSError``. Vorher muss
+    :func:`_fremder_ort` verneint sein: ``os.walk`` steigt in Eingehängtes und in Junctions ein."""
     for ort, unterordner, dateien in os.walk(ordner, topdown=False):
         for name in (*dateien, *unterordner):
             p = Path(ort, name)
             if name in unterordner and not p.is_symlink():
                 if not any(p.iterdir()):
                     os.rmdir(p)
-            elif p.is_symlink() or p.relative_to(ordner).as_posix() not in erlaubt:
+            elif p.is_symlink() or not _bekannt(p, ordner, erlaubt):
                 os.unlink(p)
+
+
+def _bekannt(p: Path, ordner: Path, erlaubt: set[str]) -> bool:
+    """Ob ``p`` eine der erlaubten Dateien ist, auch wenn das Laufwerk sie anders geschrieben zeigt.
+
+    Wo Gross und Klein nicht zählen, meint «Transformer/a» dieselbe Datei wie «transformer/a». Wo sie
+    zählen, sind es zwei, und die unbekannte muss weg."""
+    pfad = p.relative_to(ordner).as_posix()
+    if pfad in erlaubt:
+        return True
+    for e in erlaubt:
+        if e.casefold() == pfad.casefold():
+            with contextlib.suppress(OSError):
+                # Eine zweite harte Verknüpfung wäre auch «dieselbe Datei», aber ein eigener Name.
+                return os.path.samefile(ordner / e, p) and os.stat(p).st_nlink < 2
+    return False
+
+
+def _eingehaengt(p: Path) -> bool:
+    """Ob an ``p`` ein anderer Ort beginnt, ohne dass Python es einen Verweis nennt."""
+    st = os.lstat(p)
+    kennung = getattr(st, "st_reparse_tag", 0)
+    if kennung & 0x20000000 and not stat.S_ISLNK(st.st_mode):
+        return True                # Windows: Junction oder eingehängtes Laufwerk; Cloud-Ordner haben das Bit nicht
+    if hasattr(os, "O_PATH"):      # Linux: ismount übersieht, was vom selben Laufwerk eingehängt ist
+        with contextlib.suppress(OSError):
+            return _einhaengung(p) != _einhaengung(p.parent)
+    return os.path.ismount(p)
+
+
+def _einhaengung(p: Path) -> str:
+    fd = os.open(p, os.O_PATH | os.O_NOFOLLOW)
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as f:
+            for zeile in f:
+                if zeile.startswith("mnt_id:"):
+                    return zeile
+    finally:
+        os.close(fd)
+    raise OSError("ohne mnt_id")
+
+
+def _fremder_ort(ordner: Path) -> bool:
+    """Ob ``ordner`` selbst oder etwas darin eingehängt ist. Betreten wird es dabei nicht."""
+    offen = [ordner]
+    while offen:
+        p = offen.pop()
+        try:
+            if _eingehaengt(p):
+                return True
+            if p.is_dir() and not p.is_symlink():
+                offen += p.iterdir()
+        except OSError:            # eben verschwunden, oder unlesbar und damit auch nicht löschbar
+            continue
+    return False
+
+
+def _entferne(ordner: Path) -> None:
+    """Einen Ordner der Werkstatt löschen; mit Eingehängtem darin bleibt er ganz (E7)."""
+    if not _fremder_ort(ordner):
+        shutil.rmtree(ordner, ignore_errors=True)
 
 
 def _ordner_sichern(ordner: Path) -> None:
@@ -913,7 +986,7 @@ def _werkstatt(wurzel: Path, gewichte: tuple[Gewicht, ...]):
                 if hasattr(os, "geteuid") and ort.stat().st_uid != os.geteuid():
                     raise Abgewiesen(
                         f"Im Modellordner liegt «{WERKSTATT}» von einem anderen Konto dieses Rechners: Es lädt gerade, "
-                        "oder sein Abruf ist unterbrochen. Nächster Schritt: Dieses Konto muss den Abruf mit «visbox "
+                        "oder sein Abruf ist unterbrochen. Nächster Schritt: Das andere Konto muss den Abruf mit «visbox "
                         "--gewichte» fortsetzen oder den Ordner löschen. Wer nicht warten will, wählt einen anderen "
                         "Modellordner (AIIMAGING_MODELLE).") from None
                 with contextlib.suppress(OSError):
@@ -951,13 +1024,15 @@ def _aufraeumen(ort: Path, wurzel: Path, gewichte: tuple[Gewicht, ...]) -> None:
     Auch in einem angefangenen Gewicht bleibt nur, was seine Tabelle kennt; eine alte Aufteilung belegte sonst Platz."""
     behalten = {g.schluessel for g in gewichte if zustand(g, wurzel) != "da" and angefangen(g, wurzel)}
     for p in ort.iterdir():
+        if _fremder_ort(p):        # bleibt liegen; den Satz dazu sagt der Abruf
+            continue
         if p.name in behalten:
             pfade = [d.pfad for g in gewichte if g.schluessel == p.name for d in g.dateien]
             with contextlib.suppress(OSError):         # vor dem Umziehen wird noch einmal streng geräumt
                 _nur_dateien(p, {pfad + endung for pfad in pfade for endung in ("", ".teil", ".stand")})
             continue
         if p.is_dir() and not p.is_symlink():
-            shutil.rmtree(p, ignore_errors=True)
+            _entferne(p)
         else:
             p.unlink(missing_ok=True)
 
@@ -1121,6 +1196,9 @@ def abruf(wahl: list[str] | None = None, *, modellordner, frage=_frage, sag=None
             if platz < noetig:
                 raise Abgewiesen(f"Der Platz reicht nicht: {_gb(platz)} frei, nötig sind {_gb(noetig)}. Es wurde "
                                  "nichts geladen. Nächster Schritt: Platz schaffen oder weniger Gewichte wählen.")
+            namen = {g.schluessel for g in gewaehlt}         # bei diesen sagt es _hole
+            if any(p.name not in namen and _fremder_ort(p) for p in werkstatt.iterdir()):
+                sag(EINGEHAENGT)
             op = _oeffner(netz)
             for n, g in enumerate(gewaehlt):
                 try:
