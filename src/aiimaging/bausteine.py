@@ -53,6 +53,7 @@ import errno
 import filecmp
 import hashlib
 import http.client
+import importlib.util
 import os
 import platform
 import re
@@ -954,8 +955,24 @@ def _entpacke_tar(archiv: Path, roh: Path) -> None:
         t.extractall(roh)
 
 
+def _von_python(p: Path, neben: Path) -> bool:
+    """Ob ``p`` bloss die Übersetzung einer mitgelieferten Quelle ist, oder der Ordner dafür (A1393).
+
+    Blender legt beim ersten Start Hunderte davon an. ``neben`` ist derselbe Ort im entpackten Archiv."""
+    if p.is_symlink():
+        return False
+    if p.is_dir():
+        return p.name == "__pycache__" and neben.parent.is_dir()
+    try:
+        return p.is_file() and p.suffix == ".pyc" and Path(importlib.util.source_from_cache(neben)).is_file()
+    except (ValueError, NotImplementedError):   # kein Name, wie Python ihn vergibt
+        return False
+
+
 def _nur_von_visbox(alt: Path, neu: Path) -> bool:
-    """Ob in ``alt`` nichts liegt, was nicht genau so auch in ``neu`` steht, dem eben entpackten Archiv (A1393)."""
+    """Ob in ``alt`` nichts liegt, was nicht genau so auch in ``neu`` steht, dem eben entpackten Archiv (A1393).
+
+    Verglichen wird der Inhalt, nicht nur Grösse und Zeit. Was Python daraus übersetzt hat, zählt nicht."""
     from aiimaging import gewichte_abruf as regel   # erst hier: das Modul läuft sonst für sich allein
     if alt.is_symlink() or not alt.is_dir() or regel._fremder_ort(alt):
         return False
@@ -966,8 +983,8 @@ def _nur_von_visbox(alt: Path, neu: Path) -> bool:
         elif p.is_dir():
             gleich = q.is_dir()
         else:
-            gleich = p.is_file() and q.is_file() and filecmp.cmp(p, q)
-        if not gleich:
+            gleich = p.is_file() and q.is_file() and filecmp.cmp(p, q, shallow=False)
+        if not gleich and not _von_python(p, q):
             return False
     return True
 
