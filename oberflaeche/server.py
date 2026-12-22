@@ -1155,7 +1155,11 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
             vorhanden = True
         except FlaechenError:
             vorhanden = False
-    if urteil is True:
+    if vorhanden is False:
+        # OHNE BILD KEIN URTEIL (A1361): In der Mappe bleibt es stehen und gilt wieder, sobald
+        # die Datei an ihrem Ort liegt. Kein neues Zeichen, damit aeltere Apps es lesen.
+        urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_FEHLT
+    elif urteil is True:
         zeichen, satz = "bestanden", "Die Geometrieprüfung ist bestanden."
     elif urteil is False:
         zeichen, satz = "durchgefallen", "Die Geometrieprüfung ist nicht bestanden."
@@ -1186,7 +1190,7 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         # DAS GEERBTE URTEIL BLEIBT EIN EIGENES FELD (E20). Es in `zeichen` zu mischen
         # hiesse, ein Bild der zweiten Stufe als geprueft anzuzeigen — genau der Fehler,
         # gegen den dieses Projekt seit Wochen anschreibt.
-        "basis": basis,
+        "basis": _basis_ohne_datei(basis, ordner),
         # DIE ZAHL ZUM ZEICHEN (Entscheid 16: «Farbe, Wort und Zahl»), aus der Pruefung,
         # die das Urteil gefaellt hat — gelesen, nicht gerechnet. `None` heisst nicht
         # gemessen, auch bei einem aelteren Eintrag, der die Felder nicht fuehrt; nie 0.
@@ -1217,6 +1221,23 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         "standpunkt_vorgabe": _standpunkt_zeile(eintrag),
         **_hinweise_zum_bild(eintrag),
     }
+
+
+#: Der Satz am Bild, dessen Datei fehlt (A1361). Kein Wort darin klingt nach einem Urteil.
+SATZ_BILD_FEHLT = ("Bild fehlt: Die Datei liegt nicht in der Mappe. Liegt sie wieder an ihrem "
+                   "Ort, gilt wieder, was in der Mappe zu ihm steht.")
+
+
+def _basis_ohne_datei(basis, ordner):
+    """Die Unterlage, und ohne ihr geerbtes Urteil, wenn ihre Datei fehlt (A1361)."""
+    if ordner is None or not isinstance(basis, dict) or not basis.get("bild"):
+        return basis
+    try:
+        bildpfad(ordner, str(basis["bild"]))
+    except FlaechenError:
+        return {**basis, "vorhanden": False, "geometrie_bestanden": None,
+                "grund": SATZ_BILD_FEHLT}
+    return basis
 
 
 def _gesamtwert_nicht_anwendbar(eintrag: dict) -> bool:
