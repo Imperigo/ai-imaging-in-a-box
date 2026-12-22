@@ -1,5 +1,6 @@
 import type { VisEdge, VisGraph, VisNode } from '../model/entities';
 import { liesListe } from './varianten';
+import { liesJeMaterial } from './modell-materialien';
 import { isVisPresetId, visPresetById } from './render-presets';
 import { BESTELLFORMAT_VORGABE } from './kamera-aus-3d';
 import { VIS_UMFELD_KATEGORIEN } from './umfeld';
@@ -141,6 +142,10 @@ const FELDER: Readonly<Record<string, Readonly<Record<string, Feld>>>> = {
   skizzeIpad: { skizze: { wort: 'Skizze', wert: (v) => (v === 'neueste' ? 'die neueste' : kurzText(String(v))) } },
   referenz: { url: { wort: 'Bildadresse', wert: (v) => kurzText(String(v)) } },
   aufnahme: { kamera: { wort: 'Standpunkt', wert: (v) => (v === 'aktuell' ? 'der aktuelle' : kurzText(String(v))) } },
+  material: {
+    // A1425: die Wahl je Materialname, als Zahl. Die Namen stehen im Fenster «Materialien des Modells».
+    jeMaterial: { wort: 'Materialien beim Namen', wert: (v) => String(liesJeMaterial({ jeMaterial: v }).size || 'keine'), vorgabe: '' },
+  },
   materialTextur: {
     bibliothek: { wort: 'Material', wert: (v) => wort(String(v)) },
     massstab: { wort: 'Massstab', wert: (v) => `${zahl(Number(v))} m` },

@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import {
   farbWort,
+  liesJeMaterial,
   MATERIAL_VORGABEN,
   materialAusParams,
   paletteAusParams,
@@ -15,6 +16,7 @@ import { KInput, KNumberField, KSelect, KSlider, KTabs, KTooltip, meldeFehler } 
 import { useProject } from '../../state/project-store';
 import { grundlagenNachfuehren } from './vis-jobs';
 import { flaechenMuster, hell, MATERIAL_MUSTER, mische, VORSCHAUBILDER } from './knoten-neu-vorschau';
+import { MODELL_MATERIALIEN_KNOPF_H, ModellMaterialienKnopf } from './ModellMaterialien';
 import './knoten-neu.css';
 
 /*
@@ -41,8 +43,10 @@ function useSetze(graphId: string, nodeId: string) {
 
 // ── Oberfläche ─────────────────────────────────────────────────────────────
 
-/** Höhe der Zuordnung über dem Klapptext der Wandschichten: zwei Zeilen Kleinschrift. */
-export const OBERFLAECHE_ZUORDNUNG_H = 30;
+const ZUORDNUNG_SATZ_H = 30;
+/** Höhe über dem Klapptext der Wandschichten: zwei Zeilen Kleinschrift, darunter der Knopf zu den
+ *  Materialien des Modells (A1425). */
+export const OBERFLAECHE_ZUORDNUNG_H = ZUORDNUNG_SATZ_H + 4 + MODELL_MATERIALIEN_KNOPF_H;
 
 /** Was an den fünf Eingängen hängt — für einen Menschen, die Arten ohne Material «aus dem Modell». */
 export function oberflaecheZeile(graph: VisGraph, nodeId: string): { kurz: string; voll: string } {
@@ -55,7 +59,9 @@ export function oberflaecheZeile(graph: VisGraph, nodeId: string): { kurz: strin
   const gewaehlt = teile.filter((t) => t.material);
   const kurz =
     gewaehlt.length === 0
-      ? 'Alle Bauteile: aus dem Modell'
+      ? liesJeMaterial(graph.nodes.find((n) => n.id === nodeId)?.params).size > 0
+        ? 'Ohne eigene Wahl: aus dem Modell'
+        : 'Alle Bauteile: aus dem Modell'
       : gewaehlt.map((t) => `${t.label}: ${t.material}`).join(' · ');
   const voll = teile.map((t) => `${t.label}: ${t.material ?? 'aus dem Modell'}`).join(' · ') + ' — Türen zählen zu «Übrige».';
   return { kurz, voll };
@@ -64,11 +70,14 @@ export function oberflaecheZeile(graph: VisGraph, nodeId: string): { kurz: strin
 export function OberflaecheZuordnung({ graph, node }: { graph: VisGraph; node: VisNode }) {
   const z = oberflaecheZeile(graph, node.id);
   return (
-    <KTooltip text={z.voll} lage="unten">
-      <span tabIndex={0} className="vis-kn-satz vis-kn-zwei" data-testid="oberflaeche-zuordnung" style={{ height: OBERFLAECHE_ZUORDNUNG_H }}>
-        {z.kurz}
-      </span>
-    </KTooltip>
+    <>
+      <KTooltip text={z.voll} lage="unten">
+        <span tabIndex={0} className="vis-kn-satz vis-kn-zwei" data-testid="oberflaeche-zuordnung" style={{ height: ZUORDNUNG_SATZ_H, flex: 'none' }}>
+          {z.kurz}
+        </span>
+      </KTooltip>
+      <ModellMaterialienKnopf graph={graph} node={node} />
+    </>
   );
 }
 

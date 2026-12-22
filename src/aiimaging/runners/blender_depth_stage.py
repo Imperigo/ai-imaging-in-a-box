@@ -2379,6 +2379,7 @@ def _materialien_setzen(a, gelaende_namen=(), dateinamen=None) -> dict:
                         "objekte": 0, "gelaende": 0, "sichtbar": None}
                  for name, w in je_material.items()}
     anteile: dict = {}
+    genannt_je_art: dict = {}             # A1425: wie viele Bauteile einer Art ihr Material behalten
     datei_namen = wahl_modul.materialnamen(a.glb) if je_material else ()
 
     def gewaehlt(name):
@@ -2413,6 +2414,7 @@ def _materialien_setzen(a, gelaende_namen=(), dateinamen=None) -> dict:
         if art == wahl_modul.ART_GELAENDE:
             continue
         if genannt:
+            genannt_je_art[art] = genannt_je_art.get(art, 0) + 1
             anteile[obj.name] = _flaechenanteile(obj, beim_namen)
         if art not in arten and not genannt:
             continue
@@ -2470,6 +2472,7 @@ def _materialien_setzen(a, gelaende_namen=(), dateinamen=None) -> dict:
                        "Material ohne Art) — beides gewollt, kein Fehler")}
     if je_material:                       # ohne Wahl beim Namen bleibt der Bericht der bisherige
         befund["je_material"] = je_befund
+        befund["beim_namen_je_art"] = genannt_je_art
         befund["nicht_im_modell"] = sorted(n for n, e in je_befund.items()
                                            if not e["objekte"] and not e["gelaende"])
         # Nur am Gelände: Dort gilt keine Wahl, und das soll jemand sagen.
