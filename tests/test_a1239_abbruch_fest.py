@@ -435,14 +435,16 @@ def _spaehe_unlink(monkeypatch) -> list:
 
 
 def test_satz5_das_aufraeumen_der_teil_dateien_laeuft_mit_gesperrten_abbruchsignalen(monkeypatch, tmp_path):
-    teile = [tmp_path / "a.teil", tmp_path / "unter" / "b.teil"]
-    for t in teile:
+    teile = [tmp_path / "umgebung.sh.teil", tmp_path / "himmel" / f"{B.DATEIEN[1].datei}.teil"]
+    fremd = tmp_path / "himmel" / "plan.teil"   # A1393: gehört zu keinem Baustein und bleibt
+    for t in (*teile, fremd):
         t.parent.mkdir(exist_ok=True)
         t.write_bytes(b"x")
     gesehen = _spaehe_unlink(monkeypatch)
     vorher = _gesperrt()
     B._halbe_weg(tmp_path)
     assert [t.exists() for t in teile] == [False, False]
+    assert fremd.exists()
     assert len(gesehen) == 2 and all(set(ABBRUCH) <= g for g in gesehen), gesehen
     assert _gesperrt() == vorher, "die Sperre wird nach dem Aufräumen wieder aufgehoben"
 
@@ -715,14 +717,15 @@ def test_r2_ein_echtes_signal_im_lauf_laesst_keine_sperre_zurueck(monkeypatch, t
 
 def test_r2_eine_vorher_bestehende_sperre_bleibt_nach_dem_aufraeumen_bestehen(tmp_path):
     """G-A1239 M2: das Aufräumen stellt die Maske von vorher wieder her, es hebt keine fremde Sperre auf."""
-    (tmp_path / "a.teil").write_bytes(b"x")
+    (tmp_path / "umgebung.sh.teil").write_bytes(b"x")
+    (tmp_path / "plan.teil").write_bytes(b"x")   # A1393: fremd, bleibt
     vorher = signal.pthread_sigmask(signal.SIG_SETMASK, [signal.SIGHUP, signal.SIGUSR1])   # genau diese Maske
     try:
         B._halbe_weg(tmp_path)
         danach = _gesperrt()
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, vorher)
-    assert not (tmp_path / "a.teil").exists()
+    assert not (tmp_path / "umgebung.sh.teil").exists() and (tmp_path / "plan.teil").exists()
     assert danach == {signal.SIGHUP, signal.SIGUSR1}, f"die Maske nach dem Aufräumen ist nicht die von vorher: {danach}"
 
 
