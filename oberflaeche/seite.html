@@ -445,6 +445,7 @@ function zeichenFuer(bild) {
     // ENTSCHEID 70 (Blatt 16): Haus unter 20 % des Bildes. Aussehen wie «nicht gemessen».
     "nicht-beurteilbar": "nicht beurteilbar",
   }[bild.zeichen] || bild.zeichen;
+  if (bild.vorhanden === false) return feld("span", "zeichen " + bild.zeichen, "Bild fehlt");
   // DER ENTWURF IST NICHT GEMESSEN — und sagt, warum (Entscheid 30). Die Klasse
   // «nicht-gemessen» bleibt dran; das Blau kommt dazu, es ersetzt sie nicht.
   if (bild.entwurf === true) {
@@ -750,13 +751,23 @@ function bildrahmen(ordner, b) {
     bild.onerror = () => {
       bild.remove();
       rahmen.prepend(feld("div", "fehlt", "Das Bild liess sich nicht laden."));
+      // OHNE BILD KEIN URTEIL (A1361), auch wenn die Datei erst nach dem Laden der Seite ging.
+      const satz = "BILD NICHT GELADEN — ohne Bild gilt hier kein Urteil.";
+      rahmen.className = "rahmen nicht-gemessen";
+      rahmen.querySelector(".auflage").textContent = satz;
+      const karte = rahmen.closest(".bild");
+      if (karte && karte.dataset.bild === b.bild) {
+        karte.querySelectorAll(":scope > .zahl").forEach((e) => e.remove());
+        karte.querySelector(":scope > .satz").textContent = satz;
+        karte.querySelector(".kopf .zeichen").replaceWith(feld("span", "zeichen nicht-gemessen", "Bild nicht geladen"));
+      }
     };
     rahmen.append(bild);
   }
 
   // DIE AUFLAGE STEHT IMMER DA, auch am bestandenen Bild und auch an der Luecke.
   // Kein Abzeichen sieht aus wie kein Problem.
-  if (b.entwurf === true) rahmen.classList.add("entwurf");
+  if (b.entwurf === true && b.vorhanden !== false) rahmen.classList.add("entwurf");
   const zahl = zahlText(b.score, b.schwelle);
   const auflage = feld("div", "auflage", zeichenwort(b) +
     (zahl ? " · " + zahl.score + (zahl.schwelle ? " (Schwelle " + zahl.schwelle + ")" : "") : "") +
@@ -772,6 +783,7 @@ function bildrahmen(ordner, b) {
 }
 
 function zeichenwort(b) {
+  if (b.vorhanden === false) return "BILD FEHLT";
   if (b.entwurf === true) return "ENTWURF — NICHT GEPRÜFT";
   return {
     "bestanden": "GEPRÜFT",
@@ -934,7 +946,7 @@ function zeigeReihen(d, ziel) {
     const erste = liste[0].variantengruppe;
     ziel.append(feld("div", "satz",
       "Variantenreihe (" + (erste.art === "ebenen" ? "Ebenen" : "Startwerte") + ") · " +
-      liste.length + " von " + (erste.von || "?") + " Bildern da"));
+      liste.filter((b) => b.vorhanden !== false).length + " von " + (erste.von || "?") + " Bildern da"));
     const reihe = feld("div", "reihe");
     for (const b of liste) {
       const g = b.variantengruppe;
@@ -993,6 +1005,7 @@ function zeigeBilder(d) {
   const juengstes = juengstesBild(d.bilder);
   for (const b of d.bilder) {
     const karte = feld("div", "bild");
+    karte.dataset.bild = b.bild;
     const kopf = feld("div", "kopf");
     kopf.append(zeichenFuer(b));
     // DER EIGENE NAME VORN, DER DATEINAME DANEBEN — er bleibt die Spur zur Datei.
@@ -1033,8 +1046,8 @@ function zeigeBilder(d) {
       const wort = u === true ? "bestanden" : (u === false ? "durchgefallen" : "nicht gemessen");
       const block = feld("div", "basis");
       block.append(feld("div", null,
-        "Darunter liegt " + (b.basis.bild || "ein Bild") + " — dessen Geometrie ist " +
-        wort + "."));
+        "Darunter liegt " + (b.basis.bild || "ein Bild") + (b.basis.vorhanden === false
+          ? " — dieses Bild fehlt." : " — dessen Geometrie ist " + wort + ".")));
       if (b.basis.grund) block.append(feld("div", "satz", b.basis.grund));
       if (b.basis.herkunft) block.append(feld("div", "satz", "Zuordnung: " + b.basis.herkunft));
       karte.append(block);

@@ -256,6 +256,20 @@ def _png_direkt(pfad: Path) -> dict | None:
             "alpha": None, "direkt": True}
 
 
+def _bild_fehlt(wurzel: Path, name) -> str | None:
+    """Warum es zu diesem Eintrag keine Bilddatei in der Mappe gibt, oder ``None``."""
+    if not isinstance(name, str) or not name.strip():
+        return "der Eintrag nennt keine Bilddatei"
+    weg = Path(name)
+    try:
+        if (weg.is_absolute() or ".." in weg.parts
+                or not (wurzel / weg).resolve().is_relative_to(wurzel.resolve())):
+            return "die Bilddatei liegt nicht in der Mappe"
+        return None if (wurzel / weg).is_file() else "die Datei fehlt in der Mappe"
+    except (OSError, RuntimeError, ValueError):
+        return "die Datei lässt sich nicht lesen"
+
+
 def _bild_lesen(wurzel: Path, name) -> tuple[dict | None, str | None]:
     """``({breite, hoehe, kanaele, daten, alpha, direkt}, None)`` oder ``(None, satz)``.
 
@@ -264,17 +278,11 @@ def _bild_lesen(wurzel: Path, name) -> tuple[dict | None, str | None]:
     """
     from aiimaging import bildlesen  # noqa: PLC0415 – ortsgebunden wie in der übrigen Bildkette
 
-    if not isinstance(name, str) or not name.strip():
-        return None, "der Eintrag nennt keine Bilddatei"
-    weg = Path(name)
-    if weg.is_absolute() or ".." in weg.parts:
-        return None, "die Bilddatei liegt nicht in der Mappe"
-    pfad = wurzel / weg
+    fehlt = _bild_fehlt(wurzel, name)
+    if fehlt is not None:
+        return None, fehlt
+    pfad = wurzel / name
     try:
-        if not pfad.resolve().is_relative_to(wurzel.resolve()):
-            return None, "die Bilddatei liegt nicht in der Mappe"
-        if not pfad.is_file():
-            return None, "die Datei fehlt in der Mappe"
         direkt = _png_direkt(pfad)
         if direkt is not None:
             return direkt, None
@@ -382,16 +390,21 @@ def _bilder(projekt: dict) -> list:
     return list(bilder) if isinstance(bilder, list) else []
 
 
-def _deckblatt(projekt: dict) -> _Seite:
+def _deckblatt(projekt: dict, wurzel: Path) -> _Seite:
     from aiimaging import __version__  # noqa: PLC0415
 
     bilder = _bilder(projekt)
     zahl = {"bestanden": 0, "nicht bestanden": 0}
+    fehlen = 0
     for eintrag in bilder:
+        # OHNE BILD KEIN URTEIL (A1361): Ein fehlendes Bild zählt in keiner der beiden Zahlen.
+        if isinstance(eintrag, dict) and _bild_fehlt(wurzel, eintrag.get("bild")):
+            fehlen += 1
+            continue
         wort = _urteil(eintrag) if isinstance(eintrag, dict) else ""
         if wort in zahl:
             zahl[wort] += 1
-    rest = len(bilder) - zahl["bestanden"] - zahl["nicht bestanden"]
+    rest = len(bilder) - zahl["bestanden"] - zahl["nicht bestanden"] - fehlen
     seite = _Seite()
     seite.zeile(_kodiere("Prüfbericht"), fett=True, groesse=20, abstand=22)
     seite.luecke(10)
@@ -399,7 +412,8 @@ def _deckblatt(projekt: dict) -> _Seite:
     seite.luecke(8)
     seite.absatz(f"{len(bilder)} {'Bild' if len(bilder) == 1 else 'Bilder'}: "
                  f"{zahl['bestanden']} bestanden, {zahl['nicht bestanden']} nicht bestanden, "
-                 f"{rest} ohne Urteil.")
+                 f"{rest} ohne Urteil"
+                 + (f", {fehlen} ohne Bilddatei (Bild fehlt)." if fehlen else "."))
     nummer = (projekt.get("modell") or {}).get("fassung")
     seite.absatz(f"Modellfassung der Mappe: "
                  f"{nummer if isinstance(nummer, int) and nummer >= 1 else 1}.")
@@ -425,6 +439,7 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
                  groesse=14, abstand=18, hoechstens=2)
     seite.absatz(f"Datei: {_bildname(name)}", groesse=9, abstand=12, hoechstens=2)
 
+    fehlt = _bild_fehlt(wurzel, name)
     bild, warum = _bild_lesen(wurzel, name)
     if bild is not None:
         res = f"Im{index + 1}"
@@ -435,10 +450,15 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
         seite.absatz(f"Bild nicht lesbar: {warum}.", hoechstens=2)
     seite.luecke(8)
 
-    seite.zeile(_kodiere(f"Urteil: {_urteil(eintrag)}"), fett=True, groesse=12, abstand=16)
+    urteil, grund = _urteil(eintrag), _angabe(herkunft.get("grund"))
+    if fehlt and urteil in ("bestanden", "nicht bestanden"):
+        # Ohne Bild kein Urteil (A1361). «nicht gemessen» und «Entwurf» behaupten keines.
+        urteil = "Bild fehlt"
+        grund = "Liegt die Datei wieder an ihrem Ort, steht hier das frühere Urteil."
+    seite.zeile(_kodiere(f"Urteil: {urteil}"), fett=True, groesse=12, abstand=16)
     # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen) und Marke.
     frei = int((seite.platz() - 6 * _ZEILE - 30) // _ZEILE)
-    seite.absatz(f"Begründung: {_angabe(herkunft.get('grund'))}", hoechstens=max(1, frei))
+    seite.absatz(f"Begründung: {grund}", hoechstens=max(1, frei))
     seite.luecke(6)
     seite.zeile(_kodiere("Herkunft"), fett=True)
     seite.absatz(f"Modell: {_angabe(herkunft.get('backbone'))}", hoechstens=1)
@@ -466,7 +486,7 @@ def baue(projekt: dict, wurzel) -> bytes:
         raise BerichtError(f"Ein Projekt ist ein Wörterbuch — war {type(projekt).__name__}.")
     wurzel = Path(wurzel)
     bilder_res: dict[str, dict] = {}
-    seiten = [_deckblatt(projekt)]
+    seiten = [_deckblatt(projekt, wurzel)]
     for index, eintrag in enumerate(_bilder(projekt)):
         seiten.append(_bildseite(projekt, index, eintrag, wurzel, bilder_res))
 
