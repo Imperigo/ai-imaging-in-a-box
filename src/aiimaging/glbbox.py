@@ -1330,9 +1330,13 @@ def rahmungsbox(pfad, *, up_axis: str = "Y") -> dict:
         der Aufrufer nach der Szene wie bisher), ``nach`` ist ``"bauwerk"`` oder
         ``"szene"``, ``grund`` sagt warum. Nie eine Ausnahme: Eine unlesbare Datei heisst
         «nach der Szene», nicht «kein Bild».
+
+    Mit Z oben liest sie dieselbe Box über :func:`grundrissbox` (A1397); vorher rahmte die Kamera dort
+    immer das ganze Gelände. ``szene_ist_bauwerk`` steht weiter nur bei Y oben: Der Abholer schaltet
+    damit den Ausschnitt langer, flacher Bauten ein, und ohne Gelände soll sich bei Z oben nichts ändern.
     """
     try:
-        aus = bauwerksbox(pfad, up_axis=up_axis)
+        aus = grundrissbox(pfad, up_axis=up_axis)
     except Exception as fehler:                          # noqa: BLE001
         # Nur die Art des Fehlers, nicht sein Text: Der nennt den Pfad, und ein Pfad
         # dieser Maschine gehoert nicht in ein Ergebnis (Regel 3).
@@ -1345,7 +1349,7 @@ def rahmungsbox(pfad, *, up_axis: str = "Y") -> dict:
         return {"box": None, "nach": "szene",
                 "grund": f"Kein Bauwerk erkennbar: {aus.get('note') or 'ohne Angabe'}."}
     if not isinstance(schrumpf, (int, float)) or schrumpf < MINDEST_SCHRUMPFUNG:
-        return {"box": None, "nach": "szene", "szene_ist_bauwerk": True,
+        return {"box": None, "nach": "szene", "szene_ist_bauwerk": aus["up_axis"] == "Y",
                 "grund": (f"Die Bauwerksbox ist praktisch die Szene (Schrumpfung "
                           f"{schrumpf!r}) — die Namensregel fand kein Gelände.")}
     return {"box": box, "nach": "bauwerk",
