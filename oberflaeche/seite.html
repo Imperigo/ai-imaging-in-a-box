@@ -496,6 +496,10 @@ function liste(paare) {
 /** Ob es zu diesem Eintrag ein heiles Bild gibt (A1361, A1374). Ohne eines gilt kein Urteil. */
 function bildDa(b) { return b.vorhanden !== false && b.lesbar !== false; }
 
+/** Ob das Urteil der Mappe an diesem Bild nichts gilt: kein heiles Bild, oder die Datei ist
+ *  nicht mehr die, zu der es gehoert (A1369). */
+function urteilWeg(b) { return !bildDa(b) || b.geaendert === true; }
+
 // Die Fassung des Modells, das heute in der Mappe liegt (A1339).
 let heutigeFassung = null;
 
@@ -508,7 +512,7 @@ function istFrueher(b) {
 /** Zu welchem Modell das Bild gehoert, an jedem Bild. */
 function fassungssatz(b) {
   if (!b.modell_fassung) return "";
-  if (!bildDa(b)) return "Gehört zu Fassung " + b.modell_fassung + " des Modells.";
+  if (urteilWeg(b)) return "Gehört zu Fassung " + b.modell_fassung + " des Modells.";
   return istFrueher(b)
     ? "Gehört zu Fassung " + b.modell_fassung + " des Modells, geladen ist Fassung " +
       heutigeFassung + ". Das Urteil galt dem Modell von damals."
@@ -520,7 +524,7 @@ function fassungssatz(b) {
 
 /** Der Satz zum Urteil; bei einem frueheren Modell sagt er, fuer welches er gilt. */
 function urteilssatz(b) {
-  return istFrueher(b) && bildDa(b) ? "Für Fassung " + b.modell_fassung + ": " + b.satz : b.satz;
+  return istFrueher(b) && !urteilWeg(b) ? "Für Fassung " + b.modell_fassung + ": " + b.satz : b.satz;
 }
 
 /** DIE DREI ZEICHEN. Hier steht keine Bedingung darueber, OB etwas gemessen wurde —
@@ -535,6 +539,7 @@ function zeichenFuer(bild) {
   }[bild.zeichen] || bild.zeichen;
   if (!bildDa(bild)) return feld("span", "zeichen " + bild.zeichen,
                                  bild.vorhanden === false ? "Bild fehlt" : "Bild nicht lesbar");
+  if (bild.geaendert === true) return feld("span", "zeichen " + bild.zeichen, "Bild geändert");
   // DER ENTWURF IST NICHT GEMESSEN — und sagt, warum (Entscheid 30). Die Klasse
   // «nicht-gemessen» bleibt dran; das Blau kommt dazu, es ersetzt sie nicht.
   if (bild.entwurf === true) {
@@ -982,7 +987,7 @@ function bildweg(ordner, name) {
  *  Hier wird nichts entschieden: `zeichen`, `satz` und `vorhanden` kommen fertig vom
  *  Server, der sie aus der Bibliothek hat. Diese Funktion setzt sie nur hin. */
 function bildrahmen(ordner, b) {
-  const rahmen = feld("div", "rahmen " + (istFrueher(b) ? "frueher" : b.zeichen));
+  const rahmen = feld("div", "rahmen " + (istFrueher(b) && b.geaendert !== true ? "frueher" : b.zeichen));
 
   if (b.vorhanden === false) {
     rahmen.append(feld("div", "fehlt",
@@ -1028,7 +1033,7 @@ function bildrahmen(ordner, b) {
   const auflage = feld("div", "auflage", zeichenwort(b) +
     (zahl ? " · " + zahl.score + (zahl.schwelle ? " (Schwelle " + zahl.schwelle + ")" : "") : "") +
     " · " + b.satz);
-  if (istFrueher(b) && bildDa(b)) {
+  if (istFrueher(b) && !urteilWeg(b)) {
     auflage.append(feld("span", "zweit", "Geladen ist Fassung " + heutigeFassung +
                         ". Das Urteil galt dem Modell von damals."));
   }
@@ -1044,6 +1049,7 @@ function bildrahmen(ordner, b) {
 
 function zeichenwort(b) {
   if (!bildDa(b)) return b.vorhanden === false ? "BILD FEHLT" : "BILD NICHT LESBAR";
+  if (b.geaendert === true) return "BILD GEÄNDERT";
   // «GEPRÜFT» laese sich als Urteil ueber das Modell, das heute geladen ist (A1339).
   if (istFrueher(b)) return "GEHÖRT ZU FASSUNG " + b.modell_fassung;
   if (b.entwurf === true) return "ENTWURF — NICHT GEPRÜFT";
@@ -1320,7 +1326,8 @@ function zeigeBilder(d) {
       const block = feld("div", "basis");
       block.append(feld("div", null,
         "Darunter liegt " + (b.basis.bild || "ein Bild") + (b.basis.vorhanden === false
-          ? " — dieses Bild fehlt." : b.basis.lesbar === false ? " — dieses Bild ist nicht lesbar." : " — dessen Geometrie ist " + wort + ".")));
+          ? " — dieses Bild fehlt." : b.basis.lesbar === false ? " — dieses Bild ist nicht lesbar."
+          : b.basis.geaendert === true ? " — dieses Bild wurde geändert." : " — dessen Geometrie ist " + wort + ".")));
       if (b.basis.grund) block.append(feld("div", "satz", b.basis.grund));
       if (b.basis.herkunft) block.append(feld("div", "satz", "Zuordnung: " + b.basis.herkunft));
       karte.append(block);
