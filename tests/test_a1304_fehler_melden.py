@@ -250,6 +250,82 @@ def test_die_zeile_der_vorlage_liefert_den_selbsttest_ohne_benutzernamen(befehl,
         assert gesucht in r.stdout
 
 
+def _zeile(name: str) -> str:
+    zeile, = set(re.findall(r"visbox --selbsttest \|[^`\n]+",
+                            (WURZEL / name).read_text(encoding="utf-8")))
+    return zeile
+
+
+def _attrappe(ordner: Path, name: str, rumpf: str) -> None:
+    (ordner / name).write_text("#!/bin/sh\n" + rumpf + "\n", encoding="utf-8")
+    (ordner / name).chmod(0o755)
+
+
+MIT_ZEILE = [f".github/ISSUE_TEMPLATE/{n}" for n in FEHLER] + [f"docs/{n}" for n in ANLEITUNG]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="die Zeile der Vorlage ist für Linux und macOS")
+@pytest.mark.parametrize("name", MIT_ZEILE)
+def test_auch_ein_modellordner_auf_der_wechselplatte_nennt_keinen_namen(befehl, tmp_path, name):
+    """Linux hängt eine Wechselplatte unter dem Namen des Benutzers ein, ausserhalb des Heims."""
+    heim, eigene = tmp_path / "heim", tmp_path / "eigene"
+    platte = tmp_path / "media" / "erika.muster" / "Platte" / "modelle"
+    for o in (heim, eigene, platte):
+        o.mkdir(parents=True)
+    _attrappe(eigene, "id", "echo erika.muster")
+    env = {**_umgebung(befehl, heim), "AIIMAGING_MODELLE": str(platte)}
+    env["PATH"] = f"{eigene}{os.pathsep}{env['PATH']}"
+    roh = subprocess.run([str(befehl), "--selbsttest"], env=env, capture_output=True, text=True,
+                         timeout=120)
+    assert "/media/erika.muster/Platte" in roh.stdout, "sonst prüft das Folgende nichts"
+    r = subprocess.run(["sh", "-c", _zeile(name)], env=env, capture_output=True, text=True,
+                       timeout=120)
+    assert r.returncode == 0 and "erika" not in r.stdout + r.stderr
+    assert "/Platte/modelle" in r.stdout, "der Rest des Pfades ist die Auskunft und bleibt"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="die Zeile der Vorlage ist für Linux und macOS")
+@pytest.mark.parametrize("name", MIT_ZEILE)
+@pytest.mark.parametrize("roh, erwartet", [
+    ("/media/erika/Platte/m", "/media/<>/Platte/m"),
+    ("/run/media/erika/Platte/m", "/run/media/<>/Platte/m"),
+    ("/mnt/erika", "/mnt/<>"),
+    ("/mnt/erika (fehlt)", "/mnt/<> (fehlt)"),
+    ("/mnt/erika-platte/m und /mnt/erika/n", "/mnt/<>-platte/m und /mnt/<>/n"),
+    ("/mnt/erikas/m", "/mnt/<>s/m"),             # lieber einmal zu viel als ein Name zu wenig
+    ("/heim/erika/m", "~/m"),
+])
+def test_die_zeile_ersetzt_den_namen_an_jeder_stelle_eines_pfades(tmp_path, name, roh, erwartet):
+    _attrappe(tmp_path, "id", "echo erika")
+    _attrappe(tmp_path, "visbox", f"echo 'Modellordner: {roh}'")
+    env = {"HOME": "/heim/erika", "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["sh", "-c", _zeile(name)], env=env, capture_output=True, text=True, timeout=60)
+    platz = "<user>" if ".en." in name else "<nutzer>"
+    assert r.stdout == f"Modellordner: {erwartet.replace('<>', platz)}\n", r.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="die Zeile der Vorlage ist für Linux und macOS")
+@pytest.mark.parametrize("name", MIT_ZEILE)
+@pytest.mark.parametrize("wer", ["erika+m", "erika.m", "erika-m", "erika_m", "e(rika)", "1rika"])
+def test_auch_ein_name_mit_sonderzeichen_verschwindet(tmp_path, name, wer):
+    _attrappe(tmp_path, "id", f"echo '{wer}'")
+    _attrappe(tmp_path, "visbox", f"echo '/heim/{wer}/a /media/{wer}/b'")
+    env = {"HOME": f"/heim/{wer}", "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["sh", "-c", _zeile(name)], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and "rika" not in r.stdout and r.stdout.startswith("~/a /media/<")
+
+
+@pytest.mark.parametrize("name, satz", [
+    ("fehler.md", "nur die Ausgabe, nicht die Eingabezeile"),
+    ("fehler.en.md", "only the output, not the command line"),
+    ("FEHLER_MELDEN.md", "nur die Ausgabe, nicht die Eingabezeile"),
+    ("FEHLER_MELDEN.en.md", "only the output, not the command line")])
+def test_die_eingabezeile_bleibt_draussen(name, satz):
+    """Vor der Eingabe stehen in den meisten Konsolen Benutzer- und Rechnername."""
+    ordner = VORLAGEN if name in FEHLER else WURZEL / "docs"
+    assert satz in " ".join((ordner / name).read_text(encoding="utf-8").split())
+
+
 # --- Regel 3 und Schreibung -----------------------------------------------------------
 
 @pytest.mark.parametrize("pfad", [f".github/ISSUE_TEMPLATE/{n}" for n in FEHLER + WUNSCH + ("config.yml",)]
