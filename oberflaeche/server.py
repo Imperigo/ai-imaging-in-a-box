@@ -1733,11 +1733,75 @@ def _ueber_weiterleitung(koepfe) -> bool:
     return False
 
 
+# ============================================================ von welcher Seite kommt das? (A1288)
+#
+# EINE FREMDE WEBSEITE IM SELBEN BROWSER konnte bis zum 22.12.2026 an jeden POST schicken und
+# eine Bildrechnung oder eine Frage an Lot ausloesen. Lesen kann sie die Antwort nicht, aber
+# rechnen liess sie. Das Kennwort half nicht: Der Browser haengt die Anmeldung auch an den
+# fremden Aufruf. Woher er kommt, sagt der Browser selbst, in `Sec-Fetch-Site` und `Origin`;
+# eine Seite kann beide nicht faelschen. Die Mac-App, KosmoOrbit und die Werkzeuge schicken
+# keinen davon, fuer sie aendert sich nichts.
+
+def _alle_koepfe(koepfe, name: str) -> list[str]:
+    """Jeder Wert dieses Kopfs, ohne auf die Schreibung zu achten. Leer: Er fehlt.
+
+    Alle und nicht der erste: Zwei verschiedene ``Host`` sind keine Angabe, sondern eine Frage,
+    welcher gilt.
+    """
+    return [str(wert).strip() for kopf, wert in (koepfe.items() if koepfe is not None else ())
+            if kopf.lower() == name.lower() and wert is not None]
+
+
+def _ort(text: str, schema: str = "http") -> tuple[str, int] | None:
+    """``name[:anschluss]`` → ``(name, anschluss)``, sonst ``None``.
+
+    Ohne Anschluss gilt der des Schemas: Der Browser lässt 80 und 443 weg.
+    """
+    treffer = re.fullmatch(r"(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::([0-9]{1,5}))?", text.lower())
+    if treffer is None:
+        return None
+    return treffer[1], int(treffer[2] or (443 if schema == "https" else 80))
+
+
+def _von_fremder_seite(koepfe) -> bool:
+    """Sagt der Browser, dass eine andere Seite fragt? Fehlen beide Köpfe: nein.
+
+    Über Tailscale Serve steht in ``Host`` und ``Origin`` derselbe Name, die Weiterleitung
+    reicht ``Host`` unverändert durch. Verglichen wird darum nur mit ``Host``.
+    """
+    if any(wert.lower() not in ("same-origin", "none")
+           for wert in _alle_koepfe(koepfe, "Sec-Fetch-Site")):
+        return True
+    rechner = _alle_koepfe(koepfe, "Host")
+    for ursprung in _alle_koepfe(koepfe, "Origin"):
+        schema, _, ort = ursprung.lower().partition("://")
+        gefragt = _ort(rechner[0], schema) if len(rechner) == 1 else None
+        if schema not in ("http", "https") or gefragt is None or _ort(ort, schema) != gefragt:
+            return True
+    return False
+
+
+def _an_eigene_adresse(koepfe, eigene) -> bool:
+    """Steht im ``Host`` genau eine der eigenen Adressen? Der Anschluss zählt nicht mit.
+
+    **Gegen das Umbiegen eines Namens:** Lässt eine fremde Seite ihren eigenen Namen auf
+    ``127.0.0.1`` zeigen, hält der Browser unseren Server für ihren, und sie liest mit. In
+    ``Host`` steht dann immer noch ihr Name.
+    """
+    rechner = _alle_koepfe(koepfe, "Host")
+    ort = _ort(rechner[0]) if len(rechner) == 1 else None
+    return ort is not None and ort[0] in eigene
+
+
 class Flaeche(BaseHTTPRequestHandler):
     """Übersetzt Anfragen in Bibliotheksaufrufe. Mehr tut sie nicht."""
 
     ordner: Path | None = None
     kennwort: str | None = None
+    #: Unter welchen Namen dieser Server ohne Kennwort antwortet (A1288). Gesetzt in
+    #: :func:`baue_server`, dem einzigen Weg, auf dem :func:`main` einen Server baut; erst dort
+    #: steht die Adresse fest. ``None`` heisst: kein gebauter Server, nichts zu vergleichen.
+    eigene_adressen: frozenset | None = None
     #: Wohin die Aufträge der Knotenansicht kommen (siehe ``aiimaging.knotenweg``).
     ablage: Path | None = None
     #: Die offene Kopplung fuer das erste Verbinden, oder ``None``.
@@ -1831,11 +1895,31 @@ class Flaeche(BaseHTTPRequestHandler):
         #
         #     *Eine Adresse sagt, woher die Leitung kommt, nicht wer am anderen Ende sitzt.*
         weg = urllib.parse.urlparse(self.path).path
+        # DIE FREMDE SEITE ZUERST (A1288), vor Anmeldung und Kopplung: Auch die Wege, die ohne
+        # Kennwort offen sind, loesen etwas aus, und eine 401 oeffnete ihr ein Anmeldefenster.
+        if self.command == "POST" and _von_fremder_seite(self.headers):
+            self._fehler(f"Diese Anfrage kam von einer anderen Webseite. {NAME} nimmt Aufträge "
+                         f"nur von der eigenen Seite an: Öffne {NAME} in einem eigenen Tab und "
+                         f"starte dort.", 403)
+            return False
         # DAS HALLO VOR ALLEM ANDEREN (Entscheid 83, 13.10.2026): Es traegt kein Geheimnis
         # und keinen Rechnernamen, nur «hier ist ein Visbox-Heim-PC» — der Mac erkennt daran
         # bei der Suche, wen er vor sich hat, auch hinter einer Weiterleitung ohne Kennwort.
         if self.command == "GET" and weg == WEG_HALLO:
             return True
+        # OHNE KENNWORT NUR UNTER DER EIGENEN ADRESSE (A1288), auch beim Lesen. Das Hallo oben ist
+        # ausgenommen: Der Mac findet damit einen Heim-PC unter dessen Tailscale-Namen. Eine
+        # weitergeleitete Anfrage bekommt den Satz, der dort weiterhilft.
+        if (self.kennwort is None and self.eigene_adressen is not None
+                and not _an_eigene_adresse(self.headers, self.eigene_adressen)):
+            if _ueber_weiterleitung(self.headers):
+                self._fehler_weiterleitung()
+            else:
+                self._fehler(f"Unter dieser Adresse antwortet {NAME} ohne Kennwort nicht. Öffne "
+                             f"http://127.0.0.1:{self.server.server_address[1]} an dem Rechner, "
+                             f"auf dem {NAME} läuft, oder starte den Server mit "
+                             f"--kennwort-erzeugen.", 403)
+            return False
         # DER DIREKTE WEG DES IPAD ENDET (Entscheid 118a, 21.10.2026): Ein iPad spricht nur
         # noch ueber den Mac (dessen Vermittlung setzt `X-Geraet-Weg: mac`). Kommt es direkt,
         # bekommt es 410 mit dem Satz, was zu tun ist — vor Anmeldung und Kopplung, damit auch
@@ -1845,10 +1929,7 @@ class Flaeche(BaseHTTPRequestHandler):
             self._fehler(geraetebuch.SATZ_DIREKT_BEENDET, 410)
             return False
         if self.kennwort is None and _ueber_weiterleitung(self.headers):
-            self._fehler(
-                f"Diese Anfrage kam über eine Weiterleitung (z. B. Tailscale Serve). So ist "
-                f"{NAME} nur mit Kennwort erreichbar — den Server mit --kennwort-erzeugen "
-                f"starten und Benutzer und Kennwort aus seinem Fenster nehmen.", 403)
+            self._fehler_weiterleitung()
             return False
         if pruefe_anmeldung(self.headers.get("Authorization"), self.kennwort):
             # ANGEMELDET: Sagt die Anfrage, sie komme von einem iPad, steht das im Gerätebuch
@@ -1906,6 +1987,12 @@ class Flaeche(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(roh)
         return False
+
+    def _fehler_weiterleitung(self) -> None:
+        self._fehler(
+            f"Diese Anfrage kam über eine Weiterleitung (z. B. Tailscale Serve). So ist "
+            f"{NAME} nur mit Kennwort erreichbar — den Server mit --kennwort-erzeugen "
+            f"starten und Benutzer und Kennwort aus seinem Fenster nehmen.", 403)
 
     def _kopplung_gilt(self) -> bool:
         """Ob gerade eine Zahl gilt — nicht nur, ob es eine Kopplung gibt."""
@@ -3637,6 +3724,8 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
                    "modell_laden": None,
                    "modell_faden": None,
                    "kennwort": kennwort or None,
+                   # DIE EIGENEN NAMEN (A1288), wirksam nur ohne Kennwort.
+                   "eigene_adressen": frozenset({VORGABE_ADRESSE, "localhost", adresse}),
                    "kopplung_offen": kopplung_offen,
                    "ablage": Path(ablage) if ablage else None,
                    "sprachmodell": sprachmodell,
