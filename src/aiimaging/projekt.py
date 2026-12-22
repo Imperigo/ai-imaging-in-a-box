@@ -65,6 +65,7 @@ import json
 import math
 import os
 import re
+import stat
 import tempfile
 import unicodedata
 from contextlib import contextmanager
@@ -76,7 +77,7 @@ from aiimaging import einlass
 # nachzubauen hiesse, dieselbe Regel zweimal zu haben — und eine Regel, die an zwei
 # Stellen steht, ist an einer davon bereits veraltet. Der Import geht nur in diese
 # Richtung und holt eine reine Textfunktion; das Auftragswesen weiss von Projekten nichts.
-from aiimaging.auftrag import ohne_kennungen
+from aiimaging.auftrag import NUTZER_ERSATZ, ohne_kennungen
 
 __all__ = [
     "GLB_FEHLT", "GLB_GEAENDERT", "GLB_KEIN_ABDRUCK", "GLB_UNVERAENDERT",
@@ -321,8 +322,17 @@ def fingerabdruck(pfad, *, voll_bis_byte: int = VOLLE_PRUEFUNG_BIS_BYTE,
     return {"art": art, "groesse_byte": groesse, "summe": hasch.hexdigest()}
 
 
-def _modellstand(gespeichert: dict, jetzt: dict) -> tuple[str, str]:
-    """Vergleicht zwei Fingerabdrücke und sagt, was daraus folgt — als Satz."""
+def _modellstand(gespeichert: dict, jetzt: dict, angabe=None) -> tuple[str, str]:
+    """Vergleicht zwei Fingerabdrücke und sagt, was daraus folgt — als Satz.
+
+    ``angabe`` ist der Modellpfad, wie er in der Mappe steht. Trägt er den Platzhalter
+    ``<nutzer>``, hilft Warten nicht: Der Weg ist weg, und der Satz sagt, was zu tun ist (A1302).
+    """
+    if jetzt["groesse_byte"] is None and NUTZER_ERSATZ in str(angabe or ""):
+        return (MODELL_FEHLT,
+                "Der Weg zum Modell führt durch den Ordner eines Benutzers, dessen Name nicht "
+                "in der Mappe steht: Bitte das Modell neu wählen (am Modell-Knoten "
+                "«Andere Datei …»), alles andere in der Mappe bleibt gültig.")
     if jetzt["groesse_byte"] is None:
         return (MODELL_FEHLT,
                 "An diesem Pfad liegt keine Datei mehr. Das Projekt bleibt offen — was "
@@ -394,8 +404,10 @@ def pfad_fuer_die_mappe(pfad, wurzel) -> str:
        **dieses** Rechners ein. Der Preis: Umziehen mit der Mappe tut das Modell dann
        nicht mit — aber es lag auch vorher nicht neben ihr.
     3. **Absolut** — nur, wo keine der beiden trägt (ein anderes Laufwerk unter
-       Windows, das Modell nicht im Heimatordner). Dann greift die Säuberung wie bisher,
-       und das Projekt meldet beim Öffnen ehrlich, dass es das Modell nicht findet.
+       Windows, das Modell nicht im Heimatordner). Führt er durch den Ordner eines
+       Benutzers, greift die Säuberung wie bisher, und das Projekt meldet beim Öffnen
+       ehrlich, dass es das Modell nicht findet. Ein **geteilter** Ordner unter ``/home``
+       oder ``/Users`` bleibt seit A1302 stehen, siehe :func:`_saeubere_modellpfad`.
 
     Ohne feststellbares Heimatverzeichnis (``Path.home`` scheitert) gilt die bisherige
     Regel — relativ, sonst absolut.
@@ -749,7 +761,7 @@ def _speichere_gesperrt(projekt: dict, wurzel: Path, ziel: Path) -> Path:
     # ALTE MAPPEN BEKOMMEN IHREN ABDRUCK BEIM NAECHSTEN SPEICHERN (A0004) — nur, wenn keiner
     # da ist; ein vorhandener bleibt, sonst gaelte eine von Hand ersetzte glb ab hier als echt.
     glb_abdruck_nachtragen(projekt, wurzel)
-    gesaeubert, ersetzt = _saeubere(projekt)
+    gesaeubert, ersetzt = _saeubere_mappe(projekt, wurzel, ziel)
     gesaeubert["zuletzt_gespeichert"] = _jetzt()
     gesaeubert["regel3_ersetzt"] = ersetzt
     # HOCHGEZAEHLT WIRD AUF DEM, WAS AUF DER PLATTE LIEGT, nicht auf dem eigenen Stand.
@@ -776,6 +788,180 @@ def _speichere_gesperrt(projekt: dict, wurzel: Path, ziel: Path) -> Path:
     # naechste Versuch zaehlte von ihr aus eine zu weit.
     projekt["stand_nr"] = gesaeubert["stand_nr"]
     return ziel
+
+
+#: Ordner, die das Betriebssystem selbst für alle Benutzer anlegt (macOS, Windows).
+GETEILTE_ORDNER = ("shared", "public")
+
+#: Woran ein Heimordner zu erkennen ist, dessen Konto es auf diesem Rechner nicht gibt: eine
+#: alte Platte, ein eingehängtes Windows-Laufwerk, ein gelöschtes Konto.
+#: ``Library`` allein zählt nicht: So heisst im Büro auch der Ordner mit Texturen und Bauteilen.
+HEIMSPUREN = (".profile", ".bashrc", ".bash_profile", ".bash_history", ".bash_logout", ".zshrc",
+              ".zsh_history", ".ssh", ".config", ".cache", "Library/Preferences", "AppData",
+              "NTUSER.DAT")
+
+#: Der Ersatz-Besitzer eines Netzlaufwerks: Er heisst «hier unbekannt», nicht «niemand».
+ERSATZBESITZER = (65534, 4294967294)
+ERSATZNAMEN = ("nobody", "nfsnobody")
+
+
+def _hat_spur(pfad: Path) -> bool:
+    """Gibt es die Spur? Lässt sie sich nicht lesen, gilt sie als da (ein gesperrtes Heim)."""
+    try:
+        os.lstat(pfad)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _ist_geteilt(ordner: Path, ziel: Path) -> bool | None:
+    """Gehört ``ordner`` (der nach ``home`` oder ``Users``) **keinem** Benutzer? (A1302)
+
+    ``True``: geprüft, kein Benutzer. ``False``: der Ordner eines Benutzers. ``None``: kein
+    Beleg in die eine oder andere Richtung. Der Aufrufer lässt den Namen nur bei ``True``
+    stehen: *Im Zweifel fehlt das Modell, nie die Verschwiegenheit.*
+
+    **Warum nicht einfach «alles ausser dem eigenen Heim».** Dann stünde der Name jedes
+    anderen Benutzers dieses Rechners in der Mappe, sobald das Modell bei ihm liegt.
+    """
+    name = ordner.name.casefold()
+    if name in GETEILTE_ORDNER:
+        return True
+    if name == NUTZER_ERSATZ:
+        return False                       # eine Mappe von vorher: Der Name ist schon ersetzt
+    try:
+        import pwd
+    except ImportError:                    # Windows: kein Kontenverzeichnis, also kein Beleg
+        return None
+    eigene = {os.environ.get(v, "").casefold() for v in ("USER", "LOGNAME", "USERNAME")}
+    try:
+        eigene.add(Path.home().name.casefold())
+    except (RuntimeError, KeyError, OSError):
+        pass
+    if name in eigene:
+        return False
+    # DIREKT GEFRAGT UND NICHT NUR AUFGEZAEHLT: Ein Verzeichnisdienst zaehlt seine Konten oft
+    # nicht auf, beantwortet aber die Frage nach einem einzelnen.
+    for frage in {ordner.name, name}:
+        try:
+            pwd.getpwnam(frage)
+            return False
+        except (KeyError, ValueError):
+            pass
+    for konto in pwd.getpwall():
+        heim = Path(konto.pw_dir)
+        if konto.pw_name.casefold() == name or heim == ordner:
+            return False
+        if heim.is_relative_to(ordner) and ziel.is_relative_to(heim):
+            return False                   # /home/<firma>/<name>
+    try:
+        zustand = ordner.stat()
+        oben = ordner.parent.stat()
+    except OSError:
+        return None                        # nicht verbunden oder nicht lesbar
+    if any(_hat_spur(ordner / spur) for spur in HEIMSPUREN):
+        return False
+    try:
+        besitzer = pwd.getpwuid(zustand.st_uid)
+        if Path(besitzer.pw_dir) == ordner:
+            return False
+        if zustand.st_uid in ERSATZBESITZER or besitzer.pw_name in ERSATZNAMEN:
+            return None
+    except KeyError:
+        return None                        # Besitzer unbekannt: vielleicht ein geloeschtes Konto
+    if ordner.parent in (Path("/home"), Path("/Users")):
+        return True                        # hier kennt der Rechner jeden Heimordner
+    # ANDERSWO (eingehaengte Platte, Netzlaufwerk) kennt er sie nicht. Dort braucht es einen
+    # Beleg: das Bit fuer einen Gruppen- oder Sammelordner. Schreibrecht fuer alle oder root
+    # als Besitzer genuegt NICHT, so zeigt ein Netzlaufwerk auch jeden Heimordner.
+    if zustand.st_mode & stat.S_ISVTX:
+        return True
+    # DAS GRUPPEN-BIT ERBT SICH: Traegt es der Ordner darueber, bekommt es jeder neue
+    # Heimordner von selbst. Es zaehlt nur, wenn es hier gesetzt wurde und die Gruppe schreibt.
+    gesetzt = zustand.st_mode & stat.S_ISGID and not oben.st_mode & stat.S_ISGID
+    return True if gesetzt and zustand.st_mode & stat.S_IWGRP else None
+
+
+def _saeubere_modellpfad(text, wurzel: Path, schon_dort=frozenset()):
+    """Wie :func:`_saeubere`, aber ein **geteilter** Ordner behält seinen Namen (A1302).
+
+    Der Anlass: Ein Modell in der Büroablage unter ``/home/<ablage>/`` oder in
+    ``Shared`` unter ``/Users`` galt nach dem Speichern als fehlend, weil die Säuberung jeden Ordner an
+    dieser Stelle für einen Benutzer hält.
+
+    ``schon_dort`` sind die Modellpfade, die bereits in der Datei stehen. Ist die Ablage gerade
+    nicht verbunden, lässt sich nichts prüfen; dann bleibt ein **relativer** Weg stehen, denn so
+    schreibt ihn nur die Visbox, nachdem sie ihn geprüft hat. Ein voller Pfad kommt von
+    anderswo, und ein Ordner, der da ist, wird immer neu geprüft.
+    """
+    if not isinstance(text, str):
+        return _saeubere(text)
+    sauber, anzahl = ohne_kennungen(text)
+    if not anzahl:
+        return text, 0
+    try:
+        wurzel = wurzel.resolve()
+        weg = Path(os.path.normpath(wurzel / loese_pfad(text, wurzel)))
+    except (OSError, RuntimeError, ValueError):
+        return sauber, anzahl
+    geprueft_dort = text in schon_dort and not os.path.isabs(text)
+
+    def darf_stehen(ordner: Path) -> bool:
+        urteil = _ist_geteilt(ordner, weg)
+        return bool(urteil or (urteil is None and geprueft_dort and not os.path.exists(ordner)))
+
+    # SCHRITT FUER SCHRITT DURCH DEN TEXT, auch ueber «..» hinweg: Ein Umweg durch ein fremdes
+    # Heim nennt dessen Namen, obwohl der Weg am Ende nicht hindurchfuehrt. Verweise sind hier
+    # schon aufgeloest (`_relativ`): Zeigt einer zu einem Benutzer, steht dessen Ordner im Text.
+    teile = text.split("/")
+    ort = Path("/") if text.startswith("/") else wurzel
+    anzahl = 0
+    for i, teil in enumerate(teile):
+        if teil in ("", "."):
+            continue
+        if teil == "..":
+            ort = ort.parent
+            continue
+        darin = ort.name in ("home", "Users")
+        ort = ort / teil
+        ist_ordner = i < len(teile) - 1 or os.path.isdir(ort)
+        if darin and ist_ordner and not darf_stehen(ort):
+            # DER GANZE ORDNERNAME, nicht nur sein Anfang: `ohne_kennungen` liest in freiem
+            # Text bis zum Leerzeichen und liesse von «Vor Nach» den Nachnamen stehen.
+            teile[i], n = NUTZER_ERSATZ, 1
+        else:
+            teile[i], n = ohne_kennungen(teil)   # ein Windows-Pfad ist hier ein einziger Teil
+        anzahl += n
+    return "/".join(teile), anzahl
+
+
+def _modellpfade(projekt: dict):
+    """Die Stellen der Mappe, an denen ein Modellpfad steht: ``(Wörterbuch, Schlüssel)``.
+
+    ``import.glb`` gehört dazu: Eine glb wird nicht umgewandelt, sondern durchgereicht, und
+    dann ist es derselbe Pfad noch einmal.
+    """
+    fassungen = projekt.get("modell_fassungen")
+    stellen = [(projekt.get("modell"), "pfad"), (projekt.get("import"), "glb")]
+    stellen += [(f, "pfad") for f in (fassungen if isinstance(fassungen, list) else [])]
+    return [(d, k) for d, k in stellen if isinstance(d, dict) and d.get(k)]
+
+
+def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]:
+    """Die ganze Mappe säubern: alles über :func:`_saeubere`, die Modellpfade für sich."""
+    gesaeubert, ersetzt = _saeubere(projekt)
+    try:
+        alt = json.loads(ziel.read_text(encoding="utf-8"))
+        schon_dort = {d[k] for d, k in _modellpfade(alt) if isinstance(d[k], str)}
+    except (OSError, ValueError, AttributeError):
+        schon_dort = set()
+    for (vorher, k), (nachher, _) in zip(_modellpfade(projekt), _modellpfade(gesaeubert)):
+        ersetzt -= _saeubere(vorher[k])[1]
+        nachher[k], anzahl = _saeubere_modellpfad(vorher[k], wurzel, schon_dort)
+        ersetzt += anzahl
+    return gesaeubert, ersetzt
 
 
 def _saeubere(wert):
@@ -842,7 +1028,8 @@ def oeffne(wurzel) -> dict:
 
     modell = projekt.get("modell") or {}
     stand, grund = _modellstand(modell.get("abdruck") or {},
-                                fingerabdruck(loese_pfad(modell.get("pfad"), wurzel)))
+                                fingerabdruck(loese_pfad(modell.get("pfad"), wurzel)),
+                                modell.get("pfad"))
     return {"projekt": projekt, "modell_stand": stand, "modell_grund": grund, "pfad": pfad}
 
 
