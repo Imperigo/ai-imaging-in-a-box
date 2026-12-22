@@ -1,14 +1,17 @@
 import { lazy, Suspense, useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { exportGlb, type KosmoDoc } from '@kosmo/kernel';
-import { KButton, KWarteOrt } from '@kosmo/ui';
+import { KButton, KDialog, KWarteOrt } from '@kosmo/ui';
 import { useProject } from '../../state/project-store';
 import {
   abonniereModellLaden,
+  beantworteModellFrage,
   ladeModellDatei,
   modellLadeStand,
   szeneZeile,
   szeneZeileGlb,
+  type ModellAntwort,
+  type ModellFrage,
   type ModellLadeZustand,
 } from './modell-laden';
 import './modell-knoten-3d.css';
@@ -96,6 +99,61 @@ function ModellFenster({ hatModell, schluessel, knotenZoom }: { hatModell: boole
             <Suspense fallback={null}>
               <ModellVorschau3dGross glb={glb} onClose={() => setGross(false)} />
             </Suspense>,
+            document.body,
+          )
+        : null}
+    </>
+  );
+}
+
+/**
+ * Die Rückfrage «Dasselbe Projekt?» (A1339, Visbox): dieselben drei Knöpfe wie auf der Web-Seite.
+ * Als Dialog in Bildschirmgrösse, denn die Knotenansicht öffnet oft so klein, dass im Knoten niemand
+ * etwas liest. Schliessen ist keine Antwort: Der Knoten zeigt dann den Satz und «Antworten …».
+ */
+function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
+  const [offen, setOffen] = useState(true);
+  const wahl: [ModellAntwort, string][] = [
+    ['neue_fassung', `Neue Fassung ${frage.fassung} von «${frage.mappe}»`],
+    ['neue_mappe', `Neue Mappe «${frage.neueMappe}»`],
+    ['nichts', 'Nichts ändern'],
+  ];
+  return (
+    <>
+      <KButton
+        size="sm"
+        tone="accent"
+        data-testid="modell-frage-oeffnen"
+        onClick={() => setOffen(true)}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="vis-modell-knopf"
+      >
+        Antworten …
+      </KButton>
+      {offen && typeof document !== 'undefined'
+        ? createPortal(
+            <KDialog titel="Dasselbe Projekt?" onClose={() => setOffen(false)} data-testid="modell-frage">
+              <p style={{ margin: 0, overflowWrap: 'anywhere' }}>
+                Du hast «{frage.datei}» geladen. In der Mappe «{frage.mappe}» liegt schon eine Datei dieses
+                Namens mit anderem Inhalt. Noch ist nichts geändert.
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '16px 0' }}>
+                {wahl.map(([antwort, wort]) => (
+                  <KButton
+                    key={antwort}
+                    data-testid={`modell-antwort-${antwort}`}
+                    onClick={() => void beantworteModellFrage(antwort)}
+                    style={{ height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                  >
+                    {wort}
+                  </KButton>
+                ))}
+              </div>
+              <p style={{ margin: 0, overflowWrap: 'anywhere', color: 'var(--k-ink-soft)' }}>
+                Neue Fassung: Prompt und Standpunkt gelten weiter, die bisherigen Bilder bleiben und zeigen das
+                bisherige Modell. Neue Mappe: «{frage.neueMappe}» beginnt leer, «{frage.mappe}» bleibt, wie sie ist.
+              </p>
+            </KDialog>,
             document.body,
           )
         : null}
@@ -226,6 +284,7 @@ export function ModellKnotenKoerper({
           <div className="vis-modell-satz vis-modell-satz--fehler" role="alert" data-testid="modell-satz" title={zustand.satz}>
             {zustand.satz}
           </div>
+          {zustand.frage ? <ModellRueckfrage frage={zustand.frage} /> : null}
           {/* A0266: der Knopf direkt unter dem Satz, vor dem vorigen Modell und seinem 3D-Fenster. */}
           {knopf('Andere Datei …')}
           {/* KV-STARTGRAPH: das vorige Modell gilt weiter — der Knoten sagt es. */}

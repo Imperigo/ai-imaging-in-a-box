@@ -81,6 +81,10 @@
                     border-style: dashed; }
   /* NICHT BEURTEILBAR (Entscheid 70, Blatt 16): Ton und Strich wie «nicht gemessen» —
      beide sind kein Urteil. Getrennt sind sie nur durch das Wort. */
+  /* FRUEHERE FASSUNG (A1339): Das Urteil galt einem anderen Modell, darum keine Farbe. */
+  .frueher { color: var(--leise); border-color: var(--leise); }
+  .rahmen.frueher { border-color: var(--leise); }
+  .rahmen.frueher .auflage { color: var(--leise); }
   .nicht-beurteilbar { color: var(--ungemessen); border-color: var(--ungemessen);
                        border-style: dashed; }
 
@@ -316,6 +320,8 @@
 </header>
 
 <main>
+  <!-- GLEICHER NAME, ANDERER INHALT (A1339): die offene Rueckfrage, sonst nicht zu sehen. -->
+  <section id="modellfrage" style="grid-column: 1 / -1" aria-live="polite" hidden></section>
   <section>
     <h2>Modell</h2>
     <div id="modell" class="leise">Hier steht das Modell der offenen Mappe.</div>
@@ -438,6 +444,33 @@ function liste(paare) {
 /** Ob es zu diesem Eintrag ein heiles Bild gibt (A1361, A1374). Ohne eines gilt kein Urteil. */
 function bildDa(b) { return b.vorhanden !== false && b.lesbar !== false; }
 
+// Die Fassung des Modells, das heute in der Mappe liegt (A1339).
+let heutigeFassung = null;
+
+/** Gehoert das Bild zu einem Modell, das inzwischen ersetzt ist? */
+function istFrueher(b) {
+  return !!b.modell_fassung && !!heutigeFassung && b.modell_fassung !== heutigeFassung &&
+    !b.modell_gleich;
+}
+
+/** Zu welchem Modell das Bild gehoert, an jedem Bild. */
+function fassungssatz(b) {
+  if (!b.modell_fassung) return "";
+  if (!bildDa(b)) return "Gehört zu Fassung " + b.modell_fassung + " des Modells.";
+  return istFrueher(b)
+    ? "Gehört zu Fassung " + b.modell_fassung + " des Modells, geladen ist Fassung " +
+      heutigeFassung + ". Das Urteil galt dem Modell von damals."
+    : heutigeFassung && b.modell_fassung !== heutigeFassung
+      ? "Gehört zu Fassung " + b.modell_fassung + " des Modells. Die geladene Fassung " +
+        heutigeFassung + " ist dieselbe Datei, das Urteil gilt weiter."
+      : "Gehört zu Fassung " + b.modell_fassung + " des Modells, sie ist geladen.";
+}
+
+/** Der Satz zum Urteil; bei einem frueheren Modell sagt er, fuer welches er gilt. */
+function urteilssatz(b) {
+  return istFrueher(b) && bildDa(b) ? "Für Fassung " + b.modell_fassung + ": " + b.satz : b.satz;
+}
+
 /** DIE DREI ZEICHEN. Hier steht keine Bedingung darueber, OB etwas gemessen wurde —
  *  das hat der Server aus der Bibliothek geholt. Hier wird nur angezeigt. */
 function zeichenFuer(bild) {
@@ -458,6 +491,10 @@ function zeichenFuer(bild) {
   // FARBE, WORT UND ZAHL (Entscheid 16). Die Zahl steht nur da, wo die Pruefung eine
   // geliefert hat — ein fehlender Wert bleibt fehlend und wird nicht zu 0.
   const zahl = zahlText(bild.score, bild.schwelle);
+  if (istFrueher(bild)) {
+    return feld("span", "zeichen frueher", "zu Fassung " + bild.modell_fassung + " · " +
+                beschriftung + (zahl ? " · " + zahl.score : ""));
+  }
   return feld("span", "zeichen " + bild.zeichen,
               beschriftung + (zahl ? " · " + zahl.score : ""));
 }
@@ -498,6 +535,7 @@ function zeigeModell(d) {
   ziel.append(liste([
     ["Projekt", d.name],
     ["Datei", d.modell.pfad],
+    ["Fassung", d.modell.fassung],
     ["Format", d.modell.einlass.format || d["import"].format],
     ["Weg herein", d["import"].weg],
     ["Hochachse", d["import"].hochachse_steht_fest
@@ -736,7 +774,7 @@ function bildweg(ordner, name) {
  *  Hier wird nichts entschieden: `zeichen`, `satz` und `vorhanden` kommen fertig vom
  *  Server, der sie aus der Bibliothek hat. Diese Funktion setzt sie nur hin. */
 function bildrahmen(ordner, b) {
-  const rahmen = feld("div", "rahmen " + b.zeichen);
+  const rahmen = feld("div", "rahmen " + (istFrueher(b) ? "frueher" : b.zeichen));
 
   if (b.vorhanden === false) {
     rahmen.append(feld("div", "fehlt",
@@ -765,7 +803,9 @@ function bildrahmen(ordner, b) {
       const karte = rahmen.closest(".bild");
       if (karte && karte.dataset.bild === b.bild) {
         karte.querySelectorAll(":scope > .zahl").forEach((e) => e.remove());
-        karte.querySelector(":scope > .satz").textContent = satz;
+        karte.querySelector(":scope > .satz:not(.fassung)").textContent = satz;
+        const fassung = karte.querySelector(":scope > .fassung");
+        if (fassung) fassung.textContent = fassungssatz({...b, lesbar: false});
         karte.querySelector(".kopf .zeichen").replaceWith(feld("span", "zeichen nicht-gemessen", "Bild nicht geladen"));
       }
     };
@@ -774,11 +814,16 @@ function bildrahmen(ordner, b) {
 
   // DIE AUFLAGE STEHT IMMER DA, auch am bestandenen Bild und auch an der Luecke.
   // Kein Abzeichen sieht aus wie kein Problem.
-  if (b.entwurf === true && bildDa(b)) rahmen.classList.add("entwurf");
+  if (b.entwurf === true && bildDa(b) && !istFrueher(b)) rahmen.classList.add("entwurf");
+  b = {...b, satz: urteilssatz(b)};
   const zahl = zahlText(b.score, b.schwelle);
   const auflage = feld("div", "auflage", zeichenwort(b) +
     (zahl ? " · " + zahl.score + (zahl.schwelle ? " (Schwelle " + zahl.schwelle + ")" : "") : "") +
     " · " + b.satz);
+  if (istFrueher(b) && bildDa(b)) {
+    auflage.append(feld("span", "zweit", "Geladen ist Fassung " + heutigeFassung +
+                        ". Das Urteil galt dem Modell von damals."));
+  }
   // UND DER HINWEIS, DASS DIE SKIZZE NICHT ANKAM, AUF DEM BILD — nicht nur in der Karte.
   // Wer das Bild weiterreicht, reicht sonst ein Text-zu-Bild-Ergebnis als Bearbeitung
   // seiner Zeichnung weiter.
@@ -791,6 +836,8 @@ function bildrahmen(ordner, b) {
 
 function zeichenwort(b) {
   if (!bildDa(b)) return b.vorhanden === false ? "BILD FEHLT" : "BILD NICHT LESBAR";
+  // «GEPRÜFT» laese sich als Urteil ueber das Modell, das heute geladen ist (A1339).
+  if (istFrueher(b)) return "GEHÖRT ZU FASSUNG " + b.modell_fassung;
   if (b.entwurf === true) return "ENTWURF — NICHT GEPRÜFT";
   return {
     "bestanden": "GEPRÜFT",
@@ -1026,7 +1073,8 @@ function zeigeBilder(d) {
     karte.append(kopf);
     // DER SATZ STEHT IMMER DA, auch beim bestandenen Bild. Eine Zahl ohne ihre Bedingung
     // ist keine Auskunft — und ein Abzeichen ohne Satz ist eine Zahl ohne Bedingung.
-    karte.append(feld("div", "satz", b.satz));
+    if (b.modell_fassung) karte.append(feld("div", "satz fassung", fassungssatz(b)));
+    karte.append(feld("div", "satz", urteilssatz(b)));
     const zahl = zahlText(b.score, b.schwelle);
     if (zahl) {
       karte.append(feld("div", "satz zahl",
@@ -1244,6 +1292,7 @@ async function laden(verlangt) {
     offeneMappe = ordner || d.ordner || "";
     offenerOrdner = d.ordner || null;
     geseheneEinstellungen = d.einstellungen || {};
+    heutigeFassung = d.modell.fassung || null;
     // Der Satz zum letzten Lauf nennt seine Mappe, sobald eine andere offen ist (A1291).
     if (letzterStand && !letzterStand.laeuft) zeigeLauf(letzterStand);
     zeigeRechnen();
@@ -2058,6 +2107,86 @@ $("knoten").addEventListener("click", (e) => {
 $("ordner").addEventListener("keydown", (e) => { if (e.key === "Enter") oeffnen(); });
 $("ordner").addEventListener("input", zeigeOrdnerhinweis);
 // Beim Start einmal fragen: Wer mit einer Mappe gestartet hat, soll nicht erst klicken.
+// ══════════════════════════════════════════════════════════════════════════════════
+// Gleicher Name, anderer Inhalt (A1339)
+//
+// Geladen wird in der Knotenansicht. Kennt sie die Datei unter diesem Namen mit anderem Inhalt,
+// aendert der Server nichts und fragt; hier stehen die Knoepfe dazu. Nachgesehen wird beim
+// Oeffnen und sooft dieses Fenster wieder nach vorn kommt.
+// ══════════════════════════════════════════════════════════════════════════════════
+
+async function modellfrageHolen() {
+  try {
+    const antwort = await fetch("/knoten/modell-laden");
+    const d = await antwort.json();
+    zeigeModellfrage(d.rueckfrage || null);
+    return d.laden || null;
+  } catch (f) { return null; }     // der Kopf der Seite sagt schon, wenn der Dienst fehlt
+}
+
+function zeigeModellfrage(f) {
+  const ziel = $("modellfrage");
+  if (f && ziel.dataset.kennung === f.kennung) return;
+  ziel.dataset.kennung = f ? f.kennung : "";
+  ziel.hidden = !f;
+  ziel.replaceChildren();
+  if (!f) return;
+  ziel.append(feld("h2", null, "Dasselbe Projekt?"));
+  ziel.append(feld("div", "meldung", "Du hast «" + f.datei + "» geladen" +
+    (f.am_mac ? ", am Mac in der Mappe «" + f.am_mac + "»" : "") + ". In der Mappe «" + f.mappe +
+    "» liegt schon eine Datei dieses Namens mit anderem Inhalt. Noch ist nichts geändert."));
+  const zeile = feld("div", "knopfzeile");
+  const satz = feld("div", "satz",
+    "Neue Fassung: Prompt und Standpunkt gelten weiter, die bisherigen Bilder bleiben und zeigen das bisherige Modell. " +
+    "Neue Mappe: «" + f.neue_mappe + "» beginnt leer, «" + f.mappe + "» bleibt, wie sie ist." +
+    (f.am_mac ? " Der Mac holt die neue Fassung, sobald du die Mappe dort wieder öffnest." : ""));
+  for (const [wort, antwort] of [["Neue Fassung " + f.fassung + " von «" + f.mappe + "»", "neue_fassung"],
+                                 ["Neue Mappe «" + f.neue_mappe + "»", "neue_mappe"],
+                                 ["Nichts ändern", "nichts"]]) {
+    const knopf = feld("button", null, wort);
+    knopf.type = "button";
+    knopf.dataset.antwort = antwort;
+    knopf.addEventListener("click", () => modellfrageAntworten(f, antwort, zeile, satz));
+    zeile.append(knopf);
+  }
+  ziel.append(zeile, satz);
+}
+
+async function modellfrageAntworten(f, antwort, zeile, satz) {
+  const sperre = (zu) => { for (const k of zeile.querySelectorAll("button")) k.disabled = zu; };
+  sperre(true);
+  try {
+    const a = await fetch("/knoten/modell-laden?kennung=" + encodeURIComponent(f.kennung) +
+                          "&antwort=" + antwort, {method: "POST"});
+    const d = await a.json();
+    if (d.fehler) { satz.textContent = d.fehler; sperre(false); return; }
+    if (antwort === "nichts") { zeigeModellfrage(null); return; }
+    let stand = d.laden;
+    const kennung = stand.kennung;
+    while (stand && stand.kennung === kennung && stand.stand === "laeuft") {
+      satz.textContent = stand.satz;
+      await new Promise((weiter) => setTimeout(weiter, 500));
+      stand = (await (await fetch("/knoten/modell-laden")).json()).laden;
+    }
+    if (!stand || stand.kennung !== kennung || stand.stand !== "geladen") {
+      satz.textContent = stand && stand.kennung === kennung ? stand.satz
+        : "Inzwischen wurde eine andere Datei geladen.";
+      return;                      // die Knoepfe bleiben gesperrt: Diese Frage ist beantwortet
+    }
+    zeigeModellfrage(null);
+    // Die Mappe ist jetzt die zuletzt geoeffnete; leer gefragt zeigt der Server sie.
+    $("ordner").value = "";
+    await laden("");
+    $("stand").textContent = stand.satz;
+  } catch (fehler) {
+    satz.textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + fehler;
+    sperre(false);
+  }
+}
+globalThis.addEventListener?.("focus", modellfrageHolen);
+document.addEventListener?.("visibilitychange", () => { if (!document.hidden) modellfrageHolen(); });
+modellfrageHolen();
+
 laden();
 // UND EINMAL NACHSEHEN, OB SCHON EINER LAEUFT — siehe `fortschrittHolen`.
 fortschrittHolen();
