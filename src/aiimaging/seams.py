@@ -35,6 +35,8 @@ installiert ist; mit ihm lässt sich die Aufrufkonstruktion überall testen.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
 import shutil
@@ -64,6 +66,8 @@ class SeamError(RuntimeError):
 
 
 def _default_starte(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+    if len(cmd) > 1 and cmd[1] == str(IFC_RUNNER):      # mit Wache (A1383)
+        return _starte_beaufsichtigt(cmd, timeout)
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
@@ -155,18 +159,37 @@ ZEITFAKTOR_ENV = "AIIMAGING_ZEITFAKTOR"
 #: die dort ohne Ansage ankaeme.
 ZEITFAKTOR_VORGABE = 1.0
 
-#: Gesamtfrist der beiden IFC-Laeufe, in Sekunden. **GESETZT, nicht gemessen.**
-#:
-#: Die Zahl steht seit dem ersten Entwurf dieser Datei als Vorgabewert in der Signatur.
-#: Nachgesehen am 18.09.2026: keine Messung in `docs/`, keine im Kommentar, kein Auftrag,
-#: der sie geeicht haette. Sie ist damit eine Schaetzung von der schnellen Maschine.
-#:
-#: **Sie ist auch die heiklere der beiden Gesamtfristen**, denn hinter ihr steht *keine*
-#: Stillstandswache: Der IFC-Runner schreibt seinen Bericht erst am Ende, waehrend des
-#: Laufs gibt es nichts, was nachweislich waechst. Ohne Gesamtfrist waere ein haengender
-#: `ifcopenshell`-Prozess durch nichts begrenzt — darum ist `None` hier abgewiesen und
-#: nicht erlaubt (fail-closed), und darum ist der Faktor der Weg fuer ein langsames Geraet.
-GESAMTFRIST_IFC_S = 300
+#: Wie lange bei einer IFC-Umwandlung **nichts** wachsen darf, in Sekunden (A1383).
+#: **GESETZT, an einer Messung ausgerichtet:** Der langsamste gemessene Lauf (Heim-PC,
+#: 22.12.2026, 340 MB, 4,3 Mio. Dreiecke) dauerte **im Ganzen** 446 s. Selbst wenn er vom
+#: Oeffnen bis zum Schreiben kein einziges Bauteil gemeldet haette, bliebe er unter dieser
+#: Zahl. Ein langsameres Geraet streckt die Zahl ueber :data:`ZEITFAKTOR_ENV`.
+STILLSTAND_IFC_S = 600
+
+#: Wie lange das Oeffnen der Datei oder das Schreiben der glb **je** dauern darf. In diesen zwei
+#: Schritten zaehlt der Umwandler keine Bauteile; Stille heisst dort nicht, dass er steht. Ganz
+#: ohne Riegel hinge ein Lauf, der schon beim Oeffnen steckt, bis zur Obergrenze. **GESETZT.**
+STILLER_SCHRITT_IFC_S = 3600
+
+#: Gesamtfrist eines IFC-Laufs, der **keinen Fortschritt meldet**: der Raumleser. **GESETZT.**
+#: Er liest nur und rechnet keine Geometrie; sein ganzer Lauf ist eine einzige stille Phase
+#: und bekommt darum dieselbe Zahl. Bis zum 22.12.2026 galten hier 300 s fuer beide Laeufe,
+#: und zwei gesunde Umwandlungen (388 s und 446 s) starben daran.
+GESAMTFRIST_IFC_S = 600
+
+#: Obergrenze einer IFC-Umwandlung, die stetig vorankommt. **GESETZT** auf vier Stunden, rund
+#: das Dreissigfache des langsamsten gemessenen Laufs. Sie misst nicht, ob er haengt (das tut
+#: :data:`STILLSTAND_IFC_S`), sondern faengt nur einen, der ewig kleine Schritte macht.
+OBERGRENZE_IFC_S = 4 * 3600
+
+#: So beginnt eine Fortschrittszeile des Umwandlers auf der Fehlerausgabe. **Dieselbe
+#: Zeichenkette wie in ``runners/ifc_to_glb_runner.py``** (der laeuft jenseits der
+#: Prozessgrenze und kann sie nicht von hier holen); ``tests/test_a1383_grosse_ifc.py`` haelt
+#: beide aneinander.
+FORTSCHRITT_ZEILE = "@fortschritt "
+
+#: Wie oft die Aufsicht nachsieht.
+AUFSICHT_TAKT_S = 0.2
 
 #: Gesamtfrist der Neutralisierung (Auftrag 354). **GESETZT, nicht gemessen:** Sie liest
 #: die ganze Datei, schreibt sie und liest sie zur Restprüfung ein zweites Mal — dreimal
@@ -1129,23 +1152,176 @@ def kontext_vorbereiten(kontext_ply, *, matrix=None, aufnahme=None,
                                                   or {}).get("treffer")}}
 
 
-def _ifc_frist(timeout):
-    """Die Gesamtfrist eines IFC-Laufs — umgerechnet, und ``None`` ausdrücklich abgewiesen.
+class IfcAbbruch(SeamError):
+    """Der IFC-Lauf wurde beendet, bevor er fertig war. Sein Text ist **der Satz für den
+    Menschen**: was los ist, was zu tun ist, ohne Plattenpfad und ohne fremden Rohtext."""
 
-    Hinter den IFC-Läufen steht **keine** Stillstandswache: Der Runner schreibt seinen
-    Bericht erst am Ende, während des Laufs wächst nichts nachweislich. Die Gesamtfrist
-    ist hier also der einzige Riegel, und ein Lauf ohne Riegel wäre genau das
-    Durchlassen des Ungeprüften, gegen das dieses Projekt steht.
+
+class IfcStillstand(IfcAbbruch):
+    """Es wuchs zu lange nichts mehr, oder die Obergrenze ist erreicht."""
+
+
+#: Der Melder des laufenden Aufrufs, gesetzt von :func:`aufsicht`.
+_MELDER = contextvars.ContextVar("aiimaging_melder", default=None)
+
+
+@contextlib.contextmanager
+def aufsicht(melder):
+    """Eine IFC-Umwandlung innerhalb dieses Blocks meldet ihren Fortschritt an ``melder``.
+
+    Über den Aufrufkontext und nicht als Argument: Zwischen der Fläche und dem Subprozess
+    liegen Schichten (Arbeitsgang, Importeur), die damit nichts zu tun haben. Er gilt nur für
+    den Faden, der ihn setzt.
+
+    ``melder`` bekommt ``{"phase", "fertig", "gesamt"}``, sobald sich etwas bewegt. Wirft er,
+    hält das den Lauf nicht an.
+    """
+    marke = _MELDER.set(melder)
+    try:
+        yield
+    finally:
+        _MELDER.reset(marke)
+
+
+def _lies_fortschritt(zeile: str) -> dict | None:
+    """``{"phase", "fertig", "gesamt"}`` aus einer Fortschrittszeile, sonst ``None``."""
+    if not zeile.startswith(FORTSCHRITT_ZEILE):
+        return None
+    try:
+        d = json.loads(zeile[len(FORTSCHRITT_ZEILE):])
+        fertig, gesamt = d.get("fertig"), d.get("gesamt")
+        if not all(w is None or (type(w) is int and w >= 0) for w in (fertig, gesamt)):
+            return None
+        return {"phase": str(d["phase"]), "fertig": fertig, "gesamt": gesamt}
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return None
+
+
+def _satz_stillstand(stille_s: float, stand: dict | None) -> str:
+    """Der Satz, wenn nichts mehr wächst — mit dem letzten Stand, ohne Pfad."""
+    minuten = max(1, round(stille_s / 60))
+    seit = "einer Minute" if minuten == 1 else f"{minuten} Minuten"
+    if stand and stand.get("gesamt") and stand["phase"] == "bauteile":
+        zuletzt = f" (zuletzt {stand['fertig']} von {stand['gesamt']} Bauteilen)"
+    else:
+        zuletzt = {"oeffnen": " (beim Öffnen der Datei)",
+                   "schreiben": " (beim Schreiben des Modells)"}.get(
+                       (stand or {}).get("phase"), "")
+    return (f"Die Umwandlung der IFC steht seit {seit} still{zuletzt} und wurde abgebrochen. "
+            f"Nächster Schritt: noch einmal laden; bleibt sie wieder stehen, die Datei im CAD "
+            f"neu ausgeben, zum Beispiel geschossweise oder ohne Möblierung.")
+
+
+SATZ_OBERGRENZE_IFC = (
+    "Die Umwandlung der IFC hat das Zeitlimit überschritten und wurde abgebrochen. Nächster "
+    "Schritt: ein kleineres Modell ausgeben, zum Beispiel geschossweise oder ohne Möblierung, "
+    "und noch einmal laden.")
+
+
+def _starte_beaufsichtigt(cmd: list[str], timeout, *, _uhr=time.monotonic) -> subprocess.CompletedProcess:
+    """Den Umwandler unter Aufsicht laufen lassen: Er endet von selbst, bei Stillstand oder an
+    der Frist, und **danach läuft er nie weiter**, auch bei keiner Ausnahme.
+
+    Als Fortschritt zählt allein eine Zeile :data:`FORTSCHRITT_ZEILE`, deren Inhalt sich
+    ändert. Andere Ausgaben zählen nicht: Eine Bibliothek, die im Kreis warnt, steht auch.
+
+    Der Umwandler behält die Leitung zu uns als Standardeingabe. Endet dieser Prozess
+    hart, reisst sie, und er beendet sich selbst (``ifc_to_glb_runner``).
+
+    Raises:
+        subprocess.TimeoutExpired: Die Frist ``timeout`` ist um.
+        IfcStillstand: Es wuchs zu lange nichts.
+    """
+    melder = _MELDER.get()
+    stille_s = _gesamtfrist(STILLSTAND_IFC_S, was="STILLSTAND_IFC_S")
+    schritt_s = _gesamtfrist(STILLER_SCHRITT_IFC_S, was="STILLER_SCHRITT_IFC_S")
+    prozess = subprocess.Popen([*cmd, "--fortschritt"], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    aus: list[bytes] = []
+    fehler: list[str] = []
+    letzter: list[dict] = []          # höchstens ein Eintrag, vom Lesefaden ersetzt
+
+    def lies_aus():
+        for block in iter(lambda: prozess.stdout.read1(65536), b""):
+            aus.append(block)
+
+    def lies_fehler():
+        for roh in prozess.stderr:
+            zeile = roh.decode("utf-8", errors="replace")
+            stand = _lies_fortschritt(zeile)
+            if stand is None:
+                fehler.append(zeile)
+            else:
+                letzter[:] = [stand]
+
+    faeden = [threading.Thread(target=f, daemon=True) for f in (lies_aus, lies_fehler)]
+    try:
+        for faden in faeden:
+            faden.start()
+        beginn = seit = _uhr()
+        gesehen = None
+        while True:
+            try:
+                prozess.wait(timeout=AUFSICHT_TAKT_S)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            jetzt = _uhr()
+            stand = letzter[0] if letzter else None
+            if stand != gesehen:
+                gesehen, seit = stand, jetzt
+                if melder is not None:
+                    try:
+                        melder(dict(stand))
+                    except Exception:      # noqa: BLE001 — ein Melder hält nichts an
+                        pass
+            still = schritt_s if stand and stand["phase"] in ("oeffnen", "schreiben") else stille_s
+            if jetzt - seit > still:
+                raise IfcStillstand(_satz_stillstand(jetzt - seit, stand))
+            if timeout is not None and jetzt - beginn > timeout:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+    finally:
+        if prozess.poll() is None:
+            prozess.kill()
+            prozess.wait()
+        prozess.stdin.close()
+        # MIT FRIST: Ein Enkel, der die Ausgabe geerbt hat, darf uns nicht festhalten.
+        for faden in faeden:
+            if faden.ident is not None:
+                faden.join(timeout=5)
+    return subprocess.CompletedProcess(
+        cmd, prozess.returncode, b"".join(aus).decode("utf-8", errors="replace"),
+        "".join(fehler))
+
+
+def _ifc_lauf(starte, cmd: list[str], frist, *, satz: str = SATZ_OBERGRENZE_IFC):
+    """Einen IFC-Lauf starten; die abgelaufene Frist wird zum Satz statt zur rohen Ausnahme.
+
+    ``TimeoutExpired`` trägt den ganzen Befehl mit allen Plattenpfaden im Text, und wer
+    diese Naht ruft (Abholer, Kette, Werkzeuge), fängt :class:`SeamError`.
+    """
+    try:
+        return starte(cmd, frist)
+    except subprocess.TimeoutExpired as fehler:
+        raise IfcStillstand(satz) from fehler
+
+
+def _ifc_frist(timeout):
+    """Die Obergrenze eines IFC-Laufs — umgerechnet, und ``None`` ausdrücklich abgewiesen.
+
+    Ob die Umwandlung noch vorankommt, urteilt seit A1383 die Aufsicht
+    (:data:`STILLSTAND_IFC_S`). Die Obergrenze bleibt trotzdem Pflicht: Der Raumleser meldet
+    keinen Fortschritt, und ein Umwandler, der ewig kleine Schritte macht, wäre sonst durch
+    nichts begrenzt.
 
     Wer auf einem langsamen Gerät mehr Zeit braucht, sagt es über
     :data:`ZEITFAKTOR_ENV` oder übergibt eine grössere Zahl — nicht ``None``.
     """
     if timeout is None:
         raise SeamError(
-            f"timeout=None gibt es für die IFC-Läufe nicht. Anders als beim Blender-Lauf "
-            f"wacht hier nichts über den Fortschritt — der Runner schreibt seinen Bericht "
-            f"erst am Ende, und bis dahin ist nicht belegbar, ob sich etwas bewegt. Ohne "
-            f"Gesamtfrist wäre ein hängender Prozess durch NICHTS begrenzt.\n"
+            f"timeout=None gibt es für die IFC-Läufe nicht: Der Raumleser meldet keinen "
+            f"Fortschritt, und eine Umwandlung in ewig kleinen Schritten wäre durch NICHTS "
+            f"begrenzt.\n"
             f"Auf einer langsamen Maschine ist der Weg ein anderer: {ZEITFAKTOR_ENV} "
             f"setzen (Vielfaches der Maschine, auf der die Fristen stehen) oder eine "
             f"grössere Zahl übergeben."
@@ -1153,7 +1329,7 @@ def _ifc_frist(timeout):
     return _gesamtfrist(timeout, was="timeout")
 
 
-def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = GESAMTFRIST_IFC_S,
+def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = OBERGRENZE_IFC_S,
                _starte=None) -> dict:
     """IFC → glb (Y-up) über den Subprozess im `.venv-ifc`.
 
@@ -1166,11 +1342,17 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = GESAMTFRIST_IFC_S,
     Beide Schemata sind hier durch den echten Konverter gemessen, in Metern und in
     Millimetern, jeweils mit demselben Ergebnis (8,0 × 5,0 × 3,25 m).
 
+    **Wie lange er darf (A1383):** solange er vorankommt. Der Umwandler meldet laufend, wie
+    viele Bauteile fertig sind; beendet wird er, wenn :data:`STILLSTAND_IFC_S` lang nichts
+    mehr wächst, oder an ``timeout``. Die Datei öffnen und die glb schreiben sind Schritte
+    ohne Bauteile und haben je :data:`STILLER_SCHRITT_IFC_S`. Den Stand gibt :func:`aufsicht`.
+
     Returns:
         Report des Runners mit `glb_path`, `up_axis`, `bbox`, `n_elements`, `n_triangles`.
 
     Raises:
         SeamError: venv fehlt, Subprozess scheitert oder liefert keinen lesbaren Report.
+        IfcAbbruch: Er stand still oder war an der Obergrenze.
     """
     starte = _starte or _default_starte
     frist = _ifc_frist(timeout)
@@ -1209,7 +1391,7 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = GESAMTFRIST_IFC_S,
 
     cmd = [ifc_python, str(IFC_RUNNER), str(ifc_path), str(glb_path)]
 
-    ergebnis = starte(cmd, frist)
+    ergebnis = _ifc_lauf(starte, cmd, frist)
     if ergebnis.returncode != 0:
         # HIER STAND `(stderr or stdout)`, UND DAS HAT DIE DIAGNOSE VERWORFEN.
         #
@@ -1369,7 +1551,8 @@ def ifc_raeume(ifc_path, *, timeout: float = GESAMTFRIST_IFC_S, _starte=None) ->
     frist = _ifc_frist(timeout)
     cmd = [finde_ifc_python(), str(IFC_RAEUME_RUNNER), str(ifc_path)]
 
-    ergebnis = starte(cmd, frist)
+    ergebnis = _ifc_lauf(starte, cmd, frist, satz=(
+        "Das Lesen der Räume hat das Zeitlimit überschritten und wurde abgebrochen."))
     if ergebnis.returncode != 0:
         raise SeamError(
             f"IFC-Räume fehlgeschlagen (Code {ergebnis.returncode}):\n"

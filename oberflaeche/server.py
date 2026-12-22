@@ -3790,7 +3790,8 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
         if gilt():
             klasse.modell_laden = {**klasse.modell_laden,
                                    "schritt": ereignis.get("schritt"),
-                                   "satz": ereignis.get("satz") or klasse.modell_laden["satz"]}
+                                   "satz": ereignis.get("satz") or klasse.modell_laden["satz"],
+                                   "fortschritt": ereignis.get("fortschritt")}
 
     try:
         ergebnis = modellladen.lade(start, dateiname, inhalt, melder=melder,
@@ -3798,11 +3799,12 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
     except modellladen.ModellLadenError as fehler:
         ergebnis = {"stand": "fehler", "satz": str(fehler), "mappe": None}
     except Exception as fehler:                    # noqa: BLE001 — der Faden sagt es, statt zu sterben
-        ergebnis = {"stand": "fehler", "mappe": None,
-                    "satz": f"Das Laden ist unerwartet gescheitert: {fehler}"}
+        # OHNE DEN TEXT DER AUSNAHME (A1383): Er trug vier Plattenpfade auf die Fläche.
+        modellladen.protokolliere(fehler)
+        ergebnis = {"stand": "fehler", "mappe": None, "satz": importeur.SATZ_UNERWARTET}
 
     ende = {**(klasse.modell_laden or {}), "stand": ergebnis["stand"],
-            "satz": ergebnis["satz"], "schritt": None,
+            "satz": ergebnis["satz"], "schritt": None, "fortschritt": None,
             "dauer_s": ergebnis.get("dauer_s"), "herkunft": ergebnis.get("herkunft"),
             "ersetzt": bool(ergebnis.get("ersetzt")), "fassung": ergebnis.get("fassung"),
             "mappe": None, "bauteile": None, "zuletzt_geoeffnet": ersetzbar is None}

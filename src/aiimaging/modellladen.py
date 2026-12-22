@@ -38,6 +38,7 @@ Zustand weiter, mehr nicht.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -225,6 +226,16 @@ def _fehler(satz: str, **mehr) -> dict:
     return {"stand": "fehler", "satz": satz, "mappe": None, "ersetzt": False, **mehr}
 
 
+def protokolliere(fehler: BaseException) -> None:
+    """Die Einzelheiten eines gescheiterten Ladens ins Protokoll (die Fehlerausgabe von Visbox;
+    im Dienstbetrieb das Journal) — der Satz für den Menschen nennt sie nicht (A1383)."""
+    logging.getLogger(__name__).warning("Laden gescheitert", exc_info=fehler)
+
+
+def _nennt_pfad(satz: str) -> bool:
+    return re.search(r"(?<![\w.])(?:~|\.{1,2}|[A-Za-z]:)?[/\\]\w", satz) is not None
+
+
 def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float | None = None,
          ersetzbar=None, am_mac: bool = False, _starte=None) -> dict:
     """Eine geladene Datei zu einer Mappe machen — neu (90a) oder als neue Fassung (90b).
@@ -234,7 +245,9 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             in ihren **Elternordner**; ohne Start-Mappe in :func:`mappen_ordner` (90d).
         dateiname: Der Name der Datei, wie der Browser ihn schickt.
         inhalt: Die Bytes.
-        melder: Bekommt ``{"schritt": …, "satz": …}`` vor jedem Schritt — für den Knoten.
+        melder: Bekommt ``{"schritt": …, "satz": …}`` vor jedem Schritt — für den Knoten. Beim
+            Umwandeln einer IFC laufend, mit ``fortschritt: {"fertig", "gesamt"}`` (A1383).
+        timeout: Gesamtfrist der Umwandlung; ``None`` ist die Vorgabe des Wegs.
         ersetzbar: Welche Mappen eine neue Fassung bekommen dürfen (:func:`ziel_fuer`);
             ``None`` wie bisher alle mit derselben Datei.
         am_mac: Das Laden kommt aus einer Mappe am Mac (A0261): Die neue Mappe ist dann nur der
@@ -286,10 +299,10 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     ablage = mappe / QUELLORDNER / f"f{fassung}"
     neu_angelegt = not mappe.exists()
 
-    def melde(schritt: str, satz: str) -> None:
+    def melde(schritt: str, satz: str, **mehr) -> None:
         if melder is not None:
             try:
-                melder({"schritt": schritt, "satz": satz})
+                melder({"schritt": schritt, "satz": satz, **mehr})
             except Exception:                      # noqa: BLE001 — ein Melder haelt nichts an
                 pass
 
@@ -302,28 +315,45 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         elif ereignis.get("schritt") == "raeume":
             melde("raeume", "Die Räume der IFC werden gelesen …")
 
+    def umwandlung(stand: dict) -> None:
+        fertig, gesamt = stand["fertig"], stand["gesamt"]
+        if stand["phase"] == "bauteile" and gesamt:
+            melde("umwandeln", f"IFC wird umgewandelt: {fertig} von {gesamt} Bauteilen fertig.",
+                  fortschritt={"fertig": fertig, "gesamt": gesamt})
+        elif stand["phase"] == "oeffnen":
+            melde("umwandeln", "Die IFC-Datei wird geöffnet; bei einer grossen Datei dauert das "
+                               "Minuten …")
+        elif stand["phase"] == "schreiben":
+            melde("umwandeln", "Alle Bauteile sind umgewandelt, das Modell wird geschrieben; "
+                               "bei einer grossen Datei dauert das Minuten …")
+
     beginn = time.monotonic()
     melde("ablegen", "Die Datei wird in die Mappe gelegt …")
     try:
         ablage.mkdir(parents=True, exist_ok=True)
         quelle = ablage / dateiname
         quelle.write_bytes(inhalt)
-        if ersetzen:
-            ergebnis = arbeitsgang.ersetze_modell(mappe, quelle, timeout=timeout,
-                                                  melder=schritte, _starte=_starte)
-            angenommen = ergebnis["ersetzt"]
-        else:
-            ergebnis = arbeitsgang.lege_an(mappe, quelle, name=mappe.name, timeout=timeout,
-                                           melder=schritte, _starte=_starte)
-            angenommen = ergebnis["import_bericht"]["status"] == "ok"
+        with seams.aufsicht(umwandlung):
+            if ersetzen:
+                ergebnis = arbeitsgang.ersetze_modell(mappe, quelle, timeout=timeout,
+                                                      melder=schritte, _starte=_starte)
+                angenommen = ergebnis["ersetzt"]
+            else:
+                ergebnis = arbeitsgang.lege_an(mappe, quelle, name=mappe.name, timeout=timeout,
+                                               melder=schritte, _starte=_starte)
+                angenommen = ergebnis["import_bericht"]["status"] == "ok"
     except (arbeitsgang.ArbeitsgangError, projekt.ProjektError) as fehler:
         _raeume_auf(mappe if neu_angelegt else ablage)
-        return _fehler(str(fehler), herkunft=herkunft)
+        protokolliere(fehler)
+        satz = str(fehler).replace(str(mappe), f"«{mappe.name}»")
+        return _fehler(importeur.SATZ_UNERWARTET if _nennt_pfad(satz) else satz,
+                       herkunft=herkunft)
     except (importeur.ImporteurError, seams.SeamError, OSError, UnicodeError,
             subprocess.SubprocessError) as fehler:
         # A1292: derselbe Satz wie bei «Anlegen» (A1196), auch bei Fristablauf (dort blieb die
         # halbe Mappe liegen). UnicodeError: eine Ausgabe des Werkzeugs, die kein UTF-8 ist.
         _raeume_auf(mappe if neu_angelegt else ablage)
+        protokolliere(fehler)
         satz = importeur.satz_zum_fehlschlag(dateiname, fehler)
         if importeur.NEU_AUSGEBEN.split(":")[0] not in satz:
             satz = f"{satz}. {importeur.NEU_AUSGEBEN}"

@@ -881,6 +881,7 @@ ZEITGRENZEN = (
     "TAKT_S", "BLENDER_TAKT_S", "BLENDER_GPU_STILLE_S", "HERZSCHLAG_TAKT_S",
     "ANLAUF_S", "HERZSCHLAG_AUSFAELLE", "BLENDER_FRIST_MIN_S",
     "GESAMTFRIST_IFC_S", "ZEITDECKEL_HOMESTATION_S", "GESAMTFRIST_NACHBEARBEITUNG_S",
+    "STILLSTAND_IFC_S", "STILLER_SCHRITT_IFC_S", "OBERGRENZE_IFC_S",
 )
 
 #: Woran man erkennt, dass die Herkunft dasteht.
@@ -1121,7 +1122,8 @@ def test_ohne_frist_und_ohne_wache_wird_abgewiesen(tmp_path, blender_attrappe):
 
 
 def test_die_ifc_laeufe_lassen_sich_die_frist_nicht_nehmen(ifc_python_attrappe, tmp_path, ifc_datei):
-    """Hinter ihnen wacht nichts — der Runner meldet sich erst am Ende.
+    """Der Raumleser meldet keinen Fortschritt, und wer ewig kleine Schritte macht, den fängt
+    die Stillstandswache nicht (A1383).
 
     Darum ist `None` hier kein zulässiger Wert, und es wird auch kein Prozess gestartet:
     `verweigerer` belegt, dass vorher abgebrochen wurde.
@@ -1177,7 +1179,7 @@ def test_der_faktor_streckt_auch_die_ifc_laeufe(ifc_python_attrappe, tmp_path, m
 
     ifc_zu_glb(ifc_datei, tmp_path / "b.glb", _starte=aufrufer)
 
-    assert aufrufer.timeouts == [2.5 * seams.GESAMTFRIST_IFC_S]
+    assert aufrufer.timeouts == [2.5 * seams.OBERGRENZE_IFC_S]
 
 
 def test_eine_bestellte_frist_wird_mitgestreckt(tmp_path, blender_attrappe, monkeypatch):
@@ -1465,7 +1467,7 @@ def test_eine_frist_die_keine_ist_wird_abgewiesen(frist, tmp_path, blender_attra
 @pytest.mark.parametrize("frist", [0, -5, float("nan"), "300"])
 def test_auch_die_ifc_laeufe_nehmen_keine_frist_die_keine_ist(frist, ifc_python_attrappe,
                                                               tmp_path):
-    """Dieselbe Pruefung hinter `_ifc_frist` — dort ist die Frist der einzige Riegel."""
+    """Dieselbe Pruefung hinter `_ifc_frist` — eine Obergrenze gibt es immer."""
     with pytest.raises(SeamError):
         ifc_zu_glb(ifc_datei, tmp_path / "b.glb", timeout=frist,
                    _starte=verweigerer)

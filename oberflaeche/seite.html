@@ -319,6 +319,7 @@
   <section>
     <h2>Modell</h2>
     <div id="modell" class="leise">Hier steht das Modell der offenen Mappe.</div>
+    <div id="ladesatz" class="satz" role="status" hidden></div>
   </section>
 
   <section>
@@ -1953,6 +1954,26 @@ async function nachsehen() {
   }
 }
 
+/** DAS LADEN EINER DATEI (A1383): Begonnen wird es in der Knotenansicht, gerechnet wird am
+ *  Heim-PC, bei einer grossen IFC viele Minuten. Hier steht, wie viele Bauteile fertig sind.
+ *  Der Satz kommt vom Server. */
+let ladeKennung = null;
+
+async function ladenNachsehen() {
+  if (document.hidden) return;
+  try {
+    const l = (await (await fetch("/knoten/modell-laden")).json()).laden;
+    const laeuft = !!l && l.stand === "laeuft";
+    // DAS ENDE NUR, WER DAS LADEN HIER GESEHEN HAT: Ein altes Ergebnis ist keine Neuigkeit.
+    if (!laeuft && !(l && ladeKennung === l.kennung)) return;
+    ladeKennung = l.kennung;
+    $("ladesatz").hidden = false;
+    $("ladesatz").textContent = (laeuft ? `«${l.datei}»: ` : "") + l.satz;
+  } catch (f) {
+    $("ladesatz").textContent = "Der Stand des Ladens liess sich nicht abfragen: " + f;
+  }
+}
+
 function unterlageWechseln() {
   const name = $("unterlage").value;
   if (!name) return;
@@ -2038,6 +2059,8 @@ $("rissuebernehmen").addEventListener("click", rissUebernehmen);
 $("abbrechen").addEventListener("click", abbrechen);
 $("ebenenRechnen").addEventListener("click", ebenenRechnen);
 setInterval(nachsehen, 10000);
+setInterval(ladenNachsehen, 2000);
+ladenNachsehen();
 $("laden").addEventListener("click", oeffnen);
 $("rechnen").addEventListener("click", rechnen);
 $("berichtladen").addEventListener("click", berichtLaden);
