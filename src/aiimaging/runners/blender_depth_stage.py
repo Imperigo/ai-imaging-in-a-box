@@ -2037,7 +2037,9 @@ def _ist_glas(material) -> bool:
     if material is None:
         return False
     name = str(getattr(material, "name", "") or "").lower()
-    if any(w in name for w in GLAS_WOERTER):
+    modul = _materialwahl_modul()
+    if (modul.ist_glas_name(name, GLAS_WOERTER) if hasattr(modul, "ist_glas_name")
+            else any(w in name for w in GLAS_WOERTER)):
         return True
     baum = getattr(material, "node_tree", None)
     for knoten in (getattr(baum, "nodes", None) or ()):
@@ -2345,8 +2347,24 @@ def _materialien_setzen(a, gelaende_namen=()) -> dict:
             "Materialien des Modells saehe aus wie eines mit den gewaehlten.")
     satz = json.loads(Path(a.materialien).read_text(encoding="utf-8"))
     arten = satz.get("arten") or {}
+    # EIN MATERIAL BEIM NAMEN GEHT VOR (A1420): vor der Art, vor dem benannten Material der
+    # Datei und vor der Scheibe. Nur das Gelände bleibt auch dann, wie es ist.
+    je_material = satz.get(getattr(wahl_modul, "JE_MATERIAL", "je_material")) or {}
+    je_befund = {name: {"id": w.get("id"), "asset": w.get("asset"), "groesse": w.get("groesse"),
+                        "objekte": 0, "gelaende": 0, "sichtbar": None}
+                 for name, w in je_material.items()}
+    anteile: dict = {}
+    datei_namen = wahl_modul.materialnamen(a.glb) if je_material else ()
+
+    def gewaehlt(name):
+        return wahl_modul.finde_material(name, je_material, datei_namen) if je_material else None
+
+    def beim_namen(m):
+        return None if m is None else gewaehlt(m.get(URSPRUNG_MARKE) or m.name)
+
     maske = _maske_modul()
     neu: dict = {}
+    neu_je: dict = {}
     zaehlung = {art: 0 for art in (*wahl_modul.ARTEN, wahl_modul.ART_GELAENDE)}
     gesetzt = {art: 0 for art in arten}
     # Was je Art NICHT ersetzt wurde, und warum — Scheiben (Glas bleibt Glas) und benannte
@@ -2362,16 +2380,33 @@ def _materialien_setzen(a, gelaende_namen=()) -> dict:
         zaehlung[art] = zaehlung.get(art, 0) + 1
         ohne_art = herkunft == getattr(wahl_modul, "HERKUNFT_UNBESTIMMT", None)
         unbestimmt += 1 if ohne_art else 0
-        if art not in arten:
+        genannt = {beim_namen(s.material) for s in obj.material_slots} - {None}
+        for name in genannt:
+            je_befund[name]["gelaende" if art == wahl_modul.ART_GELAENDE else "objekte"] += 1
+        if art == wahl_modul.ART_GELAENDE:
+            continue
+        if genannt:
+            anteile[obj.name] = _flaechenanteile(obj, beim_namen)
+        if art not in arten and not genannt:
             continue
 
         def material(ursprung, _art=art):
+            name = gewaehlt(ursprung)
+            if name is not None:
+                if (name, ursprung) not in neu_je:
+                    neu_je[name, ursprung] = _material_aus_wahl("je_material", je_material[name],
+                                                                ursprung)
+                return neu_je[name, ursprung]
             schluessel = (_art, ursprung)
             if schluessel not in neu:
                 neu[schluessel] = _material_aus_wahl(_art, arten[_art], ursprung)
             return neu[schluessel]
 
         def behalten(m, _art=art, _ohne_art=ohne_art):
+            if beim_namen(m) is not None:
+                return False
+            if _art not in arten:
+                return True
             # DIE SCHEIBE BLEIBT GLAS (Mac-Demolauf 22.10.2026): «fenster» ersetzt die Rahmen.
             # Nur dort — eine andere Wahl auf einem Objekt mit Glas ersetzt es (Probe 331).
             if _art == "fenster" and _ist_glas(m):
@@ -2386,9 +2421,9 @@ def _materialien_setzen(a, gelaende_namen=()) -> dict:
                 return True
             return False
 
-        if _ersetze_slots(obj, material, behalten=behalten):
+        if _ersetze_slots(obj, material, behalten=behalten) and art in arten:
             gesetzt[art] += 1
-    return {"arten": {art: {"id": w.get("id"), "asset": w.get("asset"),
+    befund = {"arten": {art: {"id": w.get("id"), "asset": w.get("asset"),
                             "groesse": w.get("groesse"), "objekte": gesetzt[art],
                             "scheiben_behalten": scheiben[art],
                             "datei_material_behalten": aus_datei[art],
@@ -2406,6 +2441,60 @@ def _materialien_setzen(a, gelaende_namen=()) -> dict:
             "lesart": ("ohne_bauteil: die Datei hat kein Bauteil dieser Art; nur_behalten: es "
                        "gibt sie, aber alle Flaechen blieben wie in der Datei (Glas, benanntes "
                        "Material ohne Art) — beides gewollt, kein Fehler")}
+    if je_material:                       # ohne Wahl beim Namen bleibt der Bericht der bisherige
+        befund["je_material"] = je_befund
+        befund["nicht_im_modell"] = sorted(n for n, e in je_befund.items()
+                                           if not e["objekte"] and not e["gelaende"])
+        # Nur am Gelände: Dort gilt keine Wahl, und das soll jemand sagen.
+        befund["nur_am_gelaende"] = sorted(n for n, e in je_befund.items()
+                                           if not e["objekte"] and e["gelaende"])
+        befund["_anteile"], befund["_namen"] = anteile, datei_namen
+    return befund
+
+
+def _flaechenanteile(obj, beim_namen) -> dict:
+    """``{Name: Anteil}``: welcher Teil der Oberfläche eines Objekts ein gewähltes Material trägt.
+
+    Der ID-Pass kennt ein Bauteil aus einer IFC nur als Ganzes (:func:`_material_id_zuweisen`)."""
+    namen = [beim_namen(s.material) for s in obj.material_slots]
+    if len(set(namen)) == 1:
+        return {namen[0]: 1.0}
+    flaeche: dict = {}
+    for p in obj.data.polygons:
+        n = namen[min(p.material_index, len(namen) - 1)]
+        flaeche[n] = flaeche.get(n, 0.0) + p.area
+    summe = sum(flaeche.values())
+    return {n: a / summe for n, a in flaeche.items() if n is not None and summe > 0}
+
+
+def _sichtbar_je_material(befund: dict, tabelle, png) -> None:
+    """Je gewähltem Material den Anteil am Bild eintragen, aus dem Material-ID-Bild (A1420)."""
+    import numpy as np                                   # mit Blender ausgeliefert
+    anteile = befund.pop("_anteile")
+    bild = bpy.data.images.load(str(png), check_existing=False)
+    try:
+        bild.colorspace_settings.name = "Non-Color"
+        kanaele = bild.channels
+        werte = np.empty(bild.size[0] * bild.size[1] * kanaele, dtype=np.float32)
+        bild.pixels.foreach_get(werte)
+    finally:
+        bpy.data.images.remove(bild)
+    acht = np.rint(werte.reshape(-1, kanaele)[:, :3] * 255.0).astype(np.int64)
+    farben, zahl = np.unique(acht @ np.array([65536, 256, 1]), return_counts=True)
+    pixel = dict(zip(farben.tolist(), zahl.tolist()))
+    je = befund["je_material"]
+    datei_namen = frozenset(befund.pop("_namen"))
+    for eintrag in je.values():
+        eintrag["sichtbar"] = 0.0
+    modul = _materialwahl_modul()
+    for e in tabelle:
+        r, g, b = e["farbe_srgb_8bit"]
+        n = pixel.get(r * 65536 + g * 256 + b, 0) / len(acht)
+        treffer = ({modul.finde_material(e["name"], je, datei_namen): 1.0} if e["quelle"] == "material"
+                   else anteile.get(e["name"], {}))
+        for name, anteil in treffer.items():
+            if n and name in je and je[name]["objekte"]:
+                je[name]["sichtbar"] = round(je[name]["sichtbar"] + n * anteil, 6)
 
 
 def _alles_weiss() -> dict:
@@ -5102,6 +5191,8 @@ def main() -> int:
             kontext[0].hide_render = False
         szene.render.filepath = str(out_dir / "material_id")
         bpy.ops.render.render(write_still=True)
+        if (material_befund or {}).get("je_material") and _frisch(material_id_png, beginn):
+            _sichtbar_je_material(material_befund, tabelle, material_id_png)
         if kontext is not None:
             ohne_png = out_dir / MATERIAL_ID_OHNE_KONTEXT
             kontext_befund["material_id"] = next(
@@ -5244,6 +5335,8 @@ def main() -> int:
         # Nur, wenn ein Himmelsbild bestellt war — sonst bleibt der Bericht der bisherige.
         report["umgebung"] = umgebung_befund
     if material_befund is not None:
+        for intern in ("_anteile", "_namen"):
+            material_befund.pop(intern, None)
         report["materialien"] = material_befund
     if glas_befund is not None and glas_befund["materialien"]:
         report["glas_klar"] = glas_befund

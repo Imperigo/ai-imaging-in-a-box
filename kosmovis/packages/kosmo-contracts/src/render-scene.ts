@@ -148,6 +148,17 @@ export const Materialien = z.object({
   fenster: MaterialWahl.optional(),
   boden: MaterialWahl.optional(),
   uebrige: MaterialWahl.optional(),
+  /**
+   * Visbox A1420 (22.12.2026): ein Material des Modells beim Namen, neben den Arten. Der Name
+   * steht wie in der Datei; er geht der Bauteil-Art vor. Eine Bildseite von vorher lehnt das Feld
+   * mit Satz ab, statt es zu uebergehen.
+   */
+  je_material: z
+    .record(z.string().min(1).max(1000), MaterialWahl)
+    .refine((m) => Object.keys(m).length > 0, {
+      message: 'render.materialien.je_material ohne einen einzigen Namen — das Feld weglassen.',
+    })
+    .optional(),
 });
 export type Materialien = z.infer<typeof Materialien>;
 

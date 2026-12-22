@@ -644,20 +644,29 @@ def materialwahl_ablegen(ordner, szene: dict) -> Path:
     """
     import json
     from . import materialwahl as _materialwahl
-    arten = {}
-    for art, wahl in (szene.get("materialien") or {}).items():
-        dateien = (szene.get("materialien_dateien") or {}).get(art)
-        if not dateien:
-            continue
-        eintrag = _materialwahl.BIBLIOTHEK[wahl["id"]]
-        arten[art] = dict(wahl, asset=dateien.get("asset"), groesse=dateien.get("groesse"),
-                          karten={k: str(v) for k, v in dateien["karten"].items()},
-                          fugen=dict(eintrag["fugen"]) if eintrag.get("fugen") else None)
+
+    def fuer_den_runner(gewaehlt, alle_dateien) -> dict:
+        aus = {}
+        for art, wahl in (gewaehlt or {}).items():
+            dateien = (alle_dateien or {}).get(art)
+            if not dateien:
+                continue
+            eintrag = _materialwahl.BIBLIOTHEK[wahl["id"]]
+            aus[art] = dict(wahl, asset=dateien.get("asset"), groesse=dateien.get("groesse"),
+                            karten={k: str(v) for k, v in dateien["karten"].items()},
+                            fugen=dict(eintrag["fugen"]) if eintrag.get("fugen") else None)
+        return aus
+
+    gewaehlt, alle_dateien = szene.get("materialien") or {}, szene.get("materialien_dateien") or {}
+    je = _materialwahl.JE_MATERIAL
+    satz = {"schema": MATERIALWAHL_SCHEMA,
+            "arten": fuer_den_runner({a: w for a, w in gewaehlt.items() if a != je}, alle_dateien)}
+    if gewaehlt.get(je):                  # sonst bleibt die Datei Byte fuer Byte die bisherige
+        satz[je] = fuer_den_runner(gewaehlt[je], alle_dateien.get(je))
     ziel = Path(ordner) / DATEI_MATERIALWAHL
     ziel.parent.mkdir(parents=True, exist_ok=True)
     tmp = ziel.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"schema": MATERIALWAHL_SCHEMA, "arten": arten},
-                              ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+    tmp.write_text(json.dumps(satz, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
     tmp.replace(ziel)
     return ziel
 
@@ -872,6 +881,7 @@ def _punktwolke_statt_splat(kontext: dict) -> dict | None:
 
 def angewandt_der_szene(szene: dict, *, drehung_je_kamera: dict | None = None,
                         himmel_je_kamera: dict | None = None,
+                        material_je_kamera: dict | None = None,
                         hintergrund_je_kamera: dict | None = None,
                         umfeld_je_kamera: dict | None = None) -> dict:
     """``{environment?, cameras_auto?, materialien?}`` — was der Heim-PC rechnet, mit Vorgaben.
@@ -961,7 +971,9 @@ def angewandt_der_szene(szene: dict, *, drehung_je_kamera: dict | None = None,
                                or _materialwahl.groesse_fuer(szene.get("guete"))),
                       vorgaben=list((szene.get("materialien_vorgaben") or {}).get(art) or ()),
                       herkunft=dict(_materialwahl.HERKUNFT))
-            for art, wahl in szene["materialien"].items()}
+            for art, wahl in szene["materialien"].items() if art != _materialwahl.JE_MATERIAL}
+        if szene["materialien"].get(_materialwahl.JE_MATERIAL):
+            aus["materialien_je_name"] = _angewandt_je_material(szene, material_je_kamera or {})
     # DAS UMFELD (Knoten «Umfeld», 24.10.2026): bestellt, geplant, geladen (mit Lizenz und
     # Quelle je Stueck) und je Kamera gestellt — ohne Pfade.
     if szene.get("umfeld"):
@@ -3627,6 +3639,39 @@ _FARBABGLEICH_IM_ERGEBNIS = ("angewandt", "grund", "streckung", "begrenzt", "gek
                              "kanten_iou", "geom_iou_abweichung", "geom_iou_gleich")
 
 
+def _angewandt_je_material(szene: dict, je_kamera: dict) -> dict:
+    """Was die Wahl beim Namen im Bild bewirkte (A1420), fuer die Anzeige am Knoten.
+
+    ``{materialien {Name: Wahl, label, asset, groesse, vorgaben, objekte, am_gelaende,
+    sichtbar {Kamera: Anteil}}, nicht_im_modell, nur_am_gelaende, prompt_je_kamera}``. Ohne eine
+    gerechnete Kamera sind ``objekte`` und die beiden Listen ``None``: nicht gemessen.
+    """
+    from . import materialwahl as _materialwahl
+    je = _materialwahl.JE_MATERIAL
+    dateien = (szene.get("materialien_dateien") or {}).get(je) or {}
+    vorgaben = (szene.get("materialien_vorgaben") or {}).get(je) or {}
+    erste = next(iter(je_kamera.values()), None) or {}
+    im_modell = erste.get(je) or {}
+    return {
+        "materialien": {
+            name: dict({k: v for k, v in wahl.items() if v is not None},
+                       label=_materialwahl.BIBLIOTHEK[wahl["id"]]["label"],
+                       asset=(dateien.get(name) or {}).get("asset"),
+                       groesse=((dateien.get(name) or {}).get("groesse")
+                                or _materialwahl.groesse_fuer(szene.get("guete"))),
+                       vorgaben=list(vorgaben.get(name) or ()),
+                       objekte=(im_modell.get(name) or {}).get("objekte"),
+                       am_gelaende=(im_modell.get(name) or {}).get("gelaende"),
+                       sichtbar={k: ((b.get(je) or {}).get(name) or {}).get("sichtbar")
+                                 for k, b in je_kamera.items()})
+            for name, wahl in szene["materialien"][je].items()},
+        "nicht_im_modell": erste.get("nicht_im_modell"),
+        "nur_am_gelaende": erste.get("nur_am_gelaende"),
+        "prompt_je_kamera": {k: [z["satz"] for z in b.get("im_prompt") or ()]
+                             for k, b in je_kamera.items()},
+        "herkunft": dict(_materialwahl.HERKUNFT)}
+
+
 def angewandt_mit_messschaltern(angewandt: dict | None, urteile) -> dict:
     """``angewandt`` und dazu die Messschalter aus Entscheid 117, wenn sie gerechnet haben.
 
@@ -4975,6 +5020,7 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
         himmel_je_kamera: dict = {}
         hintergrund_je_kamera: dict = {}
         umfeld_je_kamera: dict = {}
+        material_je_kamera: dict = {}
         # EIN FESTER STARTWERT FUER DIE SERIE (Nr. 84): genau einer statt der Auswahl aus
         # drei — sonst behielte jede Variante womoeglich einen anderen «besten» Wurf.
         # DIE GUETE (Entscheid 104): Bei der Vorschau ein Startwert je Kamera, das schnelle
@@ -5378,6 +5424,11 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                 hintergrund = hintergrund_aus_bericht(bericht)
                 if hintergrund is not None:
                     hintergrund_je_kamera[str(kuerzel)] = hintergrund
+                # Die Wahl beim Namen (A1420): was Blender fand und was davon im Bild ist.
+                if (bericht.get("materialien") or {}).get("je_material"):
+                    material_je_kamera[str(kuerzel)] = {
+                        k: bericht["materialien"].get(k)
+                        for k in ("je_material", "nicht_im_modell", "nur_am_gelaende")}
                 # Was Blender ins Umfeld stellte (Knoten «Umfeld») — je Kamera ein Lauf.
                 if isinstance(bericht.get("umfeld"), dict):
                     umfeld_je_kamera[str(kuerzel)] = {
@@ -5623,9 +5674,20 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
             # schickt EINEN Prompt fuer alle Kameras, und der war «… Tageslicht, klarer
             # Himmel». Die Innenkamera bekam darum eine Fassade mit Himmel — das
             # Cycles-Schoenbild derselben Kamera zeigte den Raum. Siehe `_bildauftrag_innen`.
-            bildauftrag = _bildauftrag_innen(szene.get("prompt", ""), aufgabe.get("innenraum"),
+            prompt_auftrag = szene.get("prompt", "")
+            if str(kuerzel) in material_je_kamera and frisch is None:
+                # A1420: die gewaehlten Materialien mit der groessten Flaeche in DIESEM Bild.
+                from . import materialwahl as _materialwahl
+                saetze = _materialwahl.saetze_je_material(
+                    material_je_kamera[str(kuerzel)]["je_material"], prompt_auftrag,
+                    # Auch ein weggelassener Satz zaehlt: Sein Stoff steht dann vorne.
+                    belegt=sum(1 for z in szene.get("prompt_zusaetze") or ()
+                               if z.get("art") == "material" and z.get("satz")))
+                material_je_kamera[str(kuerzel)]["im_prompt"] = saetze
+                prompt_auftrag = ", ".join([prompt_auftrag, *(z["satz"] for z in saetze)])
+            bildauftrag = _bildauftrag_innen(prompt_auftrag, aufgabe.get("innenraum"),
                                              soll)
-            prompt_kamera = bildauftrag["gerechnet"] if bildauftrag else szene.get("prompt", "")
+            prompt_kamera = bildauftrag["gerechnet"] if bildauftrag else prompt_auftrag
             if frisch is not None:
                 # A0094: was sich am Bild aendern soll — die Anweisung der Skizze.
                 prompt_kamera = frisch["anweisung"]
@@ -6061,6 +6123,7 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
             "angewandt": angewandt_mit_messschaltern(
                 angewandt_der_szene(szene, drehung_je_kamera=drehungen,
                                     himmel_je_kamera=himmel_je_kamera,
+                                    material_je_kamera=material_je_kamera,
                                     hintergrund_je_kamera=hintergrund_je_kamera,
                                     umfeld_je_kamera=umfeld_je_kamera), urteile),
             # UNTER WELCHER HOCHACHSE gerendert wurde, und ob sie bestellt oder
