@@ -2889,7 +2889,7 @@ def durchgang(store, *, verarbeite, fremde_freigabe_gilt: bool = False,
         "waisen": verwaist,
         "ergebnisse": ergebnisse,
     }
-    bericht["puls"] = schreibe_puls(store, bericht, takt=herz.takt,
+    bericht["puls"] = schreibe_puls(store, bericht, takt=herz.takt(),
                                    anderer_lebt=herz.anderer_lebt, _uhr=_uhr)
     return bericht
 
@@ -2910,6 +2910,9 @@ PULS_ZAHLEN = ("gesehen", "verarbeitet", "liegengelassen", "fehler", "waisen")
 #: nicht auf.
 TAKT_EINZELN_S = 600.0
 
+#: So sagt ``visbox`` dem Abholer, alle wie viele Sekunden es ihn startet (A1359). Wer von Hand startet, setzt nichts.
+UMGEBUNG_TAKT = "AIIMAGING_ABHOLER_TAKT_S"
+
 
 class _Herzschlag:
     """Schreibt den Puls, solange ein Durchgang läuft: sofort und dann alle ``HERZSCHLAG_S``.
@@ -2918,10 +2921,11 @@ class _Herzschlag:
     Prozess (``daemon``): Stirbt der Abholer, verstummt der Puls, und genau das ist die
     Aussage. Die Zählungen bleiben die des letzten beendeten Durchgangs.
 
-    ``takt`` hält ``{takt_s, abstand_s}``. **Gemessen, nicht übergeben:** Der Abholer ist je
-    Durchgang ein neuer Prozess, den ``visbox``, ein systemd-Timer oder ein Mensch startet;
-    keiner davon sagt ihm seinen Takt. Der Takt ist die Pause zwischen dem Ende des vorigen
-    Durchgangs und dem Beginn dieses, und zwar die **kürzere** der letzten zwei.
+    :meth:`takt` gibt ``{takt_s, abstand_s}``, **gemessen:** Der Abholer ist je Durchgang ein neuer
+    Prozess, und ein systemd-Timer oder ein Mensch sagt ihm seinen Takt nicht. Der Takt ist die
+    Pause zwischen dem Ende des vorigen Durchgangs und dem Beginn dieses, und zwar die
+    **kürzere** der letzten zwei. ``visbox`` sagt ihn (A1359); dann steht er daneben, siehe
+    :func:`_eingestellter_takt`, und der Leser nimmt diesen.
     """
 
     def __init__(self, store, *, _uhr=None):
@@ -2931,7 +2935,7 @@ class _Herzschlag:
         vorher = _lies_puls(store)
         self._zahlen = {k: vorher[k] for k in PULS_ZAHLEN if type(vorher.get(k)) is int}
         jetzt = (_uhr or time.time)()
-        self.takt = _miss_takt(vorher, jetzt)
+        self._gemessen = _miss_takt(vorher, jetzt)
         # Ein zweiter Abholer an derselben Ablage schlägt gerade noch: Was auf `running`
         # steht, gehört ihm und ist nicht verlassen.
         schlag = _knotenweg.puls_zeit(vorher)
@@ -2956,8 +2960,13 @@ class _Herzschlag:
         while not self._halt.wait(HERZSCHLAG_S):
             self._schlage()
 
+    def takt(self) -> dict:
+        """Vor jedem Schlag neu: Läuft dieser Durchgang von Hand, kann ``visbox`` inzwischen selbst geschlagen haben,
+        und seine neuere Zeit darf hier nicht verloren gehen (A1359)."""
+        return {**self._gemessen, **_eingestellter_takt(_lies_puls(self._store), (self._uhr or time.time)())}
+
     def _schlage(self):
-        _schreibe_pulsdatei(self._store, {"laeuft": True, **self._zahlen, **self.takt},
+        _schreibe_pulsdatei(self._store, {"laeuft": True, **self._zahlen, **self.takt()},
                             _uhr=self._uhr)
 
 
@@ -2983,6 +2992,27 @@ def _miss_takt(vorher: dict, jetzt: float) -> dict:
     if alt is not None:
         return {"takt_s": min(alt, neu), "abstand_s": neu}
     return {"takt_s": neu if neu <= TAKT_EINZELN_S else None, "abstand_s": neu}
+
+
+def _eingestellter_takt(vorher: dict, jetzt: float) -> dict:
+    """``{takt_eingestellt_s[, takt_eingestellt_epoch_s]}``, oder leer, wenn keiner gilt (A1359).
+
+    Nennt der Aufrufer seinen Takt (:data:`UMGEBUNG_TAKT`), gilt der, und jeder Schlag trägt seine eigene Zeit ein.
+    Ein Start ohne Angabe, etwa von Hand zwischen zwei Durchgängen, übernimmt Takt **und** Zeit aus dem vorigen Puls:
+    ``visbox`` wartet ja weiter. Er übernimmt sie nur, solange ``visbox`` danach nicht als ausgefallen gilt; sonst
+    bestimmte ein längst beendetes ``visbox`` die Frist für immer. Mehr als eine Woche kürzt der Puls auf eine Woche.
+    """
+    try:
+        eigener = float(os.environ.get(UMGEBUNG_TAKT, ""))
+    except ValueError:
+        eigener = 0.0
+    if 0 < eigener < math.inf:
+        return {"takt_eingestellt_s": min(eigener, _knotenweg.PULS_TAKT_MAX_S)}
+    takt = _knotenweg.puls_sekunden(vorher.get("takt_eingestellt_s"))
+    zuletzt = _knotenweg.puls_zeit({"zuletzt_epoch_s": vorher.get("takt_eingestellt_epoch_s")})
+    if takt and zuletzt is not None and abs(jetzt - zuletzt) <= 2 * takt + _knotenweg.PULS_FRIST_S:
+        return {"takt_eingestellt_s": takt, "takt_eingestellt_epoch_s": zuletzt}
+    return {}
 
 
 def schreibe_puls(store, bericht: dict, *, takt: dict | None = None, anderer_lebt: bool = False,
@@ -3041,6 +3071,8 @@ def _schreibe_pulsdatei(store, inhalt: dict, *, _uhr=None) -> str:
         "zuletzt_epoch_s": round(jetzt, 3),
         **inhalt,
     }
+    if "takt_eingestellt_s" in puls:
+        puls.setdefault("takt_eingestellt_epoch_s", puls["zuletzt_epoch_s"])
     # JE PROZESS EIN EIGENER ZWISCHENNAME: Zwei Abholer an derselben Ablage schrieben sonst in
     # dieselbe Zwischendatei, und der eine schöbe die halbe Datei des anderen an ihren Platz.
     zwischen = ordner / f"{DATEI_PULS}.{os.getpid()}.schreibt"
