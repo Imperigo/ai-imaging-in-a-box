@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -146,6 +147,39 @@ def test_eine_schlechte_beigabe_endet_mit_satz_und_ohne_archiv(stoerung, tmp_pat
     assert not (tmp_path / "aus").exists()
 
 
+#: Was im Bau der Knotenansicht mitreist, mit dem Vermerk aus der LICENSE des npm-Pakets.
+MIT_VERMERKE = {
+    "react": "Copyright (c) Meta Platforms, Inc. and affiliates.",
+    "react-dom": "Copyright (c) Meta Platforms, Inc. and affiliates.",
+    "scheduler": "Copyright (c) Meta Platforms, Inc. and affiliates.",
+    "three": "Copyright © 2010-2026 three.js authors",
+    "zustand": "Copyright (c) 2019 Paul Henschel",
+    "zod": "Copyright (c) 2025 Colin McDonnell",
+    "html-to-image": "Copyright (c) 2017-2025 W.Y.",
+}
+
+
+MIT_SUMME = "fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5"
+
+
+@pytest.mark.parametrize("paket", MIT_VERMERKE)
+def test_der_lizenzhinweis_traegt_den_urhebervermerk_in_der_gelieferten_fassung(paket):
+    """Die Fassung steht dabei, damit ein neuer Bau mit neuem Paket hier auffällt: Dann ist die
+    LICENSE neu zu lesen, denn die Jahreszahl im Vermerk wandert mit."""
+    pakete = json.loads((WURZEL / "kosmovis" / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    fassung = pakete[f"node_modules/{paket}"]["version"]
+    zeilen = [" ".join(z.split()) for z in (MAC / BEIGABEN[1]).read_text(encoding="utf-8").splitlines()]
+    assert f"{paket} {fassung}: {MIT_VERMERKE[paket]}" in zeilen
+
+
+def test_der_lizenzhinweis_traegt_den_ganzen_mit_text():
+    text = " ".join((MAC / BEIGABEN[1]).read_text(encoding="utf-8").split())
+    anfang = text.index("Permission is hereby granted, free of charge")
+    ende = text.index("DEALINGS IN THE SOFTWARE.") + len("DEALINGS IN THE SOFTWARE.")
+    # Prüfsumme des Texts aus den LICENSE-Dateien der sieben Pakete, Leerraum vereinheitlicht.
+    assert hashlib.sha256(text[anfang:ende].encode()).hexdigest() == MIT_SUMME
+
+
 # ==================================================================== Satz 4: das Blatt
 
 def test_das_blatt_ist_kurz_und_hat_seine_abschnitte_in_dieser_reihenfolge():
@@ -160,11 +194,27 @@ def test_das_blatt_sagt_was_geht_und_was_nicht():
     geht, nicht = _abschnitt("Was am Mac geht"), _abschnitt("Was noch nicht geht")
     for wort in ("Fläche ansehen", "Mappen vom Heim-PC öffnen", "Bericht"):
         assert wort in geht, wort
-    for wort in ("Rechnen: Auf dem Mac entstehen keine Bilder", "Modelle holen:", "IFC umwandeln", "Blender", "--selbsttest", "install-linux.sh",
-                 "gilt am Mac nicht"):
+    for wort in ("Rechnen: Auf dem Mac entstehen keine Bilder", "Modelle holen:", "IFC umwandeln",
+                 "Blender", "--selbsttest", "install-linux.sh", "gilt am Mac nicht"):
         assert wort in nicht, wort
     weg = _abschnitt("So rechnest du heute vom Mac aus")
     assert "Fläche des Heim-PCs" in weg and "Browser" in weg and "betrieb/README.md" in weg
+
+
+def test_das_blatt_sagt_wie_der_knopf_rechnen_am_mac_endet():
+    """Er lässt nichts liegen, er scheitert sofort (Gegenlesung R1, am echten Server gemessen)."""
+    seite = (WURZEL / "oberflaeche" / "seite.html").read_text(encoding="utf-8")
+    assert ">Rechnen</button>" in seite and '"Lauf fehlgeschlagen. "' in seite
+    assert "Der Knopf «Rechnen» endet mit «Lauf fehlgeschlagen»" in _abschnitt("Was noch nicht geht")
+
+
+def test_das_blatt_nennt_beim_entfernen_beide_ordner(monkeypatch):
+    """Der Ort kommt aus dem Code, nicht aus der Erinnerung: Ändert er sich, wird das Blatt rot."""
+    from aiimaging import render, start
+    monkeypatch.setattr(render.platform, "system", lambda: "Darwin")
+    daten = "~/" + start.datenordner().relative_to(Path.home()).as_posix()
+    (zeile,) = re.findall(r"^Entfernen: .*?(?=\n\n|\Z)", _blatt(), re.M | re.S)
+    assert "visbox-mac" in zeile and daten in " ".join(zeile.split())
 
 
 def test_die_knoepfe_und_felder_im_blatt_gibt_es_auf_der_seite():

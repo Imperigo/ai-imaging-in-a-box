@@ -25,7 +25,7 @@ Was am Mac geht
 
 Was noch nicht geht
 -------------------
-- Rechnen: Auf dem Mac entstehen keine Bilder. Was du hier bestellst, bleibt liegen.
+- Rechnen: Auf dem Mac entstehen keine Bilder. Der Knopf «Rechnen» endet mit «Lauf fehlgeschlagen».
 - Modelle holen: Ohne Rechnen nützen die Bildmodelle auf dem Mac nichts.
 - IFC umwandeln, ausser du hast Blender und die IFC-Umgebung selbst eingerichtet.
 - «visbox --selbsttest» meldet darum fast alles als fehlend und rät zu «./install-linux.sh» und
@@ -33,8 +33,8 @@ Was noch nicht geht
 
 So rechnest du heute vom Mac aus
 --------------------------------
-Öffne im Browser die Fläche des Heim-PCs, dort wird gerechnet. Der Weg führt über Tailscale und ein
-Kennwort. Die Einrichtung steht im Repo (Imperigo/ai-imaging-in-a-box) in betrieb/README.md,
-Abschnitt «Die Visbox-Fläche als Dienst».
+Öffne im Browser die Fläche des Heim-PCs, dort wird gerechnet; Zugang über Tailscale und Kennwort.
+Einrichtung: Repo Imperigo/ai-imaging-in-a-box, betrieb/README.md, «Die Visbox-Fläche als Dienst».
 
-Entfernen: den Ordner visbox-mac im Benutzerordner löschen. Lizenzen: HINWEIS-LIZENZEN.txt.
+Entfernen: den Ordner visbox-mac im Benutzerordner löschen. Aufträge und Bilder der Visbox liegen in
+~/Library/Application Support/Visbox; lösche auch diesen Ordner, wenn du sie nicht mehr brauchst.
