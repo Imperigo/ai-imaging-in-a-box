@@ -345,6 +345,7 @@
   <section>
     <h2>Modell</h2>
     <div id="modell" class="leise">Hier steht das Modell der offenen Mappe.</div>
+    <div id="ladesatz" class="satz" role="status" hidden></div>
   </section>
 
   <section>
@@ -2438,6 +2439,33 @@ async function nachsehen() {
   }
 }
 
+/** DAS LADEN EINER DATEI (A1383): Begonnen wird es in der Knotenansicht, gerechnet wird am
+ *  Heim-PC, bei einer grossen IFC viele Minuten. Hier steht, wie viele Bauteile fertig sind.
+ *  Der Satz kommt vom Server. */
+let ladeKennung = null;
+let beantworteteFrage = null;      // eine Antwort, die unterwegs war, holt die Frage nicht zurueck
+
+/** Der Stand des Ladens und die offene Rückfrage (A1339): eine Stelle, die danach fragt. */
+async function ladestandHolen() { return (await fetch("/knoten/modell-laden")).json(); }
+
+async function ladenNachsehen() {
+  if (document.hidden) return;
+  try {
+    const d = await ladestandHolen(), l = d.laden;
+    const laeuft = !!l && l.stand === "laeuft";
+    // EINE OFFENE RUECKFRAGE (A1339) IMMER, auch wenn das Laden schneller war als das Nachsehen.
+    if (d.rueckfrage && d.rueckfrage.kennung !== beantworteteFrage) zeigeModellfrage(d.rueckfrage);
+    // DAS ENDE NUR, WER DAS LADEN HIER GESEHEN HAT: Ein altes Ergebnis ist keine Neuigkeit.
+    if (!laeuft && !(l && ladeKennung === l.kennung)) return;
+    ladeKennung = l.kennung;
+    // Der Satz einer Rueckfrage schickt auf die Web-Seite, und die ist schon offen.
+    $("ladesatz").hidden = !laeuft && !!l.frage;
+    $("ladesatz").textContent = (laeuft ? `«${l.datei}»: ` : "") + l.satz;
+  } catch (f) {
+    $("ladesatz").textContent = "Der Stand des Ladens liess sich nicht abfragen: " + f;
+  }
+}
+
 function unterlageWechseln() {
   const name = $("unterlage").value;
   if (!name) return;
@@ -2531,6 +2559,8 @@ $("rissuebernehmen").addEventListener("click", rissUebernehmen);
 $("abbrechen").addEventListener("click", abbrechen);
 $("ebenenRechnen").addEventListener("click", ebenenRechnen);
 setInterval(nachsehen, 10000);
+setInterval(ladenNachsehen, 2000);
+ladenNachsehen();
 $("laden").addEventListener("click", oeffnen);
 $("rechnen").addEventListener("click", rechnen);
 $("berichtladen").addEventListener("click", berichtLaden);
@@ -2554,8 +2584,7 @@ $("ordner").addEventListener("input", zeigeOrdnerhinweis);
 
 async function modellfrageHolen() {
   try {
-    const antwort = await fetch("/knoten/modell-laden");
-    const d = await antwort.json();
+    const d = await ladestandHolen();
     zeigeModellfrage(d.rueckfrage || null);
     return d.laden || null;
   } catch (f) { return null; }     // der Kopf der Seite sagt schon, wenn der Dienst fehlt
@@ -2597,13 +2626,14 @@ async function modellfrageAntworten(f, antwort, zeile, satz) {
                           "&antwort=" + antwort, {method: "POST"});
     const d = await a.json();
     if (d.fehler) { satz.textContent = d.fehler; sperre(false); return; }
+    beantworteteFrage = f.kennung;
     if (antwort === "nichts") { zeigeModellfrage(null); return; }
     let stand = d.laden;
     const kennung = stand.kennung;
     while (stand && stand.kennung === kennung && stand.stand === "laeuft") {
       satz.textContent = stand.satz;
       await new Promise((weiter) => setTimeout(weiter, 500));
-      stand = (await (await fetch("/knoten/modell-laden")).json()).laden;
+      stand = (await ladestandHolen()).laden;
     }
     if (!stand || stand.kennung !== kennung || stand.stand !== "geladen") {
       satz.textContent = stand && stand.kennung === kennung ? stand.satz

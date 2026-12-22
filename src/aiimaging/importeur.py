@@ -1284,7 +1284,7 @@ def _leser_3dm(quelle, ziel, berichtpfad, grenze=0):
 
 
 def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
-               timeout: float = GESAMTFRIST_BLENDER_S, _starte=None) -> dict:
+               timeout: float | None = None, _starte=None) -> dict:
     """Ein 3D-Modell hereinholen — **ein Aufruf für alle Formate, die wir können.**
 
     Args:
@@ -1297,7 +1297,9 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
             Nur dann wird die Umwandlung nachgeprüft. Bei einer echten Datei kennt
             niemand diese Zahlen — *man müsste sie mit demselben Werkzeug ausrechnen, das
             man prüfen will.*
-        timeout: Gesamtfrist des Subprozesses in Sekunden.
+        timeout: Gesamtfrist des Subprozesses in Sekunden. ``None``: die Vorgabe des Wegs —
+            Blender und Rhino-Leser :data:`GESAMTFRIST_BLENDER_S`; eine IFC darf laufen, solange sie
+            vorankommt (:func:`seams.ifc_zu_glb`, A1383).
 
     Returns:
         Ein Bericht mit ``status`` (``"ok"`` oder ``"abgelehnt"``), ``glb_path``, ``weg``,
@@ -1356,18 +1358,23 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
         # `_starte` wird unveraendert durchgereicht, auch als `None`: `ifc_zu_glb` setzt
         # dann selbst seinen Vorgabeweg ein. Hier eine zweite Vorgabe zu treffen hiesse,
         # dieselbe Entscheidung an zwei Stellen zu haben.
-        bericht = seams.ifc_zu_glb(quelle, ziel, timeout=timeout, _starte=_starte)
+        frist = {} if timeout is None else {"timeout": timeout}
+        bericht = seams.ifc_zu_glb(quelle, ziel, _starte=_starte, **frist)
         # WAS DER DATEI FEHLT (auf-20261022-331): kein Dach, Fenster nur als Löcher, keine
         # Farben — der Runner sagt es in Sätzen, und sie gehören zu den Hinweisen wie die
         # Warnungen des Blender-Wegs. Sonst sieht man es erst im Bild.
         hinweise += list(bericht.get("warnungen") or [])
     elif weg == WEG_3DM:
-        bericht = _rhino_import(quelle, ziel, timeout=timeout, starte=starte)
+        bericht = _rhino_import(
+            quelle, ziel, timeout=GESAMTFRIST_BLENDER_S if timeout is None else timeout,
+            starte=starte)
         if bericht["status"] == "abgelehnt":
             return _ablehnung(befund or {}, quelle, *_absage_3dm(bericht))
         hinweise += list(bericht.get("warnungen") or [])
     else:
-        bericht = _blender_import(quelle, ziel, timeout=timeout, starte=starte)
+        bericht = _blender_import(
+            quelle, ziel, timeout=GESAMTFRIST_BLENDER_S if timeout is None else timeout,
+            starte=starte)
         hinweise += list(bericht.get("warnungen") or [])
 
     treue = None
@@ -1385,6 +1392,13 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
 #: Der nächste Schritt, wenn die Datei selbst nicht durchkam. Eine glb geht ohne Umwandlung durch.
 NEU_AUSGEBEN = ("Nächster Schritt: die Datei im CAD neu ausgeben, wenn möglich als glTF (.glb), "
                 "und noch einmal laden.")
+
+#: Der Satz, wenn beim Laden etwas geschah, womit niemand gerechnet hat (A1383). Was es war,
+#: steht im Protokoll und nicht hier: Der Text einer fremden Ausnahme trägt Pfade und Englisch.
+SATZ_UNERWARTET = (
+    "Das Laden ist an einem unerwarteten Fehler gescheitert. Nächster Schritt: noch einmal "
+    "laden. Bleibt der Fehler, die Einrichtung mit «visbox --selbsttest» prüfen; die "
+    "Einzelheiten stehen im Protokoll von Visbox.")
 
 #: Zeilen, die keine Diagnose sind, sondern Rauschen eines Programms.
 _RAUSCHEN = re.compile(r"Exception ignored|Warning|\(keine Ausgabe\)|\.py\b|^None$|^File ")
@@ -1422,6 +1436,8 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
     # Der 3DM-Weg fasst jeden Fehlschlag schon selbst in seinen Satz (A1209).
     if weg_fuer_endung(Path(modell).suffix) == WEG_3DM and isinstance(fehler, ImporteurError):
         return str(fehler)
+    if isinstance(fehler, seams.IfcAbbruch):
+        return str(fehler)                 # schon der Satz für den Menschen (A1383)
     name = Path(modell).name
     teil, finde, nachsehen, was, holen = {
         WEG_IFC: ("der IFC-Umgebung", seams.finde_ifc_python, heimstand.ifc_umgebung,
@@ -1457,12 +1473,21 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
         return (f"Die Umwandlung mit {teil} ist gescheitert, das Programm startet nicht. "
                 f"Nächster Schritt: es neu installieren, dann Visbox neu starten und "
                 f"{selbsttest}.")
-    if isinstance(fehler, OSError) or teil is None:
+    # Auch ein Fehler der Platte, den der Umwandler meldet (A1383): Dort hilft Platz und nicht,
+    # die Datei neu auszugeben.
+    gemeldet = re.search(r"\[Errno (\d+)\]", diagnose.group(1)) if diagnose else None
+    if diagnose and re.search(r"MemoryError|bad_alloc", diagnose.group(1)):
+        return ("Dieses Modell ist zu gross für den Arbeitsspeicher dieses Rechners. Nächster "
+                "Schritt: andere Programme schliessen oder ein kleineres Modell ausgeben, zum "
+                "Beispiel geschossweise oder ohne Möblierung, und noch einmal laden.")
+    if isinstance(fehler, OSError) or teil is None or gemeldet:
+        nummer = int(gemeldet.group(1)) if gemeldet else getattr(fehler, "errno", None)
         ursache = {errno.ENOSPC: ": Der Speicherplatz ist voll",
+                   errno.EDQUOT: ": Der Speicherplatz ist voll",
                    errno.EACCES: ": Visbox hat dort keine Rechte",
                    errno.EPERM: ": Visbox hat dort keine Rechte",
                    errno.EROFS: ": Visbox darf dort nicht schreiben",
-                   }.get(getattr(fehler, "errno", None), "")
+                   }.get(nummer, "")
         return (f"Das Modell liess sich nicht lesen oder ablegen{ursache}. Nächster Schritt: "
                 f"freien Platz und Rechte des Projektordners prüfen und noch einmal laden.")
     satz = str(fehler)
