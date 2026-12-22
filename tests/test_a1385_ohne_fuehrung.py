@@ -145,6 +145,19 @@ def test_satz3_der_record_und_der_bericht_sagen_dass_keine_fuehrung_gesetzt_war(
                for h in ergebnis["hinweise"])
 
 
+def test_der_hinweis_nennt_die_vorgabe_bei_flux2_klein_nicht_falsch(rechne):
+    """Nachtrag: Die Pipeline übergeht den Wert bei diesem Modell, das Bild stimmt also."""
+    hinweis, = [h for h in rechne(FLUX)[0]["hinweise"] if "keine Führung (guidance_scale) bestimmt" in h]
+    assert "falsch" not in hinweis
+    assert "Am Bild ändert das nichts" in hinweis
+
+
+def test_bei_anderen_bildmodellen_bleibt_die_warnung(rechne):
+    """Nur für FLUX.2 klein ist belegt, dass der Wert nichts ausrichtet."""
+    hinweis, = [h for h in rechne("qwen-image-2.1")[0]["hinweise"] if "keine Führung (guidance_scale) bestimmt" in h]
+    assert "nachweislich falsch" in hinweis and "Am Bild ändert das nichts" not in hinweis
+
+
 @pytest.mark.parametrize("name", [FLUX, "z-image-turbo", "qwen-image-edit-2511"])
 @pytest.mark.parametrize("wert", [0.0, 1.0, 3.5])
 def test_satz3_ein_gesetzter_wert_kommt_unveraendert_an(rechne, name, wert):

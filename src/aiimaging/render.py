@@ -3039,6 +3039,13 @@ def _baue_parameter(a: RenderAuftrag, eintrag, *,
 #: Prompt abziehen liesse.
 FUEHRUNG_MINDESTENS = 1.0
 
+#: Bildmodelle, deren Pipeline ``guidance_scale`` annimmt und übergeht (A1385): Bei
+#: ``Flux2KleinPipeline`` schaltet ``is_distilled`` die Führung ab, gelesen in diffusers 0.41.0
+#: und nachgerechnet, mit 1.0, mit 4.0 und ohne Angabe entsteht dasselbe Bild.
+FUEHRUNG_UEBERGANGEN = {
+    "flux2-klein-4b": "Am Bild ändert das nichts: Dieses Modell ist destilliert und rechnet ohne Führung.",
+}
+
 
 def negativ_wirksam(backbone_name: str, *, fuehrung: float | None = None) -> dict:
     """Kann ein negativer Prompt auf diesem Backbone **überhaupt** etwas bewirken?
@@ -3276,7 +3283,9 @@ def _hinweise(a: RenderAuftrag, parameter: dict, lizenz: dict) -> tuple[str, ...
         hinweise.append(
             f"Für '{parameter['backbone']}' ist keine Führung (guidance_scale) bestimmt. "
             f"Es greift die Vorgabe von diffusers — eine fremde Entscheidung, keine "
-            f"eigene. Bei einem destillierten Turbo-Modell ist sie nachweislich falsch."
+            f"eigene. " + FUEHRUNG_UEBERGANGEN.get(
+                parameter["backbone"],
+                "Bei einem destillierten Turbo-Modell ist sie nachweislich falsch.")
         )
     elif parameter["fuehrung"] <= 1.0 and a.negativ_prompt and regler is None:
         # Nur ohne eigenen Regler: Wo einer steht, urteilt der Satz oben (23.09.2026).
