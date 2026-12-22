@@ -826,6 +826,8 @@ def _fahre(a: argparse.Namespace, halter: _Beenden) -> int:
 
     env = dict(os.environ)
     env.setdefault("PYTHONUNBUFFERED", "1")
+    # Der Abholer ist je Durchgang ein neuer Prozess und kennt seinen Takt nur, wenn man ihn ihm sagt (A1359).
+    env["AIIMAGING_ABHOLER_TAKT_S"] = str(a.takt)
     print(f"Visbox {aiimaging.__version__}: Fläche auf http://127.0.0.1:{a.anschluss}"
           + ("" if a.ohne_abholer else f", Abholer alle {a.takt:g} s")
           + f". Aufträge und Bilder unter {daten.name}/. Beenden mit Strg+C.")

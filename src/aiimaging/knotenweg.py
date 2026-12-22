@@ -1188,6 +1188,11 @@ def abholer_zustand(ablage, *, _uhr=None) -> dict:
     sie nicht bekannt ist. ``frist_s`` ist die Frist, die für diese Antwort galt:
     :data:`PULS_FRIST_S` während eines Durchgangs, sonst vier Takte, mindestens aber
     :data:`PULS_FRIST_S`.
+
+    Hat ``visbox`` dem Abholer seinen Takt gesagt (A1359), ist ``takt_s`` dieser, und die Frist sind zwei Takte plus
+    :data:`PULS_FRIST_S`, gezählt ab dem letzten Schlag, den ``visbox`` veranlasst hat. Ein Start von Hand dazwischen
+    verlängert sie nicht, und bricht ihn jemand mitten im Durchgang ab, verkürzt er sie auch nicht: ``visbox`` wartet
+    ja weiter. ``frist_s`` zählt wie immer ab dem letzten Puls und wird darum nach einem Start von Hand kleiner.
     """
     if ablage is None:
         return {"zustand": "nie_gesehen", "zuletzt": None, "alter_s": None,
@@ -1215,6 +1220,16 @@ def abholer_zustand(ablage, *, _uhr=None) -> dict:
     in_arbeit = rechnend > verlassen
     takt = puls_sekunden(puls.get("takt_s"))
     frist = PULS_FRIST_S if im_durchgang or takt is None else max(PULS_FRIST_S, 4 * takt)
+    hand_abgebrochen = False
+    eingestellt = puls_sekunden(puls.get("takt_eingestellt_s"))
+    if eingestellt:
+        geplant = puls_zeit({"zuletzt_epoch_s": puls.get("takt_eingestellt_epoch_s")})
+        seither = max(0.0, zuletzt - geplant) if geplant is not None else 0.0
+        takt = eingestellt
+        if not im_durchgang or seither:             # im eigenen Durchgang schlägt der Puls von selbst
+            frist = max(PULS_FRIST_S, round(2 * eingestellt + PULS_FRIST_S - seither, 1))
+        hand_abgebrochen = bool(im_durchgang and seither and PULS_FRIST_S < alter <= frist)
+        in_arbeit = in_arbeit and not hand_abgebrochen
     grund = ""
     if alter > frist:
         zustand = "steht"
@@ -1230,8 +1245,9 @@ def abholer_zustand(ablage, *, _uhr=None) -> dict:
     else:
         zustand = "laeuft_leer"
     if rechnend and not in_arbeit and zustand != "steht":
-        grund = ("Ein Auftrag steht noch auf «läuft», aber niemand rechnet daran: Der Abholer "
-                 "wurde seither neu gestartet.")
+        grund = ("Ein Auftrag steht noch auf «läuft», aber niemand rechnet daran: "
+                 + ("Ein von Hand gestarteter Durchgang wurde abgebrochen." if hand_abgebrochen
+                    else "Der Abholer wurde seither neu gestartet."))
     antwort = {"zustand": zustand, "zuletzt": puls.get("zuletzt"), "alter_s": alter,
                "frist_s": frist, "takt_s": takt,
                "letzter_durchgang": {k: puls.get(k) for k in
