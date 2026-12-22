@@ -183,8 +183,8 @@ def test_90b_dieselbe_datei_ist_eine_neue_fassung_und_bilder_bleiben(start):
     assert auf["modell_stand"] == projekt.MODELL_UNVERAENDERT     # rechnen geht weiter
     assert knotenweg.mappe_fuer_knoten(mappe)["bauteile"] == 2
     assert knotenweg.mappe_fuer_knoten(mappe)["fassung"] == 2
-    # Die Datei der alten Fassung ist weg, ihr Eintrag nicht.
-    assert not (mappe / "quelle" / "f1").exists()
+    # Die Datei der alten Fassung bleibt liegen (A1339; bis dahin wurde sie gelöscht).
+    assert (mappe / "quelle" / "f1" / "Wohnhaus.glb").read_bytes() == _glb()
 
 
 def test_90b_ifc_neue_fassung_wandelt_um_und_liest_die_raeume(start, tmp_path, monkeypatch):
@@ -388,6 +388,14 @@ def test_server_dieselbe_datei_noch_einmal_neue_fassung(server, start):
     s.lade("Wohnhaus.glb", _glb())
     s.warte()
     s.lade("Wohnhaus.glb", _glb(ZWEI_TEILE))
+    s.warte()
+    # Anderer Inhalt: Erst wird gefragt, ersetzt wird auf die Antwort hin (A1339).
+    sicht = s.get("/knoten/modell-laden")[1]
+    laden = sicht["laden"]
+    assert laden["stand"] == "fehler" and laden["ersetzt"] is False
+    assert s.get("/knoten/mappe")[1]["fassung"] == 1
+    kennung = sicht["rueckfrage"]["kennung"]
+    assert s._frage("POST", f"/knoten/modell-laden?kennung={kennung}&antwort=neue_fassung")[0] == 202
     s.warte()
     laden = s.get("/knoten/modell-laden")[1]["laden"]
     assert laden["stand"] == "geladen" and laden["ersetzt"] is True and laden["fassung"] == 2
