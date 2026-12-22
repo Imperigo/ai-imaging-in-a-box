@@ -487,6 +487,8 @@ class El {
   remove(){if(this.parentNode){const p=this.parentNode;p.children=p.children.filter(c=>c!==this);this.parentNode=null;}}
   replaceWith(n){const p=this.parentNode;if(!p)return;const i=p.children.indexOf(this);p.children[i]=n;n.parentNode=p;this.parentNode=null;}
   addEventListener(t,f){(this.listeners[t]=this.listeners[t]||[]).push(f);}
+  // Attribute wie im Browser (A0847: die Klappzeile traegt aria-expanded und aria-controls).
+  setAttribute(n,v){(this._attr=this._attr||{})[n]=String(v);} getAttribute(n){const a=this._attr||{};return n in a?a[n]:null;}
   klick(){for(const f of (this.listeners.click||[]))f({});}
   querySelector(sel){const cls=sel.replace(".","");const such=(e)=>{for(const c of e.children){if(c.classList&&c.classList.contains(cls))return c;const r=such(c);if(r)return r;}return null;};return such(this);}
   alle(pred,aus=[]){for(const c of this.children){if(pred(c))aus.push(c);c.alle&&c.alle(pred,aus);}return aus;}
