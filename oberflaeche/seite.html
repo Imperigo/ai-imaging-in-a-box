@@ -64,6 +64,9 @@
   a.knopf:hover { border-color: var(--leise); }
   button:hover { border-color: var(--leise); }
   .leise { color: var(--leise); }
+  /* NUR FUER VORLESEPROGRAMME: nimmt keinen Platz ein und bricht darum keine Zeile um. */
+  .nurvorlesen { position: absolute; width: 1px; height: 1px; overflow: hidden;
+                 clip-path: inset(50%); white-space: nowrap; }
   .satz { color: var(--leise); font-size: 13px; margin-top: 4px; }
   /* DER GRUND EINES LAUFS kommt aus der Bibliothek und kann lange Wörter tragen (A1195). */
   #laufsatz { overflow-wrap: anywhere; }
@@ -258,7 +261,13 @@
   .zeichenflaeche { position: relative; margin: 10px 0; border: 1px solid var(--rand);
                     border-radius: 6px; overflow: hidden; background: #0e1013;
                     max-width: 900px; }
-  .zeichenflaeche img { display: block; width: 100%; height: auto; }
+  /* DEN PLATZ HAELT `unterlagenplatz` FREI, nicht das Bild (A1432): Seine Hoehe steht fest,
+     bevor das Bild geladen ist, und bleibt, wenn es nicht kommt. Sonst rutscht alles darunter
+     weg, auch der Knopf, auf den gerade jemand klickt. */
+  .zeichenflaeche img { position: absolute; inset: 0; width: 100%; height: 100%;
+                        object-fit: contain; }
+  #unterlagensatz { position: absolute; inset: 0; margin: auto; height: fit-content;
+                    max-height: 100%; overflow: auto; padding: 0 12px; text-align: center; }
   .zeichenflaeche canvas { position: absolute; inset: 0; width: 100%; height: 100%;
                            touch-action: none; cursor: crosshair; }
   /* DER GRUNDRISS. Er zeigt das Bauwerk von oben — und nur das Bauwerk: Die Szenenbox
@@ -444,7 +453,9 @@
         <button id="skizzeAblegen" type="button">In die Mappe legen</button>
       </div>
       <div class="zeichenflaeche">
+        <div id="unterlagenplatz"></div>
         <img id="unterlagenbild" alt="">
+        <div id="unterlagensatz" class="satz" role="status" hidden>Dieses Bild liess sich nicht laden. Beim nächsten Laden der Mappe wird es neu versucht.</div>
         <canvas id="tafel"></canvas>
       </div>
       <div id="stiftlage" class="satz">Noch kein Strich gezeichnet.</div>
@@ -2239,6 +2250,8 @@ const tafel = {
   neuerStrich: false,
   /** Der Weg des Bildes, das gerade unter der Tafel liegt — `null`, solange keines. */
   unterlagenWeg: null,
+  /** Breite und Hoehe je Bild der Mappe, vom Server aus der Datei gelesen (A1432). */
+  masse: {},
   /** Ob das Laden dieses Bildes gescheitert ist (`error`). Dann gilt der Weg als nicht
    *  gelegt, und derselbe Name wird beim naechsten Laden der Mappe neu versucht. */
   unterlageFehlt: false,
@@ -2248,12 +2261,23 @@ const tafel = {
   arten: new Set(), druckMax: 0,
 };
 
+/** Den Platz unter der Tafel auf die Masse eines Bildes stellen. Nennt der Server keine, bleibt
+ *  er, wie er ist, bis das Bild seine eigenen mitbringt. */
+function unterlagenPlatz(breite, hoehe) {
+  if (breite && hoehe) $("unterlagenplatz").style.aspectRatio = breite + " / " + hoehe;
+}
+
 function tafelGroesse() {
   const leinwand = $("tafel"), bild = $("unterlagenbild");
   // DIE TAFEL BEKOMMT DIE PUNKTZAHL DES BILDES, nicht die des Bildschirms. Eine Skizze,
   // die in Bildschirmpunkten entsteht, passt spaeter nicht auf das Bild, auf das sie
   // gezeichnet wurde — und genau darauf soll sie ja angewandt werden.
   if (!bild.naturalWidth) return;
+  unterlagenPlatz(bild.naturalWidth, bild.naturalHeight);
+  $("unterlagensatz").hidden = true;
+  bild.style.visibility = "";
+  unterlagenHinweis.remove();
+  leinwand.style.pointerEvents = "";
   // NUR BEI EINER ANDEREN GROESSE. Eine Leinwand, der man die Breite setzt, ist leer —
   // auch bei derselben Zahl. Und das Bild meldet sich jedes Mal neu, wenn die Mappe neu
   // geladen wird (nach jedem Lauf): Ohne diese Pruefung loeschte das Ende eines Laufs
@@ -2417,6 +2441,7 @@ function zeigeSkizzenteil(d) {
     wahl.append(o);
   }
   if (hat.some((b) => b.bild === vorher)) wahl.value = vorher;
+  tafel.masse = d.bildmasse || {};
   unterlageWechseln();
 
   const liste2 = $("skizzen");
@@ -2621,15 +2646,26 @@ function unterlageWechseln() {
   if (tafel.unterlagenWeg !== null && weg !== tafel.unterlagenWeg) tafelLeeren();
   tafel.unterlagenWeg = weg;
   tafel.unterlageFehlt = false;
+  unterlagenPlatz(...(tafel.masse[name] || []));
+  $("unterlagensatz").hidden = true;                   // er galt dem vorigen Bild
+  // BIS DAS BILD DA IST, KEIN STRICH: Mit ihm bekommt die Tafel seine Groesse und ist leer.
+  $("tafel").style.pointerEvents = "none";
   $("unterlagenbild").src = weg;
 }
+
+const unterlagenHinweis = feld("span", "nurvorlesen", " Die Unterlage liess sich nicht laden.");
 
 /** Das Bild unter der Tafel kam nicht (`error`) — **gesagt, nicht still**, und vorgemerkt
  *  fuer einen neuen Versuch beim naechsten Laden der Mappe (siehe `unterlageWechseln`). */
 function unterlageFehlt() {
   tafel.unterlageFehlt = true;
-  $("stand").textContent = "Die Unterlage liess sich nicht laden — beim nächsten Laden der " +
-                           "Mappe wird sie neu versucht.";
+  $("unterlagensatz").hidden = false;
+  // Ohne freigehaltenen Platz steht der Satz im Fluss, sonst waere er abgeschnitten.
+  $("unterlagensatz").style.position = $("unterlagenplatz").style.aspectRatio ? "" : "static";
+  $("unterlagenbild").style.visibility = "hidden";     // kein zerbrochenes Bildzeichen
+  // SICHTBAR STEHT DER SATZ AM PLATZ DES BILDES. Im Kopf braeche er je nach Breite eine Zeile
+  // um und schoebe die Seite samt Knopf nach unten; ausserdem ersetzte er den Weg zum Bild.
+  $("stand").append(unterlagenHinweis);
 }
 
 async function skizzeAblegen() {
