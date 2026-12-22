@@ -605,6 +605,13 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--nur-bausteine", action="store_true",
                     help="Blender, IFC-Umgebung, Himmelsbilder und Texturen holen (nur, was fehlt) und enden; "
                          "nur unter Linux")
+    ap.add_argument("--kette", metavar="MAPPE", default=None,
+                    help="Die Vorführkette einer Mappe ohne Rückfrage fahren und enden: je Standpunkt eine "
+                         "Variantenreihe mit Urteil, danach der Bericht als PDF")
+    ap.add_argument("--varianten", type=int, metavar="N", default=None,
+                    help="Mit --kette: Bilder je Standpunkt (Vorgabe 3)")
+    ap.add_argument("--neu", action="store_true",
+                    help="Mit --kette: alles neu rechnen, auch was die Mappe schon gerechnet hat")
     ap.add_argument("--trocken", action="store_true",
                     help="Die zwei Befehle nennen, die gestartet würden, und enden")
     return ap
@@ -632,6 +639,24 @@ def main(argv=None) -> int:
 
     if a.gewichte or a.nur:
         return _gewichte_holen(a.nur)[0]
+    if a.kette is not None:
+        from aiimaging import vorfuehrkette
+        geerbt = [nr for nr in _BEENDE_SIGNALE if signal.getsignal(nr) == signal.SIG_IGN]
+        _beenden_anmelden()     # auch SIGTERM und SIGHUP lösen die Sperre der Mappe und enden mit Satz
+        for nr in geerbt:       # unter nohup läuft die Kette weiter, wenn das Terminal zugeht
+            signal.signal(nr, signal.SIG_IGN)
+        try:
+            return vorfuehrkette.fahre(a.kette, varianten=a.varianten, neu=a.neu)
+        except KeyboardInterrupt:       # das erste Signal erst in den letzten Zeilen des Laufs
+            return vorfuehrkette.AUSGANG_ABGEBROCHEN
+        finally:
+            # Python setzt beim Beenden eigene Handler zurück; ein weiteres Signal dort überschriebe
+            # den Ausgang (Gegenprobe A1212, 30 Signale in 0,1 s: -15 statt 130).
+            for nr in _BEENDE_SIGNALE:
+                signal.signal(nr, signal.SIG_IGN)
+    if a.varianten is not None or a.neu:
+        print("«--varianten» und «--neu» gelten nur zusammen mit «--kette MAPPE».")
+        return 2
 
     server = finde_flaeche()
     if server is None:
