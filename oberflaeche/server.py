@@ -1199,17 +1199,19 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
     #
     # `None` heisst hier UNBEKANNT und nicht «weg»: Ohne Ordner ist die Frage nicht
     # gestellt worden. Das ist dieselbe Dreiteilung wie ueberall sonst.
-    vorhanden = None
+    vorhanden = lesbar = None
     if ordner is not None and eintrag.get("bild"):
         try:
-            bildpfad(ordner, str(eintrag["bild"]))
-            vorhanden = True
+            datei = bildpfad(ordner, str(eintrag["bild"]))
+            vorhanden, lesbar = True, bericht_pdf.bild_mangel(datei) is None
         except FlaechenError:
             vorhanden = False
     if vorhanden is False:
         # OHNE BILD KEIN URTEIL (A1361): In der Mappe bleibt es stehen und gilt wieder, sobald
         # die Datei an ihrem Ort liegt. Kein neues Zeichen, damit aeltere Apps es lesen.
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_FEHLT
+    elif lesbar is False and urteil is not None:    # leer oder beschaedigt (A1374), ebenso
+        urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_NICHT_LESBAR
     elif urteil is True:
         zeichen, satz = "bestanden", "Die Geometrieprüfung ist bestanden."
     elif urteil is False:
@@ -1238,6 +1240,7 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         "zuletzt_vermerkt": eintrag.get("zuletzt_vermerkt"),
         "herkunft": eintrag.get("herkunft") or {},
         "vorhanden": vorhanden,
+        **({"lesbar": False} if lesbar is False else {}),
         # DAS GEERBTE URTEIL BLEIBT EIN EIGENES FELD (E20). Es in `zeichen` zu mischen
         # hiesse, ein Bild der zweiten Stufe als geprueft anzuzeigen — genau der Fehler,
         # gegen den dieses Projekt seit Wochen anschreibt.
@@ -1279,15 +1282,23 @@ SATZ_BILD_FEHLT = ("Bild fehlt: Die Datei liegt nicht in der Mappe. Liegt sie wi
                    "Ort, gilt wieder, was in der Mappe zu ihm steht.")
 
 
+#: Ebenso, wenn die Datei da ist, aber leer oder beschaedigt (A1374).
+SATZ_BILD_NICHT_LESBAR = ("Bild nicht lesbar: Die Datei ist leer oder beschädigt. Liegt sie wieder "
+                          "heil an ihrem Ort, gilt wieder, was in der Mappe zu ihm steht.")
+
+
 def _basis_ohne_datei(basis, ordner):
-    """Die Unterlage, und ohne ihr geerbtes Urteil, wenn ihre Datei fehlt (A1361)."""
+    """Die Unterlage, und ohne ihr geerbtes Urteil, wenn ihre Datei fehlt oder kaputt ist."""
     if ordner is None or not isinstance(basis, dict) or not basis.get("bild"):
         return basis
     try:
-        bildpfad(ordner, str(basis["bild"]))
+        datei = bildpfad(ordner, str(basis["bild"]))
     except FlaechenError:
         return {**basis, "vorhanden": False, "geometrie_bestanden": None,
                 "grund": SATZ_BILD_FEHLT}
+    if bericht_pdf.bild_mangel(datei) is not None:
+        return {**basis, "vorhanden": True, "lesbar": False, "geometrie_bestanden": None,
+                "grund": SATZ_BILD_NICHT_LESBAR}
     return basis
 
 

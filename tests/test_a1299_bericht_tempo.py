@@ -207,11 +207,12 @@ def test_palette_kleine_bittiefe_und_verschraenkt_behalten_ihren_satz(tmp_path, 
     _nur_der_satz(tmp_path)
 
 
-def _nur_der_satz(wurzel: Path) -> None:
+def _nur_der_satz(wurzel: Path, urteil: str = "Urteil: bestanden") -> None:
     pdf = bericht_pdf.baue(_projekt("a.png"), wurzel)
     seiten = textauszug(pdf)
     assert len(seiten) == 2 and SATZ_KEIN_PNG in " ".join(seiten[1].split()), seiten[1]
-    assert b"/Subtype /Image" not in pdf and "Urteil: bestanden" in seiten[1]
+    assert b"/Subtype /Image" not in pdf and urteil in seiten[1]
+    assert ("Urteil: bestanden" in seiten[1]) is (urteil == "Urteil: bestanden")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -257,7 +258,7 @@ KAPUTT = {
 @pytest.mark.parametrize("fall", KAPUTT)
 def test_kaputtes_bild_gibt_den_satz_und_kommt_nie_ins_pdf(tmp_path, fall):
     (tmp_path / "a.png").write_bytes(KAPUTT[fall])
-    _nur_der_satz(tmp_path)
+    _nur_der_satz(tmp_path, "Urteil: Bild nicht lesbar")     # kein Urteil mehr seit A1374
 
 
 #: Regelwidrig, vom alten Weg aber gelesen: Das Bild bleibt, der Strom geht nicht direkt.
