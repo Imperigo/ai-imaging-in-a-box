@@ -158,11 +158,34 @@ def _formular(feld: str, inhalt: bytes) -> tuple[str, bytes]:
     ("/knoten/graph", True),
     ("/bruecke/jobs/unbekannt/approve", True),
     ("/bruecke/jobs/unbekannt/cancel", True),
+    ("/bruecke/jobs/unbekannt/approve/", True),     # der Weg nimmt auch den Schrägstrich am Ende
 ])
 def test_bleibt_der_rumpf_aus_arbeitet_der_besitzer_weiter(dienst, weg, angemeldet):
     with dienst.angefangen(weg, 20, anfang=b"{", angemeldet=angemeldet):
         time.sleep(0.2)                     # sie ist angekommen und wartet
         dienst.besitzer_arbeitet()
+
+
+def test_ein_auftrag_mit_schraegstrich_am_ende_haelt_den_server_nicht_an(dienst):
+    """Er nahm die Reihe zweimal: Schon eine vollständige Anfrage hielt alles an, bis zum Neustart."""
+    typ, rumpf = _formular("scene", b"{}")
+    with dienst.angefangen("/bruecke/jobs/", len(rumpf), anfang=rumpf[:-9], typ=typ) as leitung:
+        time.sleep(0.2)
+        dienst.besitzer_arbeitet()
+        leitung.sendall(rumpf[-9:])
+        leitung.settimeout(3)
+        assert "fehler" in _lies_alles(leitung).decode()
+    dienst.besitzer_arbeitet()
+
+
+@pytest.mark.parametrize("weg, angemeldet, zu_gross", [
+    ("/api/kopplung/anfordern", False, 1025), ("/api/verbinden", False, 1025),
+    ("/knoten/graph", True, 2 * 1024 * 1024 + 1)])
+def test_zu_gross_heisst_sofort_nein_statt_lesen(dienst, weg, angemeldet, zu_gross):
+    assert dienst.frage("POST", dienst.modul.WEG_KOPPLUNG, b"{}")[0] == 200      # öffnet `verbinden`
+    with dienst.angefangen(weg, zu_gross, angemeldet=angemeldet) as leitung:
+        leitung.settimeout(INNERT_S)
+        assert b" 413 " in _lies_alles(leitung).split(b"\r\n")[0]
 
 
 def test_zwanzig_zugleich_hindern_den_besitzer_nicht(dienst):
@@ -216,6 +239,30 @@ def test_auch_ein_halber_kopf_endet(dienst, kurze_frist, capfd):
         assert _lies_alles(leitung) == b""
         leitung.close()
     assert "kam nicht vollständig an" in capfd.readouterr().err
+
+
+def test_eine_leitung_ohne_ein_zeichen_ist_keine_meldung_wert(dienst, kurze_frist, capfd):
+    """Browser öffnen Leitungen auf Vorrat. Sie enden still."""
+    with socket.create_connection(("127.0.0.1", dienst.anschluss), timeout=5) as roh:
+        leitung = roh if dienst.kontext is None else dienst.kontext.wrap_socket(roh)
+        assert _lies_alles(leitung) == b""
+        leitung.close()
+    assert "kam nicht vollständig an" not in capfd.readouterr().err
+
+
+def test_beim_antworten_gilt_die_zeitgrenze_nicht(dienst, kurze_frist, monkeypatch):
+    """Ein grosses Bild darf langsam hinausgehen: Dort gilt, was der Server der Leitung mitgab."""
+    fristen = []
+
+    def antworte(anfrage, _):
+        fristen.append(anfrage.connection.gettimeout())
+        anfrage._sende({})
+
+    monkeypatch.setattr(dienst.modul.Flaeche, "_fortschritt", antworte)
+    monkeypatch.setattr(dienst.modul.Flaeche, "_abbrechen", antworte)
+    dienst.frage("GET", dienst.modul.WEG_FORTSCHRITT)
+    dienst.frage("POST", dienst.modul.WEG_ABBRECHEN, b"{}")
+    assert fristen == [None if dienst.kontext is None else dienst.modul.HEIMNETZ_FRIST_S] * 2
 
 
 @pytest.mark.parametrize("weg, typ_und_rumpf, erwartet", [
@@ -333,6 +380,7 @@ def test_die_zahl_des_besitzers_wird_nicht_verdraengt(modul, monkeypatch, vorher
         code, antwort = r.fordere_an()
         assert code == 429 and antwort["angezeigt"] is False and antwort["warten_s"] > 0
         assert zahl not in json.dumps(antwort)
+        assert vorher == 0 or antwort["warten_s"] > kopplung.FRIST_ANGEFORDERT_S, "die längere Wartezeit zählt"
     assert len(r.gezeigt) == vorher
     assert r.frage(modul.WEG_VERBINDEN, {"pin": zahl})[1]["verbunden"] is True
 
