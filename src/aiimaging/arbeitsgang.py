@@ -60,6 +60,7 @@ import hashlib
 import inspect
 import json
 import math
+import os
 import secrets
 import time
 from pathlib import Path
@@ -68,7 +69,7 @@ from aiimaging import bildlesen, bildschreiben, importeur, kette, projekt, rende
 # DIE KLASSEN DIREKT, nicht das Modul: `graph` heisst hier unten der GRAPH
 # dieses Laufs, und ein Modulname, den eine lokale Zuweisung verdeckt, ist
 # ein Fehler, der erst beim Aufruf auffaellt.
-from aiimaging.graph import ArtefaktCache, Graph, Knoten
+from aiimaging.graph import ZUSAGEN_FELD, ArtefaktCache, Graph, Knoten
 # DERSELBE GRUND: `varianten` heisst in `rechne` die ANZAHL der Laeufe.
 from aiimaging.varianten import VariantenError, saatreihe
 
@@ -677,6 +678,105 @@ SPEICHER_IN_DER_MAPPE = "in-der-mappe"
 #: Wie der Ordner des Zwischenspeichers in der Mappe heisst.
 SPEICHERORDNER = "speicher"
 
+#: Womit ein Pfad im Zwischenspeicher der Mappe beginnt: **ab dieser Mappe**, nicht ab der
+#: Platte. Dieselbe Schreibart wie :data:`aiimaging.graph.PFAD_MARKE`.
+MAPPEN_MARKE = "<mappe>"
+#: Und die glb, die die Mappe selbst nennt und die ausserhalb liegt (durchgereicht).
+MODELL_MARKE = "<modell>"
+#: Die zugesagten Dateien eines Eintrags ab der Mappe. Eigenes Feld neben
+#: ``graph.ZUSAGEN_FELD``: Jenes prüft der Kern als Pfad auf der Platte.
+ZUSAGEN_DER_MAPPE = "_zusagen_der_mappe"
+
+
+class SpeicherDerMappe(ArtefaktCache):
+    """Der Zwischenspeicher einer Mappe: **er kennt nur Dateien dieser Mappe.**
+
+    **Der Befund (Suche als frischer Nutzer, 22.12.2026):** Die Einträge nannten volle
+    Pfade. In einer kopierten Mappe trafen sie die Dateien des Originals: Der Lauf meldete
+    «fertig», der Bildeintrag zeigte in die andere Mappe, und die Fläche fand dort kein
+    Bild.
+
+    Darum zwei Regeln:
+
+    * **Abgelegt** wird ab der Mappe (:data:`MAPPEN_MARKE`). Kopiert, umbenannt oder
+      verschoben zeigt ein Eintrag auf die Datei, die mitgekommen ist.
+    * **Gelesen** gilt ein Eintrag nur, wenn jede Datei, die er nennt, in dieser Mappe
+      liegt, Verweise (Symlinks) aufgelöst. Einzige Ausnahme ist die glb, welche die
+      Mappe selbst nennt: Sie ist die Eingabe und kein Ergebnis einer anderen Mappe.
+
+    Ältere Einträge mit vollen Pfaden bleiben lesbar. Liegen die Dateien in dieser Mappe,
+    gelten sie weiter; sonst rechnet die Stufe einmal neu und schreibt den Eintrag um.
+    """
+
+    def __init__(self, mappe: str | Path, *, glb: str | None = None):
+        super().__init__(Path(mappe) / SPEICHERORDNER)
+        self.mappe = Path(mappe)
+        self.glb = glb
+
+    def lege_ab(self, schluessel: str, ergebnis: dict, *, zusagen=()) -> Path:
+        if isinstance(ergebnis, dict) and not isinstance(zusagen, (str, bytes, os.PathLike)):
+            ergebnis = self._ab_der_mappe(
+                {**ergebnis, ZUSAGEN_DER_MAPPE: [str(z) for z in zusagen]})
+            zusagen = ()
+        return super().lege_ab(schluessel, ergebnis, zusagen=zusagen)
+
+    def hole(self, schluessel: str) -> dict | None:
+        eintrag = super().hole(schluessel)
+        if not isinstance(eintrag, dict):
+            return eintrag
+        eintrag = self._auf_der_platte(eintrag)
+        dateien = list(eintrag.pop(ZUSAGEN_DER_MAPPE, None) or ())
+        dateien += eintrag.get(ZUSAGEN_FELD) or ()
+        ausgaben = eintrag.get("ausgaben")
+        if isinstance(ausgaben, dict):
+            # Dieselben Felder, die auch die Kette als Dateien liest.
+            dateien += [wert for feld, wert in ausgaben.items()
+                        if wert and isinstance(wert, str)
+                        and feld.endswith(kette._DATEIFELD_ENDUNGEN)]
+        return eintrag if all(self._gehoert_hierher(d) for d in dateien) else None
+
+    def _gehoert_hierher(self, datei) -> bool:
+        try:
+            pfad = Path(datei).resolve(strict=True)
+            return (pfad.is_relative_to(self.mappe.resolve())
+                    or (self.glb is not None and pfad == Path(self.glb).resolve()))
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False            # fehlt, im Kreis verwiesen oder kein Pfad: kein Treffer
+
+    def _ab_der_mappe(self, wert):
+        """Jeden Pfad in die Mappe durch seine Schreibart ab der Mappe ersetzen."""
+        if isinstance(wert, dict):
+            return {k: self._ab_der_mappe(v) for k, v in wert.items()}
+        if isinstance(wert, (list, tuple)):
+            return [self._ab_der_mappe(v) for v in wert]
+        # NUR PFADE, KEINE SAETZE. Ein relativer Text zaehlt nur mit Ordner davor und wenn
+        # es die Datei gibt: «ok» bleibt ein Statuswort, auch neben einer Datei «ok».
+        if not isinstance(wert, str) or "\0" in wert:
+            return wert
+        pfad = Path(wert)
+        try:
+            if not pfad.is_absolute() and (len(pfad.parts) < 2 or not pfad.exists()):
+                return wert
+            for ordner in (self.mappe, self.mappe.resolve()):
+                if pfad.is_relative_to(ordner):
+                    return f"{MAPPEN_MARKE}/{pfad.relative_to(ordner).as_posix()}"
+        except (OSError, RuntimeError):
+            return wert
+        return MODELL_MARKE if wert == self.glb else wert
+
+    def _auf_der_platte(self, wert):
+        """Die Gegenrichtung von :meth:`_ab_der_mappe`, für die Mappe, wie sie jetzt liegt."""
+        if isinstance(wert, dict):
+            return {k: self._auf_der_platte(v) for k, v in wert.items()}
+        if isinstance(wert, list):
+            return [self._auf_der_platte(v) for v in wert]
+        if isinstance(wert, str):
+            if wert.startswith(MAPPEN_MARKE + "/"):
+                return str(self.mappe / wert[len(MAPPEN_MARKE) + 1:])
+            if wert == MODELL_MARKE and self.glb is not None:
+                return self.glb
+        return wert
+
 
 #: Wieviele Diffusionsschritte ein **Entwurfslauf** höchstens rechnet (Entscheid 30:
 #: «schnell, ohne Geometrieprüfung»).
@@ -758,9 +858,9 @@ def rechne(wurzel, *, trotz_aenderung: bool = False, ausfuehrer=None,
             beim Schrittzähler am selben Tag.
 
             **Er liegt in der Mappe und nicht daneben**, damit eine kopierte Mappe ihren
-            Speicher mitnimmt. Ein Eintrag, dessen Dateien fehlen, wird von
-            ``fuehre_aus`` ohnehin verworfen — ein Umzug kostet darum höchstens einen
-            neuen Lauf, nie ein falsches Ergebnis.
+            Speicher mitnimmt. Seit dem 22.12.2026 gelten darin nur Dateien **dieser**
+            Mappe (:class:`SpeicherDerMappe`): Bis dahin nannten die Einträge volle Pfade,
+            und eine Kopie traf die Bilder des Originals.
         melder: ``(ereignis: dict) -> None``, gerufen vor und nach jedem Knoten — und
             **zusätzlich nach jedem Diffusionsschritt** der Bildstufe. ``None`` heisst:
             niemand sieht zu.
@@ -1504,7 +1604,7 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
     gruppe_id = _gruppenkennung(art) if len(plaene) > 1 else None
 
     if cache is SPEICHER_IN_DER_MAPPE:
-        cache = ArtefaktCache(wurzel / SPEICHERORDNER)
+        cache = SpeicherDerMappe(wurzel, glb=glb)
 
     tabelle = ausfuehrer
     if melder is not None and ausfuehrer is None:
