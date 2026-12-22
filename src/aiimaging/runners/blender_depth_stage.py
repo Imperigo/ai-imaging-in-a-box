@@ -1998,6 +1998,28 @@ def _ifc_name(obj) -> str:
     return obj.name
 
 
+#: Kennzeichen, die ``ifc_to_glb_runner`` an ein Material schreibt (``extras``; Blender legt sie als
+#: Eigenschaft ans Material). Eine glb von vorher trägt keines, für sie bleibt alles gleich.
+OHNE_FARBE_MARKE = "ohne_farbe"
+ZUGEWIESEN_MARKE = "zugewiesen"
+
+
+def _traegt(material, marke: str) -> bool:
+    lies = getattr(material, "get", None)
+    return bool(lies(marke)) if callable(lies) else False
+
+
+def _namen_fuer_gelaende(obj) -> list:
+    """Die Namen, an denen die Geländeregel ein Objekt erkennt: Objekt, IFC-Knoten, Material.
+
+    Ohne Materialien, die die IFC dem Bauteil nur **zuweist** (A1384): Eine Bodenplatte mit einer
+    Schicht «Terrain» ist kein Gelände. Ob ein Bauteil Gelände ist, sagt dort das Bauteil.
+    """
+    return [obj.name, _ifc_name(obj)] + [
+        s.material.name for s in obj.material_slots
+        if s.material is not None and not _traegt(s.material, ZUGEWIESEN_MARKE)]
+
+
 def _bauteil_art(obj, wahl_modul, maske, gelaende_namen) -> str:
     """Die Art eines Objekts nach :func:`aiimaging.materialwahl.art_von` — Gelände über die
     Geländeregel (Name des Objekts oder eines seiner Materialien) und die Formprüfung."""
@@ -2017,8 +2039,7 @@ def _bauteil_art_herkunft(obj, wahl_modul, maske, gelaende_namen) -> tuple:
     :func:`aiimaging.materialwahl.art_und_herkunft`); die Namensregel sieht auch die Namen der
     Elternteile."""
     name = _ifc_name(obj)
-    namen = [obj.name, name] + [s.material.name for s in obj.material_slots
-                                if s.material is not None]
+    namen = _namen_fuer_gelaende(obj)
     gelaende = any(n in gelaende_namen for n in namen) or (
         maske is not None and any(maske.ist_gelaende(n) for n in namen))
     merkmale = dict(kind=_merkmal(obj, "kind"),
@@ -2218,7 +2239,9 @@ def _materialien_setzen(a, gelaende_namen=()) -> dict:
                 return True
             # N5: Ein Bauteil, über das die Datei nichts sagt (kein kind, kein Ifc-Präfix, kein
             # Wort im Namen), behält sein BENANNTES Material — «Beton», «Baum», «Terrasse».
-            if _ohne_art and benannt is not None and benannt(getattr(m, "name", "")):
+            # Nicht aber eines ohne Farbe: Sein Grau ist neutral, die Wahl ersetzt es (A1384).
+            if _ohne_art and benannt is not None and benannt(getattr(m, "name", "")) \
+                    and not _traegt(m, OHNE_FARBE_MARKE):
                 aus_datei[_art] += 1
                 return True
             return False
@@ -2267,8 +2290,7 @@ def _alles_weiss() -> dict:
 
 def _ist_gelaende_objekt(obj, maske, gelaende_namen) -> bool:
     """Gelände nach derselben Regel wie :func:`_bauteil_art` — Name, IFC-Knoten, Material."""
-    namen = [obj.name, _ifc_name(obj)] + [s.material.name for s in obj.material_slots
-                                          if s.material is not None]
+    namen = _namen_fuer_gelaende(obj)
     return any(n in gelaende_namen for n in namen) or (
         maske is not None and any(maske.ist_gelaende(n) for n in namen))
 

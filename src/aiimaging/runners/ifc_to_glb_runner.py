@@ -91,7 +91,10 @@ def ist_gelaende_typ(typname: str) -> bool:
 #: Gelände ist sie erst mit ``TERRAIN``, oder (IFC2X3 kennt kein ``PredefinedType``, und
 #: ``USERDEFINED`` verweist auf ``ObjectType``) mit einem Geländewort in ``ObjectType``
 #: oder ``Name`` (:data:`GELAENDE_OBJEKTWOERTER`).
-GELAENDE_VORDEFINIERT = {"IfcGeographicElement": ("TERRAIN",)}
+#:
+#: **``IfcBuildingElementProxy`` (A1384, 22.12.2026):** Archicad und Blender geben ein ganzes
+#: Modell als Proxy aus, auch das Gelände. Die Klasse sagt dort nichts, der Name alles.
+GELAENDE_VORDEFINIERT = {"IfcGeographicElement": ("TERRAIN",), "IfcBuildingElementProxy": ()}
 
 #: Geländewörter für ``ObjectType``/``Name`` einer Klasse aus :data:`GELAENDE_VORDEFINIERT`.
 #: Eine Teilmenge von ``aiimaging.maske.GELAENDE_WOERTER`` — geprüft in
@@ -111,7 +114,7 @@ def ist_gelaende_element(typname: str, predefined=None, objekttyp=None, name=Non
     if ist_gelaende_typ(typ):
         return True
     vordef = GELAENDE_VORDEFINIERT.get(typ)
-    if not vordef:
+    if vordef is None:
         return False
     if str(predefined or "").strip().upper() in vordef:
         return True
@@ -221,12 +224,16 @@ def _stil_des_materials(modell, material) -> dict | None:
     kennung = _aufrufen(getattr(material, "instance_id", 0))
     if not ist_stil_aus_der_datei(kennung):
         return None
-    name = None
+    name = entitaet = None
     try:
         entitaet = modell.by_id(int(kennung))
         name = getattr(entitaet, "Name", None)
     except Exception:                                 # noqa: BLE001 — Name ist Beiwerk
         pass
+    if entitaet is not None and entitaet.is_a("IfcSurfaceStyle") and _farbe_des_stils(entitaet) is None:
+        # Nur eine Textur, nur eine Brechzahl: ifcopenshell meldet dafür Schwarz (A1384).
+        return {"kennung": int(kennung), "name": name or f"Stil-{kennung}",
+                "farbe_srgb": None, "durchsicht": None}
     farbe = _aufrufen(getattr(material, "diffuse", None))
     try:
         rgb = [float(_aufrufen(getattr(farbe, k))) for k in ("r", "g", "b")]
@@ -247,6 +254,198 @@ def _stil_des_materials(modell, material) -> dict | None:
             "durchsicht": durchsicht}
 
 
+#: Zwei Kennzeichen am Material der glb (``extras``), gelesen von ``blender_depth_stage`` (die Probe
+#: hält beide Seiten gleich). ``ohne_farbe``: Die Datei nennt keine Farbe, das Grau ist neutral,
+#: und die Materialwahl darf es ersetzen. ``zugewiesen``: Der Name kommt aus der Zuweisung am
+#: Bauteil; eine Schicht «Terrain» macht eine Bodenplatte nicht zu Gelände (A1384, Runde 2).
+KENNZEICHEN = ("ohne_farbe", "zugewiesen")
+
+#: Der Farbwert eines Materials, zu dem die Datei keine Farbe nennt. Ohne ``baseColorFactor``
+#: gälte in glTF Weiss; 0,8 ist das Grau, mit dem Blender ein Bauteil ganz ohne Material zeigt.
+NEUTRAL_LINEAR = 0.8
+
+
+# --- Material, das ifcopenshell nicht an die Dreiecke legt (A1384, 22.12.2026) ---------------
+#
+# ifcopenshell liefert nur den Stil am Körper und die Farbe eines EINZELNEN Materials. Alles
+# andere kommt als namenloses Grau an, und bis dahin blieb es weg: ein Material ohne Farbe, eine
+# Liste, mehrere Schichten, eine Farbtabelle am Netz, ein Stil an der Hülle des Körpers. Zwei
+# Regeln gelten: Der Name bleibt, und eine Farbe steht nur da, wenn die Datei sie nennt.
+
+def _farbe_des_stils(stil) -> tuple | None:
+    """``(rgb, durchsicht)`` eines ``IfcSurfaceStyle``; ``None``, wenn er keine Farbe nennt."""
+    for e in getattr(stil, "Styles", None) or ():
+        if not e.is_a("IfcSurfaceStyleShading"):
+            continue
+        rgb = [e.SurfaceColour.Red, e.SurfaceColour.Green, e.SurfaceColour.Blue]
+        diffus = getattr(e, "DiffuseColour", None)
+        if diffus is not None and diffus.is_a("IfcColourRgb"):
+            rgb = [diffus.Red, diffus.Green, diffus.Blue]
+        elif diffus is not None:
+            rgb = [k * diffus.wrappedValue for k in rgb]
+        durchsicht = getattr(e, "Transparency", None)
+        return [round(float(k), 4) for k in rgb], (float(durchsicht) if durchsicht else None)
+    return None
+
+
+def _stile_am(ding) -> list:
+    """Die ``IfcSurfaceStyle`` an einem ``IfcStyledItem``, mit oder ohne Zwischenstufe (IFC2X3)."""
+    aus = []
+    for s in ding.Styles or ():
+        aus += s.Styles if s.is_a("IfcPresentationStyleAssignment") else [s]
+    return [s for s in aus if hasattr(s, "is_a") and s.is_a("IfcSurfaceStyle")]
+
+
+def _eintrag(kennung, name, farbe) -> dict:
+    rgb, durchsicht = farbe or (None, None)
+    return {"kennung": kennung, "name": name or f"Stil-{kennung}", "farbe_srgb": rgb,
+            "durchsicht": durchsicht}
+
+
+def _eintrag_des_materials(material) -> dict:
+    """Name und Farbe eines ``IfcMaterial``. Trägt es einen Stil mit Farbe und Namen, gilt dessen
+    Name, wie bei einem Material, das ifcopenshell selbst zuordnet."""
+    for bild in getattr(material, "HasRepresentation", None) or ():
+        for darstellung in bild.Representations:
+            for ding in darstellung.Items:
+                for stil in (_stile_am(ding) if ding.is_a("IfcStyledItem") else ()):
+                    farbe = _farbe_des_stils(stil)
+                    if farbe is not None:
+                        return _eintrag(material.id(), stil.Name or material.Name, farbe)
+    return _eintrag(material.id(), material.Name, None)
+
+
+#: Wo ein Sammelbegriff seine Materialien führt.
+_MATERIAL_IN = ("ForLayerSet", "ForProfileSet", "MaterialLayers", "MaterialProfiles",
+                "MaterialConstituents", "Materials", "Material")
+
+
+def _einzelne_materialien(auswahl) -> list:
+    """Jedes ``IfcMaterial`` hinter einer Zuweisung (Liste, Schichten, Profile, Bestandteile)."""
+    if auswahl.is_a("IfcMaterial"):
+        return [auswahl]
+    aus = []
+    for feld in _MATERIAL_IN:
+        inhalt = getattr(auswahl, feld, None)
+        for e in inhalt if isinstance(inhalt, (tuple, list)) else (inhalt,):
+            if e is not None:                          # eine Luftschicht hat kein Material
+                aus += _einzelne_materialien(e)
+    return aus
+
+
+def _zugewiesene_materialien(produkt) -> list[dict]:
+    """Die Materialien eines Bauteils, jedes einmal: die eigenen, sonst die seines Typs."""
+    typen = [rel.RelatingType for feld in ("IsTypedBy", "IsDefinedBy")
+             for rel in getattr(produkt, feld, None) or () if rel.is_a("IfcRelDefinesByType")]
+    for ding in (produkt, *typen):
+        einzelne = {m.id(): m for rel in getattr(ding, "HasAssociations", None) or ()
+                    if rel.is_a("IfcRelAssociatesMaterial") and rel.RelatingMaterial is not None
+                    for m in _einzelne_materialien(rel.RelatingMaterial)}
+        if einzelne:
+            return [_eintrag_des_materials(m) for m in einzelne.values()]
+    return []
+
+
+def _ein_stil(materialien: list[dict], oeffnung: bool = False) -> dict | None:
+    """Ein Eintrag für ein Bauteil, dessen Flächen selbst nichts sagen.
+
+    Bei mehreren Materialien sagt die Datei nicht, welche Fläche welches trägt. Das Bauteil trägt
+    dann alle Namen und nur eine Farbe, in der sich alle einig sind. **Fenster und Türen** bleiben
+    ohne Eintrag, solange die Farbe fehlt: «Rahmen + Glas» gälte als Scheibe, und die Wahl
+    «fenster» liesse sie aus (``blender_depth_stage._ist_glas``).
+    """
+    if not materialien:
+        return None
+    erstes = materialien[0]
+    einig = all((m["farbe_srgb"], m["durchsicht"]) == (erstes["farbe_srgb"], erstes["durchsicht"])
+                for m in materialien)
+    farbe = erstes["farbe_srgb"] if einig else None
+    if oeffnung and (farbe is None or len(materialien) > 1):
+        return None
+    return {"kennung": erstes["kennung"], "farbe_srgb": farbe,
+            "durchsicht": erstes["durchsicht"] if einig else None,
+            "name": " + ".join(dict.fromkeys(m["name"] for m in materialien))}
+
+
+def _stil_der_huelle(koerper) -> dict | None:
+    """Der Stil an der Hülle eines Körpers statt am Körper; ifcopenshell übergeht ihn."""
+    huellen = [getattr(koerper, "Outer", None), *(getattr(koerper, "SbsmBoundary", None) or ()),
+               *(getattr(koerper, "FbsmFaces", None) or ())]
+    gefunden = [stil for h in huellen if h is not None
+                for ding in getattr(h, "StyledByItem", None) or () for stil in _stile_am(ding)]
+    if len({s.id() for s in gefunden}) != 1:
+        return None
+    return _eintrag(gefunden[0].id(), gefunden[0].Name, _farbe_des_stils(gefunden[0]))
+
+
+def _farbtabelle(netz, n_dreiecke: int, name: str | None, ausgeschnitten: bool = False):
+    """``(einträge, nummer je Dreieck)`` aus ``IfcIndexedColourMap``, sonst ``None``.
+
+    Nur wenn die Zahl der Dreiecke stimmt: Dann liefert ifcopenshell sie in der Folge der Datei.
+    Ein ausgeschnittenes oder aus Vielecken gebildetes Netz tut das nicht, und eine Farbe auf der
+    falschen Fläche wäre schlimmer als keine. Mit nur einer Farbe ist die Folge gleichgültig.
+    """
+    for karte in getattr(netz, "HasColours", None) or ():
+        nummern = [int(k) - 1 for k in karte.ColourIndex]
+        farben = karte.Colours.ColourList
+        benutzt = sorted(set(nummern))
+        if not benutzt or benutzt[0] < 0 or benutzt[-1] >= len(farben):
+            return None
+        if len(benutzt) > 1 and (ausgeschnitten or len(nummern) != n_dreiecke
+                                 or not netz.is_a("IfcTriangulatedFaceSet")):
+            return None
+        deckung = getattr(karte, "Opacity", None)
+        durchsicht = None if deckung is None or deckung >= 1.0 else 1.0 - float(deckung)
+        eintraege = []
+        for k in benutzt:
+            hexwert = "#" + "".join(f"{round(min(max(c, 0.0), 1.0) * 255):02X}" for c in farben[k])
+            # DIE DECKUNG GEHÖRT ZUM NAMEN (Runde 2, M3): Eine weisse Wand und eine weisse Scheibe
+            # sind zwei Materialien.
+            deckt = f", Deckung {round(deckung * 100)} %" if durchsicht else ""
+            eintraege.append(_eintrag(karte.id(), f"{name or 'Farbe'} {hexwert}{deckt}",
+                                      ([round(float(c), 4) for c in farben[k]], durchsicht)))
+        if len(benutzt) == 1:
+            return eintraege, [0] * n_dreiecke
+        return eintraege, [benutzt.index(k) for k in nummern]
+    return None
+
+
+def _material_nachtragen(modell, produkt, zuordnung, stile: list, koerper, oeffnung: bool):
+    """``(zuordnung, stile, n_materialien)``: Dreiecke ohne Stil bekommen, was die Datei an anderer
+    Stelle sagt. Was schon einen Stil trägt, bleibt, wie es ist, und die Reihenfolge der Teile auch,
+    denn an ihr hängen die Namen der Knoten."""
+    import numpy as np  # noqa: PLC0415
+
+    if len(zuordnung) and zuordnung.min() < 0:
+        zuordnung, stile = np.where(zuordnung < 0, 0, zuordnung + 1), [None, *stile]
+    offen = np.array([s is None for s in stile] or [True], dtype=bool)
+    if not offen.any():
+        return zuordnung, stile, 0
+    materialien = _zugewiesene_materialien(produkt)
+    ersatz = _ein_stil(materialien, oeffnung)
+    if ersatz:
+        ersatz["zugewiesen"] = True
+    # EINMAL VOR DER SCHLEIFE: Danach zeigt `zuordnung` auch auf neue Einträge, die `offen` nicht
+    # kennt, und beim zweiten Körper bräche der Griff ab (Runde 2, M2).
+    offene_dreiecke = offen[zuordnung]
+    neu = [ersatz if s is None else s for s in stile] or [ersatz]
+    zuordnung = zuordnung.copy()
+    for nummer in dict.fromkeys(koerper.tolist()) if len(koerper) == len(zuordnung) else ():
+        stellen = np.nonzero((koerper == nummer) & offene_dreiecke)[0]
+        if not len(stellen):
+            continue
+        ding = modell.by_id(nummer)
+        tabelle = _farbtabelle(ding, len(stellen), ersatz and ersatz["name"],
+                               bool(getattr(produkt, "HasOpenings", None)))
+        if tabelle is None:
+            huelle = _stil_der_huelle(ding)
+            tabelle = huelle and ([huelle], [0] * len(stellen))
+        if tabelle:
+            zuordnung[stellen] = len(neu) + np.array(tabelle[1], dtype="int64")
+            neu += [{**e, "zugewiesen": True} for e in tabelle[0]]
+    return zuordnung, neu, len(materialien)
+
+
 def _glb_material(stil: dict):
     """Das glTF-Material zu einem Stil — **deckend**, auch wenn die Datei Durchsicht nennt.
 
@@ -257,7 +456,8 @@ def _glb_material(stil: dict):
     (``KHR_materials_transmission``) hinein, nicht als Alpha — :func:`glb_nachtragen`.
     """
     import trimesh                                    # noqa: PLC0415 — nur in diesem Prozess
-    farbe = [srgb_zu_linear(k) for k in stil["farbe_srgb"]] + [1.0]
+    srgb = stil["farbe_srgb"]
+    farbe = ([NEUTRAL_LINEAR] * 3 if srgb is None else [srgb_zu_linear(k) for k in srgb]) + [1.0]
     return trimesh.visual.material.PBRMaterial(
         name=stil["name"], baseColorFactor=farbe, metallicFactor=0.0,
         roughnessFactor=1.0)
@@ -354,7 +554,14 @@ DURCHLASS_ERWEITERUNG = "KHR_materials_transmission"
 GLAS_RAUHEIT_HOECHSTENS = 0.05
 
 
-def glb_nachtragen(pfad, merkmale_je_knoten: dict, durchlass_je_material: dict) -> dict:
+def _kennzeichen(stil: dict) -> dict:
+    """Die ``extras`` eines Materials (:data:`KENNZEICHEN`), leer für einen Stil mit Farbe."""
+    gesetzt = (stil["farbe_srgb"] is None, bool(stil.get("zugewiesen")))
+    return {k: True for k, ist in zip(KENNZEICHEN, gesetzt) if ist}
+
+
+def glb_nachtragen(pfad, merkmale_je_knoten: dict, durchlass_je_material: dict,
+                   stoffe: dict | None = None) -> dict:
     """``extras`` an Knoten und Durchlass an Materialien in eine fertige glb schreiben.
 
     Geändert wird **nur der JSON-Block** (neu auf vier Bytes aufgefüllt); der Binärblock
@@ -367,6 +574,10 @@ def glb_nachtragen(pfad, merkmale_je_knoten: dict, durchlass_je_material: dict) 
     dieselbe Form, in der die KosmoOrbit-glb ihr Glas liefert: Die Tiefe sieht die Scheibe
     weiter als Fläche (sie ist nicht durchsichtig im Sinn von Alpha), das Bild sieht Glas.
     Ohne das kam eine Scheibe aus der IFC als hellgraue Platte an.
+
+    ``stoffe`` ist ``{vorläufiger Name: Stil}``. Zwei Materialien der Datei dürfen gleich heissen;
+    beim Schreiben unterscheidet sie ein vorläufiger Name, hier bekommt jedes seinen zurück, dazu
+    seine Kennzeichen (A1384, Runde 2).
 
     Returns:
         ``{"knoten": n, "materialien": n}`` — wie viele tatsächlich ergänzt wurden.
@@ -391,6 +602,11 @@ def glb_nachtragen(pfad, merkmale_je_knoten: dict, durchlass_je_material: dict) 
             n_knoten += 1
     for material in js.get("materials") or ():
         wert = durchlass_je_material.get(material.get("name"))
+        stil = (stoffe or {}).get(material.get("name"))
+        if stil is not None:
+            material["name"] = stil["name"]
+            if _kennzeichen(stil):
+                material["extras"] = _kennzeichen(stil)
         if wert:
             erw = material.setdefault("extensions", {})
             erw[DURCHLASS_ERWEITERUNG] = {"transmissionFactor": round(float(wert), 4)}
@@ -414,7 +630,8 @@ def glb_nachtragen(pfad, merkmale_je_knoten: dict, durchlass_je_material: dict) 
     return {"knoten": n_knoten, "materialien": n_mat}
 
 
-def warnungen_aus_bestand(bestand: dict, n_stile: int) -> list[str]:
+def warnungen_aus_bestand(bestand: dict, n_stile: int, materialien=(),
+                          n_mehrere: int = 0, n_unlesbar: int = 0) -> list[str]:
     """Was der Datei fehlt, in Sätzen — **ohne ifcopenshell** aus Zählungen berechnet.
 
     **Anlass (``auf-20261022-331``):** Die glb des Mac-Demolaufs hatte kein Dach, keine
@@ -441,7 +658,22 @@ def warnungen_aus_bestand(bestand: dict, n_stile: int) -> list[str]:
             "aber kein Fenster und keine Tür füllt sie (kein IfcRelFillsElement). Im Bild "
             "sind die Öffnungen leer — schwarz oder hell, ohne Glas. Im Autorenprogramm "
             "Fenster und Türen mit ausgeben.")
-    if hat_bau and n_stile == 0:
+    ohne_farbe = sum(1 for m in materialien if m["farbe_srgb"] is None)
+    if ohne_farbe:
+        saetze.append(
+            f"MATERIAL OHNE FARBE: {ohne_farbe} von {len(materialien)} Materialien der IFC "
+            "kommen mit Namen, aber ohne eindeutige Farbe. Diese Bauteile bleiben neutral grau. "
+            "Im Autorenprogramm die Oberflächen mit ausgeben, oder das Material in der Visbox "
+            "wählen.")
+    if n_mehrere:
+        saetze.append(
+            f"MEHRERE MATERIALIEN AN EINEM BAUTEIL: Bei {n_mehrere} Bauteil(en) nennt die IFC "
+            "mehrere Materialien, sagt aber nicht, welche Fläche welches trägt.")
+    if n_unlesbar:
+        saetze.append(
+            f"MATERIAL NICHT LESBAR: Bei {n_unlesbar} Bauteil(en) ist die Angabe zum Material in "
+            "der IFC unvollständig. Sie bleiben ohne Material.")
+    if hat_bau and n_stile == 0 and not materialien:
         saetze.append(
             "KEINE FARBEN IN DER DATEI: Die IFC trägt keinen Oberflächenstil "
             "(IfcSurfaceStyle); die glb hat darum kein Material. Die Materialwahl am "
@@ -533,8 +765,10 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     n_bauwerk = 0
     bau_min = bau_max = None
     uebersprungen: dict[str, int] = {}
-    stile_gesehen: dict[str, dict] = {}
-    n_mit_stil = n_ohne_stil = 0
+    stile_gesehen: dict[tuple, dict] = {}
+    namen_je_stoff: dict[tuple, str] = {}
+    stoffe: dict[str, dict] = {}
+    n_mit_stil = n_ohne_stil = n_mehrere = n_unlesbar = 0
     # WAS STILL WEGFIEL (22.10.2026): Bis dahin stand hier `except: continue` ohne Zahl —
     # ein Bauteil, dessen Geometrie ifcopenshell nicht bilden konnte, verschwand spurlos.
     geometrie_fehler: dict[str, int] = {}
@@ -574,29 +808,45 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         # wird je Material geteilt — die Geometrie bleibt dabei dieselbe, nur aufgeteilt.
         stile = [_stil_des_materials(modell, mat) for mat in form.geometry.materials]
         zuordnung = np.asarray(form.geometry.material_ids, dtype="int64").reshape(-1)
+        koerper = np.asarray(getattr(form.geometry, "item_ids", ()), dtype="int64").reshape(-1)
         if len(zuordnung) != len(flaechen):
             zuordnung = np.full(len(flaechen), -1, dtype="int64")
-        gruppen = sorted(set(zuordnung.tolist()))
         name = _knotenname(produkt)
         merkmale = knoten_merkmale(produkt.is_a(), getattr(produkt, "PredefinedType", None),
                                    _ganzes_von(produkt),
                                    objekttyp=getattr(produkt, "ObjectType", None),
                                    name=getattr(produkt, "Name", None))
+        try:
+            zuordnung, stile, n_materialien = _material_nachtragen(
+                modell, produkt, zuordnung, stile, koerper, merkmale.get("kind") == "opening")
+            n_mehrere += n_materialien > 1
+        except Exception:                             # noqa: BLE001 — gezählt, unten gesagt
+            n_unlesbar += 1                           # ein kaputter Verweis kostet kein Modell
+        gruppen = sorted(set(zuordnung.tolist()))
         netz = trimesh.Trimesh(vertices=ecken, faces=flaechen, process=False)
-        stilnamen: set[str] = set()
+        stilnamen: set[tuple] = set()
         for teil, gruppe in enumerate(gruppen):
             stil = stile[gruppe] if 0 <= gruppe < len(stile) else None
             stueck = (netz if len(gruppen) == 1
                       else netz.submesh([np.nonzero(zuordnung == gruppe)[0]],
                                         append=True))
             if stil is not None:
-                stueck.visual = trimesh.visual.TextureVisuals(material=_glb_material(stil))
-                stile_gesehen.setdefault(stil["name"], {
+                # NACH DEM GANZEN STIL UNTERSCHIEDEN, nicht nach dem Namen (Runde 2, M3): Der
+                # Durchlass der Scheibe kam sonst auch an die gleich benannte Wand.
+                wert = (stil["name"], str(stil["farbe_srgb"]), stil["durchsicht"])
+                vorlaeufig = namen_je_stoff.get((*wert, *_kennzeichen(stil)))
+                if vorlaeufig is None:
+                    vorlaeufig = stil["name"] + (f"\0{len(stoffe)}" if stil["name"] in stoffe else "")
+                    namen_je_stoff[(*wert, *_kennzeichen(stil))] = vorlaeufig
+                    stoffe[vorlaeufig] = stil
+                stueck.visual = trimesh.visual.TextureVisuals(
+                    material=_glb_material({**stil, "name": vorlaeufig}))
+                stile_gesehen.setdefault(wert, {
                     "name": stil["name"], "farbe_srgb": stil["farbe_srgb"],
                     "durchsicht_in_der_datei": stil["durchsicht"], "n_bauteile": 0})
-                stilnamen.add(stil["name"])
+                stilnamen.add(wert)
                 if stil["durchsicht"]:
-                    durchlass_je_material[stil["name"]] = stil["durchsicht"]
+                    durchlass_je_material[vorlaeufig] = stil["durchsicht"]
             knotenname = name if teil == 0 else f"{name}_{teil}"
             merkmale_je_knoten[knotenname] = merkmale
             szene.add_geometry(stueck, node_name=knotenname)
@@ -646,7 +896,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     dreh = trimesh.transformations.rotation_matrix(-np.pi / 2.0, [1, 0, 0])
     szene.apply_transform(dreh)
     szene.export(glb_path)
-    nachgetragen = glb_nachtragen(glb_path, merkmale_je_knoten, durchlass_je_material)
+    nachgetragen = glb_nachtragen(glb_path, merkmale_je_knoten, durchlass_je_material, stoffe)
 
     # WAS DER DATEI FEHLT — gezählt, nicht vermutet (auf-20261022-331).
     bestand = {t: len(modell.by_type(t)) for t in (
@@ -656,7 +906,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         1 for t in ("IfcSlab", "IfcCovering") for e in modell.by_type(t)
         if str(getattr(e, "PredefinedType", "") or "").upper() in DACH_TYPEN)
     bestand["fuellungen"] = len(modell.by_type("IfcRelFillsElement"))
-    warnungen = warnungen_aus_bestand(bestand, len(modell.by_type("IfcSurfaceStyle")))
+    warnungen = warnungen_aus_bestand(bestand, len(modell.by_type("IfcSurfaceStyle")),
+                                      list(stile_gesehen.values()), n_mehrere, n_unlesbar)
 
     return {
         "status": "ok",
@@ -691,9 +942,13 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         "materialien_quelle": QUELLE_STIL,
         "n_bauteile_mit_stil": n_mit_stil,
         "n_bauteile_ohne_stil": n_ohne_stil,
+        "n_bauteile_mehrere_materialien": n_mehrere,
+        "n_bauteile_material_unlesbar": n_unlesbar,
         "materialien_note": (
-            "Nur IfcSurfaceStyle aus der Datei, Farbe von sRGB nach linear umgerechnet "
-            "(angenommen), immer deckend. Bauteile ohne Stil bleiben ohne Material — die "
+            "Name und Farbe nur aus der Datei, Farbe von sRGB nach linear umgerechnet "
+            "(angenommen), immer deckend. 'farbe_srgb' null heisst: Die Datei nennt keine "
+            "eindeutige Farbe, das Material ist neutral grau. Bauteile ohne Stil und ohne "
+            "Material bleiben ohne Material — die "
             "Grautoene, die ifcopenshell sonst je Bauteilart einsetzt, stammen nicht aus dem "
             "Modell und stehen nicht in der glb. Durchsicht aus der Datei steht seit dem "
             "22.10.2026 auch in der glb: als KHR_materials_transmission, weiter deckend."),
