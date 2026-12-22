@@ -3292,15 +3292,20 @@ class Flaeche(BaseHTTPRequestHandler):
 
     def _offen_beim_laden(self, felder: dict):
         """Die Mappe, aus der geladen wird (A1423): die, deren ``ort`` die Ansicht mit
-        ``/knoten/mappe`` bekam; kennt der Server ihn nicht (älter als sein Start, ältere Ansicht),
-        die im Feld «mappe» beim Namen genannte, sonst die der Knotenansicht. Vom Mac keine, dort ist
-        die Mappe am Mac offen. Tragen mehrere den Namen, wird nicht geraten."""
+        ``/knoten/mappe`` bekam. Ohne ``ort`` (ältere Ansicht) die im Feld «mappe» beim Namen genannte,
+        sonst die der Knotenansicht. Vom Mac keine, dort ist die Mappe am Mac offen. Tragen mehrere den
+        Namen oder ist der ``ort`` älter als der Start des Servers, wird nicht geraten."""
         def feld(name: str) -> str:
             return felder[name][1].decode("utf-8", "replace") if name in felder else ""
 
-        for ordner, ort in type(self).orte.items():
+        # Eine Abschrift: ``/knoten/mappe`` trägt ausserhalb der Reihe neue ein.
+        for ordner, ort in list(type(self).orte.items()):
             if ort == feld("ort"):
                 return ordner
+        if feld("ort"):
+            raise knotenweg.KnotenwegError(
+                f"Die {NAME} ist neu gestartet und kennt die offene Mappe dieser Ansicht nicht mehr. "
+                f"Nichts ist geändert. Lade die Seite neu und dann die Datei noch einmal.", 409)
         hier, name = self._knoten_ordner(None), feld("mappe")
         if not name or (hier and Path(hier).name == name):
             return hier

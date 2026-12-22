@@ -53,6 +53,7 @@ import {
   type ModellLadeZustand,
   zurueckZurMappe,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
+import { sichereJetzt } from './graph-sichern';
 import {
   registriereHeimStandpunkte,
   registriereStandpunkteNachgezogen,
@@ -588,14 +589,21 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
       return offeneAntwort ? zustandAusMappe(offeneAntwort) : null;
     }),
     // A1423: Der Heim-PC öffnet die bisherige Mappe wieder, dann wie nach jedem Mappenwechsel.
-    zurueck: (kennung) => mitSatzUnten(async () => {
+    zurueck: (kennung) => mitSatzUnten(async (): Promise<ModellLadeZustand> => {
+      await sichereJetzt(); // gesichert wird sonst erst eine Sekunde nach der Änderung
       const antwort = await fetch(`./modell-laden?zurueck=${encodeURIComponent(kennung)}`, { method: 'POST' });
       if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
       if (location.search) history.replaceState(null, '', location.pathname);
-      await ladeMappe();
+      // Am Heim-PC ist jetzt die bisherige offen. Lässt sie sich nicht lesen, darf hier nicht weiter die
+      // andere stehen.
+      offeneMappe = null;
+      offeneAntwort = null;
+      const gelesen = await ladeMappe().then(() => offeneMappeAntwort(), () => null);
+      if (!gelesen) {
+        return { stand: 'fehler', datei: '', satz: 'Die bisherige Mappe ist wieder offen, liess sich hier aber nicht laden. Lade die Seite neu.' };
+      }
       if (beiAndererMappe) await beiAndererMappe();
-      if (!offeneAntwort) throw new Error('Die Mappe liess sich nicht laden. Lade die Seite neu.');
-      return zustandAusMappe(offeneAntwort);
+      return zustandAusMappe(gelesen);
     }),
   };
 }

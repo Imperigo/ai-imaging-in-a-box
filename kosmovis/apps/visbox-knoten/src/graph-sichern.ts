@@ -394,6 +394,16 @@ export async function graphDerNeuenMappe(holen: typeof fetch = fetch): Promise<n
   return startGraphAnlegen() ? 1 : 0;
 }
 
+let jetztSichern: (() => Promise<void>) | null = null;
+
+/**
+ * A1423: Sichert eine ausstehende Änderung sofort und wartet, bis der Heim-PC sie hat. Vor «Zurück zu …»
+ * nötig, denn danach ist der Graph dieser Mappe nicht mehr in der Ansicht. Wirft, wenn es nicht geht.
+ */
+export async function sichereJetzt(): Promise<void> {
+  await jetztSichern?.();
+}
+
 /**
  * Sichert die Graphen nach jeder Änderung (mit Verzögerung, und nur, wenn sich etwas
  * geändert hat). Gibt eine Abmeldung zurück.
@@ -419,6 +429,9 @@ export function sichereBeiAenderung(
   let offenFuer: number | null = null;
   let wartet = false;
   let abgemeldet = false;
+  // Der offene Aufruf bis zum Ende seiner Antwort, und warum der letzte scheiterte (`sichereJetzt`).
+  let laufend: Promise<void> | null = null;
+  let woran = '';
   const sichern = (): void => {
     const rumpf = JSON.stringify({ graphen: renderGraphen() });
     if (rumpf === zuletzt) return;
@@ -434,7 +447,7 @@ export function sichereBeiAenderung(
       if (offenFuer === nummer) offenFuer = null;
     };
     melde({ stand: 'sichert', iso: gesichertUm });
-    void senden(rumpf)
+    laufend = senden(rumpf)
       .then(async (antwort) => {
         if (nummer !== anfrageNummer) return frei(); // späte Antwort einer früheren Mappe
         const grund = await abgewiesen(antwort);
@@ -453,9 +466,21 @@ export function sichereBeiAenderung(
         if (nummer !== anfrageNummer) return;
         wartet = false;
         zuletzt = ''; // beim nächsten Mal noch einmal versuchen
-        melde({ stand: 'fehler', iso: gesichertUm, grund: fehler instanceof Error ? fehler.message : String(fehler) });
+        woran = fehler instanceof Error ? fehler.message : String(fehler);
+        melde({ stand: 'fehler', iso: gesichertUm, grund: woran });
       });
   };
+  const sofort = async (): Promise<void> => {
+    if (uhr) clearTimeout(uhr);
+    uhr = null;
+    sichern();
+    // Eine Änderung während des Wartens schickt `sichern` nach, darum bis keiner mehr offen ist.
+    for (let offen = laufend; offen; offen = laufend === offen ? null : laufend) await offen;
+    if (JSON.stringify({ graphen: renderGraphen() }) !== zuletzt) {
+      throw new Error(`Deine letzte Änderung ist nicht gesichert, darum bleibt diese Mappe offen. ${woran}`.trim());
+    }
+  };
+  jetztSichern = sofort;
   const abmelden = useProject.subscribe((s, vorher) => {
     if (s.revision === vorher.revision) return;
     if (uhr) clearTimeout(uhr);
@@ -466,6 +491,7 @@ export function sichereBeiAenderung(
   });
   return () => {
     abgemeldet = true;
+    if (jetztSichern === sofort) jetztSichern = null;
     if (uhr) clearTimeout(uhr);
     abmelden();
   };
