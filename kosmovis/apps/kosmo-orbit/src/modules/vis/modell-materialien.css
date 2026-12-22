@@ -1,0 +1,62 @@
+/* A1425: Knopf am Knoten «Oberfläche» und Fenster «Materialien des Modells». */
+.vis-mm-knopf {
+  flex: none;
+  width: 100%;
+  margin-top: var(--k-s2);
+  padding: 0 var(--k-s3);
+  overflow: hidden;
+  text-align: left;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 11px;
+  /* Die Karte ist Papier, auch im dunklen Thema: ihre Tinte, nicht die des Themas. */
+  color: var(--vis-node-tinte, inherit);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--k-radius);
+  cursor: pointer;
+}
+.vis-mm-knopf:hover { background: var(--k-accent-wash); }
+.vis-mm-knopf:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 1px; }
+.vis-mm-knopf[data-fehlt] { border-width: 2px; font-weight: 600; }
+
+/* Suche und Knöpfe bleiben stehen, nur die Liste dazwischen rollt. */
+.vis-mm-kopf {
+  position: sticky;
+  top: calc(-1 * var(--k-s5));
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s4);
+  margin: calc(-1 * var(--k-s5)) calc(-1 * var(--k-s5)) 0;
+  padding: var(--k-s4) var(--k-s5);
+  background: var(--k-raised);
+  border-bottom: 1px solid var(--k-line);
+}
+.vis-mm-kopf input[type='search'] { flex: 1; min-width: 0; }
+/* Die Mindesthöhe hält das Fenster ruhig, wenn die Suche die Liste kürzt. */
+.vis-mm-liste { list-style: none; margin: 0; padding: 0; min-height: calc(92vh - 180px); }
+.vis-mm-liste .k-checkbox-label { color: var(--k-ink); }
+.vis-mm-liste li {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) 90px minmax(0, 4fr);
+  align-items: center;
+  gap: var(--k-s4);
+  padding: var(--k-s3) 0;
+  border-bottom: 1px solid var(--k-line);
+}
+/* Der ganze Name steht da, auch ein langer aus Revit: umbrechen statt kürzen. */
+.vis-mm-liste .k-checkbox, .vis-mm-gilt { min-width: 0; overflow-wrap: anywhere; }
+.vis-mm-bauteile { text-align: right; font-variant-numeric: tabular-nums; }
+.vis-mm-liste li[data-stand='fehlt'] .vis-mm-gilt,
+.vis-mm-liste li[data-stand='eigen'] .vis-mm-gilt { font-weight: 600; }
+.vis-mm-fuss {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s3);
+  width: 100%;
+}
+.vis-mm-markiert { margin-right: auto; }
+.vis-mm-zahl { display: inline-flex; align-items: center; gap: var(--k-s3); font-size: 12px; }
+.vis-mm-zahl input { width: 64px; }

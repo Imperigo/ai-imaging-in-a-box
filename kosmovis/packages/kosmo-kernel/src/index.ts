@@ -23,6 +23,8 @@ export * from './derive/umfeld';
 // K-10 (22.10.2026): die Kartenzeile der Vis-Befehle (wörtlich).
 export * from './derive/vis-kartenzeile';
 export * from './derive/gltf';
+// A1425 (22.12.2026): die Materialien des Modells beim Namen.
+export * from './derive/modell-materialien';
 export * from './derive/sheet';
 // Bild aufs Blatt (21.10.2026): woertlich, das Vis-Werkzeug findet abgelegte Bilder darueber wieder.
 export * from './derive/bildherkunft';

@@ -1008,7 +1008,10 @@ def angewandt_der_szene(szene: dict, *, drehung_je_kamera: dict | None = None,
         # DER SATZ INS ERGEBNIS (Ergebnis 339): Er stand nur in `befund.json`
         # (`warnungen_auftrag`); jetzt auch hier und in `qa.verdict.hinweise`.
         if wunsch.get("satz"):
-            aus["variante"]["satz"] = wunsch["satz"]
+            # Dieselben Bauteile in jeder Kamera, also genuegt die erste (A1425).
+            je_art = next((b.get("beim_namen_je_art") for b in (material_je_kamera or {}).values()), None)
+            aus["variante"]["satz"] = _kosmo_szene.satz_mit_waenden_beim_namen(
+                wunsch["satz"], None if je_art is None else je_art.get("fassade", 0))
     # DIE STIMMUNG DER VARIANTE (N6, Befund 340): wie beim Stoff der Vermerk und der Satz im
     # Ergebnis — bis dahin stand «STIMMUNG DER VARIANTE» nur in `befund.json`. Mit beiden steht
     # unter `satz` der des Stoffs (wie bisher) und unter `stimmung.satz` der der Stimmung;
@@ -5408,7 +5411,7 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                 if (bericht.get("materialien") or {}).get("je_material"):
                     material_je_kamera[str(kuerzel)] = {
                         k: bericht["materialien"].get(k)
-                        for k in ("je_material", "nicht_im_modell", "nur_am_gelaende")}
+                        for k in ("je_material", "nicht_im_modell", "nur_am_gelaende", "beim_namen_je_art")}
                 # Was Blender ins Umfeld stellte (Knoten «Umfeld») — je Kamera ein Lauf.
                 if isinstance(bericht.get("umfeld"), dict):
                     umfeld_je_kamera[str(kuerzel)] = {

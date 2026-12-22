@@ -2284,6 +2284,18 @@ def licht_der_variante(environment, umgebung_der_grundlage, grundlage) -> dict |
 
 #: Der Anfang des Satzes, wenn eine Variante einen anderen Fassadenstoff bestellt (Befund 337).
 SATZ_MATERIAL_DER_VARIANTE = "MATERIAL DER VARIANTE"
+SATZ_BEIM_NAMEN = "Wände mit einem beim Namen gewählten Material behalten es."
+
+
+def satz_mit_waenden_beim_namen(satz: str, zahl: int | None) -> str:
+    """Den Satz der Variante um die gezählten Wände ergänzen (A1425); ``None`` heisst nicht gezählt."""
+    if zahl is None:
+        return satz
+    if zahl == 0:
+        return satz.replace(f" {SATZ_BEIM_NAMEN}", "")
+    return satz.replace(SATZ_BEIM_NAMEN, f"{zahl} {SATZ_BEIM_NAMEN}" if zahl > 1 else
+                        "1 Wand mit einem beim Namen gewählten Material behält es.")
+
 
 #: Wie die Ersetzung lief: die Materialwahl der Fassade (Blender rechnet eine neue Grundlage)
 #: oder nur der Prompt (kein Material der Bibliothek für diesen Stoff, z. B. Glas, Metall).
@@ -2404,6 +2416,9 @@ def material_der_variante(prompt_en: str, materialien_roh, grundlage, *,
         antwort["grund"] = "Gipsmodell (Stimmung 'weiss') — es zeigt keine Materialien"
         return antwort
     label = _materialwahl.BIBLIOTHEK[erster["id"]]["label"]
+    # A1425: Ein Material beim Namen geht vor die Art, auch vor die der Variante. Wie viele Wände
+    # das sind, weiss erst Blender; die Zahl setzt `satz_mit_waenden_beim_namen` im Ergebnis ein.
+    beim_namen = (f" {SATZ_BEIM_NAMEN}" if (materialien_roh or {}).get(_materialwahl.JE_MATERIAL) else "")
     antwort["ersetzung"] = ERSETZUNG_MATERIALWAHL
     antwort["grundlage_verworfen"] = grundlage
     antwort["satz"] = (f"{SATZ_MATERIAL_DER_VARIANTE}: Der Prompt bestellt die Fassade aus "
@@ -2411,7 +2426,7 @@ def material_der_variante(prompt_en: str, materialien_roh, grundlage, *,
                        f"Fassade mit «{label}», auf einer eigenen Grundlage — die Grundlage "
                        f"{grundlage} traegt den alten Stoff im Grundbild. Dach, Fenster und "
                        f"Gelaende bleiben. Dafuer rechnet Blender neu (laenger als eine "
-                       f"Variante). (Befund 337)")
+                       f"Variante).{beim_namen} (Befund 337)")
     return antwort
 
 

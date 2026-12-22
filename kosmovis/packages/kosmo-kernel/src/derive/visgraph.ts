@@ -12,6 +12,7 @@ import {
 } from './kamera-aus-3d';
 import { isVisPresetId, visPresetById, type VisPresetId } from './render-presets';
 import { liesListe, schreibeListe, VARIANTEN_TYP, vorfahren } from './varianten';
+import { liesJeMaterial } from './modell-materialien';
 import { UMFELD_TYP, umfeldAusParams, umfeldVorRender, type UmfeldWahl } from './umfeld';
 
 /**
@@ -761,7 +762,19 @@ function quelleAm(graph: VisGraph, nodeId: string, port: string): VisNode | unde
   return e ? graph.nodes.find((n) => n.id === e.from) : undefined;
 }
 
-/** Die Materialwahl eines Oberflaeche-Knotens: je verbundene Art ein Material. Leer: `null`. */
+/** Die Wahl je Materialname als Bestellung (A1425). Ein Stoff, den die Bibliothek nicht kennt, faellt weg. */
+export function jeMaterialAuftrag(params: Params): Record<string, MaterialWahlAuftrag> | null {
+  const teile = [...liesJeMaterial(params)].flatMap(([name, w]) => {
+    const wahl = materialAusParams({ bibliothek: w.id, massstab: w.massstab ?? '', drehung: w.drehung ?? '' });
+    return wahl ? [[name, wahl] as const] : [];
+  });
+  return teile.length > 0 ? Object.fromEntries(teile) : null;
+}
+
+/**
+ * Die Materialwahl eines Oberflaeche-Knotens: je verbundene Art ein Material, dazu unter
+ * `je_material` die Wahl beim Namen (A1425). Leer: `null`.
+ */
 export function oberflaecheMaterialien(graph: VisGraph, oberflaecheId: string): Partial<Record<string, MaterialWahlAuftrag>> | null {
   const aus: Partial<Record<string, MaterialWahlAuftrag>> = {};
   for (const { art } of VIS_BAUTEIL_ARTEN) {
@@ -771,6 +784,9 @@ export function oberflaecheMaterialien(graph: VisGraph, oberflaecheId: string): 
     const wahl = materialAusParams(m.params, pal?.typ === 'farbpalette' ? paletteAusParams(pal.params) : undefined);
     if (wahl) aus[art] = wahl;
   }
+  const je = jeMaterialAuftrag(graph.nodes.find((n) => n.id === oberflaecheId)?.params ?? {});
+  // Das Feld traegt Namen statt einer Wahl; die Bestellung reicht den Block unbesehen weiter.
+  if (je) Object.assign(aus, { je_material: je });
   return Object.keys(aus).length > 0 ? aus : null;
 }
 
