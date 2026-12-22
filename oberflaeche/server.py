@@ -497,6 +497,55 @@ KOPF_MAPPE_AM_MAC = "X-Mappe-Am-Mac"
 KOPF_MAPPE_HEIM = "X-Mappe-Heim"
 WEG_BRUECKE = "/bruecke"
 
+#: Angaben, die nur zusammen einen Sinn haben (A1338): Wer eine davon setzt, muss auch die andere
+#: so gesehen haben, wie sie in der Mappe steht. Sonst entstünde aus zwei Fenstern ein Standpunkt,
+#: den niemand gewählt hat.
+ZUSAMMENGEHOERIG = (("auge", "blick_auf"),)
+
+#: Eine Seite von vor A1338 schickt beim Übernehmen immer alle Felder und sagt nicht, was sie
+#: gesehen hat. Ist sie noch in einem Fenster offen, löschte sie still, was andere gesetzt haben.
+SATZ_ALTE_SEITE = ("Diese Seite ist älter als das Programm und könnte Einstellungen aus einem "
+                   "anderen Fenster überschreiben. Nichts ist übernommen. Merke dir deine Eingabe "
+                   "und lade die Seite neu.")
+SATZ_GLEICHZEITIG = ("Die Mappe wurde im selben Moment an anderer Stelle geändert. "
+                     "Deine Angabe ist noch nicht übernommen.")
+
+
+def _inzwischen_geaendert(jetzt: dict, werte: dict, gesehen: dict) -> list[str]:
+    """Die Felder, die seit dem Laden der Seite jemand anders gesetzt hat und die diese Anfrage
+    überschriebe (A1338). Steht der neue Wert schon da, ist nichts zu überschreiben."""
+    felder = []
+    for name in werte:
+        paar = next((p for p in ZUSAMMENGEHOERIG if name in p), (name,))
+        for f in paar:
+            if (f in gesehen and jetzt.get(f) != gesehen[f]
+                    and not (f in werte and jetzt.get(f) == werte[f]) and f not in felder):
+                felder.append(f)
+    return felder
+
+
+def _satz_inzwischen_geaendert(felder: list[str], jetzt: dict) -> str:
+    """Was sich geändert hat, für jemanden, der die Feldnamen nicht kennen muss."""
+    teile = []
+    for f in felder:
+        if f in ("auge", "blick_auf"):
+            wer, wert = "der Standpunkt", None
+        else:
+            wer, wert = ("der Prompt" if f == "prompt" else f"«{f}»"), jetzt.get(f)
+        if any(t.startswith(wer) for t in teile):
+            continue
+        if f in ("auge", "blick_auf") or isinstance(wert, (dict, list)):
+            teile.append(wer)
+        elif wert is None:
+            teile.append(f"{wer} (jetzt leer)")
+        else:
+            text = str(wert)
+            teile.append(f"{wer} (jetzt «{text if len(text) <= 80 else text[:79] + '…'}»)")
+    was = teile[0] if len(teile) == 1 else ", ".join(teile[:-1]) + " und " + teile[-1]
+    return (f"Inzwischen an anderer Stelle geändert: {was}. "
+            f"Deine Angabe ist noch nicht übernommen.")
+
+
 #: Der Platzhalter, mit dem ``/api/einstellungen`` die Kette PROBEHALBER baut, wenn die Mappe keinen
 #: Prompt traegt (Generalprobe 373, S11/B9). Er wird nie gespeichert und nie gerechnet.
 PROBE_PROMPT = "Probe der Einstellungen"
@@ -2994,6 +3043,15 @@ class Flaeche(BaseHTTPRequestHandler):
         Einstellungen keine Kette ergeben, sieht in der Mappe aus wie jedes andere. Der
         Fehler fiele erst beim nächsten Lauf auf — und dann an einer Stelle, die mit ihm
         nichts zu tun hat.
+
+        **Zwei Fenster überschreiben sich nicht (A1338).** Die Seite schickt nur, was geändert
+        wurde, und zu jedem Feld in ``gesehen``, welchen Wert sie beim Laden sah (``null``: nicht
+        gesetzt). Steht dort inzwischen etwas anderes, wird **nichts** gespeichert: 409 mit einem
+        Satz und ``geaendert`` (den Feldern). Wer verschiedene Felder ändert, stört sich nicht.
+
+        Ohne ``gesehen`` (das iPad, ein eigenes Skript) gilt wie bisher genau das, was die Anfrage
+        nennt; sie nennt nur, was sie setzen will. Nur eine Seite von vor A1338 schickt alle
+        Felder, und die wird abgewiesen (:data:`SATZ_ALTE_SEITE`).
         """
         ordner = wunsch.get("ordner") or self.ordner
         if not ordner:
@@ -3002,6 +3060,10 @@ class Flaeche(BaseHTTPRequestHandler):
         neu_werte = wunsch.get("einstellungen")
         if not isinstance(neu_werte, dict):
             self._fehler("Es fehlen die Einstellungen.")
+            return
+        gesehen = wunsch.get("gesehen")
+        if gesehen is not None and not isinstance(gesehen, dict):
+            self._fehler("'gesehen' nennt je Feld den Wert, den die Seite zeigte.")
             return
 
         try:
@@ -3016,6 +3078,18 @@ class Flaeche(BaseHTTPRequestHandler):
         # Der Unterschied ist derselbe wie ueberall in diesem Projekt: «nicht gesetzt»
         # heisst «es gilt die Vorgabe», `None` hiesse «ausdruecklich nichts».
         gemischt = dict(p.get("einstellungen") or {})
+        if gesehen is None:
+            alle = {name for name in inspect.signature(kette.baue_kette).parameters
+                    if _angeboten(name, {})}
+            if alle <= set(neu_werte):
+                self._fehler(SATZ_ALTE_SEITE, 409)
+                return
+        else:
+            felder = _inzwischen_geaendert(gemischt, neu_werte, gesehen)
+            if felder:
+                self._sende({"fehler": _satz_inzwischen_geaendert(felder, gemischt),
+                             "geaendert": felder}, 409)
+                return
         for name, wert in neu_werte.items():
             if wert is None:
                 gemischt.pop(name, None)
@@ -3058,6 +3132,9 @@ class Flaeche(BaseHTTPRequestHandler):
             # weg, und genau davor soll diese Sperre schuetzen.
             #
             # *Wiederholen darf, was hinzufuegt. Was ersetzt, muss fragen.*
+            if gesehen is not None:
+                self._sende({"fehler": SATZ_GLEICHZEITIG, "geaendert": []}, 409)
+                return
             self._fehler(f"{fehler} Die Seite neu laden zeigt den neuen Stand.")
             return
         except projekt.ProjektError as fehler:
