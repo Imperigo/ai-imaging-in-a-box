@@ -266,7 +266,24 @@ def test_der_name_einer_kamera_ist_kein_pfad(geraet, platte, name):
 @pytest.mark.parametrize("name", ["Süd-West 2 (Abend)", "Süd: Hof", "v1.2", "", None])
 def test_ein_gewoehnlicher_kameraname_geht_durch(geraet, name):
     code, roh = _auftrag(geraet, {"cameras": [{"name": name}]})
-    assert "Name einer Kamera" not in roh.decode()
+    assert "Name einer Kamera" not in roh.decode() and "Der Name der" not in roh.decode()
+
+
+@pytest.mark.parametrize("name", ["A: Eingang", "Hof\u00a0Ost", "Hof \U0001F468\u200d\U0001F469\u200d\U0001F467",
+                                  "Zu\u0308rich", "x" * 100])
+def test_auch_diese_namen_gehen_durch(geraet, name):
+    """Laufwerk nur ohne Leerzeichen, geschütztes Leerzeichen, zusammengesetztes Emoji (B1)."""
+    code, roh = _auftrag(geraet, {"cameras": [{"name": name}]})
+    assert "Name der" not in roh.decode() and "Name einer Kamera" not in roh.decode()
+
+
+@pytest.mark.parametrize("name, grund", [
+    ("a/b", "Schrägstrich"), ("a\\b", "Schrägstrich"), ("a\nb", "Steuerzeichen"), ("..", "Punkten"),
+    ("C:Neu", "Laufwerk"), ("x" * 101, "zu lang"), pytest.param("\U0001F468" * 60, "zu lang", id="viele Emojis"), ("a\ud800b", "Steuerzeichen")])
+def test_der_satz_nennt_den_wirklichen_grund_und_die_kamera(geraet, name, grund):
+    code, roh = _auftrag(geraet, {"cameras": [{"name": "Süd"}, {"name": name}]})
+    satz = json.loads(roh)["fehler"]
+    assert code == 400 and grund in satz and "der 2. Kamera" in satz, satz
 
 
 def test_mehrere_ordner_zugleich_helfen_nicht(geraet, platte):

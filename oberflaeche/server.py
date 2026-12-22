@@ -120,10 +120,11 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import unicodedata
 import urllib.parse
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 
 # DER KERN WIRD IMPORTIERT, NICHT UMGEKEHRT. Diese Richtung ist die ganze Regel 4: Die
 # Bibliothek weiss von dieser Datei nichts und laeuft ohne sie vollstaendig.
@@ -2361,14 +2362,25 @@ SATZ_NUR_MAPPEN = ("Das liegt in keiner bekannten Mappe. Ein gekoppeltes Gerät 
 PFAD_EINSTELLUNGEN = tuple(feld for felder in kette.EINGABEDATEIEN.values() for feld in felder)
 
 
-SATZ_KAMERANAME = ("Der Name einer Kamera darf kein «/», kein «\\» und keine Steuerzeichen enthalten und "
-                   "höchstens 100 Zeichen lang sein. Benenne sie um und schick den Auftrag noch einmal.")
+def _kameraname_mangel(name: str, nummer: int) -> str | None:
+    """Warum aus diesem Kameranamen kein Ordner in der Mappe werden kann, als Satz (A1471).
 
-
-def _ist_reiner_name(name: str) -> bool:
-    """Taugt dieser Name als **ein** Stück eines Pfads, unter Linux, macOS und Windows?"""
-    return (name.strip() not in (".", "..") and len(name) <= 100 and name.isprintable()
-            and PurePosixPath(name).name == name and PureWindowsPath(name).name == name)
+    «A: Eingang» ist ein gewöhnlicher Name, «C:Neu» sieht aus wie ein Laufwerk. Unter Windows wäre auch
+    das erste eines; das sieht der Vergleich mit ``Path``.
+    """
+    if len(name) > 100 or len(name.encode("utf-8", "replace")) > 200:     # Der Dateiname wird länger.
+        grund = "ist zu lang. Erlaubt sind 100 Zeichen, bei vielen Sonderzeichen weniger"
+    elif "/" in name or "\\" in name:
+        grund = "enthält einen Schrägstrich («/» oder «\\»)"
+    elif any(unicodedata.category(z) in ("Cc", "Cs") for z in name):
+        grund = "enthält ein unsichtbares Steuerzeichen, etwa einen Zeilenumbruch"
+    elif name.strip() in (".", ".."):
+        grund = "besteht nur aus Punkten"
+    elif Path(name).name != name or re.match(r"[A-Za-z]:\S", name):
+        grund = "beginnt mit einem Laufwerk wie «C:»"
+    else:
+        return None
+    return f"Der Name der {nummer}. Kamera {grund}. Benenne sie um und schick den Auftrag noch einmal."
 
 
 def _liegt_in(datei: Path, ordner: Path) -> bool:
@@ -2696,10 +2708,11 @@ class Flaeche(BaseHTTPRequestHandler):
         if not isinstance(szene, dict) or self._am_rechner():
             return
         kameras = szene.get("cameras")
-        for kamera in kameras if isinstance(kameras, list) else ():
+        for nummer, kamera in enumerate(kameras if isinstance(kameras, list) else (), 1):
             name = kamera.get("name") if isinstance(kamera, dict) else None
-            if name is not None and not _ist_reiner_name(str(name)):
-                raise knotenweg.KnotenwegError(SATZ_KAMERANAME)
+            mangel = _kameraname_mangel(str(name), nummer) if name else None
+            if mangel:
+                raise knotenweg.KnotenwegError(mangel)
         umgebung = szene.get("context")
         if not isinstance(umgebung, dict):
             return
