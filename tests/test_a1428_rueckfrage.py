@@ -6,6 +6,7 @@ Nachfrage freigegebenen Speicher. Hier ist das Wegräumen künstlich langsam, am
 """
 from __future__ import annotations
 
+import gc
 import tempfile
 import threading
 import time
@@ -22,25 +23,36 @@ WARTEN_S = 1.0
 
 
 class _Raeumen:
-    """Das Wegräumen der Zwischenordner: dauert, und zählt, was ausdrücklich verlangt wurde."""
+    """Das Wegräumen der Zwischenordner: dauert, und zählt, was ausdrücklich verlangt wurde.
+
+    Gezählt werden nur Ordner, die ab jetzt entstehen (A1486). Liess eine frühere Probe an ihrem Server eine Frage
+    offen, räumt Python deren Ordner irgendwann weg, vielleicht mitten in dieser Probe."""
 
     def __init__(self, monkeypatch, dauer: float):
         self.laeuft, self.ausdruecklich, self.weg = threading.Event(), [], []
+        self.eigene: set[str] = set()
+        anlegen = tempfile.TemporaryDirectory.__init__
         rmtree = tempfile.TemporaryDirectory._rmtree.__func__
         cleanup = tempfile.TemporaryDirectory.cleanup
 
+        def merkt(halter, *a, **k):
+            anlegen(halter, *a, **k)
+            if "visbox-modell-" in halter.name:
+                self.eigene.add(halter.name)
+
         def langsam(klasse, name, *a, **k):
-            if "visbox-modell-" in str(name):
+            if str(name) in self.eigene:
                 self.laeuft.set()
                 time.sleep(dauer)
                 self.weg.append(Path(name).name)
             return rmtree(klasse, name, *a, **k)
 
         def verlangt(halter):
-            if "visbox-modell-" in halter.name:
+            if halter.name in self.eigene:
                 self.ausdruecklich.append(Path(halter.name).name)
             return cleanup(halter)
 
+        monkeypatch.setattr(tempfile.TemporaryDirectory, "__init__", merkt)
         monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", classmethod(langsam))
         monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", verlangt)
 
@@ -186,3 +198,44 @@ def test_auf_der_flaeche_steht_nur_die_neue_frage(browser, lage, haeuser, groess
         tab.klicke('#modellfrage button[data-antwort="nichts"]')
         tab.warte_auf(f"{frage}.hidden")
     assert _frage(adresse) is None and _fassung(mappe) == 1
+
+
+# ------------------------------------------------------- A1486: gezählt wird nur Eigenes
+
+def _fruehere_probe(server_modul, ort, inhalt) -> tuple[object, Path]:  # noqa: F811
+    """Ein anderer Server, an dem eine Rückfrage offen blieb; zurück, was ihn noch hält, und der Ordner der Frage."""
+    ort.mkdir()
+    flaeche = _Flaeche(server_modul, ort / "Start")
+    with flaeche as adresse:
+        _lade(adresse, inhalt)
+        _lade(adresse, inhalt + bytes(4))
+        assert _frage(adresse)
+    flaeche.faden.join(30)
+    ordner = Path(flaeche.server.RequestHandlerClass.modell_frage["halter"].name)
+    assert ordner.is_dir()
+    return flaeche, ordner
+
+
+def test_was_eine_fruehere_probe_liegen_liess_zaehlt_nicht(
+        server_modul, lage, haeuser, tmp_path, monkeypatch):  # noqa: F811
+    """Python räumt den früheren Server irgendwann weg, auch mitten in dieser Probe."""
+    adresse, _, _ = lage
+    frueher, fremd = _fruehere_probe(server_modul, tmp_path / "frueher", haeuser[1])
+    raeumen = _Raeumen(monkeypatch, 0)
+    _lade(adresse, haeuser[1])
+    del frueher
+    gc.collect()
+    assert not fremd.exists(), "der frühere Server ist noch da, die Lage ist nicht nachgestellt"
+    assert not raeumen.laeuft.is_set() and raeumen.weg == []
+    _antworte(adresse, "nichts")
+    raeumen.warte()
+    assert raeumen.weg == raeumen.ausdruecklich and len(raeumen.weg) == 1
+
+
+def test_ein_eigener_ordner_den_python_nebenbei_raeumt_faellt_weiter_auf(monkeypatch):
+    raeumen = _Raeumen(monkeypatch, 0)
+    halter = tempfile.TemporaryDirectory(prefix="visbox-modell-")
+    name = Path(halter.name).name
+    del halter
+    gc.collect()
+    assert raeumen.weg == [name] and raeumen.ausdruecklich == []
