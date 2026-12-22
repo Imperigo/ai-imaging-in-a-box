@@ -17,7 +17,6 @@ import math
 import random
 import statistics
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -25,7 +24,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from aiimaging import grundriss, umfeld  # noqa: E402
-from test_grundriss_geschosse import _flaeche, _lamellen, _ueberlappung  # noqa: E402
+from test_grundriss_geschosse import _flaeche, _lamellen, _messe, _ueberlappung  # noqa: E402
 
 
 def _szene(seite, art, saat=5000):
@@ -57,14 +56,19 @@ def _fingerabdruck(ergebnis) -> str:
 
 
 def test_der_dichteste_gedrehte_fall_bleibt_unter_einer_sekunde():
-    """5000 lauter gedrehte Teile auf 700 m Seite: Median aus 5 unter 1 s (am Kopf f220e2e38 1,03 bis 1,39 s)."""
+    """5000 lauter gedrehte Teile auf 700 m Seite: Median aus 5 unter 1 s (am Kopf f220e2e38 1,03 bis 1,39 s).
+    Gemessen ist die eigene Rechenzeit, dazu der Aufwand gegenüber einer festen Vergleichsrechnung (A1426)."""
     boxen, grund = _szene(700, "gedreht")
-    zeiten = []
-    for _ in range(5):
-        start = time.perf_counter()
-        umfeld.grundriss_cluster(boxen, grundrisse=grund)
-        zeiten.append(time.perf_counter() - start)
+    zeiten, _ = _messe(lambda: umfeld.grundriss_cluster(boxen, grundrisse=grund), 4.4)
     assert statistics.median(zeiten) < 1.0, zeiten
+
+
+def test_doppelte_rechenarbeit_an_der_gruppierung_macht_die_zeitprobe_rot(monkeypatch):
+    """A1426: Rechnet die Gruppierung alles zweimal, ist die Zeitprobe rot."""
+    echt = umfeld.grundriss_cluster
+    monkeypatch.setattr(umfeld, "grundriss_cluster", lambda *a, **k: (echt(*a, **k), echt(*a, **k))[1])
+    with pytest.raises(AssertionError, match="Rechenarbeit"):
+        test_der_dichteste_gedrehte_fall_bleibt_unter_einer_sekunde()
 
 
 #: Die Gruppierung dieser Szenen am Kopf f220e2e38 (vor der Beschleunigung), als Fingerabdruck des ganzen Ergebnisses
