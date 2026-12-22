@@ -92,13 +92,25 @@ async function bis(fn, ms) { const t0 = Date.now(); while (Date.now() - t0 < ms)
     if (!(await bis(() => doc.querySelector('[data-testid="render-beiblatt"]'), 5000))) throw new Error('Beiblatt geht nicht auf');
     // Claudes Karte und die Erzaehlzeile: verbunden melden und einen Vorschlag als Karte stellen
     // (dieselbe Bruecke, die der Mac benutzt), damit auch sie unter der Leinwand-Probe stehen.
-    if (W.visboxKi && W.visboxWirt && W.visboxWirt.lage) {
+    // GEMESSEN WIRD ERST, WENN DAS FENSTER STEHT UND DIE LEGENDE BESCHEID WEISS (A1419): Unter Last kam
+    // die Hoehe des Fensters spaeter an als die erste Messung, und die Legende lag noch darunter. Kam
+    // das Fenster selbst zu spaet, fehlte es still unter den Flaechen. Bleibt es aus, ist das ein Fehler.
+    {
+      const FRIST = 20000;
+      if (!(await bis(() => W.visboxKi && W.visboxWirt && W.visboxWirt.lage, FRIST))) throw new Error('Die Bruecke zum Assistenten meldet sich nicht, gemessen wurde nichts');
       W.visboxWirt.lage({ claude: { verbunden: true } });
       const l = await W.visboxKi.rufe({ kennung: 'UL-1', werkzeug: 'graph_lesen', argumente: {} }, 'karte');
       const g = JSON.parse(l.sofort.text).graphen[0];
       const prompt = g.knoten.find((k) => k.typ === 'prompt');
       if (prompt) await W.visboxKi.rufe({ kennung: 'UL-2', werkzeug: 'vis_nodeParametrieren', argumente: { graphId: g.graphId, nodeId: prompt.nodeId, params: { text: 'Probe' } } }, 'karte');
-      await bis(() => doc.querySelector('[data-testid="claude-vorschlag"]'), 3000);
+      if (!(await bis(() => doc.querySelector('[data-testid="claude-vorschlag"]'), FRIST))) throw new Error('Das Fenster des Assistenten erschien nicht, gemessen wurde nichts');
+      // Die Seite meldet die Hoehe des Stapels unten links selbst (fusszone.ts, Oberkante plus 8 px).
+      const gemeldet = () => {
+        const oben = doc.querySelector('[data-testid="claude-anschluss"]').getBoundingClientRect().top;
+        const wert = parseFloat(doc.documentElement.style.getPropertyValue('--claude-stapel'));
+        return Math.abs(wert - (W.innerHeight - oben + 8)) <= 1;
+      };
+      if (!(await bis(gemeldet, FRIST))) throw new Error('Das Fenster des Assistenten steht, aber die Seite meldet seine Hoehe nicht, gemessen wurde nichts');
     }
     const sichtbar = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && W.getComputedStyle(e).visibility !== 'hidden'; };
     for (const fl of FLAECHEN) {
