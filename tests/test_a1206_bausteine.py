@@ -98,7 +98,7 @@ HINWEIS_BASIS_SHA256 = "c520c437bccdca0ede73a73d28367a9619780a2829fabace87f927cc
 def test_der_vorsatz_stimmt_mit_dem_modul_ueberein():
     """Die Proben bauen ihre Stellvertreter aus der echten Tabelle; sie dürfen nicht an einer leeren hängen."""
     assert tuple(b.schluessel for b in B.BAUSTEINE) == SECHS
-    assert len([d for d in B.DATEIEN if d.schluessel == "himmel"]) == 8
+    assert len([d for d in B.DATEIEN if d.schluessel == "himmel"]) == 16
     assert len([d for d in B.DATEIEN if d.schluessel == "material"]) == 11
     assert [d.datei for d in B.DATEIEN if d.schluessel == "blender"] == [f"{TOP}.tar.xz"]
 
@@ -352,7 +352,7 @@ def test_satz1_die_dateien_liegen_dort_wo_visbox_sie_findet(geholt):
     assert os.access(ordner / "blender" / TOP / "blender", os.X_OK)
     assert (ordner / "ifc-venv" / "bin" / "python").exists()
     himmel = sorted(p.name for p in (ordner / "himmel").glob("*.hdr"))
-    assert len(himmel) == 8 and all(re.fullmatch(r"[a-z-]+__[a-z0-9_]+_2k\.hdr", n) for n in himmel), himmel
+    assert len(himmel) == 16 and all(re.fullmatch(r"[a-z-]+__[a-z0-9_]+_[24]k\.hdr", n) for n in himmel), himmel
     material = {p.name for p in (ordner / "material").glob("*.jpg")}
     assert len(material) == 11 * len(KARTEN), sorted(material)
     assert "sichtbeton-sandgestrahlt__Concrete037_1K-JPG_Color.jpg" in material

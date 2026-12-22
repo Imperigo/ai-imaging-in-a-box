@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import shlex
 import signal
 import socket
@@ -321,14 +322,73 @@ NAECHSTER_SCHRITT = {
                  "<Modell>», den Namen nennt der Satz); Bilder gehen auch ohne Assistent.",
     "Himmelsbilder": "die acht Himmelsbilder in den Ordner legen, den die Umgebungsvariable "
                      "AIIMAGING_HIMMEL_ORDNER nennt, und sie setzen, wenn sie fehlt.",
+    "Texturen": "die elf Materialien von ambientCG in den Ordner legen, den die Umgebungsvariable "
+                "AIIMAGING_MATERIAL_ORDNER nennt, und sie setzen, wenn sie fehlt.",
 }
+
+
+#: Der Befehl, der die Bausteine holt; er gilt überall, wo ``visbox`` gilt (A1341).
+BEFEHL_BAUSTEINE = "visbox --nur-bausteine"
+
+#: Die Bausteine, die :data:`BEFEHL_BAUSTEINE` holt, und die Variable, die ihren Ort nennt.
+GEHOLTE_BAUSTEINE = {"Blender": "AIIMAGING_BLENDER", "IFC-Umgebung": "AIIMAGING_IFC_PYTHON",
+                     "Himmelsbilder": "AIIMAGING_HIMMEL_ORDNER",
+                     "Texturen": "AIIMAGING_MATERIAL_ORDNER"}
+
+#: Die Namen, die :func:`_orte_der_bausteine` gesetzt hat; alle anderen hat der Nutzer gesetzt.
+_GESETZTE_ORTE: set[str] = set()
+
+
+def _bausteine_holbar() -> bool:
+    """Die Tabelle der Bausteine nennt Programme für Linux auf x86_64; anderswo bleibt der Weg von Hand."""
+    return sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64")
+
+
+def _orte_der_bausteine() -> None:
+    """Was ``visbox --nur-bausteine`` geholt hat, bei jedem Start wiederfinden (A1341).
+
+    Die Orte stehen in ``umgebung.sh``; gelesen werden sie als Daten, nie ausgeführt
+    (``bausteine.orte_lesen``). Eine Variable, die der Nutzer gesetzt hat, gilt weiterhin zuerst;
+    eine leere gilt wie bisher als nicht gesetzt. Fläche und Abholer erben die Werte.
+    """
+    if not _bausteine_holbar():
+        return
+    from aiimaging import bausteine
+    orte, satz = bausteine.orte_lesen(bausteine.datenordner() / "visbox" / "bausteine")
+    for name, wert in orte.items():
+        if os.environ.get(name, wert) in ("", wert):   # auch, wer umgebung.sh selbst lädt, hat das Geholte
+            os.environ[name] = wert
+            _GESETZTE_ORTE.add(name)
+    if satz:
+        print(satz)
+
+
+def _bausteine_holen() -> int:
+    if not _bausteine_holbar():
+        print("Die Bausteine holt Visbox nur unter Linux auf einem 64-Bit-Intel- oder AMD-Rechner. "
+              "Nächster Schritt: «visbox --selbsttest» nennt je Baustein den Weg von Hand.")
+        return 2
+    from aiimaging import bausteine
+    return bausteine.main([])
+
+
+def _schritt(name: str) -> str:
+    """Der nächste Schritt zu einem fehlenden Baustein: zuerst der Befehl, der ihn holt."""
+    variable = GEHOLTE_BAUSTEINE.get(name)
+    if variable is None or not _bausteine_holbar():
+        return NAECHSTER_SCHRITT[name]
+    if os.environ.get(variable) and variable not in _GESETZTE_ORTE:
+        # Eine gesetzte Variable gilt zuerst; Holen allein änderte hier nichts.
+        return (f"die Umgebungsvariable {variable} berichtigen oder entfernen, sie gilt vor dem "
+                f"Geholten; ohne sie holt und findet «{BEFEHL_BAUSTEINE}» den Baustein.")
+    return f"«{BEFEHL_BAUSTEINE}» (holt, was fehlt). Oder von Hand: {NAECHSTER_SCHRITT[name]}"
 
 
 def _baustein_zeile(name: str, da: bool, satz: str) -> None:
     """Eine Zeile «<Baustein>: da|fehlt. <Satz>»; bei «fehlt» mit nächstem Schritt."""
     zeile = f"  {name}: {'da' if da else 'fehlt'}. {satz}"
     if not da:
-        zeile += f" Nächster Schritt: {NAECHSTER_SCHRITT[name]}"
+        zeile += f" Nächster Schritt: {_schritt(name)}"
     print(zeile)
 
 
@@ -352,15 +412,15 @@ def _geprueft(name: str, frage) -> None:
 def _selbsttest() -> int:
     """Eine Zeile je Baustein, dazu der Modellordner. Endet immer mit 0.
 
-    Sieben Bausteine (A1203): Blender, IFC-Umgebung, torch, Grafikkarte, Gewichte, Assistent,
-    Himmelsbilder. Jede Lücke nennt den nächsten Schritt. Es wird nur nachgesehen: nichts
+    Acht Bausteine (A1203, A1341): Blender, IFC-Umgebung, torch, Grafikkarte, Gewichte, Assistent,
+    Himmelsbilder, Texturen. Jede Lücke nennt den nächsten Schritt. Es wird nur nachgesehen: nichts
     gestartet, nichts geladen, nichts geholt. Jeder Baustein wird einzeln abgefragt.
     """
     import aiimaging
     from aiimaging import render
     print(f"Visbox {aiimaging.__version__}: Selbsttest, es wird nichts gestartet.")
     try:
-        from aiimaging import assistent, heimstand, stimmung
+        from aiimaging import assistent, heimstand, materialwahl, stimmung
     except Exception as fehler:  # noqa: BLE001
         print(f"  Der Selbsttest konnte die Bausteine nicht prüfen ({type(fehler).__name__}). "
               f"Das ist ein Befund, kein Abbruch; die Fläche startet mit «visbox» trotzdem.")
@@ -389,12 +449,19 @@ def _selbsttest() -> int:
             h = stimmung.himmelsbilder_stand()
             return h["da"] == h["von"], h["satz"]
 
+        def texturen():
+            von = len(materialwahl.BIBLIOTHEK)
+            klein, gross = (sum(materialwahl.texturen(m, guete=g)["satz"] is None for m in materialwahl.BIBLIOTHEK)
+                            for g in ("vorschau", "voll"))
+            return klein == von, f"Texturen für die Vorschau (1K) {klein}/{von}, für das volle Bild (2K) {gross}/{von}."
+
         _geprueft("Blender", blender)
         _geprueft("IFC-Umgebung", ifc)
         _geprueft("torch", torch)
         _geprueft("Grafikkarte", karte)
         _geprueft("Assistent", assistent_)
         _geprueft("Himmelsbilder", himmel)
+        _geprueft("Texturen", texturen)
     try:
         wurzel, herkunft = render.modellwurzel()
         print(f"  Modellordner: {wurzel} (Herkunft: {herkunft})")
@@ -535,6 +602,9 @@ def _parser() -> argparse.ArgumentParser:
                          "ein abgebrochener Abruf setzt fort")
     ap.add_argument("--nur", nargs="+", metavar="NAME", default=None,
                     help="Mit --gewichte: nur diese Gewichte")
+    ap.add_argument("--nur-bausteine", action="store_true",
+                    help="Blender, IFC-Umgebung, Himmelsbilder und Texturen holen (nur, was fehlt) und enden; "
+                         "nur unter Linux")
     ap.add_argument("--trocken", action="store_true",
                     help="Die zwei Befehle nennen, die gestartet würden, und enden")
     return ap
@@ -548,6 +618,9 @@ def main(argv=None) -> int:
     if a.version:
         print(f"Visbox {aiimaging.__version__}")
         return 0
+    if a.nur_bausteine:
+        return _bausteine_holen()
+    _orte_der_bausteine()
     if a.selbsttest:
         try:
             return _selbsttest()

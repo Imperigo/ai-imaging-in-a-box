@@ -23,7 +23,7 @@ WURZEL = Path(__file__).resolve().parents[1]
 SRC = WURZEL / "src"
 
 BAUSTEINE = ("Blender", "IFC-Umgebung", "torch", "Grafikkarte", "Gewichte", "Assistent",
-             "Himmelsbilder")
+             "Himmelsbilder", "Texturen")
 SCHRITT = "Nächster Schritt:"
 
 #: Die Gewichte-Zeile aus A1178, Wortlaut vor dem neuen Zusatz. Sie steht unverändert da.
@@ -98,7 +98,7 @@ def ollama_stellvertreter():
 
 
 def _alles_da(tmp_path: Path, ollama: str) -> dict:
-    """Stellvertreter für alle sieben Bausteine; keiner startet je etwas Echtes."""
+    """Stellvertreter für alle acht Bausteine; keiner startet je etwas Echtes."""
     _, render, stimmung = _kern()
     env = _grundumgebung(tmp_path)
     bin_ = tmp_path / "bin"
@@ -119,6 +119,14 @@ def _alles_da(tmp_path: Path, ollama: str) -> dict:
         for g in ("2k", "4k"):
             (himmel / stimmung.dateiname(preset, eintrag["hdri"], g)).write_bytes(b"0")
     env[stimmung.HIMMEL_ORDNER_ENV] = str(himmel)
+    from aiimaging import materialwahl
+    material = tmp_path / "material"
+    material.mkdir()
+    for kennung, eintrag in materialwahl.BIBLIOTHEK.items():
+        for groesse in ("1K", "2K"):
+            for karte in materialwahl.KARTEN:
+                (material / f"{kennung}__{eintrag['asset']}_{groesse}-JPG_{karte}.jpg").write_bytes(b"0")
+    env[materialwahl.MATERIAL_ORDNER_ENV] = str(material)
     modelle = tmp_path / "modelle"
     gew = modelle / render.VORGABE_BACKBONE / "transformer"
     gew.mkdir(parents=True)
