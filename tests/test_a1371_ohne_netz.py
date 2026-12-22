@@ -5,9 +5,10 @@ Anlass (G-A1347, B1): ``from_single_file`` holte für das ControlNet des Vorgabe
 gespeicherte Kopie scheiterte das Laden.
 
 Gefahren wird ``render.lade_modell`` mit Stellvertretern für torch und diffusers, das Netz ist gesperrt.
-``from_single_file`` fragt darin ohne ``config`` im Netz, wie das Original. ``from_pretrained`` ist strenger
-als das Original: Es fragt, sobald ``local_files_only`` fehlt, damit die Sperre bei jedem Bildmodell steht.
-Sind die echten Pakete da (Heim-PC), lädt die letzte Probe ein winziges ControlNet mit ihnen.
+``from_single_file`` fragt darin ohne ``config`` im Netz, wie das Original, auch mit ``local_files_only``:
+``huggingface_hub`` holt beim Bauen der Kopfzeilen eine Liste, bevor diese Sperre gilt (G-A1371, M1).
+``from_pretrained`` ist strenger als das Original: Es fragt, sobald ``local_files_only`` fehlt, damit die
+Sperre bei jedem Bildmodell steht. Sind die echten Pakete da (Heim-PC), laufen die letzten zwei Proben mit ihnen.
 """
 from __future__ import annotations
 
@@ -84,10 +85,14 @@ def ersatz(monkeypatch):
     class ZImageControlNetModel:
         @classmethod
         def from_single_file(cls, pfad, *, config=None, local_files_only=None, torch_dtype=None):
-            if config is None and local_files_only:
-                raise OSError("config.json ist nicht gespeichert")
+            geladen["from_single_file"] = True
             if config is None:
-                socket.create_connection(("huggingface.co", 443))
+                try:
+                    socket.create_connection(("huggingface.co", 443))
+                except OSError:
+                    pass                    # das Original verschluckt den Fehler dieser Anfrage
+                raise OSError("config.json ist nicht gespeichert")
+            assert local_files_only
             geladen["bauplan"] = json.loads((Path(config) / "config.json").read_text(encoding="utf-8"))
             geladen["ordner"] = Path(config)
             return cls()
@@ -159,22 +164,51 @@ def test_eine_unlesbare_datei_gibt_keinen_erfundenen_bauplan(tmp_path, inhalt):
 def test_ein_unbekannter_aufbau_endet_mit_einem_satz_und_ohne_netz(tmp_path, ersatz, versuche):
     """Etwa die kleinen «lite»-Fassungen: andere Zahl von Blöcken, die Schichten wären geraten."""
     _controlnet_datei(tmp_path / "z-image-controlnet-union" / "cn.safetensors", "1.0", bloecke=3)
-    with pytest.raises(render.RenderError, match="kennt den Aufbau von cn.safetensors nicht.*Nächster Schritt"):
+    with pytest.raises(render.RenderError, match="kennt den Aufbau von cn.safetensors nicht") as fehler:
         render.lade_modell("z-image-turbo", _wurzel(tmp_path, "z-image-turbo"))
-    assert versuche == [] and "pipeline" not in ersatz
+    assert versuche == []
+    assert ersatz == {}, "diffusers darf hier gar nicht gerufen werden"
+    assert "Nächster Schritt: die Datei aus dem Ordner z-image-controlnet-union nehmen" in str(fehler.value)
 
 
-def test_mit_dem_echten_diffusers_laedt_das_controlnet_ohne_netz(tmp_path, monkeypatch, versuche):
+@pytest.fixture
+def echt(tmp_path, monkeypatch):
+    """Die echten Pakete ohne alles, was huggingface_hub von früher gespeichert hat."""
     torch = pytest.importorskip("torch")
     diffusers = pytest.importorskip("diffusers")
-    from safetensors.torch import save_file
+    from huggingface_hub import constants
+    from huggingface_hub.utils import _detect_agent
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "leer"))
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(constants, "AGENT_HARNESSES_PATH", str(tmp_path / "liste.json"), raising=False)
+    monkeypatch.setattr(_detect_agent, "_registry", None, raising=False)
+    return torch, diffusers
 
-    from aiimaging import backbone
-    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "leer"))
-    masse = dict(control_layers_places=[0, 5, 10, 15, 20, 25], control_in_dim=16, dim=64, n_heads=2, n_kv_heads=2)
-    vorlage = diffusers.ZImageControlNetModel(**masse)
-    datei = tmp_path / "cn.safetensors"
+
+def _echtes_controlnet(diffusers, datei: Path, schichten):
+    """Ein winziges ControlNet als gültige Gewichtsdatei."""
+    from safetensors.torch import save_file
+    vorlage = diffusers.ZImageControlNetModel(control_layers_places=schichten, control_in_dim=16, dim=64,
+                                              n_heads=2, n_kv_heads=2)
     save_file({k: w.contiguous().clone() for k, w in vorlage.state_dict().items()}, datei)
+    return vorlage
+
+
+def test_mit_den_echten_paketen_fragt_ein_unbekannter_aufbau_niemanden(tmp_path, echt, versuche):
+    from aiimaging import backbone
+    torch, diffusers = echt
+    _echtes_controlnet(diffusers, tmp_path / "cn.safetensors", [0, 10, 20])
+    with pytest.raises(render.RenderError, match="kennt den Aufbau von cn.safetensors nicht"):
+        render._lade_controlnet_ohne_netz(diffusers.ZImageControlNetModel, backbone.BACKBONES["z-image-turbo"],
+                                          tmp_path / "cn.safetensors", torch)
+    assert versuche == []
+
+
+def test_mit_dem_echten_diffusers_laedt_das_controlnet_ohne_netz(tmp_path, echt, versuche):
+    from aiimaging import backbone
+    torch, diffusers = echt
+    datei = tmp_path / "cn.safetensors"
+    vorlage = _echtes_controlnet(diffusers, datei, [0, 5, 10, 15, 20, 25])
     modell = render._lade_controlnet_ohne_netz(
         diffusers.ZImageControlNetModel, backbone.BACKBONES["z-image-turbo"], datei, torch)
     assert versuche == []
