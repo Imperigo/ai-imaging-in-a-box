@@ -62,14 +62,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
 import stat
 import tempfile
+import time
 import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from aiimaging import einlass
@@ -251,7 +254,7 @@ def _jetzt() -> str:
 
 
 def fingerabdruck(pfad, *, voll_bis_byte: int = VOLLE_PRUEFUNG_BIS_BYTE,
-                  fenster_byte: int = FENSTER_BYTE) -> dict:
+                  fenster_byte: int = FENSTER_BYTE, melde=None) -> dict:
     """Etwas, woran sich diese Datei wiedererkennen lässt — **mit seinem Vorbehalt**.
 
     Args:
@@ -283,6 +286,9 @@ def fingerabdruck(pfad, *, voll_bis_byte: int = VOLLE_PRUEFUNG_BIS_BYTE,
                 prüfte er den richtigen — unter Bedingungen, unter denen er sich wie der
                 falsche verhält.*
 
+        melde: Wird beim Lesen der ganzen Datei nach jedem Block mit der Zahl der gelesenen
+            Bytes gerufen, für ein Lebenszeichen.
+
     Returns:
         ``{art, groesse_byte, summe}``. ``art`` ist ``"voll"`` (die ganze Datei gelesen)
         oder ``"anfang_und_ende"``. ``summe`` ist ``None``, wenn sich nichts lesen liess.
@@ -307,6 +313,8 @@ def fingerabdruck(pfad, *, voll_bis_byte: int = VOLLE_PRUEFUNG_BIS_BYTE,
                 art = "voll"
                 for block in iter(lambda: datei.read(1024 * 1024), b""):
                     hasch.update(block)
+                    if melde:
+                        melde(datei.tell())
             else:
                 art = "anfang_und_ende"
                 hasch.update(datei.read(fenster_byte))
@@ -330,9 +338,11 @@ def _modellstand(gespeichert: dict, jetzt: dict, angabe=None) -> tuple[str, str]
     """
     if jetzt["groesse_byte"] is None and NUTZER_ERSATZ in str(angabe or ""):
         return (MODELL_FEHLT,
-                "Der Weg zum Modell führt durch den Ordner eines Benutzers, dessen Name nicht "
-                "in der Mappe steht: Bitte das Modell neu wählen (am Modell-Knoten "
-                "«Andere Datei …»), alles andere in der Mappe bleibt gültig.")
+                "Das Modell im Ordner eines anderen Benutzers, dessen Name nicht in der Mappe "
+                "steht, liegt nicht mehr dort oder wurde geändert, oder es lässt sich so nicht "
+                "finden: Bitte das Modell neu wählen (am Modell-Knoten «Andere Datei …»), am "
+                "sichersten als Kopie in einem eigenen Ordner; alles andere in der Mappe "
+                "bleibt gültig.")
     if jetzt["groesse_byte"] is None:
         return (MODELL_FEHLT,
                 "An diesem Pfad liegt keine Datei mehr. Das Projekt bleibt offen — was "
@@ -464,6 +474,108 @@ def _relativ(pfad: Path, wurzel: Path) -> Path:
 
 def loese_pfad(gespeichert, wurzel):
     """Aus der Angabe in der Mappe wieder einen Pfad auf dieser Platte machen.
+
+    Führt der Weg durch den Ordner einer anderen Person, steht dort ``<nutzer>``. Dann sucht
+    :func:`_suche_verborgen` die Datei; findet sie keine, zeigt der Pfad auf nichts, und die Mappe sagt, dass das Modell neu zu wählen ist (A1358).
+    """
+    if NUTZER_ERSATZ in str(gespeichert or ""):
+        gefunden = _suche_verborgen(str(gespeichert), Path(wurzel))
+        if gefunden is not None:
+            return gefunden
+    return _roher_pfad(gespeichert, wurzel)
+
+
+#: Unter diesem Namen merkt sich die Mappe, **welche Datei** hinter einem ``<nutzer>`` lag:
+#: ``{Weg: Fingerabdruck}``, immer über die **ganze** Datei. Der Fingerabdruck nennt niemanden.
+VERBORGENE_WEGE = "verborgene_wege"
+
+
+#: Dauert das Lesen länger, meldet die Visbox alle so viele Sekunden, wie weit sie ist.
+LEBENSZEICHEN_S = 2.0
+
+
+@lru_cache(maxsize=256)
+def _ganzer_abdruck(pfad: str, groesse: int, *_stand) -> str:
+    """Die Prüfsumme über die **ganze** Datei, gelesen einmal je Stand der Datei.
+
+    Der übliche Abdruck liest von grossen Dateien nur Anfang und Ende. Das genügt, um eine
+    Änderung an einem bekannten Ort zu bemerken, aber nicht, um eine Datei **wiederzuerkennen**:
+    Zwei Varianten desselben Gebäudes unterscheiden sich oft nur in der Mitte.
+
+    Raises:
+        OSError: Nicht lesbar. Als Ausnahme, damit der Fehlschlag nicht gemerkt wird.
+    """
+    zuletzt = time.monotonic()
+
+    def melde(gelesen: int) -> None:
+        nonlocal zuletzt
+        if time.monotonic() - zuletzt >= LEBENSZEICHEN_S:
+            zuletzt = time.monotonic()
+            # OHNE DEN ORT: Er fuehrt durch den Ordner einer anderen Person.
+            logging.getLogger(__name__).warning(
+                "Modell wird wiedererkannt: %d von %d MB gelesen", gelesen >> 20, groesse >> 20)
+
+    abdruck = fingerabdruck(pfad, voll_bis_byte=groesse, melde=melde)
+    if abdruck["art"] != "voll" or not abdruck["summe"]:
+        raise OSError("nicht lesbar oder während des Lesens verändert")
+    return abdruck["summe"]
+
+
+def _erkenne(datei: Path, groesse=None) -> dict | None:
+    """Der ganze Abdruck der Datei, oder ``None``. Mit ``groesse`` nur, wenn sie so gross ist."""
+    try:
+        datei = datei.resolve()             # derselbe Ort auf zwei Wegen wird einmal gelesen
+        st = datei.stat()
+        if not stat.S_ISREG(st.st_mode) or groesse not in (None, st.st_size):
+            return None
+        # DIE AENDERUNGSZEIT DES EINTRAGS GEHOERT DAZU: Ein Abgleich stellt die andere zurueck.
+        summe = _ganzer_abdruck(str(datei), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    except (OSError, RuntimeError):
+        return None                         # dort liegt nichts, oder es geht uns nichts an
+    return {"art": "voll", "groesse_byte": st.st_size, "summe": summe}
+
+
+def _verborgene_stelle(teile: list[str]) -> int | None:
+    """Wo im Weg der **eine** Ordner steht, nach dem gesucht werden darf, sonst ``None``.
+
+    Nach ``home`` und ``Users`` wird nicht gesucht: Dort galt das Modell schon bisher als
+    fehlend, und A1302 hält das fest.
+    """
+    stellen = [i for i, t in enumerate(teile) if t == NUTZER_ERSATZ]
+    if len(stellen) != 1 or teile[0] != "..":
+        return None
+    stelle, = stellen
+    davor, rest = [t for t in teile[:stelle] if t != "."], teile[stelle + 1:]
+    return stelle if davor[-1] not in ("home", "Users") and rest and ".." not in rest else None
+
+
+def _suche_verborgen(text: str, wurzel: Path) -> Path | None:
+    """Die eine Datei hinter ``<nutzer>``, wiedererkannt am Fingerabdruck, sonst ``None``.
+
+    Gesucht wird nur in den Ordnern neben der verborgenen Stelle, unter genau demselben
+    restlichen Weg. Liegen dort zwei gleiche Dateien, gilt die erste: Ganz gelesen und gleich
+    heisst, es ist dasselbe Modell. Etwas anderes als dieses Modell gibt es hier nie zurück.
+    """
+    teile = _teile(text)
+    stelle = _verborgene_stelle(teile)
+    if stelle is None:
+        return None
+    try:
+        gesucht = json.loads((wurzel / PROJEKTDATEI).read_text(encoding="utf-8"))[VERBORGENE_WEGE][text]
+        if not gesucht["summe"]:
+            return None
+        oben = wurzel.resolve().joinpath(*teile[:stelle])
+        for name in sorted(os.listdir(oben)):
+            datei = Path(oben, name, *teile[stelle + 1:])
+            if _erkenne(datei, gesucht["groesse_byte"]) == gesucht:
+                return datei.resolve()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        pass                                # nichts gemerkt oder von Hand verändert
+    return None
+
+
+def _roher_pfad(gespeichert, wurzel):
+    """Die Angabe an der Mappe, am Heim oder an der Wurzel verankert, ohne zu suchen.
 
     Ein relativer Pfad wird an der Mappe verankert, ein absoluter bleibt, wie er ist.
     Leer bleibt leer — ``""`` ist keine Datei und wird auch nicht zu einer.
@@ -884,57 +996,134 @@ def _ist_geteilt(ordner: Path, ziel: Path) -> bool | None:
     return True if gesetzt and zustand.st_mode & stat.S_IWGRP else None
 
 
-def _saeubere_modellpfad(text, wurzel: Path, schon_dort=frozenset()):
-    """Wie :func:`_saeubere`, aber ein **geteilter** Ordner behält seinen Namen (A1302).
+def _teile(text: str) -> list[str]:
+    """Der Weg in seinen Teilen; unter Windows trennen beide Schrägstriche."""
+    return re.split(r"[/\\]", text) if os.name == "nt" else text.split("/")
 
-    Der Anlass: Ein Modell in der Büroablage unter ``/home/<ablage>/`` oder in
-    ``Shared`` unter ``/Users`` galt nach dem Speichern als fehlend, weil die Säuberung jeden Ordner an
-    dieser Stelle für einen Benutzer hält.
+
+def _im_eigenen_heim(ordner: Path) -> bool:
+    """Liegt ``ordner`` **unter** dem eigenen Heim (nicht das Heim selbst)?
+
+    Ein Dienst läuft oft mit ``HOME=/``: Das ist kein Heim, sonst gehörte ihm jeder Ordner.
+    """
+    try:
+        heim = Path.home()
+        return any(h != ordner and ordner.is_relative_to(h) for h in (heim, heim.resolve())
+                   if h.name not in ("", "home", "Users"))
+    except (RuntimeError, KeyError, OSError):
+        return False
+
+
+#: Ab dieser Nummer gehören Konten Menschen (Linux ab 1000, macOS ab 501). Darunter liegen die
+#: des Systems; ihre Ordner («/var/mail», «/var/www») nennen niemanden.
+ERSTE_PERSON = 500
+
+
+def _ist_heim_einer_person(ordner: Path) -> bool:
+    """Ist ``ordner`` das Heim eines Menschen, wo immer es liegt? (A1358)
+
+    Für alle Ordner, die **nicht** gleich nach ``home`` oder ``Users`` stehen: ein Heim auf einer
+    eigenen Platte, ein Firmenordner (``/home/<firma>/<name>``). Gefragt wird nach dem Ort des
+    Heims, nie nach dem Namen allein: «backup» und «mail» sind auch Konten.
+    """
+    if _im_eigenen_heim(ordner):
+        return False
+    # NUR DIE STARKEN SPUREN: «.cache» und «.config» legen Werkzeuge auch in einen Projektordner.
+    firmenordner = ordner.parent.parent.name in ("home", "Users")
+    if firmenordner and any(
+            _hat_spur(ordner / spur) for spur in HEIMSPUREN if spur not in (".cache", ".config")):
+        return True
+    try:
+        import pwd
+    except ImportError:
+        return False
+    konten = pwd.getpwall()
+    # WER NICHT AUFGEZAEHLT WIRD, antwortet einzeln: nach Namen und nach Besitzer.
+    for frage, wert in ((pwd.getpwnam, ordner.name), (pwd.getpwuid, None)):
+        try:
+            konten.append(frage(ordner.stat().st_uid if wert is None else wert))
+        except KeyError:
+            if firmenordner and wert is None:
+                return True                # Besitzer unbekannt: vielleicht ein gelöschtes Konto
+        except (ValueError, OSError):
+            pass
+    for konto in konten:
+        if konto.pw_uid < ERSTE_PERSON or konto.pw_uid in ERSATZBESITZER:
+            continue
+        heim = Path(konto.pw_dir)
+        try:
+            if heim != Path("/") and ordner in (heim, heim.resolve()):
+                return True
+        except (OSError, RuntimeError):
+            pass
+    return False
+
+
+def _saeubere_modellpfad(text, wurzel: Path, schon_dort=frozenset(), verborgen=None):
+    """Wie :func:`_saeubere`, aber für einen Weg: Jeder Ordner wird für sich geprüft.
+
+    Ein **geteilter** Ordner behält seinen Namen (A1302): Ein Modell in der Büroablage unter
+    ``/home/<ablage>/`` galt nach dem Speichern als fehlend, weil die Säuberung jeden Ordner an
+    dieser Stelle für einen Benutzer hält. Der Ordner einer **Person** verliert ihn überall
+    (A1358), auch im relativen Weg ``../../<name>/`` und im Firmenordner.
 
     ``schon_dort`` sind die Modellpfade, die bereits in der Datei stehen. Ist die Ablage gerade
     nicht verbunden, lässt sich nichts prüfen; dann bleibt ein **relativer** Weg stehen, denn so
     schreibt ihn nur die Visbox, nachdem sie ihn geprüft hat. Ein voller Pfad kommt von
     anderswo, und ein Ordner, der da ist, wird immer neu geprüft.
+
+    ``verborgen`` ist eine Menge, in die jeder ersetzte Ordner mit vollem Pfad kommt.
     """
     if not isinstance(text, str):
         return _saeubere(text)
     sauber, anzahl = ohne_kennungen(text)
-    if not anzahl:
-        return text, 0
     try:
         wurzel = wurzel.resolve()
-        weg = Path(os.path.normpath(wurzel / loese_pfad(text, wurzel)))
-    except (OSError, RuntimeError, ValueError):
+        weg = Path(os.path.normpath(wurzel / _roher_pfad(text, wurzel)))
+        teile = _teile(text)
+        if teile[0] == "~":
+            ort, ab = Path.home(), 1
+        elif Path(text).is_absolute():
+            ort, ab = Path(Path(text).anchor), 1
+        else:
+            ort, ab = wurzel, 0
+    except (OSError, RuntimeError, ValueError, KeyError):
         return sauber, anzahl
     geprueft_dort = text in schon_dort and not os.path.isabs(text)
 
     def darf_stehen(ordner: Path) -> bool:
+        if ordner.name == NUTZER_ERSATZ:
+            return False
+        if ordner.parent.name not in ("home", "Users"):
+            return not _ist_heim_einer_person(ordner)
         urteil = _ist_geteilt(ordner, weg)
+        if urteil is None and _im_eigenen_heim(ordner):
+            return True                    # «home» in meinem eigenen Heim: mein Ordner
         return bool(urteil or (urteil is None and geprueft_dort and not os.path.exists(ordner)))
 
     # SCHRITT FUER SCHRITT DURCH DEN TEXT, auch ueber «..» hinweg: Ein Umweg durch ein fremdes
     # Heim nennt dessen Namen, obwohl der Weg am Ende nicht hindurchfuehrt. Verweise sind hier
     # schon aufgeloest (`_relativ`): Zeigt einer zu einem Benutzer, steht dessen Ordner im Text.
-    teile = text.split("/")
-    ort = Path("/") if text.startswith("/") else wurzel
     anzahl = 0
-    for i, teil in enumerate(teile):
+    for i in range(ab, len(teile)):
+        teil = teile[i]
         if teil in ("", "."):
             continue
         if teil == "..":
             ort = ort.parent
             continue
-        darin = ort.name in ("home", "Users")
         ort = ort / teil
         ist_ordner = i < len(teile) - 1 or os.path.isdir(ort)
-        if darin and ist_ordner and not darf_stehen(ort):
+        if ist_ordner and not darf_stehen(ort):
             # DER GANZE ORDNERNAME, nicht nur sein Anfang: `ohne_kennungen` liest in freiem
             # Text bis zum Leerzeichen und liesse von «Vor Nach» den Nachnamen stehen.
             teile[i], n = NUTZER_ERSATZ, 1
+            if verborgen is not None and teil != NUTZER_ERSATZ:
+                verborgen.add(ort)
         else:
             teile[i], n = ohne_kennungen(teil)   # ein Windows-Pfad ist hier ein einziger Teil
         anzahl += n
-    return "/".join(teile), anzahl
+    return ("/".join(teile), anzahl) if anzahl else (text, 0)
 
 
 def _modellpfade(projekt: dict):
@@ -950,36 +1139,89 @@ def _modellpfade(projekt: dict):
 
 
 def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]:
-    """Die ganze Mappe säubern: alles über :func:`_saeubere`, die Modellpfade für sich."""
-    gesaeubert, ersetzt = _saeubere(projekt)
+    """Die ganze Mappe säubern: jede Zeichenkette, die Modellpfade für sich.
+
+    Zuerst werden alle Wege gelesen, dann wird ersetzt: Der Ordner einer Person, der in **einem**
+    Weg erkannt ist, verschwindet auch aus jedem anderen Text (A1358).
+    """
     try:
         alt = json.loads(ziel.read_text(encoding="utf-8"))
         schon_dort = {d[k] for d, k in _modellpfade(alt) if isinstance(d[k], str)}
+        gemerkt = alt.get(VERBORGENE_WEGE)
     except (OSError, ValueError, AttributeError):
-        schon_dort = set()
-    for (vorher, k), (nachher, _) in zip(_modellpfade(projekt), _modellpfade(gesaeubert)):
-        ersetzt -= _saeubere(vorher[k])[1]
-        nachher[k], anzahl = _saeubere_modellpfad(vorher[k], wurzel, schon_dort)
-        ersetzt += anzahl
+        schon_dort, gemerkt = set(), None
+    gemerkt = gemerkt if isinstance(gemerkt, dict) else {}
+    projekt = {k: v for k, v in projekt.items() if k != VERBORGENE_WEGE}
+    verborgen: set[Path] = set()
+    wege: dict[str, dict | None] = {}      # Text → Abdruck der Datei dahinter, soweit bekannt
+
+    def weg(text, dort=frozenset(), bekannt=None):
+        neu, n = _saeubere_modellpfad(text, wurzel, dort, verborgen)
+        if isinstance(neu, str) and _verborgene_stelle(_teile(neu)) is not None:
+            # LIEGT DIE DATEI GERADE NICHT DA, bleibt der alte Abdruck: Sie kann wiederkommen.
+            # Eine Mappe von vorher hat keinen; dort hilft der des Modells, wenn er alles deckt.
+            abdruck = _erkenne(loese_pfad(text, wurzel)) or gemerkt.get(text) or (
+                bekannt if isinstance(bekannt, dict) and bekannt.get("art") == "voll" else None)
+            # ZWEI DATEIEN, EIN TEXT (Modell bei der einen, vorige Fassung bei der anderen
+            # Person): Der zweite Weg bekommt ein «./», das nichts bedeutet, aber ihn
+            # unterscheidet. Sonst zeigte die Fassung auf das Modell, oder keines von beiden.
+            while wege.setdefault(neu, abdruck) != abdruck:
+                teile = _teile(neu)
+                teile.insert(_verborgene_stelle(teile), ".")
+                neu = "/".join(teile)
+        return neu, n
+
+    modelle = [weg(d[k], schon_dort, d.get("abdruck")) for d, k in _modellpfade(projekt)]
+    _je_text(projekt, lambda t: weg(t) if t.startswith("..") else (t, 0))
+    ordner = sorted(map(str, verborgen), key=len, reverse=True)
+    ordner += [o for o in (os.path.relpath(o, wurzel.resolve()) for o in ordner) if o.startswith("..")]
+
+    def text(t: str) -> tuple[str, int]:
+        n = 0
+        if t.startswith(".."):
+            t, n = weg(t)
+        for o in ordner:                   # der tiefste zuerst: die Person vor der Firma
+            t, m = re.subn(re.escape(o) + r"(?![\w-])",
+                           lambda _, o=o: os.path.join(os.path.dirname(o), NUTZER_ERSATZ), t)
+            n += m
+        # WAS SCHON ERSETZT IST, zaehlt `ohne_kennungen` ein zweites Mal; darum die Differenz.
+        t, m = ohne_kennungen(t)
+        return t, max(n, m)
+
+    gesaeubert, ersetzt = _je_text(projekt, text)
+    for (d, k), (vorher, _), (neu, n) in zip(_modellpfade(gesaeubert), _modellpfade(projekt), modelle):
+        ersetzt += n - _je_text(vorher[k], text)[1]
+        d[k] = neu
+    wege = {t: abdruck for t, abdruck in wege.items() if abdruck}
+    if wege:
+        gesaeubert[VERBORGENE_WEGE] = wege
     return gesaeubert, ersetzt
 
 
 def _saeubere(wert):
-    """Rekursiv durch das Projekt — Zeichenketten, Listen, Wörterbücher, auch Schlüssel."""
+    """Rekursiv durch das Projekt, ohne die Wege zu prüfen: nur :func:`ohne_kennungen`."""
+    return _je_text(wert, ohne_kennungen)
+
+
+def _je_text(wert, regel):
+    """Rekursiv durch das Projekt — Zeichenketten, Listen, Wörterbücher, auch Schlüssel.
+
+    ``regel`` macht aus einer Zeichenkette ``(neue Zeichenkette, Zahl der Ersetzungen)``.
+    """
     if isinstance(wert, str):
-        return ohne_kennungen(wert)
+        return regel(wert)
     if isinstance(wert, dict):
         neu_dict, gesamt = {}, 0
         for schluessel, inhalt in wert.items():
-            s2, ns = _saeubere(schluessel) if isinstance(schluessel, str) else (schluessel, 0)
-            i2, ni = _saeubere(inhalt)
+            s2, ns = _je_text(schluessel, regel) if isinstance(schluessel, str) else (schluessel, 0)
+            i2, ni = _je_text(inhalt, regel)
             neu_dict[s2] = i2
             gesamt += ns + ni
         return neu_dict, gesamt
     if isinstance(wert, (list, tuple)):
         neu_liste, gesamt = [], 0
         for eintrag in wert:
-            e2, n = _saeubere(eintrag)
+            e2, n = _je_text(eintrag, regel)
             neu_liste.append(e2)
             gesamt += n
         return neu_liste, gesamt
