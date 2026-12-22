@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
-from aiimaging import render
+from aiimaging import backbone, render
 
+LISTE = Path(__file__).resolve().parents[1] / "packaging" / "linux" / "anforderungen-linux.txt"
 QWEN = "qwen-image-2.1"
 EDIT = "qwen-image-edit-2511"
 VORGABE = "z-image-turbo"
@@ -53,6 +56,40 @@ def stelle(monkeypatch, tmp_path):
     return _stelle
 
 
+# --------------------------------------------------------------- accelerate und psutil in der Liste
+#: Paket → Fassung und Prüfsumme des Rades für Linux x86_64, am Rad gerechnet.
+NEUE_PAKETE = {
+    "accelerate": ("1.15.0", "97eacca0b73e45cb867dbf8c5d5d4dc32219544300e0c8992c7334dc2ef33cec"),
+    "psutil": ("7.2.2", "076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9"),
+}
+
+
+def _eintraege() -> dict[str, tuple[str, list[str]]]:
+    """``{paket: (fassung, prüfsummen)}`` aus der Anforderungsliste."""
+    text = re.sub(r"^#.*\n", "", LISTE.read_text(encoding="utf-8"), flags=re.M).replace("\\\n", " ")
+    aus: dict[str, tuple[str, list[str]]] = {}
+    for zeile in filter(None, map(str.strip, text.splitlines())):
+        treffer = re.match(r"([A-Za-z0-9._-]+)==(\S+)\s+(.*)$", zeile)
+        assert treffer, f"unlesbare Zeile der Anforderungsliste: {zeile[:80]}"
+        name, fassung, rest = treffer.groups()
+        assert name not in aus, f"{name} steht doppelt in der Anforderungsliste"
+        aus[name] = (fassung, re.findall(r"--hash=sha256:([0-9a-f]{64})(?=\s|$)", rest))
+    return aus
+
+
+@pytest.mark.parametrize("paket", sorted(NEUE_PAKETE))
+def test_die_liste_traegt_die_pakete_fuer_das_auslagern(paket):
+    fassung, rad = NEUE_PAKETE[paket]
+    assert paket in _eintraege(), f"{paket} fehlt in der Anforderungsliste"
+    ist, summen = _eintraege()[paket]
+    assert ist == fassung and rad in summen
+
+
+def test_mit_der_liste_ist_das_vorgabe_bildmodell_auf_24_gib_rechenbar(stelle):
+    lage = stelle(*_eintraege(), karte_gib=24)(VORGABE)
+    assert lage["rechenbar"] is True, lage["satz"]
+
+
 @pytest.mark.parametrize("name,prozessor,video_datei", [
     (QWEN, "Qwen3VLProcessor", False), (QWEN, None, True), (EDIT, "Qwen2VLProcessor", True)])
 def test_ohne_torchvision_ist_ein_bildmodell_mit_video_prozessor_nicht_rechenbar(
@@ -79,8 +116,40 @@ def test_ohne_accelerate_zaehlt_ob_das_bildmodell_ganz_auf_die_karte_passt(
     assert lage["rechenbar"] is rechenbar, lage["satz"]
     if not rechenbar:
         assert lage["fehlend"] == ("accelerate",)
-        assert f"Die Karte hat {karte_gib:.1f} GiB." in lage["satz"]
+        assert f"die Karte hat {karte_gib:.1f} GiB." in lage["satz"]
     assert stelle("torchvision", "accelerate", karte_gib=karte_gib)(name)["rechenbar"] is True
+
+
+def test_ohne_accelerate_sagt_der_satz_was_fehlt_und_was_zu_tun_ist(stelle):
+    assert stelle("torchvision", karte_gib=24)(VORGABE)["satz"] == (
+        "z-image-turbo braucht 27.6 GiB Grafikspeicher, die Karte hat 24.0 GiB. Einen Teil in den "
+        "Arbeitsspeicher auslagern kann die Visbox nur mit dem Paket accelerate, und das fehlt hier. Nächster "
+        "Schritt: unter Linux «./install-linux.sh» aus dem entpackten Paket erneut starten. "
+        "Dieses Bildmodell ist hier nicht rechenbar.")
+
+
+def test_mit_24_gib_frei_lagert_das_vorgabe_bildmodell_aus(tmp_path):
+    """Darum gehört accelerate ins Paket: Bei 24 GiB frei nimmt die Visbox den Weg, den diffusers nur damit geht."""
+    gerufen = []
+
+    class Pipeline:
+        def to(self, geraet):
+            gerufen.append(geraet)
+
+        def enable_model_cpu_offload(self):
+            gerufen.append("auslagern")
+
+        def enable_sequential_cpu_offload(self):
+            gerufen.append("auslagern")
+
+    eintrag = backbone.BACKBONES[VORGABE]
+    for frei_gib, erwartet in ((24, "auslagern"), (28, "cuda")):
+        gerufen.clear()
+        torch = types.SimpleNamespace(cuda=types.SimpleNamespace(
+            is_available=lambda: True, mem_get_info=lambda: (frei_gib * 2**30, 32 * 2**30)))
+        render._lege_auf_geraet(Pipeline(), tmp_path, torch, erwartet=render._erwarteter_bedarf(eintrag),
+                                erwartet_gemessen=render._bedarf_ist_gemessen(eintrag))
+        assert gerufen == [erwartet], frei_gib
 
 
 def test_ohne_karte_haelt_ein_fehlendes_accelerate_nichts_an(stelle):

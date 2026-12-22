@@ -1115,9 +1115,10 @@ def _fehlende_pakete(eintrag, modell_wurzel=None) -> tuple[tuple[str, ...], str]
         verlangt = erwartet[0] * zuschlag / 2**20
         if karte is not None and karte < verlangt:
             fehlend.append("accelerate")
-            saetze.append(f"In der Render-Umgebung fehlt accelerate, und ohne dieses Paket braucht "
-                          f"{eintrag.name} {verlangt / 1024:.1f} GiB Grafikspeicher. Die Karte hat "
-                          f"{karte / 1024:.1f} GiB.")
+            saetze.append(f"{eintrag.name} braucht {verlangt / 1024:.1f} GiB Grafikspeicher, die Karte hat "
+                          f"{karte / 1024:.1f} GiB. Einen Teil in den Arbeitsspeicher auslagern kann die "
+                          f"Visbox nur mit dem Paket accelerate, und das fehlt hier. Nächster Schritt: unter "
+                          f"Linux «./install-linux.sh» aus dem entpackten Paket erneut starten.")
     return tuple(fehlend), " ".join(saetze)
 
 

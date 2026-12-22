@@ -2,7 +2,7 @@ Visbox für Linux: Hinweis zu den Lizenzen
 =========================================
 
 Stand 2026-12-17, Prüfung: docs/LIZENZPRUEFUNG_LINUX_2026-12.md (Auftrag A1183),
-Entscheide vom 17.12.2026 eingetragen (Auftrag A1184).
+Entscheide vom 17.12.2026 eingetragen (Auftrag A1184), ergänzt am 22.12.2026 (A1347).
 Dies ist eine technische Aufstellung, keine Rechtsberatung.
 
 1 · Was dieses Archiv ausliefert
@@ -30,7 +30,7 @@ Dies ist eine technische Aufstellung, keine Rechtsberatung.
 
 2 · Was install-linux.sh vom Paketindex nachlädt
 ------------------------------------------------
-pip holt beim ersten Installieren 60 Pakete vom Standard-Paketindex (pypi.org), jedes
+pip holt beim ersten Installieren 62 Pakete vom Standard-Paketindex (pypi.org), jedes
 in der Fassung und mit der Prüfsumme aus anforderungen-linux.txt. Sie kommen direkt
 von ihren Herausgebern, nicht von Visbox. Ihre Lizenzdateien liegen nach der
 Installation in der Umgebung unter lib/python3.*/site-packages/*.dist-info/, mit drei
@@ -42,8 +42,9 @@ Ausnahmen:
   · tokenizers: keine Lizenzdatei im Paket; die Lizenz (Apache-2.0) steht in den
     Paketmetadaten, Näheres in Abschnitt 3.
 
-a) 42 Pakete freier Lizenz (Paket, Fassung, Lizenz laut Paket und Lizenzdatei):
+a) 44 Pakete freier Lizenz (Paket, Fassung, Lizenz laut Paket und Lizenzdatei):
 
+  accelerate              1.15.0        Apache-2.0
   annotated-doc           0.0.5         MIT
   anyio                   4.14.2        MIT
   certifi                 2026.7.22     MPL-2.0
@@ -68,6 +69,7 @@ a) 42 Pakete freier Lizenz (Paket, Fassung, Lizenz laut Paket und Lizenzdatei):
   numpy                   2.4.6         BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (dazu Abschnitt 4)
   packaging               26.3          Apache-2.0 OR BSD-2-Clause
   pillow                  12.3.0        MIT-CMU (dazu Abschnitt 4)
+  psutil                  7.2.2         BSD-3-Clause
   pygments                2.21.0        BSD-2-Clause
   pyyaml                  6.0.3         MIT (mit libyaml 0.2.5, MIT)
   regex                   2026.7.19     Apache-2.0 AND CNRI-Python (Abschnitt 4)

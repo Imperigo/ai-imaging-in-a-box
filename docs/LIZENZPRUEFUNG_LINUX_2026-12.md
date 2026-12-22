@@ -2,6 +2,7 @@
 
 **Stand:** 2026-12-17 · **Auftrag:** A1183 «Linux-Paket lizenzgeprüft» · **Basis:** `fab/visbox/A1178-r3`
 (Kopf `a75631d9`), Liste `packaging/linux/anforderungen-linux.txt` (60 Pakete, je `==` mit Prüfsummen)
+**Nachtrag 2026-12-22 (A1347):** zwei Pakete neu (Zeilen 61 und 62, Abschnitt 4.6), zusammen 62 Pakete
 **Prüfraster:** Regel 1 aus `CLAUDE.md` (permissiv, kein GPL/AGPL, LGPL nur hinter Prozessgrenze,
 Ausnahme 101 für Mitgeliefertes) und Owner-Entscheid O-20261217-01 (NVIDIA im Hinweis als «nicht
 ausgeliefert, vom Paketindex»). Dies ist keine Rechtsberatung, sondern eine technische Einordnung.
@@ -49,9 +50,9 @@ Python des Nutzers, werden nicht nachgeladen). Statisch gelinkte Rust-Kisten in 
 
 | Urteil | Zahl |
 |---|---|
-| zulässig | 31 |
+| zulässig | 33 |
 | zulässig mit Auflage | 29 |
-| **zusammen** | **60** |
+| **zusammen** | **62** |
 
 - **Kein GPL- oder AGPL-Fund** unter den 41 Neuzugängen. Die bekannten Funde der Binärprüfung
   (GPL-3.0-Lizenzdatei ohne Code in torch, `libgomp`/`libgfortran` mit GCC-Ausnahme,
@@ -136,6 +137,8 @@ Inhalt. «Quelle» ist das Wheel vom Standard-Paketindex mit der Prüfsumme aus 
 | 58 | typing-extensions | 4.16.0 | Expression `PSF-2.0` | PSF-2.0-Volltext (Geschichte, PSF, BeOpen, CNRI, CWI) | Wheel `typing_extensions-4.16.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig mit Auflage | PSF-2.0 §2: Copyright-Hinweis der PSF beibehalten; im Hinweis Abschnitt 4. PSF-2.0 stand nicht wörtlich in Regel 1: Lesart vom Owner am 17.12.2026 bestätigt, Regel 1 nennt PSF-2.0 seither |
 | 59 | urllib3 | 2.7.0 | Expression `MIT` | MIT-Text | Wheel `urllib3-2.7.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
 | 60 | zipp | 4.1.0 | Expression `MIT` | MIT-Text | Wheel `zipp-4.1.0-py3-none-any.whl` (METADATA, Lizenzdatei) | zulässig |  |
+| 61 | accelerate | 1.15.0 | License `Apache`; Klassifikator `Apache Software License` | Apache-2.0-Volltext | Wheel `accelerate-1.15.0-py3-none-any.whl` (METADATA, Lizenzdatei; SHA256 97eacca0…, Abruf 2026-12-22) | zulässig | reines Python; neu mit A1347, Abschnitt 4.6 (auch zur Meldung CVE-2026-69112) |
+| 62 | psutil | 7.2.2 | License `BSD-3-Clause` | BSD-3-Clause-Text | Wheel `psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl` (METADATA, Lizenzdatei; SHA256 076a2d2f…, Abruf 2026-12-22) | zulässig | von accelerate verlangt; C-Erweiterung eigenes Werk, kein `.libs/`; neu mit A1347 |
 
 ## 3 · Auflagen und wo sie erfüllt sind
 
@@ -219,6 +222,21 @@ Sammelzeile Z. 134 ohne Fassung und verweisen darauf. Die Angaben aus A1178
 mit den hier gelesenen Metadaten überein; neu ist die Lizenzdatei je Paket und der
 setuptools-Fund.
 
+### 4.6 accelerate und psutil (A1347, 22.12.2026)
+
+**Stand:** Der Owner hat am 22.12.2026 Ja gesagt (O-20261222-13).
+
+**Wozu:** `accelerate` trägt das Auslagern, wenn ein Bildmodell nicht ganz auf die Karte passt. Das betrifft
+auch das Vorgabe-Bildmodell auf einer Karte mit 24 GB. `psutil` verlangt es ohne Bedingung. Weitere Pakete
+ziehen die zwei nicht nach.
+
+**Bekannte Sicherheitslücken** (Paketindex und OSV, 22.12.2026): accelerate 1.15.0 und psutil 7.2.2 keine.
+Darum 1.15.0 und nicht 1.14.0: Bis 1.14.0 gilt CVE-2026-69112 (GHSA-4j2p-28q2-5m79, Stufe mittel). Ein
+präparierter Gewichts-Index kann dort `load_checkpoint_in_model` und `load_checkpoint_and_dispatch` dazu
+bringen, fremde Dateien zu lesen oder stehen zu bleiben. Der Abschnitt, der die Namen aus dem Index liest, ist in
+1.15.0 unverändert, auch wenn der Eintrag die Fassung nicht nennt. Visbox, diffusers und transformers rufen keine
+der beiden Funktionen auf (Quelltext durchsucht), und der Abruf prüft jede Gewichtsdatei mit Prüfsumme.
+
 ## 5 · Entscheide des Owners vom 17.12.2026 (Owner-Tor 2 Lizenzen)
 
 Die drei Fragen aus A1183 hat der Owner am 17.12.2026 beantwortet, jede mit der Empfehlung:
@@ -233,7 +251,7 @@ Die drei Fragen aus A1183 hat der Owner am 17.12.2026 beantwortet, jede mit der 
 3. **ISC, PSF-2.0, CNRI-Python:** «Ja, Regel ergänzen». Sie gelten als permissiv im Sinn von
    Regel 1; `CLAUDE.md` nennt sie in Regel 1 seit A1184 ausdrücklich.
 
-Damit trägt jede der 60 Zeilen ein Urteil «zulässig» oder «zulässig mit Auflage». Die
+Damit trägt jede der ersten 60 Zeilen ein Urteil «zulässig» oder «zulässig mit Auflage». Die
 Veröffentlichung des Linux-Pakets selbst bleibt eine Entscheidung des Owners.
 
 ## 6 · Wie die Probe zählt
