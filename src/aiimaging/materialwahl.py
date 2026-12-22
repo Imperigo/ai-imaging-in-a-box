@@ -35,7 +35,8 @@ __all__ = ["MATERIAL_ORDNER_ENV", "ARTEN", "ART_GELAENDE", "ART_UEBRIGE", "BIBLI
            "ist_benanntes_material", "groesse_fuer", "material_ordner",
            "texturen", "prompt_satz", "VORGABE_MASSSTAB_M", "VORGABE_DREHUNG_GRAD",
            "VORGABE_RELIEF", "FAMILIE", "STOFF_WUNSCH", "WORTE_FASSADE",
-           "WORTE_NICHT_WAND", "stoff_wunsch"]
+           "WORTE_NICHT_WAND", "stoff_wunsch", "JE_MATERIAL", "JE_MATERIAL_IM_PROMPT",
+           "finde_material", "materialnamen", "materialien_im_modell", "saetze_je_material", "ist_glas_name"]
 
 #: Die Umgebungsvariable mit dem Ordner der Texturen — der Wert steht nur am Heim-PC.
 MATERIAL_ORDNER_ENV = "AIIMAGING_MATERIAL_ORDNER"
@@ -314,6 +315,113 @@ def texturen(material_id: str, *, guete=None, ordner=None) -> dict:
     antwort["satz"] = (f"Textur '{material_id}' ({groesse}, {', '.join(fehlend)}) fehlt am "
                        f"Rechner." + _schritt(material_id, groesse, wurzel))
     return antwort
+
+
+# ============================================================ ein Material beim Namen (A1420)
+#
+# **Anlass (Zählung am Gerät, 22.12.2026):** Zwei von drei eigenen Projekten bestehen fast nur aus
+# Proxys, mit 82 und 41 Materialnamen. Je Bauteil-Art gab es dort eine einzige Textur fürs ganze
+# Haus. ``render.materialien.je_material {Name: MaterialWahl}`` belegt ein Material beim Namen.
+# Die Reihenfolge: Material beim Namen, dann Bauteil-Art, dann die Farbe aus der Datei.
+
+#: Das Feld neben den fünf Arten. Eine Fassung von vorher lehnt es als unbekannte Art ab.
+JE_MATERIAL = "je_material"
+#: Länger ist kein Name; eine IFC reiht die Schichten einer Wand zu einem («Beton + Dämmung»).
+NAME_HOECHSTENS = 1000
+#: Höchstens so viele Materialien beim Namen nennt der Prompt, und mit denen je Art zusammen nie
+#: mehr Sätze, als es Arten gibt. So lang war er schon vorher.
+JE_MATERIAL_IM_PROMPT = 3
+
+#: Blender kürzt Namen (63 Byte, seit 5.0 255) und zählt gleiche durch («Beton.001»).
+_BLENDER_BYTES = (63, 255)
+_BLENDER_ZAEHLER = re.compile(r"\.\d{3,}$")
+
+
+def finde_material(name, gewaehlte, in_der_datei=()):
+    """Der gewählte Name zu einem Materialnamen aus Blender, sonst ``None``.
+
+    ``in_der_datei`` sind die Namen der glb: Heisst dort eines selbst «Beton.001», ist es nicht
+    das zweite «Beton».
+    """
+    name = str(name or "")
+    if name in gewaehlte:
+        return name
+    if not name or name in in_der_datei:
+        return None
+    ohne = _BLENDER_ZAEHLER.sub("", name)
+    if ohne != name and ohne in gewaehlte:
+        return ohne
+    roh = ohne.encode("utf-8")
+    lang = [g for g in gewaehlte if len(g.encode("utf-8")) > _BLENDER_BYTES[0] - 4
+            and len(roh) >= _BLENDER_BYTES[0] - 8 and g.encode("utf-8").startswith(roh)]
+    return lang[0] if len(lang) == 1 else None      # zwei gleiche Anfänge: lieber keines als geraten
+
+
+def _glb_json(glb) -> dict:
+    import json
+    import struct
+    with open(glb, "rb") as fh:
+        kopf = fh.read(20)
+        if len(kopf) < 20 or kopf[:4] != b"glTF" or kopf[16:20] != b"JSON":
+            raise ValueError("Keine glb-Datei.")
+        return json.loads(fh.read(struct.unpack("<I", kopf[12:16])[0]).decode("utf-8"))
+
+
+def materialnamen(glb) -> frozenset:
+    """Alle Materialnamen einer glb, leer, wenn sie nicht lesbar ist."""
+    try:
+        return frozenset(str(m.get("name") or "") for m in _glb_json(glb).get("materials") or ())
+    except (OSError, ValueError, AttributeError):
+        return frozenset()
+
+
+def materialien_im_modell(glb) -> list[dict]:
+    """``[{name, bauteile}]`` einer glb, das häufigste zuerst, bei Gleichstand nach dem Namen.
+
+    ``bauteile`` zählt die Knoten mit einem Netz, die das Material tragen; ein Knoten zählt je
+    Material einmal. Materialien ohne Namen und solche an keinem Bauteil stehen nicht da.
+    """
+    js = _glb_json(glb)
+    namen = [str(m.get("name") or "") for m in js.get("materials") or ()]
+    je_netz = [{namen[p["material"]] for p in n.get("primitives") or () if "material" in p} - {""}
+               for n in js.get("meshes") or ()]
+    zahl: dict[str, int] = {}
+    for knoten in js.get("nodes") or ():
+        for name in je_netz[knoten["mesh"]] if "mesh" in knoten else ():
+            zahl[name] = zahl.get(name, 0) + 1
+    return [{"name": n, "bauteile": z} for n, z in sorted(zahl.items(), key=lambda e: (-e[1], e[0]))]
+
+
+def saetze_je_material(je_material, prompt_en: str, *, belegt: int = 0) -> list[dict]:
+    """Die Sätze zu den Materialien mit der grössten sichtbaren Fläche einer Kamera.
+
+    ``je_material`` ist der Block aus dem Bericht des Runners (``{Name: {id, sichtbar}}``).
+    Zwei Namen mit demselben Stoff geben einen Satz. Genannt wird der Stoff der Bibliothek, nie der
+    Name aus der Datei. ``belegt``: wie viele Sätze je Art der Prompt schon trägt.
+    """
+    flaeche: dict[str, float] = {}
+    for eintrag in (je_material or {}).values():
+        if eintrag.get("id") in BIBLIOTHEK and (eintrag.get("sichtbar") or 0) > 0:
+            flaeche[eintrag["id"]] = flaeche.get(eintrag["id"], 0.0) + eintrag["sichtbar"]
+    frei = max(0, min(JE_MATERIAL_IM_PROMPT, len(ARTEN) - belegt))
+    aus = []
+    for kennung in sorted(flaeche, key=lambda k: (-flaeche[k], k))[:frei]:
+        stoff = BIBLIOTHEK[kennung]["prompt_en"]
+        if stoff.lower() not in (prompt_en or "").lower():
+            aus.append({"id": kennung, "satz": f"surfaces of {stoff}",
+                        "sichtbar": round(flaeche[kennung], 4)})
+    return aus
+
+
+#: Stoffe, die Glas nur im Namen tragen. Eine Wand mit «Glaswolle» ist keine Scheibe.
+KEIN_GLAS = re.compile(r"(?:glas|glass)[ -]?(?:woll|wool|faser|fiber|fibre|vlies|gewebe|fleece)\w*"
+                       r"|(?:schaum|foam|zell)[ -]?glas+\w*|fib(?:er|re)[ -]?glas+\w*")
+
+
+def ist_glas_name(name, woerter) -> bool:
+    """Nennt der Name eine Scheibe? ``woerter`` sind die Glaswörter des Aufrufers."""
+    text = KEIN_GLAS.sub(" ", str(name or "").lower())
+    return any(w in text for w in woerter)
 
 
 def prompt_satz(art: str, material_id: str, prompt_en: str) -> tuple[str | None, bool]:
