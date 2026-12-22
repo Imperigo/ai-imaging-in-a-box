@@ -4734,9 +4734,19 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
     # Assistenten den Server nicht festhaelt. Hintereinander laeuft trotzdem alles ausser
     # `WEGE_NEBENHER`, unter `Flaeche.reihe`. Die Faeden sind Daemonen: Ein Strg-C wartet
     # nicht auf eine Frage, die noch Minuten denken koennte.
-    server = ThreadingHTTPServer((adresse, anschluss), klasse)
+    server = Visboxserver((adresse, anschluss), klasse)
     server.daemon_threads = True
     return server
+
+
+class Visboxserver(ThreadingHTTPServer):
+    """Der Server der Fläche, mit Platz für viele neue Verbindungen auf einmal (A1447).
+
+    Python lässt nur fünf anstehen. Die nächste verwirft das Betriebssystem, und der Browser versucht
+    es erst nach einer Sekunde wieder. 128 ist, was macOS von sich aus höchstens zulässt.
+    """
+
+    request_queue_size = 128
 
 
 #: Der Anschluss des verschlüsselten Zuhörers im Heimnetz (``--heimnetz``, Entscheid 83b) —
@@ -4749,7 +4759,7 @@ VORGABE_HEIMNETZ_ANSCHLUSS = 8732
 HEIMNETZ_FRIST_S = 30.0
 
 
-class Heimnetzserver(ThreadingHTTPServer):
+class Heimnetzserver(Visboxserver):
     """Der verschlüsselte Zuhörer im Heim-WLAN — **nur TLS, nie Klartext** (Entscheid 83b).
 
     Er teilt die Klasse der Anfragen mit dem Hauptserver: dieselbe Tür, dieselbe Kopplung,
