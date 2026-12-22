@@ -28,6 +28,7 @@ import pytest
 import test_a1206_bausteine as T
 import test_a1239_abbruch_fest as F
 from test_a1206_bausteine import _platz, server  # noqa: F401  (Fixtures der Stellvertreter)
+from test_a1239_abbruch_fest import gewoehnlicher_start  # noqa: F401  (A1368: gleich, wie die Sammlung startete)
 
 from aiimaging import bausteine as B
 
@@ -284,6 +285,14 @@ def test_satz2_ein_signal_nach_dem_ende_eines_abgebrochenen_laufs_endet_ausdruec
     assert "UEBERLEBT" not in p.stdout, "das späte Signal blieb ohne Wirkung"
     assert p.returncode == 130, (p.returncode, p.stderr[-500:])
     assert "Traceback" not in p.stderr, p.stderr[-800:]
+
+
+def test_a1368_das_spaete_signal_haengt_nicht_am_start_der_sammlung():
+    """A1368: im Hintergrund gestartet (``… &``) erbte der Kindprozess ein ignoriertes SIGINT; das Produkt stellte es
+    nach dem Lauf richtig wieder her, und das späte INT blieb ohne Wirkung. So fiel [INT] in vollen Sammlungen."""
+    F.sammlung_im_hintergrund(__file__, [
+        f"test_satz2_ein_signal_nach_dem_ende_eines_abgebrochenen_laufs_endet_ausdruecklich_mit_130[{n}]"
+        for n in NAMEN])
 
 
 def _behandler(monkeypatch, tmp_path, tun):
