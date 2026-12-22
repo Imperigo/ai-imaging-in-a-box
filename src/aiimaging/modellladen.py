@@ -306,7 +306,7 @@ def _fehler(satz: str, **mehr) -> dict:
 
 def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float | None = None,
          ersetzbar=None, am_mac: bool = False, antwort: str | None = NEUE_FASSUNG,
-         bevorzugt=None, _starte=None) -> dict:
+         bevorzugt=None, auch_fragen=(), _starte=None) -> dict:
     """Eine geladene Datei zu einer Mappe machen — neu (90a) oder als neue Fassung (90b).
 
     Args:
@@ -322,6 +322,9 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         antwort: Was gilt, wenn der Name gleich und der Inhalt anders ist (A1339):
             :data:`NEUE_FASSUNG`, :data:`NEUE_MAPPE` oder ``None``, dann wird gefragt.
         bevorzugt: Die offene Mappe. Heissen mehrere gleich, geht es um sie.
+        auch_fragen: Mappen, die keine Fassung bekommen dürfen und trotzdem dieselbe Frage auslösen
+            (A1379); ``None`` heisst alle gleichnamigen. Mit einer Antwort entsteht dann immer
+            eine eigene Mappe.
 
     Returns:
         ``{stand, satz, mappe, ersetzt, fassung, herkunft, import}``. ``stand`` ist
@@ -367,20 +370,30 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             return _fehler(importeur.satz_zum_fehlschlag(dateiname, fehler), herkunft=herkunft)
     mappe, ersetzen = ziel_fuer(eltern, dateiname, ersetzbar=ersetzbar)
     gleich = False
-    if ersetzen:
+    # EINE FASSUNG FUER DEN MAC, HIER EINE EIGENE MAPPE (A1379): Der Satz darf dann nicht sagen, am
+    # Mac bleibe alles, wie es ist.
+    fuer_den_mac = am_mac and not ersetzen and ersetzbar is not None and antwort == NEUE_FASSUNG
+    fragen = [] if ersetzen or antwort is not None else _gleichnamige(eltern, dateiname, auch_fragen)
+    if ersetzen or fragen:
         abdruck = _abdruck(inhalt)
-        namensgleich = _gleichnamige(eltern, dateiname, ersetzbar)
+        namensgleich = fragen or _gleichnamige(eltern, dateiname, ersetzbar)
         inhaltsgleich = [m for m in namensgleich if _gleicher_inhalt(m, inhalt, abdruck)]
         # DIE MAPPE, DIE DIESE DATEI SCHON TRAEGT, geht vor; sonst die offene, sonst die erste.
+        # Ist keine zu ersetzen, zählt umgekehrt jede ANDERE (A1379): Welche der Mac meint, weiss hier
+        # niemand, und in seiner Mappe kann das andere Haus liegen.
+        if fragen and len(inhaltsgleich) < len(fragen):
+            namensgleich = [m for m in fragen if m not in inhaltsgleich]
+            inhaltsgleich = []
         wahl = inhaltsgleich or namensgleich
         offen = Path(bevorzugt).resolve() if bevorzugt else None
-        mappe = next((m for m in wahl if m.resolve() == offen), wahl[0])
-        gleich = bool(inhaltsgleich)
-        if not gleich and antwort is None:
-            return _frage(mappe, dateiname,
-                          projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1, abdruck,
+        gemeint = next((m for m in wahl if m.resolve() == offen), wahl[0])
+        if not inhaltsgleich and antwort is None:
+            return _frage(gemeint, dateiname,
+                          projekt.modellfassung(projekt.oeffne(gemeint)["projekt"]) + 1, abdruck,
                           _freier_name(eltern, dateiname), herkunft)
-        if not gleich and antwort == NEUE_MAPPE:
+        if ersetzen:
+            mappe, gleich = gemeint, bool(inhaltsgleich)
+        if ersetzen and not gleich and antwort == NEUE_MAPPE:
             mappe, ersetzen = _freier_name(eltern, dateiname), False
     fassung = (projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1) if ersetzen else 1
     ablage = mappe / QUELLORDNER / f"f{fassung}"
@@ -457,6 +470,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
             pass                       # ohne den Vermerk gelten die Urteile nicht, das ist sicher
     satz = (f"Neue Fassung {fassung} in der Mappe «{mappe.name}» — Bilder und Skizzen "
             f"bleiben." if ersetzen
+            else f"Neue Fassung für die Mappe am Mac. Am Heim-PC liegt sie als eigene Mappe "
+                 f"«{mappe.name}»." if fuer_den_mac
             else f"Mappe «{mappe.name}» am Heim-PC angelegt — am Mac bleibt alles, wie es ist."
             if am_mac else f"Mappe «{mappe.name}» angelegt.")
     return {

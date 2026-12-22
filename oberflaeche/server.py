@@ -2760,9 +2760,9 @@ class Flaeche(BaseHTTPRequestHandler):
         # hier nur ein Zwilling: neu angelegt oder eine neue Fassung NUR im Zwilling, den der Mac
         # nennt (`X-Mappe-Heim`); die zuletzt geoeffnete Mappe bleibt, wie sie war.
         am_mac = _mappenname_aus_kopf(self.headers.get(KOPF_MAPPE_AM_MAC))
-        ersetzbar = None
+        ersetzbar, auch_fragen = None, ()
         if am_mac:
-            ersetzbar = set()
+            ersetzbar, auch_fragen = set(), None
             heim = (self.headers.get(KOPF_MAPPE_HEIM) or "").strip()
             if heim:
                 try:
@@ -2771,11 +2771,16 @@ class Flaeche(BaseHTTPRequestHandler):
                         klasse.zuletzt_geoeffnet)).resolve())
                 except mappenpaket.MappenpaketError:
                     pass
+            # GEFRAGT WIRD TROTZDEM (A1379): Auch ein Zwilling, der gleich wegfällt, ist der, den der
+            # Mac meint. Nennt er keinen, zählt jede gleichnamige Mappe, denn der Mac holt sich
+            # danach, was hier entsteht.
+            if ersetzbar:
+                auch_fragen = set(ersetzbar)
             # Die Mappe, mit der hier gearbeitet wird, bekommt nie eine Fassung vom Mac.
             for offen in (self.ordner, klasse.zuletzt_geoeffnet):
                 if offen:
                     ersetzbar.discard(Path(offen).resolve())
-        self._starte_laden(start, dateiname, inhalt, am_mac, ersetzbar)
+        self._starte_laden(start, dateiname, inhalt, am_mac, ersetzbar, auch_fragen=auch_fragen)
 
     def _modell_antwort(self, wunsch: dict) -> None:
         """``POST /knoten/modell-laden?kennung=…&antwort=…``: «neue Fassung», «neue Mappe» oder «nichts ändern» (A1339).
@@ -2809,7 +2814,8 @@ class Flaeche(BaseHTTPRequestHandler):
                          "Lade die Datei noch einmal.", 409)
             return
         am_mac, ersetzbar = frage["am_mac"], frage["ersetzbar"]
-        if ersetzbar is not None and any(
+        # Stand sie schon beim Fragen nicht zum Ersetzen (A1379), entsteht so oder so eine eigene.
+        if ersetzbar and any(
                 offen and Path(offen).resolve() == frage["mappe"].resolve()
                 for offen in (self.ordner, klasse.zuletzt_geoeffnet)):
             klasse.modell_frage = None
