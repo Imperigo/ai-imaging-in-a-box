@@ -199,6 +199,15 @@ def _starte_flaeche(befehl: list[str], env: dict) -> subprocess.Popen:
         signal.pthread_sigmask(signal.SIG_SETMASK, alt)
 
 
+def _nimm_takt_zurueck(ablage: Path, takt_s: float) -> None:
+    """Siehe :func:`aiimaging.abholer.nimm_takt_zurueck`. Wirft nie: Danach muss noch die Fläche beendet werden."""
+    try:
+        from aiimaging import abholer
+        abholer.nimm_takt_zurueck(ablage, takt_s)
+    except Exception as fehler:
+        print(f"Der Takt liess sich nicht zurücknehmen: {type(fehler).__name__}.")
+
+
 def _signal_an_gruppe(prozess: subprocess.Popen, signal_) -> None:
     """Ein Signal an die Gruppe des Kindes; wo es keine Gruppen gibt, an das Kind. Wirft nie."""
     try:
@@ -863,6 +872,7 @@ def _fahre(a: argparse.Namespace, halter: _Beenden) -> int:
         # Aufträge freigibt, und beide Prozesse gehören zu diesem einen Befehl.
         if schleife is not None:
             schleife.beende()
+            _nimm_takt_zurueck(ablage, a.takt)          # erst jetzt: Kein Durchgang schreibt ihn mehr hin
         _beende(fl)
     return code
 

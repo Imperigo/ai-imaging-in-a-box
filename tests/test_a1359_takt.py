@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -79,17 +80,17 @@ def test_visbox_mit_takt_1800_und_ein_handstart_dazwischen(tmp_path):
             gefunden = list((tmp_path / "visbox").rglob(abholer.DATEI_PULS))
             return gefunden[0].parent if gefunden and not _puls(gefunden[0].parent)["laeuft"] else None
         ablage = _warte(durch, "der erste Durchgang von visbox")
+        # visbox läuft weiter und wartet: Beendete man es hier, nähme es seinen Takt zurück (Runde 2, H1).
+        with _Server(ablage, tmp_path / "heim") as server:
+            assert server.abholer()["takt_s"] == 1800.0
+            _altere(ablage, 300)
+            _von_hand(ablage, tmp_path)             # fünf Minuten später sieht jemand von Hand nach
+            _altere(ablage, 1500)
+            assert server.abholer()["zustand"] == "laeuft_leer", "der nächste Durchgang ist erst jetzt fällig"
+            _altere(ablage, 2 * 1800 + FRIST - 1500 + 1)
+            assert server.abholer()["zustand"] == "steht"
     finally:
-        lauf.signal(signal.SIGINT)
-        lauf.p.wait(30)
-    with _Server(ablage, tmp_path / "heim") as server:
-        assert server.abholer()["takt_s"] == 1800.0
-        _altere(ablage, 300)
-        _von_hand(ablage, tmp_path)             # fünf Minuten später sieht jemand von Hand nach
-        _altere(ablage, 1500)
-        assert server.abholer()["zustand"] == "laeuft_leer", "der nächste Durchgang ist erst jetzt fällig"
-        _altere(ablage, 2 * 1800 + FRIST - 1500 + 1)
-        assert server.abholer()["zustand"] == "steht"
+        lauf.raeume()
 
 
 # --- Satz 1: ein Handstart ändert den eingestellten Takt nicht --------------------------
@@ -262,3 +263,144 @@ def test_ein_unsinniges_feld_im_puls_stoert_weder_leser_noch_schreiber(ablage, m
     assert _um(ablage, UHR + 10 * 86400)["zustand"] == "steht"
     _lauf(ablage, monkeypatch, UHR + 60)
     assert _um(ablage, UHR + 60)["zustand"] == "laeuft_leer"
+
+
+# --- Runde 2, M1: nach dem Ausfall macht ein Start von Hand «steht» nicht wieder ungeschehen ------------------------
+
+def _visbox_ein_durchgang(tmp_path: Path, nr=signal.SIGINT, vorher=None, anders=()):
+    """Der echte Befehl mit ``--takt 1800``: ein Durchgang abwarten, dann beenden. Gibt ``(Ablage, Puls davor)``."""
+    ort = tmp_path / "visbox"
+    shutil.rmtree(ort / "haken", ignore_errors=True)
+    lauf = _Start(ort, befehl=["-m", "aiimaging", "--anschluss", "0", "--takt", "1800", *anders])
+    try:
+        def durch():
+            assert lauf.p.poll() is None, lauf.ausgabe()
+            gefunden = list(ort.rglob(abholer.DATEI_PULS))
+            if not gefunden:
+                return None
+            puls = _puls(gefunden[0].parent)
+            return (gefunden[0].parent, puls) if not puls["laeuft"] and puls["zuletzt_epoch_s"] != vorher else None
+        ablage, puls = _warte(durch, "ein Durchgang von visbox")
+        lauf.signal(nr)
+        lauf.p.wait(30)
+    finally:
+        lauf.raeume()
+    return ablage, puls
+
+
+@nur_posix
+def test_der_echte_ausfall_bleibt_auch_nach_einem_handstart_steht(tmp_path):
+    """G-A1359, M1: zwei Durchgänge, hart beendet, nach 3800 s ein Start von Hand. Eine Stunde später ist niemand da."""
+    ablage, erster = _visbox_ein_durchgang(tmp_path, signal.SIGKILL)
+    _altere(ablage, 1800)
+    ablage, _ = _visbox_ein_durchgang(tmp_path, signal.SIGKILL, vorher=_puls(ablage)["zuletzt_epoch_s"])
+    with _Server(ablage, tmp_path / "heim") as server:
+        _altere(ablage, 3800)
+        assert server.abholer()["zustand"] == "steht"
+        _von_hand(ablage, tmp_path)
+        assert server.abholer()["zustand"] == "laeuft_leer", "eben lief ein Durchgang"
+        _altere(ablage, 3600)
+        assert server.abholer()["zustand"] == "steht", server.abholer()
+
+
+@pytest.mark.parametrize("takt", [60, 1800, 7200])
+@pytest.mark.parametrize("abgestuerzt", [False, True], ids=["beendet", "mitten im Durchgang"])
+def test_nach_dem_ausfall_zaehlt_keine_pause_von_visbox_als_takt(ablage, monkeypatch, takt, abgestuerzt):
+    _lauf(ablage, monkeypatch, UHR, takt=takt)
+    _lauf(ablage, monkeypatch, UHR + takt, takt=takt)
+    if abgestuerzt:
+        with monkeypatch.context() as m:
+            m.setenv(VARIABLE, str(takt))
+            abholer._Herzschlag(ablage, _uhr=lambda: UHR + 2 * takt)._schlage()
+    hand = UHR + 2 * takt + 2 * takt + FRIST + 80
+    _lauf(ablage, monkeypatch, hand)
+    assert _um(ablage, hand + FRIST)["zustand"] == "laeuft_leer"
+    zustand = _um(ablage, hand + FRIST + 1)
+    assert zustand["zustand"] == "steht" and zustand["takt_s"] is None, zustand
+
+
+def test_ein_handstart_ueber_den_verfall_hinweg_bringt_den_gemessenen_takt_nicht_zurueck(ablage, monkeypatch):
+    """Er beginnt kurz vor der Frist und endet danach: Auch dann gelten die Pausen von ``visbox`` nicht als Takt."""
+    _lauf(ablage, monkeypatch, UHR, takt=1800)
+    _lauf(ablage, monkeypatch, UHR + 1800, takt=1800)
+    uhr = [UHR + 1800 + 3700]
+    hand = abholer._Herzschlag(ablage, _uhr=lambda: uhr[0])
+    hand._schlage()
+    uhr[0] += 300
+    abholer.schreibe_puls(ablage, {k: 0 for k in abholer.PULS_ZAHLEN if k != "waisen"} | {"waisen": []},
+                          takt=hand.takt(), _uhr=lambda: uhr[0])
+    zustand = _um(ablage, uhr[0] + FRIST + 1)
+    assert zustand["zustand"] == "steht" and zustand["takt_s"] is None, zustand
+
+
+# --- Runde 2, H1: ein ordentliches Ende nimmt den Takt zurück -------------------------------------------------------
+
+@nur_posix
+@pytest.mark.parametrize("nr", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP], ids=["Strg+C", "TERM", "HUP"])
+def test_ein_ordentliches_ende_nimmt_den_takt_zurueck(tmp_path, nr):
+    ablage, davor = _visbox_ein_durchgang(tmp_path, nr)
+    assert davor["takt_eingestellt_s"] == 1800.0
+    puls = _puls(ablage)
+    assert not [f for f in puls if "eingestellt" in f] and puls["takt_s"] is None, puls
+    assert puls["zuletzt_epoch_s"] == davor["zuletzt_epoch_s"], "das Ende ist kein Lebenszeichen"
+    _altere(ablage, FRIST + 1)
+    assert knotenweg.abholer_zustand(ablage)["zustand"] == "steht"
+
+
+@nur_posix
+def test_endet_die_flaeche_selbst_geht_der_takt_auch_zurueck(tmp_path):
+    ort = tmp_path / "visbox"
+    lauf = _Start(ort, befehl=["-m", "aiimaging", "--anschluss", "0", "--takt", "1800"])
+    try:
+        def durch():
+            gefunden = list(ort.rglob(abholer.DATEI_PULS))
+            return gefunden[0].parent if gefunden and not _puls(gefunden[0].parent)["laeuft"] else None
+        ablage = _warte(durch, "der erste Durchgang von visbox")
+        flaeche = [int(z.split()[0]) for z in lauf.reste() if "server.py" in z and int(z.split()[0]) != lauf.p.pid]
+        os.kill(flaeche[0], signal.SIGKILL)
+        lauf.p.wait(30)
+    finally:
+        lauf.raeume()
+    assert not [f for f in _puls(ablage) if "eingestellt" in f]
+
+
+@nur_posix
+def test_nach_einem_harten_ende_bleibt_der_takt_stehen(tmp_path):
+    ablage, _ = _visbox_ein_durchgang(tmp_path, signal.SIGKILL)
+    assert _puls(ablage)["takt_eingestellt_s"] == 1800.0
+
+
+def test_zuruecknehmen_trifft_nur_den_eigenen_takt(ablage, monkeypatch):
+    _lauf(ablage, monkeypatch, UHR, takt=1800)
+    davor = (ablage / abholer.DATEI_PULS).read_bytes()
+    abholer.nimm_takt_zurueck(ablage, 60.0)             # ein zweites visbox an derselben Ablage hat einen anderen
+    assert (ablage / abholer.DATEI_PULS).read_bytes() == davor
+    abholer.nimm_takt_zurueck(ablage, 1800.0)
+    assert "takt_eingestellt_s" not in _puls(ablage)
+
+
+def test_zuruecknehmen_trifft_auch_einen_gekuerzten_takt(ablage, monkeypatch):
+    _lauf(ablage, monkeypatch, UHR, takt="691200")
+    abholer.nimm_takt_zurueck(ablage, 691200.0)
+    assert "takt_eingestellt_s" not in _puls(ablage)
+
+
+@pytest.mark.parametrize("inhalt", [None, b"", b"kaputt", b"[1]", b"{}", b"\xff\xfe"])
+def test_zuruecknehmen_wirft_nie_und_legt_nichts_an(ablage, inhalt):
+    if inhalt is not None:
+        (ablage / abholer.DATEI_PULS).write_bytes(inhalt)
+    abholer.nimm_takt_zurueck(ablage, 1800.0)
+    abholer.nimm_takt_zurueck(ablage / "gibt-es-nicht", 1800.0)
+    assert sorted(p.name for p in ablage.iterdir()) == ([abholer.DATEI_PULS] if inhalt is not None else [])
+    assert inhalt is None or (ablage / abholer.DATEI_PULS).read_bytes() == inhalt
+
+
+def test_zuruecknehmen_leert_auch_was_vor_visbox_gemessen_wurde(ablage, monkeypatch):
+    """Vorher sah jemand im Abstand von 500 s nach: Ohne Takt von ``visbox`` hiesse diese Messung 2000 s Frist."""
+    _lauf(ablage, monkeypatch, UHR)
+    _lauf(ablage, monkeypatch, UHR + 500)
+    _lauf(ablage, monkeypatch, UHR + 1000, takt=1800)
+    assert _puls(ablage)["takt_s"] == 500.0
+    abholer.nimm_takt_zurueck(ablage, 1800.0)
+    zustand = _um(ablage, UHR + 1000 + FRIST + 1)
+    assert zustand["zustand"] == "steht" and zustand["takt_s"] is None, zustand
