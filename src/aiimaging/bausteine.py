@@ -71,6 +71,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -607,6 +608,8 @@ def lade(url: str, ziel: Path, soll: str, *, hosts: frozenset = ABRUF_HOSTS, sch
             raise
         if isinstance(e, urllib.error.HTTPError):
             raise Fehler(f"die Quelle antwortet mit Zustand {e.code} ({e.msg})") from None
+        if _voll(e):
+            raise Fehler(SATZ_VOLL) from None
         if isinstance(e, TimeoutError) or "timed out" in str(e):
             raise Fehler(f"die Quelle antwortet nicht innerhalb von {frist:.0f} s") from None
         if isinstance(e, Exception):
@@ -734,6 +737,13 @@ def _gesperrt():
         signal.pthread_sigmask(signal.SIG_SETMASK, alt)
 
 
+def _voll(e: BaseException) -> bool:
+    return isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
+SATZ_VOLL = "auf der Platte ist kein Platz mehr; zuerst Platz schaffen"
+
+
 def _weg(p: Path) -> None:
     with _gesperrt():
         try:
@@ -840,18 +850,23 @@ def pip_umgebung() -> dict:
 
 
 def _karten_da(lauf: Lauf, f: Datei) -> bool:
-    """Ob ein Material brauchbar daliegt: die Karten, ohne die ``materialwahl`` die Textur abweist (A1364).
+    """Ob ein Material fertig abgelegt ist (A1364): jede Karte seines Zips, in voller Grösse.
 
-    Fehlt eine davon schon im geholten Zip, brächte ein zweiter Abruf sie auch nicht; dann gilt das Material als da."""
+    Ein Abbruch oder eine volle Platte beim Ablegen lässt einen halben Satz liegen. Ohne Zip zählen die Karten, ohne die
+    ``materialwahl`` die Textur abweist. Eine Karte, die schon im Zip fehlt, brächte auch ein zweiter Abruf nicht."""
     basis, ordner = f.datei.removesuffix(".zip"), lauf.ordner / "material"
-    offen = {k for k in KARTEN_PFLICHT if not (ordner / f"{f.name}__{basis}_{k}.jpg").is_file()}
-    if not offen or "Color" in offen:
-        return not offen
+    da = {}
+    for k in KARTEN:
+        with contextlib.suppress(OSError):
+            da[f"{basis}_{k}.jpg"] = (ordner / f"{f.name}__{basis}_{k}.jpg").stat().st_size
+    if f"{basis}_Color.jpg" not in da:
+        return False
     try:
         with zipfile.ZipFile(ordner / "_zips" / f.datei) as z:
-            return not {f"{basis}_{k}.jpg" for k in offen} & set(z.namelist())
+            soll = {i.filename: i.file_size for i in z.infolist()}
+        return all(da.get(m) == soll[m] for m in (f"{basis}_{k}.jpg" for k in KARTEN) if m in soll)
     except (zipfile.BadZipFile, OSError):
-        return False
+        return all(f"{basis}_{k}.jpg" in da for k in KARTEN_PFLICHT)
 
 
 def da(lauf: Lauf, k: str) -> bool:
@@ -911,8 +926,8 @@ def hole_blender(lauf: Lauf) -> None:
     try:
         try:
             _entpacke_tar(archiv, roh)
-        except (tarfile.TarError, OSError, EOFError, ValueError):
-            raise Fehler(f"das Archiv {f.datei} liess sich nicht entpacken") from None
+        except (tarfile.TarError, OSError, EOFError, ValueError) as e:
+            raise Fehler(SATZ_VOLL if _voll(e) else f"das Archiv {f.datei} liess sich nicht entpacken") from None
         binar = roh / top / "blender"
         if not binar.is_file():
             raise Fehler(f"im Archiv {f.datei} fehlt {top}/blender")
@@ -993,13 +1008,15 @@ def hole_material(lauf: Lauf) -> None:
             for m in karten:   # erst alle prüfen, dann ablegen: kein halber Satz Karten
                 if z.getinfo(m).file_size > MAX_KARTE:
                     raise Fehler(f"{f.datei}: {m} ist grösser als 200 MB")
-            for m in karten:
+            for m in reversed(karten):   # die Farbe zuletzt: Liegt sie da, ist der Satz auch ohne Zip vollständig
                 _pruefe()   # sichere Stelle: zwischen zwei Karten (A1239 R2)
                 aus = lauf.ordner / "material" / f"{f.name}__{m}"
                 teil = aus.with_name(aus.name + ".teil")
                 try:
                     teil.write_bytes(z.read(m))
                     os.replace(teil, aus)
+                except (zipfile.BadZipFile, zlib.error):
+                    raise Fehler(f"{f.datei}: das Zip ist beschädigt") from None
                 finally:
                     _weg(teil)
 
@@ -1095,8 +1112,11 @@ def umgebungsdatei(lauf: Lauf) -> None:
         if k == "umfeld" or (p.is_dir() if k in ("himmel", "material") else da(lauf, k)):
             zeilen.append(f"export {name}={shlex.quote(str(p))}")
     teil = ziel.with_name(ziel.name + ".teil")
-    teil.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
-    os.replace(teil, ziel)
+    try:
+        teil.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+        os.replace(teil, ziel)
+    finally:
+        _weg(teil)
 
 
 def _umgebung_text(datei: Path) -> str | None:
@@ -1174,11 +1194,11 @@ def holen(lauf: Lauf) -> int:
     d = lauf.ordner
     while not d.exists():
         d = d.parent
-    if shutil.disk_usage(d).free < MIN_FREI:
+    offen = fehlt(lauf)
+    if "blender" in offen and shutil.disk_usage(d).free < MIN_FREI:   # wer nur Kleines holt, braucht keine 2 GB
         raise Abgewiesen(f"in {lauf.ordner} ist weniger als 2 GB frei; Blender und die übrigen Bausteine "
                          "brauchen zusammen rund 2 GB. Nächster Schritt: Platz schaffen und "
                          "«visbox --nur-bausteine» erneut starten.")
-    offen = fehlt(lauf)
     platz = platzbedarf(lauf, offen)
     if shutil.disk_usage(d).free < platz:
         raise Abgewiesen(f"für das, was noch fehlt, braucht es {_gb(platz)} GB, frei sind "
@@ -1204,7 +1224,11 @@ def holen(lauf: Lauf) -> int:
             continue
         print(f"{b.name} ...", flush=True)
         try:
-            HOLER[k](lauf)
+            try:
+                HOLER[k](lauf)
+            except OSError as e:   # die Platte, nicht die Quelle: ein Satz statt eines Python-Fehlers (A1364)
+                raise Fehler(SATZ_VOLL if _voll(e) else
+                             f"der Zugriff auf eine Datei scheiterte ({type(e).__name__})") from None
             status[k] = ("geholt", f"{b.name} {b.fassung}, {b.lizenz}")
             with contextlib.suppress(OSError):   # gleich eintragen: ein späterer Abbruch nimmt den Ort nicht mit
                 umgebungsdatei(lauf)
@@ -1217,9 +1241,9 @@ def holen(lauf: Lauf) -> int:
             _halbe_weg(lauf.ordner)
     try:
         umgebungsdatei(lauf)
-    except OSError:
+    except OSError as e:
         print(f"Visbox-Bausteine: die Datei {lauf.ordner}/umgebung.sh liess sich nicht schreiben. Nächster "
-              "Schritt: die Rechte prüfen und «visbox --nur-bausteine» erneut starten.", file=sys.stderr)
+              f"Schritt: {'Platz schaffen' if _voll(e) else 'die Rechte prüfen'} und «visbox --nur-bausteine» erneut starten.", file=sys.stderr)
     print("Bausteine:")
     for k in GEHOLT:
         bericht(k, *status[k])
