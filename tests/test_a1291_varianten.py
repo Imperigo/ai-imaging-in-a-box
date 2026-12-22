@@ -271,13 +271,42 @@ def _erledigt(fertige: list) -> str:
         for k in fertige if k["status"] == "ok")
 
 
-def test_unter_erledigt_stehen_nur_gelungene_schritte(browser, server_modul, werk, tmp_path):
+@pytest.fixture(params=[False, True], ids=["ohne Halt", "die Seite sah den Schritt davor"])
+def zwischenstand(request, server_modul, monkeypatch):  # noqa: F811
+    """Erzwingt den Zwischenstand, der sonst nur unter Last vorkommt (A1414): Die zweite Variante rechnet
+    erst weiter, wenn die Seite sie bei einem Schritt VOR dem Bild gesehen hat. Bis zum nächsten Nachsehen,
+    eine Sekunde später, zeigt die Seite dann weniger, als der Server schon weiss."""
+    if not request.param:
+        return
+    gesehen, melde, sicht = threading.Event(), server_modul.Laufstand.melde, server_modul.Laufstand.sicht
+
+    def haelt(lauf, ereignis):
+        melde(lauf, ereignis)
+        if (ereignis.get("art"), ereignis.get("knotenart")) == ("knoten_beginnt", "multipass") \
+                and (lauf.variante or {}).get("nummer") == 2:
+            assert gesehen.wait(20), "die Seite sah nie nach"
+
+    def merkt(lauf):
+        stand = sicht(lauf)
+        if stand["laeuft"] and stand["knotenart"] == "multipass" and stand["variante"]["nummer"] == 2:
+            gesehen.set()
+        return stand
+
+    monkeypatch.setattr(server_modul.Laufstand, "melde", haelt)
+    monkeypatch.setattr(server_modul.Laufstand, "sicht", merkt)
+
+
+def test_unter_erledigt_stehen_nur_gelungene_schritte(
+        browser, server_modul, werk, tmp_path, zwischenstand):
     w = werk([ERSTE], halt_bei=MITTLERE)
     with _Flaeche(server_modul, _mappe(tmp_path)) as adresse, _Offen(browser, adresse) as tab:
         _starte(tab)
         assert w.erreicht.wait(30)
         # WAEHREND DES LAUFS: Die erste Variante ist gescheitert, die zweite rechnet.
-        tab.warte_auf("/Variante 2 von 3/.test(document.getElementById('laufknoten').textContent)")
+        # Der Server steht jetzt im Bildschritt still. Die Seite fragt jede Sekunde nach; verglichen wird
+        # erst, wenn sie diesen Schritt zeigt, sonst gilt ihr Stand von vorher (A1414).
+        tab.warte_auf("/^render .*Variante 2 von 3/.test("
+                      "document.getElementById('laufknoten').textContent)")
         waehrend, api = tab.werte(_LESE), _api(adresse)
         assert any(k["status"] == "fehler" for k in api["fertige"])
         assert waehrend["fertige"] == _erledigt(api["fertige"])

@@ -563,8 +563,16 @@ def test_der_startgraph_und_ein_grosser_graph_an_der_echten_seite(
         assert k.beitraege()[-1] == ["assistent", f"Das ist dein Graph. {_satz(gelesen, alle)}"]
 
 
+#: Die Seite leert ihr Feld einen Arbeitsschritt NACHDEM der Beitrag erschien. Unter Last liegt Zeit
+#: dazwischen; hier ist sie erzwungen (A1414): Jeder Schritt von React kommt eine halbe Sekunde später.
+_TRAEGE = """(() => { const echt = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (...a) { setTimeout(() => echt.apply(this, a), 500); };
+})()"""
+
+
+@pytest.mark.parametrize("traege", [False, True], ids=["wie sie ist", "träge Seite"])
 def test_scheitert_die_frage_nach_dem_weitertippen_bleiben_beide_texte(
-        browser, server_modul, tmp_path):  # noqa: F811
+        browser, server_modul, tmp_path, traege):  # noqa: F811
     """Satz 5 am echten Eingabefeld: Es überschreibt nie, was der Architekt inzwischen schrieb."""
     weiter = threading.Event()
 
@@ -574,9 +582,12 @@ def test_scheitert_die_frage_nach_dem_weitertippen_bleiben_beide_texte(
 
     with _Ollama(scheitert) as o, _Knoten(browser, server_modul, tmp_path, o.adresse) as k:
         try:
+            if traege:
+                k.tab.werte(_TRAEGE)
             k.frage("Wie viele Knoten hat mein Graph?")
             k.tab.warte_auf("document.querySelectorAll('[data-testid=\"assistent-beitrag\"]')"
                             ".length === 1")
+            k.tab.warte_auf("document.querySelector('[data-testid=\"kosmo-input\"]').value === ''")
             k.tab.klicke('[data-testid="kosmo-input"]')
             k.tab.rufe("Input.insertText", text="Und die Kamera?")
         finally:
