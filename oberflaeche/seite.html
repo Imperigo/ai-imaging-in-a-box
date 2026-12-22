@@ -1511,7 +1511,10 @@ async function laden(verlangt, gezeigt = []) {
     // haette es nichts zu suchen.
     const dieselbe = offenerOrdner !== null && offenerOrdner === d.ordner;
     const eingaben = dieselbe ? eingabenMerken() : [];
-    const punkte = dieselbe && riss.auge && !riss.gespeichert;
+    // OFFEN IST DER STANDPUNKT AB DEM ERSTEN GEFUELLTEN FELD (A1392), nicht erst mit dem Standort:
+    // Wer mit dem Blickziel beginnt, ersetzte sonst still den Standpunkt eines anderen Fensters.
+    const punkte = dieselbe && !riss.gespeichert &&
+      Object.values(RISSFELDER).flat().some((id) => $(id).value.trim() !== "");
     offeneMappe = ordner || d.ordner || "";
     offenerOrdner = d.ordner || null;
     // UND ZU EINER EINGABE, DIE STEHEN BLEIBT, GEHOERT, WAS BEIM TIPPEN DASTAND: Hat inzwischen
@@ -1985,10 +1988,10 @@ function zeigeGrundriss(d) {
   // laedt die Seite die Mappe neu. Bisher verschwanden dabei die Punkte, der Knopf wurde
   // gesperrt und der Fokus fiel auf die Seite zurueck. Jetzt bleiben Punkte und Felder stehen;
   // sie sind genau das, was gerade gespeichert wurde. Eine andere Mappe beginnt leer.
-  // Hat inzwischen ein anderes Fenster den Standpunkt gesetzt, sind sie es nicht mehr.
+  // Ist der Standpunkt der Mappe inzwischen ein anderer oder entfernt, sind sie es nicht mehr.
   const s = riss.gespeichert, e = d.einstellungen || {};
   const fremd = !!s && ["auge", "blick_auf"].some((name) =>
-    e[name] && JSON.stringify(e[name]) !== JSON.stringify(s[name]));
+    JSON.stringify(e[name] ?? null) !== JSON.stringify(s[name]));
   const gleich = !!(riss.bbox && g.bbox) && riss.ordner === d.ordner && !fremd &&
     JSON.stringify(riss.bbox) === JSON.stringify(g.bbox);
   riss.ordner = d.ordner;
@@ -2022,7 +2025,10 @@ async function rissUebernehmen() {
       "Noch nicht übernommen: Es fehlt ein Punkt. Klicke erst, wo du stehst, dann, wohin du siehst.";
     return;
   }
-  const stand = riss.aenderungen;
+  const stand = riss.aenderungen, ordner = riss.ordner;
+  // WER NOCH EINMAL DRUECKT, HAT WIEDER EINE OFFENE EINGABE (A1392): Fragt der Server zurueck, laedt
+  // die Seite neu und darf genau diese Punkte nicht als ueberholt wegraeumen.
+  riss.gespeichert = null;
   const hoehe = Number($("augenhoeheRiss").value) || 1.6;
   const unterkante = riss.bbox[0][2];
   // DIE HOEHE DES ZIELS ist die halbe Bauwerkshoehe — nicht der Boden. Wer auf den Boden
@@ -2033,8 +2039,16 @@ async function rissUebernehmen() {
     blick_auf: [riss.ziel[0], riss.ziel[1], mitte],
   };
   $("rissstatus").textContent = "Übernimmt …";
-  const ausgang = await einstellungenSchicken(neu,
-    "Deine zwei Punkte stehen noch da. Sollen sie gelten, drücke noch einmal «Standpunkt übernehmen».");
+  const stehenNoch =
+    "Deine zwei Punkte stehen noch da. Sollen sie gelten, drücke noch einmal «Standpunkt übernehmen».";
+  const ausgang = await einstellungenSchicken(neu, stehenNoch);
+  // INZWISCHEN IST EINE ANDERE MAPPE OFFEN (A1392): Neben ihrem Grundriss gilt dieser Satz nicht.
+  if (riss.ordner !== ordner) return;
+  const vollstaendig = !!(riss.auge && riss.ziel);
+  if (ausgang === "geaendert" && !vollstaendig) {
+    sageUebernahme($("stand").textContent.replace(stehenNoch, "Deine Punkte stehen nicht mehr da. " +
+      "Soll dein Standpunkt gelten, setze Standort und Blickziel neu."), true);
+  }
   // DIE ANTWORT STEHT AUCH AN DER AKTION. `einstellungenSchicken` schreibt sie wie bisher in
   // den Kopf (gemeinsamer Weg mit «Einstellungen übernehmen»); hier wird sie nur gelesen.
   const antwort = $("stand").textContent;
@@ -2042,11 +2056,13 @@ async function rissUebernehmen() {
   // offene Eingabe zaehlen sie nicht mehr, ausser jemand hat waehrend des Speicherns geaendert.
   if (ausgang === "gut") {
     if (riss.aenderungen !== stand) {
-      $("rissstatus").textContent = "Deine letzte Änderung ist noch nicht übernommen. Soll sie gelten, " +
-        "drücke noch einmal «Standpunkt übernehmen».";
+      $("rissstatus").textContent = vollstaendig
+        ? "Deine letzte Änderung ist noch nicht übernommen. Soll sie gelten, " +
+          "drücke noch einmal «Standpunkt übernehmen»."
+        : "Gespeichert ist der Standpunkt von vorhin. Soll ein anderer gelten, setze Standort und Blickziel.";
       return;
     }
-    if (riss.auge && riss.ziel) riss.gespeichert = neu;
+    if (vollstaendig) riss.gespeichert = neu;
   }
   if (ausgang === "geaendert") { $("rissstatus").textContent = antwort; return; }
   $("rissstatus").textContent = antwort === "Einstellungen übernommen."
