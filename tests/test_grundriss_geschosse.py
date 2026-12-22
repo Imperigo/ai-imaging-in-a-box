@@ -234,8 +234,9 @@ def test_zu_viele_randkanten_gibt_keinen_grundriss():
         return _netz(koerper)
     viele = wirr(grundriss.KANTEN_HOECHSTENS // 3 + 1, 3.0)                  # mehr Randkanten als erlaubt
     wirre = wirr(300, 40.0)                                                    # 900 Kanten, sehr viele Schnitte
-    # Der erste Fall bricht nach wenigen Millisekunden ab: zwanzigmal gerechnet, damit es etwas zu messen gibt.
-    for dreiecke, mal, aufwand in ((viele, 20, 1.18), (wirre, 1, 2.4)):
+    # Der erste Fall bricht nach wenigen Millisekunden ab: zwanzigmal gerechnet, damit es etwas zu messen gibt. Unter
+    # Last kam er einfach einmal auf 1.20, doppelt nie unter 1.65 (A1426, Runde 2).
+    for dreiecke, mal, aufwand in ((viele, 20, 1.32), (wirre, 1, 2.4)):
         assert grundriss.aus_dreiecken(dreiecke) is None
         zeiten, _ = _messe(lambda: [grundriss.aus_dreiecken(dreiecke) for _ in range(mal)], aufwand)
         assert max(zeiten) < 5.0, zeiten
@@ -344,16 +345,21 @@ def test_lamellen_bleiben_unter_der_rechengrenze(anzahl, aufwand):
     assert _gueltig(stuecke, 100.0 * anzahl)
 
 
+#: Je Saat, was die Rechnung höchstens kosten darf (:func:`_messe`). Die fünf Fälle sind verschieden schwer: Mit einer
+#: gemeinsamen Schranke ging die doppelte Arbeit bei Saat 0 durch (A1426, Runde 2). Gemessen mit Python 3.11 bis 3.13 je
+#: Saat, einfach höchstens und doppelt mindestens: 0.54 und 0.84, 0.62 und 1.02, 0.61 und 0.98, 0.76 und 1.30, 0.49 und 0.85.
+RAUSCHEN_AUFWAND = (0.67, 0.80, 0.77, 1.0, 0.65)
+
+
 def test_rauschen_in_den_geschossen_bleibt_schnell():
     """Das U mit 4 Geschossen, jede Ecke jedes Dreiecks für sich um 0,1 mm verschoben, nicht geteilt (am Kopf
-    141898de1: 2,9 bis 5,1 s, ``None``): jetzt unter 0,2 s (bester von drei Läufen), und das Ergebnis ist ``None``
+    141898de1: 2,9 bis 5,1 s, ``None``): jetzt unter 0,2 s (bester Lauf), und das Ergebnis ist ``None``
     oder die Vereinigung."""
-    for saat in range(5):
+    for saat, aufwand in enumerate(RAUSCHEN_AUFWAND):
         rnd = random.Random(3220 + saat)
         dreiecke = [tuple((x + rnd.uniform(-1e-4, 1e-4), y + rnd.uniform(-1e-4, 1e-4), z) for x, y, z in d)
                     for d in _netz([(s, 3.0 * k, 3.0 * k + 3.0) for k in range(4) for s in U])]
-        zeiten, stuecke = _messe(lambda: grundriss.aus_dreiecken(dreiecke), 1.05)
-        zeiten = zeiten[:3]                                # bester von drei, wie bisher
+        zeiten, stuecke = _messe(lambda: grundriss.aus_dreiecken(dreiecke), aufwand)
         assert min(zeiten) < 0.2, (saat, zeiten)
         assert _gueltig(stuecke, 1400.0), saat
 
