@@ -59,7 +59,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from aiimaging import arbeitsgang, importeur, projekt, seams
+from aiimaging import arbeitsgang, einlass, importeur, projekt, seams
 
 try:
     import fcntl                        # POSIX: Heim-PC und Mac
@@ -1041,15 +1041,17 @@ def _durchgereicht_untauglich(endung: str, inhalt: bytes) -> str | None:
         return ("Die Datei heisst .glb, ist aber keine glb (sie beginnt nicht mit «glTF»). "
                 "Aus dem Programm, das sie geschrieben hat, noch einmal als glTF 2.0 (.glb) "
                 "ausgeben.")
+    if endung == ".glb":
+        satz = einlass.satz_fremde_verweise(inhalt, name="Die Datei", ordner=mappen_ordner() / "neu")
+        return satz and f"{satz} {einlass.NEU_MIT_BILDERN}"
     if endung == ".gltf":
         try:
             js = json.loads(inhalt.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return "Die Datei heisst .gltf, ist aber kein glTF (kein lesbarer Text)."
         if not isinstance(js, dict) or "asset" not in js:
             return "Die Datei heisst .gltf, ist aber kein glTF (es fehlt die Angabe «asset»)."
-        fremd = [q.get("uri") for q in (*(js.get("buffers") or []), *(js.get("images") or []))
-                 if isinstance(q, dict) and q.get("uri") and not str(q["uri"]).startswith("data:")]
+        fremd = einlass._gltf_verweise(inhalt)
         if fremd:
             return (f"Diese glTF-Datei verweist auf {len(fremd)} weitere Datei(en) "
                     f"(etwa «{fremd[0]}»), die nicht mitkommen. Als eine Datei ausgeben: "

@@ -48,7 +48,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import bruecke, contracts, glbbox, kosmo_szene, projekt
+from . import bruecke, contracts, einlass, glbbox, kosmo_szene, projekt
 
 #: Die Marke einer menschlichen Freigabe im Laufzettel. Die fremde Brücke schreibt sie nie;
 #: sie entsteht allein in :func:`freigeben`.
@@ -442,6 +442,11 @@ def lege_an(ablage, szene: dict, modell, dateiname: str | None = None,
             f"Die Modelldatei ist {groesse / 1e6:.0f} MB gross; angenommen werden bis "
             f"{MAX_MODELL_BYTES / 1e6:.0f} MB.", 413)
     fmt = _format(szene, dateiname)
+    # EIN MODELL LIEST NUR SICH (A1492): mit dem Ordner gerechnet, in dem es gleich liegt.
+    fremde = einlass.satz_fremde_verweise(aus_grundlage or modell, name="Die Modelldatei",
+                                          ordner=Path(ablage) / "auftrag")
+    if fremde:
+        raise KnotenwegError(f"{fremde} {einlass.NEU_MIT_BILDERN}")
     # DIE SKIZZE REIST MIT (Demobefund 25.10.2026): aus einer Mappe am Mac, deren Zwilling hier sie
     # nicht hat. Ohne Mappe am Mac zaehlt eine Anlage nicht — dann gilt der Weg wie bisher.
     anlage = None
