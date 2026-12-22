@@ -21,9 +21,11 @@ Browser-Proben mit diesem Grund; die Quelltext-Proben laufen immer.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -211,6 +213,16 @@ class _Tab:
         ziel.write_bytes(base64.b64decode(daten))
 
 
+#: So lange darf der Browser nach der Bitte zu enden noch brauchen (gewöhnlich 0,1 s); dann wird er beendet.
+BITTE_S = 3.0
+
+#: So lange dürfen die Prozesse des Browsers nach seinem Ende noch leben (A1398).
+RAEUMFRIST_S = 10.0
+
+#: Endet der Prüflauf, ohne aufzuräumen, schliesst sich die Leitung und der Wächter beendet die Gruppe des Browsers.
+WAECHTER = 'read _; kill -9 "-$1"'
+
+
 class _Chromium:
     def __init__(self, programm: str):
         self.profil = tempfile.TemporaryDirectory(prefix="a0851-chromium-")
@@ -223,7 +235,20 @@ class _Chromium:
              f"--user-data-dir={self.profil.name}", "--no-first-run",
              "--no-default-browser-check", "--disable-gpu", "--disable-extensions",
              "--disable-background-networking", "--hide-scrollbars", "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=self.protokoll)
+            stdout=subprocess.DEVNULL, stderr=self.protokoll, start_new_session=True)
+        self.waechter, self.alle_weg = None, False
+        try:
+            # Eigene Gruppe, damit sie sich beenden lässt, ohne den Prüflauf zu treffen. Ein Abbruch des
+            # Prüflaufs trifft sie damit auch nicht mehr; das übernimmt der Wächter (A1398).
+            self.waechter = subprocess.Popen(
+                ["/bin/sh", "-c", WAECHTER, "sh", str(self.prozess.pid)], stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.anschluss = self._warte_auf_anschluss()
+        except BaseException:
+            self.beende()
+            raise
+
+    def _warte_auf_anschluss(self) -> int:
         datei = Path(self.profil.name) / "DevToolsActivePort"
         ende = time.monotonic() + 30
         while time.monotonic() < ende and not (datei.is_file() and datei.read_text().strip()):
@@ -232,7 +257,7 @@ class _Chromium:
                 rest = self.protokoll.read().decode(errors="replace")[-1500:]
                 raise RuntimeError(f"Chromium ist beim Start beendet:\n{rest}")
             time.sleep(0.05)
-        self.anschluss = int(datei.read_text().splitlines()[0])
+        return int(datei.read_text().splitlines()[0])
 
     def neuer_tab(self) -> tuple[_Tab, str]:
         anfrage = urllib.request.Request(
@@ -249,14 +274,63 @@ class _Chromium:
         except OSError:
             pass
 
+    def _eigene(self) -> list[int]:
+        """Die lebenden Prozesse dieses Browsers: seine Gruppe, und was mit seinem Profil gestartet ist.
+
+        Das Profil hat einen Zufallsnamen; ein anderer Browser trägt ihn nie. Es findet auch einen Helfer,
+        der die Gruppe verlassen hat."""
+        aus = []
+        for pid, gruppe, stand, befehl in _prozesse():
+            if not stand.startswith("Z") and pid != os.getpid() and (
+                    gruppe == self.prozess.pid or f"--user-data-dir={self.profil.name}" in befehl):
+                aus.append(pid)
+        return aus
+
     def beende(self) -> None:
+        """Beenden, warten, bis kein eigener Prozess mehr lebt, dann erst das Profil löschen (A1398)."""
+        if not self.alle_weg:              # nur einmal: Danach kann die Nummer der Gruppe neu vergeben sein
+            self._beende_prozesse()
+            self.alle_weg = True
+        self.profil.cleanup()
+
+    def _beende_prozesse(self) -> None:
         self.prozess.terminate()
         try:
-            self.prozess.wait(timeout=10)
+            self.prozess.wait(timeout=BITTE_S)
         except subprocess.TimeoutExpired:
             self.prozess.kill()
-            self.prozess.wait(timeout=10)
-        self.profil.cleanup()
+        ende = time.monotonic() + RAEUMFRIST_S
+        while uebrig := self._eigene():
+            if time.monotonic() > ende:
+                raise RuntimeError(f"Vom Browser lebt noch etwas ({len(uebrig)} Prozesse); sein Profil bleibt liegen.")
+            for pid in uebrig:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            time.sleep(0.02)
+        self.prozess.wait(timeout=RAEUMFRIST_S)
+        if self.waechter is not None:
+            self.waechter.kill()
+            self.waechter.wait()
+            self.waechter.stdin.close()
+        self.protokoll.close()
+
+
+def _prozesse(proc: Path = Path("/proc")) -> list[tuple[int, int, str, str]]:
+    """Nummer, Gruppe, Stand und Befehl jedes Prozesses; unter Linux aus ``/proc``, sonst von ``ps``."""
+    aus = []
+    if not (proc / "self" / "stat").exists():
+        zeilen = subprocess.run(["ps", "-axwwo", "pid=,pgid=,stat=,command="], capture_output=True, text=True,
+                                errors="replace", check=True).stdout.splitlines()
+        for pid, gruppe, stand, *befehl in (z.split(None, 3) for z in zeilen):
+            aus.append((int(pid), int(gruppe), stand, " ".join(befehl)))
+        return aus
+    for ort in proc.iterdir():
+        if ort.name.isdigit():
+            with contextlib.suppress(OSError):     # eben verschwunden
+                stand, _, gruppe = (ort / "stat").read_text(errors="replace").rpartition(")")[2].split()[:3]
+                befehl = (ort / "cmdline").read_bytes().decode(errors="replace").replace("\0", " ")
+                aus.append((int(ort.name), int(gruppe), stand, befehl))
+    return aus
 
 
 # ============================================================================ Vorrichtungen

@@ -130,19 +130,7 @@ def _chromium(*schalter):
     try:
         yield b
     finally:
-        # Kindprozesse schreiben kurz nach dem Ende noch ins Profil, dann ist es beim Abräumen
-        # «nicht leer». Das ist kein Befund an der Visbox: noch einmal, bis es weg ist.
-        try:
-            b.beende()
-        except OSError:
-            for _ in range(20):
-                time.sleep(0.25)
-                with contextlib.suppress(OSError):
-                    b.profil.cleanup()
-                if not Path(b.profil.name).exists():
-                    break
-            else:
-                raise
+        b.beende()
 
 
 @pytest.fixture(scope="module")
