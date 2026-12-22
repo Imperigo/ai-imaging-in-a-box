@@ -2327,7 +2327,32 @@ def _material_aus_wahl(art: str, wahl: dict, ursprung: str):
     return mat
 
 
-def _materialien_setzen(a, gelaende_namen=()) -> dict:
+def _glb_laden(pfad) -> dict:
+    """Die glb laden. Zurück kommt ``{Name in Blender: Name in der Datei}`` ihrer Materialien.
+
+    Blender kürzt lange Namen (4.2 auf 63 Byte, ab 5.0 auf 255) und zählt gleiche durch; danach
+    ist der Name der Datei nicht mehr sicher zu erraten (A1420, Nachtrag). Der Lader ruft nach
+    jedem Material die Erweiterungen seiner Zusatzmodule auf und nennt beide. Tut er es nicht,
+    ist die Antwort leer, und :func:`aiimaging.materialwahl.finde_material` springt ein.
+    """
+    gemerkt = []
+
+    class Merker:
+        def gather_import_material_after_hook(self, aus_der_datei, _ecken, material, _gltf):
+            gemerkt.append((material, aus_der_datei.name))
+
+    lader = sys.modules.get("io_scene_gltf2")
+    if lader is not None:
+        lader.glTF2ImportUserExtension = Merker
+    try:
+        bpy.ops.import_scene.gltf(filepath=pfad)
+    finally:
+        if lader is not None:
+            del lader.glTF2ImportUserExtension
+    return {material.name: str(name or "") for material, name in gemerkt}
+
+
+def _materialien_setzen(a, gelaende_namen=(), dateinamen=None) -> dict:
     """Die Materialwahl je Bauteil-Art auf die Szene legen — **vor dem Schönbild**.
 
     Heisst nicht wie im Bauplan nach dem Knoten «Oberfläche»: Das Wort meint in diesem
@@ -2337,7 +2362,7 @@ def _materialien_setzen(a, gelaende_namen=()) -> dict:
     Je Objekt die Art (:func:`_bauteil_art`); Gelände nie; nicht gewählte Arten behalten
     ihr glb-Material («aus dem Modell»). Je (Art, ersetztes Material) entsteht ein Material,
     das den alten Namen als :data:`URSPRUNG_MARKE` trägt — ``_material_id_zuweisen`` vergibt
-    danach dieselben Kennungen wie ohne Wahl.
+    danach dieselben Kennungen wie ohne Wahl. ``dateinamen`` kommt aus :func:`_glb_laden`.
     """
     wahl_modul = _materialwahl_modul()
     if wahl_modul is None:
@@ -2357,6 +2382,8 @@ def _materialien_setzen(a, gelaende_namen=()) -> dict:
     datei_namen = wahl_modul.materialnamen(a.glb) if je_material else ()
 
     def gewaehlt(name):
+        if name in (dateinamen or {}):
+            return dateinamen[name] if dateinamen[name] in je_material else None
         return wahl_modul.finde_material(name, je_material, datei_namen) if je_material else None
 
     def beim_namen(m):
@@ -2448,7 +2475,7 @@ def _materialien_setzen(a, gelaende_namen=()) -> dict:
         # Nur am Gelände: Dort gilt keine Wahl, und das soll jemand sagen.
         befund["nur_am_gelaende"] = sorted(n for n, e in je_befund.items()
                                            if not e["objekte"] and e["gelaende"])
-        befund["_anteile"], befund["_namen"] = anteile, datei_namen
+        befund["_anteile"], befund["_gewaehlt"] = anteile, gewaehlt
     return befund
 
 
@@ -2483,14 +2510,13 @@ def _sichtbar_je_material(befund: dict, tabelle, png) -> None:
     farben, zahl = np.unique(acht @ np.array([65536, 256, 1]), return_counts=True)
     pixel = dict(zip(farben.tolist(), zahl.tolist()))
     je = befund["je_material"]
-    datei_namen = frozenset(befund.pop("_namen"))
+    gewaehlt = befund.pop("_gewaehlt")
     for eintrag in je.values():
         eintrag["sichtbar"] = 0.0
-    modul = _materialwahl_modul()
     for e in tabelle:
         r, g, b = e["farbe_srgb_8bit"]
         n = pixel.get(r * 65536 + g * 256 + b, 0) / len(acht)
-        treffer = ({modul.finde_material(e["name"], je, datei_namen): 1.0} if e["quelle"] == "material"
+        treffer = ({gewaehlt(e["name"]): 1.0} if e["quelle"] == "material"
                    else anteile.get(e["name"], {}))
         for name, anteil in treffer.items():
             if n and name in je and je[name]["objekte"]:
@@ -4945,7 +4971,7 @@ def main() -> int:
         herzschlag = _herzschlag_starten(out_dir / HERZSCHLAG_DATEI, a.herzschlag_s)
 
     _szene_leeren()
-    bpy.ops.import_scene.gltf(filepath=a.glb)
+    dateinamen = _glb_laden(a.glb)
 
     if getattr(a, "rotiere_z_up", False):
         # Quelle war Z-up (glTF verlangt Y-up). Ohne diese Drehung läge der Bau auf der
@@ -5087,7 +5113,7 @@ def main() -> int:
     if getattr(a, "umgebung_weiss", False):
         material_befund = _alles_weiss()
     elif getattr(a, "materialien", None):
-        material_befund = _materialien_setzen(a, bau_form.get("gelaende_namen") or ())
+        material_befund = _materialien_setzen(a, bau_form.get("gelaende_namen") or (), dateinamen)
     # GLAS SIEHT AUS WIE GLAS (Ergebnis 332): nach der Materialwahl, die Scheiben behaelt; nicht
     # beim Gipsmodell, das alles zu Gips macht.
     glas_befund = None if getattr(a, "umgebung_weiss", False) else _glas_klar()
@@ -5335,7 +5361,7 @@ def main() -> int:
         # Nur, wenn ein Himmelsbild bestellt war — sonst bleibt der Bericht der bisherige.
         report["umgebung"] = umgebung_befund
     if material_befund is not None:
-        for intern in ("_anteile", "_namen"):
+        for intern in ("_anteile", "_gewaehlt"):
             material_befund.pop(intern, None)
         report["materialien"] = material_befund
     if glas_befund is not None and glas_befund["materialien"]:
