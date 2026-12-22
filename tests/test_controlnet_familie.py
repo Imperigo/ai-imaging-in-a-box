@@ -69,6 +69,8 @@ _TORCH = types.SimpleNamespace(bfloat16="bf16")
 
 def test_z_image_bekommt_weiter_die_z_image_klassen(tmp_path, monkeypatch):
     protokoll = _attrappe(monkeypatch)
+    # Die Datei hier ist leer. Ohne Bauplan ruft die Visbox diffusers nicht (A1371); geprüft wird die Klasse.
+    monkeypatch.setattr(render, "_z_image_controlnet_bauplan", lambda datei: {})
     e = _mit_gewichten(tmp_path, BACKBONES["z-image-turbo"])
     _, weg = render._lade_mit_controlnet(e, tmp_path / "basis", _TORCH)
     assert protokoll == [("ZImageControlNetModel", "from_single_file"),

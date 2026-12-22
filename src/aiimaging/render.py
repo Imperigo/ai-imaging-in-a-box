@@ -1347,7 +1347,7 @@ def _z_image_controlnet_bauplan(datei) -> dict | None:
     auf Hugging Face nach einer ``config.json``, ohne feste Fassung und ohne Lizenzangabe. Ohne Netz
     scheiterte das Laden, obwohl alle Gewichte da waren. Alle Masse stehen aber in der Datei selbst.
 
-    ``None`` heisst: kein bekannter Aufbau. Dann entscheidet ``diffusers``, ebenfalls ohne Netz.
+    ``None`` heisst: kein bekannter Aufbau. Dann wird nicht geladen.
     """
     import struct
 
@@ -1392,25 +1392,25 @@ def _z_image_controlnet_bauplan(datei) -> dict | None:
 
 
 def _lade_controlnet_ohne_netz(klasse, eintrag, datei, torch):
-    """``from_single_file`` mit eigenem Bauplan und gesperrtem Netz (A1371)."""
+    """``from_single_file`` mit eigenem Bauplan und gesperrtem Netz (A1371).
+
+    Ohne Bauplan wird ``diffusers`` bei Z-Image nicht gerufen (G-A1371, M1): Dann holt ``huggingface_hub``
+    eine Liste aus dem Netz, bevor ``local_files_only`` gilt.
+    """
     import tempfile
 
-    bauplan = _z_image_controlnet_bauplan(datei) if eintrag.controlnet_familie == "z-image" else None
+    angaben = {"torch_dtype": torch.bfloat16, "local_files_only": True}
+    if eintrag.controlnet_familie != "z-image":
+        return klasse.from_single_file(str(datei), **angaben)
+    bauplan = _z_image_controlnet_bauplan(datei)
+    if bauplan is None:
+        raise RenderError(
+            f"Die Visbox kennt den Aufbau von {datei.name} nicht und lädt die Datei nicht. Im Netz fragt sie "
+            f"dafür nicht nach. Nächster Schritt: die Datei aus dem Ordner {datei.parent.name} nehmen und das "
+            f"ControlNet für {eintrag.name} mit dem Abruf der Visbox neu holen.")
     with tempfile.TemporaryDirectory(prefix="visbox-bauplan-") as ordner:
-        angaben = {}
-        if bauplan is not None:
-            (Path(ordner) / "config.json").write_text(json.dumps(bauplan), encoding="utf-8")
-            angaben["config"] = ordner
-        try:
-            return klasse.from_single_file(str(datei), torch_dtype=torch.bfloat16,
-                                           local_files_only=True, **angaben)
-        except OSError as fehler:
-            if bauplan is not None:
-                raise
-            raise RenderError(
-                f"Die Visbox kennt den Aufbau von {datei.name} nicht und fragt dafür nicht im Netz "
-                f"nach. Nächster Schritt: das ControlNet für {eintrag.name} mit dem Abruf der Visbox "
-                f"neu holen.") from fehler
+        (Path(ordner) / "config.json").write_text(json.dumps(bauplan), encoding="utf-8")
+        return klasse.from_single_file(str(datei), config=ordner, **angaben)
 
 
 def _lade_mit_controlnet(eintrag, wurzel, torch):
