@@ -831,6 +831,7 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
                          f"unverändert. {NEU_STARTEN}.", weiter=True)
         if ziel.is_dir():
             ziel.rmdir()           # leer, sonst wäre er oben nicht «fehlt»
+        _nur_dateien(halb, {d.pfad for d in g.dateien})      # der ganze Ordner zieht um: nur Geprüftes darf mit
         os.rename(halb, ziel)
         _ordner_sichern(wurzel)
         fortschritt.fertig()
@@ -844,6 +845,20 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
     finally:
         if not angefangen(g, wurzel):
             shutil.rmtree(halb, ignore_errors=True)
+
+
+def _nur_dateien(ordner: Path, erlaubt: set[str]) -> None:
+    """Alles aus ``ordner`` entfernen, was nicht unter ``erlaubt`` steht, samt den leeren Unterordnern (A1363).
+
+    Einem Verweis wird nicht gefolgt. Was sich nicht entfernen lässt, ist ein ``OSError``."""
+    for ort, unterordner, dateien in os.walk(ordner, topdown=False):
+        for name in (*dateien, *unterordner):
+            p = Path(ort, name)
+            if name in unterordner and not p.is_symlink():
+                if not any(p.iterdir()):
+                    os.rmdir(p)
+            elif p.is_symlink() or p.relative_to(ordner).as_posix() not in erlaubt:
+                os.unlink(p)
 
 
 def _ordner_sichern(ordner: Path) -> None:
@@ -897,9 +912,10 @@ def _werkstatt(wurzel: Path, gewichte: tuple[Gewicht, ...]):
                 # festen Besitzer, auch dem eben selbst angelegten.
                 if hasattr(os, "geteuid") and ort.stat().st_uid != os.geteuid():
                     raise Abgewiesen(
-                        f"Im Modellordner liegt «{WERKSTATT}» von einem anderen Konto dieses Rechners; vielleicht "
-                        "lädt es gerade. Nächster Schritt: warten, bis es fertig ist. Läuft dort nichts, diesen "
-                        "Ordner löschen und denselben Befehl noch einmal starten.") from None
+                        f"Im Modellordner liegt «{WERKSTATT}» von einem anderen Konto dieses Rechners: Es lädt gerade, "
+                        "oder sein Abruf ist unterbrochen. Nächster Schritt: Dieses Konto muss den Abruf mit «visbox "
+                        "--gewichte» fortsetzen oder den Ordner löschen. Wer nicht warten will, wählt einen anderen "
+                        "Modellordner (AIIMAGING_MODELLE).") from None
                 with contextlib.suppress(OSError):
                     ort.chmod(0o700)
             if fcntl is None:
@@ -930,10 +946,15 @@ def _werkstatt(wurzel: Path, gewichte: tuple[Gewicht, ...]):
 
 
 def _aufraeumen(ort: Path, wurzel: Path, gewichte: tuple[Gewicht, ...]) -> None:
-    """Weg kommt, was niemand fortsetzt: Unbekanntes, zu Kleines und was im Modellordner schon da ist."""
+    """Weg kommt, was niemand fortsetzt: Unbekanntes, zu Kleines und was im Modellordner schon da ist.
+
+    Auch in einem angefangenen Gewicht bleibt nur, was seine Tabelle kennt; eine alte Aufteilung belegte sonst Platz."""
     behalten = {g.schluessel for g in gewichte if zustand(g, wurzel) != "da" and angefangen(g, wurzel)}
     for p in ort.iterdir():
         if p.name in behalten:
+            pfade = [d.pfad for g in gewichte if g.schluessel == p.name for d in g.dateien]
+            with contextlib.suppress(OSError):         # vor dem Umziehen wird noch einmal streng geräumt
+                _nur_dateien(p, {pfad + endung for pfad in pfade for endung in ("", ".teil", ".stand")})
             continue
         if p.is_dir() and not p.is_symlink():
             shutil.rmtree(p, ignore_errors=True)
