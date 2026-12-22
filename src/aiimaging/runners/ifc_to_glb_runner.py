@@ -29,7 +29,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import threading
+import time
 
 
 #: IFC-Produkttypen, die **keine gebaute Substanz** sind und darum nicht in die glb gehören.
@@ -447,12 +450,74 @@ def warnungen_aus_bestand(bestand: dict, n_stile: int) -> list[str]:
     return saetze
 
 
-def ifc_to_glb(ifc_path: str, glb_path: str) -> dict:
+#: So beginnt eine Fortschrittszeile auf der Fehlerausgabe — dieselbe Zeichenkette wie
+#: ``seams.FORTSCHRITT_ZEILE`` (A1383). Der Bericht auf stdout bleibt reines JSON.
+FORTSCHRITT_ZEILE = "@fortschritt "
+
+#: Mindestabstand zweier Zählerzeilen in Sekunden. Kurz genug für die Anzeige, lang genug,
+#: dass eine Datei mit hunderttausend kleinen Bauteilen nicht am Melden verliert.
+FORTSCHRITT_ABSTAND_S = 0.2
+
+
+def _ausgabe_melder():
+    """``(phase, fertig, gesamt) -> None`` — schreibt den Stand auf die Fehlerausgabe.
+
+    Ist die Leitung weg, gibt es niemanden mehr, der auf die glb wartet: Dann endet der
+    Prozess, statt für niemanden weiterzurechnen.
+    """
+    zuletzt = {"phase": None, "zeit": 0.0}
+
+    def melde(phase: str, fertig=None, gesamt=None) -> None:
+        jetzt = time.monotonic()
+        if (phase == zuletzt["phase"] and fertig != gesamt
+                and jetzt - zuletzt["zeit"] < FORTSCHRITT_ABSTAND_S):
+            return
+        zuletzt.update(phase=phase, zeit=jetzt)
+        try:
+            sys.stderr.write(FORTSCHRITT_ZEILE + json.dumps(
+                {"phase": phase, "fertig": fertig, "gesamt": gesamt}) + "\n")
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            os._exit(1)
+
+    return melde
+
+
+def _ende_mit_dem_aufrufer() -> None:
+    """Den Prozess beenden, sobald die Standardeingabe reisst: Der Aufrufer ist weg (auch hart
+    beendet, auch per SIGKILL). Sonst rechnete der Umwandler verwaist weiter."""
+    if sys.platform == "linux":
+        # Während ifcopenshell eine grosse Datei öffnet, kommt kein Python-Faden dran. Der
+        # Kern beendet den Prozess auch dann (PR_SET_PDEATHSIG = 1, SIGKILL = 9).
+        try:
+            import ctypes  # noqa: PLC0415
+            ctypes.CDLL(None).prctl(1, 9, 0, 0, 0)
+        except (OSError, AttributeError):
+            pass
+
+    def warte():
+        try:
+            while os.read(0, 4096):
+                pass
+        except OSError:
+            pass
+        os._exit(1)
+
+    threading.Thread(target=warte, daemon=True).start()
+
+
+def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     """Konvertiert IFC (IFC4 oder IFC2X3) → glb (Y-up) und liefert einen Report.
 
     Der Report meldet auch dann `status`, wenn etwas schiefging — der Aufrufer soll
     entscheiden, nicht raten müssen.
+
+    ``fortschritt(phase, fertig, gesamt)`` wird laufend gerufen (A1383): ``oeffnen``,
+    ``bauteile`` nach jedem Bauteil, ``schreiben``. Gezählt werden die Bauteile mit
+    Geometrie, die gebaute Substanz sind, auch die, deren Geometrie nicht zu bilden war.
     """
+    melde = fortschritt or (lambda *a: None)
+    melde("oeffnen", None, None)
     import ifcopenshell            # noqa: PLC0415 — bewusst lokal: nur in diesem Prozess
     import ifcopenshell.geom
     import numpy as np
@@ -476,6 +541,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str) -> dict:
     ohne_geometrie: dict[str, int] = {}
     merkmale_je_knoten: dict[str, dict] = {}
     durchlass_je_material: dict[str, float] = {}
+    zu_bauen = []
     for produkt in modell.by_type("IfcProduct"):
         if not getattr(produkt, "Representation", None):
             continue
@@ -486,6 +552,11 @@ def ifc_to_glb(ifc_path: str, glb_path: str) -> dict:
         if nicht_substanz is not None:
             uebersprungen[produkt.is_a()] = uebersprungen.get(produkt.is_a(), 0) + 1
             continue
+        zu_bauen.append(produkt)
+
+    for nummer, produkt in enumerate(zu_bauen):
+        # AM ANFANG der Runde, damit auch ein `continue` weiter unten gezählt ist.
+        melde("bauteile", nummer, len(zu_bauen))
         try:
             form = ifcopenshell.geom.create_shape(einst, produkt)
         except Exception:
@@ -550,6 +621,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str) -> dict:
             bau_min = unten if bau_min is None else np.minimum(bau_min, unten)
             bau_max = oben if bau_max is None else np.maximum(bau_max, oben)
 
+    if zu_bauen:
+        melde("bauteile", len(zu_bauen), len(zu_bauen))
     if n_elemente == 0:
         return {
             "status": "error",
@@ -566,6 +639,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str) -> dict:
             "uebersprungen": dict(sorted(uebersprungen.items())),
         }
 
+    melde("schreiben", None, None)
     bbox_zup = szene.bounds.tolist()                  # noch in nativen IFC-Metern (Z oben)
 
     # Z-up → Y-up: −90° um X. glTF 2.0 ist Y-up; ohne das liegt der Bau in Blender.
@@ -650,10 +724,14 @@ def main(argv=None) -> int:
     ap.add_argument("ifc")
     ap.add_argument("glb")
     ap.add_argument("--report", default=None)
+    ap.add_argument("--fortschritt", action="store_true",
+                    help="Stand laufend auf stderr melden und mit dem Aufrufer enden")
     a = ap.parse_args(argv)
+    if a.fortschritt:
+        _ende_mit_dem_aufrufer()
 
     try:
-        rep = ifc_to_glb(a.ifc, a.glb)
+        rep = ifc_to_glb(a.ifc, a.glb, _ausgabe_melder() if a.fortschritt else None)
     except Exception as e:                            # Fehler als Report, nicht als Traceback
         rep = {"status": "error", "error": f"{type(e).__name__}: {e}", "glb_path": None}
 

@@ -265,6 +265,33 @@ def test_von_zwei_gleichnamigen_ist_die_offene_gemeint(lage, haeuser):
     assert "«Modell»" in _lade(adresse, haeuser[1] + b"\0\0\0\0\0\0\0\0")["satz"]
 
 
+@pytest.mark.parametrize("groesse", FENSTER, ids=["1024x640", "1440x900"])
+def test_die_offene_seite_zeigt_die_knoepfe_sobald_die_frage_kommt(browser, server_modul, lage,
+                                                                   haeuser, groesse, monkeypatch):
+    """Zusammen mit A1383: Die Seite zeigt den Stand des Ladens. Der Satz «Entscheide auf der
+    Web-Seite» darf dort nicht ohne die Knöpfe stehen, und nach der Antwort gar nicht mehr."""
+    adresse, mappe, _ = lage
+    echt = server_modul.modellladen.lade
+
+    def dauert(*a, **k):
+        time.sleep(3)               # länger als der Takt der Seite: Sie sieht das Laden laufen
+        return echt(*a, **k)
+
+    monkeypatch.setattr(server_modul.modellladen, "lade", dauert)
+    with _Offen(browser, adresse, *groesse) as tab:
+        assert _lade(adresse, haeuser[1])["stand"] == "fehler"
+        tab.werte("ladenNachsehen()")
+        assert tab.werte("ladeKennung !== null"), "die Seite hat das Laden nicht gesehen"
+        tab.warte_auf("document.querySelectorAll('#modellfrage button').length === 3", frist=8)
+        assert "Entscheide auf der Web-Seite" not in tab.werte("document.body.innerText")
+        tab.klicke('#modellfrage button[data-antwort="nichts"]')
+        tab.warte_auf("document.getElementById('modellfrage').hidden")
+        tab.werte("ladenNachsehen()")
+        assert "Entscheide auf der Web-Seite" not in tab.werte("document.body.innerText")
+        assert tab.werte("document.getElementById('modellfrage').hidden")
+    assert _fassung(mappe) == 1
+
+
 # ---------------------------------------------------------------------------- Satz 2
 
 def test_gleicher_inhalt_wie_heute_ohne_frage(lage, haeuser):
