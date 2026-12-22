@@ -197,36 +197,13 @@ def glb_abdruck_nachtragen(p: dict, wurzel) -> bool:
     return True
 
 
-def bild_abdruecke_nachtragen(p: dict, wurzel) -> None:
-    """Schreibt zu jedem **eben vermerkten** Urteil die Prüfsumme der Bilddatei (A1369).
-
-    :func:`vermerke_bild` kennt den Ordner nicht und lässt darum nur eine Bestellung zurück
-    (``{"lauf": n, "vorher": …}``); :func:`speichere` löst sie hier ein. Ein Eintrag ohne
-    Bestellung bleibt, wie er ist: Ein fertiger Abdruck wird nie überschrieben, und eine ältere
-    Mappe bekommt keinen, denn niemand weiss, ob ihre Datei noch die beurteilte ist.
-
-    **Ein Treffer im Zwischenspeicher misst nicht neu.** Wurde die Datei seit dem Urteil
-    ausgetauscht, und der Lauf holte dasselbe Urteil aus dem Speicher, so gehört es weiter zur
-    alten Datei. Dann bleibt der alte Abdruck stehen.
-    """
-    wurzel, laeufe = Path(wurzel), p.get("laeufe") or []
-    for eintrag in p.get("bilder") or []:
-        offen = eintrag.get(BILD_ABDRUCK) if isinstance(eintrag, dict) else None
-        if not isinstance(offen, dict) or "lauf" not in offen:
-            continue
-        del eintrag[BILD_ABDRUCK]
-        try:
-            datei = (wurzel / eintrag["bild"]).resolve()
-            if not datei.is_relative_to(wurzel.resolve()):
-                continue
-            ab = fingerabdruck(datei, voll_bis_byte=sys.maxsize)
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if ab["summe"] is None:
-            continue
-        vorher, n = offen.get("vorher"), offen["lauf"]
-        aus_speicher = n < len(laeufe) and bool(laeufe[n].get("cache_treffer"))
-        eintrag[BILD_ABDRUCK] = vorher if vorher and aus_speicher else ab
+def bild_abdruck(pfad) -> dict | None:
+    """Der Fingerabdruck einer beurteilten Bilddatei, ganz gelesen, oder ``None`` (A1369)."""
+    try:
+        ab = fingerabdruck(pfad, voll_bis_byte=sys.maxsize)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return ab if ab["summe"] else None
 
 
 def bild_summe(eintrag) -> str | None:
@@ -958,7 +935,6 @@ def _speichere_gesperrt(projekt: dict, wurzel: Path, ziel: Path) -> Path:
     # ALTE MAPPEN BEKOMMEN IHREN ABDRUCK BEIM NAECHSTEN SPEICHERN (A0004) — nur, wenn keiner
     # da ist; ein vorhandener bleibt, sonst gaelte eine von Hand ersetzte glb ab hier als echt.
     glb_abdruck_nachtragen(projekt, wurzel)
-    bild_abdruecke_nachtragen(projekt, wurzel)
     gesaeubert, ersetzt = _saeubere_mappe(projekt, wurzel, ziel)
     gesaeubert["zuletzt_gespeichert"] = _jetzt()
     gesaeubert["regel3_ersetzt"] = ersetzt
@@ -1450,7 +1426,7 @@ def _zahl_oder_none(wert, name: str):
 def vermerke_bild(projekt: dict, *, bild: str, schicht: str, urteil=None,
                   basis: dict | None = None, herkunft: dict | None = None,
                   score=None, schwelle=None, entwurf: bool = False,
-                  variantengruppe: dict | None = None) -> dict:
+                  variantengruppe: dict | None = None, abdruck: dict | None = None) -> dict:
     """Ein erzeugtes Bild ins Projekt eintragen — **samt der Frage, ob es geprüft ist.**
 
     Args:
@@ -1473,6 +1449,8 @@ def vermerke_bild(projekt: dict, *, bild: str, schicht: str, urteil=None,
             Zeichen «Entwurf — nicht geprüft» von einem gewöhnlichen «nicht gemessen»
             unterscheiden kann, ohne einen Satz zu deuten. Ein Entwurf **mit** Urteil
             wird abgewiesen: Ein Entwurf ist nicht geprüft.
+        abdruck: :func:`bild_abdruck` der Datei, die beurteilt wurde, von der Prüfung, die sie las
+            (A1369). ``None`` bei einem Urteil ohne Abdruck, zum Beispiel aus einer älteren Mappe.
         variantengruppe: ``{id, art, nummer, von}`` für ein Bild aus einer Variantenreihe
             (Entscheid 32), sonst ``None``.
 
@@ -1574,15 +1552,10 @@ def vermerke_bild(projekt: dict, *, bild: str, schicht: str, urteil=None,
         "basis": dict(basis) if basis else None,
         "herkunft": dict(herkunft or {}),
     }
-    if urteil is not None:
-        # DAS URTEIL GEHÖRT ZU DIESER DATEI (A1369). Die Prüfsumme schreibt `speichere`, denn
-        # erst dort ist der Ordner bekannt (:func:`bild_abdruecke_nachtragen`). Stimmt das
-        # Urteil samt Zahl mit dem bisherigen überein, reist der bisherige Abdruck mit.
-        alt = projekt["bilder"][vorher] if vorher is not None else {}
-        gleich = all(alt.get(f) == eintrag[f] for f in ("geometrie_bestanden", "score", "schwelle"))
-        eintrag[BILD_ABDRUCK] = {
-            "lauf": len(projekt.get("laeufe") or []),
-            "vorher": alt[BILD_ABDRUCK] if gleich and bild_summe(alt) else None}
+    if urteil is not None and abdruck:
+        # DAS URTEIL GEHÖRT ZU DIESER DATEI (A1369). Kein Abdruck, keine Behauptung: Aus der Datei,
+        # die gerade da liegt, wird er nie gebildet, sie kann inzwischen eine andere sein.
+        eintrag[BILD_ABDRUCK] = dict(abdruck)
     if vorher is not None:
         # AN DERSELBEN STELLE, nicht hinten angehaengt. Die Reihenfolge einer
         # Bilderliste ist eine Auskunft — wer sie beim Neurechnen umstellt, nimmt sie ihr.
