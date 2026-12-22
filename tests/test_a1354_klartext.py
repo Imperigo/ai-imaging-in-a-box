@@ -135,15 +135,46 @@ def _stellvertreter(tmp_path, name, rumpf) -> str:
      " echo 'KeyError: 404872384' >&2; exit 1", "beschädigt"),
     ("echo '{\"error\": \"keine Geometrie im IFC\"}'; exit 1", "kein Bauteil"),
 ], ids=["Traceback", "Kopf", "leer"])
-def test_kaputte_ifc_in_der_knotenansicht(server_modul, mappe, tmp_path, monkeypatch, capsys,
+def test_kaputte_ifc_in_der_knotenansicht(server_modul, mappe, tmp_path, monkeypatch, caplog,
                                           rumpf, wort):
     monkeypatch.setenv("AIIMAGING_IFC_PYTHON", _stellvertreter(tmp_path, "ifcpython", rumpf))
     with _Flaeche(server_modul, mappe) as adresse:
         laden = _lade(adresse, IFC, "Neubau.ifc")
     assert laden["stand"] == "fehler"
-    _sauber(laden["satz"], "IFC", wort, "im CAD", "noch einmal aus")
-    assert "IFC→glb fehlgeschlagen" in capsys.readouterr().err
+    _sauber(laden["satz"], "IFC", wort, "im CAD neu ausgeben")
+    assert "IFC→glb fehlgeschlagen" in caplog.text
     assert not (mappe.parent / "Neubau").exists()
+
+
+@pytest.mark.parametrize("zeile, wort", [
+    ("OSError: [Errno 28] No space left on device", "Speicherplatz ist voll"),
+    ("PermissionError: [Errno 13] Permission denied: '/x/y.glb'", "keine Rechte"),
+    ("ModuleNotFoundError: No module named 'ifcopenshell'", "visbox --selbsttest"),
+    ("KeyError: 'Tuer'", "gescheitert"),
+], ids=["voll", "Rechte", "Paket fehlt", "Fehler im Umwandler"])
+@pytest.mark.parametrize("weg", ["Knoten", "Anlegen"])
+def test_eine_heile_ifc_heisst_nie_beschaedigt(server_modul, mappe, tmp_path, monkeypatch,
+                                               zeile, wort, weg):
+    """Gegenlesung F1: Dem Umwandler fehlt der Platz oder ein Paket. Wer dann «beschädigt» liest,
+    sucht den Fehler im CAD."""
+    monkeypatch.setenv("AIIMAGING_IFC_PYTHON", _stellvertreter(
+        tmp_path, "ifcpython", f'echo "{zeile}" >&2; exit 1'))
+    with _Flaeche(server_modul, mappe) as adresse:
+        if weg == "Knoten":
+            satz = _lade(adresse, IFC, "Neubau.ifc")["satz"]
+        else:
+            (tmp_path / "Neubau.ifc").write_bytes(IFC)
+            anfrage = urllib.request.Request(
+                adresse.rstrip("/") + "/api/anlegen", json.dumps(
+                    {"ordner": str(tmp_path / "Neu"), "modell": str(tmp_path / "Neubau.ifc")}
+                ).encode(), {"Content-Type": "application/json"})
+            with pytest.raises(urllib.error.HTTPError) as fehler:
+                urllib.request.urlopen(anfrage, timeout=30)
+            satz = json.load(fehler.value)["fehler"]
+    _sauber(satz.replace("./install-linux.sh", ""), wort, "Nächster Schritt")
+    assert "beschädigt" not in satz
+    if wort != "gescheitert":
+        assert "im CAD" not in satz, "an der Datei liegt es nicht"
 
 
 # --------------------------------------------------------------------- 4 und 6: beim Rechnen
@@ -245,6 +276,16 @@ def test_blender_scheitert(browser, server_modul, mappe, tmp_path, monkeypatch, 
     assert "Blender endete mit Code" in capsys.readouterr().err
 
 
+def test_blender_auf_voller_platte_heisst_nicht_rechne_noch_einmal(
+        browser, server_modul, mappe, tmp_path, monkeypatch):
+    monkeypatch.setenv("AIIMAGING_BLENDER", _stellvertreter(
+        tmp_path, "blender", "echo 'OSError: [Errno 28] No space left on device' >&2; exit 1"))
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse) as tab:
+        tab.klicke("#rechnen")
+        satz = _grund_des_laufs(tab)
+    _sauber(satz, "kein Platz mehr", "Schaffe Platz")
+
+
 def test_was_niemand_kennt_wird_nicht_verschluckt(server_modul):
     """Ein unvorhergesehener Fehler bleibt lesbar; ein leerer Satz hülfe niemandem."""
     for text in ("render: RuntimeError: CUDA out of memory", "In dieser Mappe läuft schon eine Rechnung",
@@ -302,3 +343,51 @@ def test_der_fehlende_prompt_ohne_python_wert(server_modul, tmp_path):
 
 def test_der_exportweg_aus_rhino_sagt_was_zu_waehlen_ist():
     _sauber(einlass.EXPORTWEG_RHINO, "Wähle vor dem Rechnen unter «Modell»", "«Z oben»", "«Y oben»")
+
+
+# --------------------------------------------------- Runde 2: das Protokoll und fremde Programme
+
+def test_ein_protokoll_das_nicht_schreiben_kann_reisst_nichts_mit(server_modul, mappe, monkeypatch):
+    """Geht die Ausgabe des Dienstes in eine Datei auf derselben vollen Platte, scheitert auch sie."""
+    class _VollePlatte:
+        def write(self, _text):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def flush(self):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    with _Flaeche(server_modul, mappe) as adresse:
+        _platte(monkeypatch, errno.ENOSPC, mappe)
+        monkeypatch.setattr(server_modul, "_zuletzt_protokolliert", None)
+        with monkeypatch.context() as m:
+            m.setattr(server_modul.sys, "stderr", _VollePlatte())
+            code, daten = _post(adresse, {"ordner": str(mappe), "einstellungen": {"seed": 3},
+                                          "gesehen": {}})
+    assert code == 500
+    _sauber(daten["fehler"], "nicht gespeichert", "kein Platz mehr")
+
+
+@pytest.mark.parametrize("ausfuehrbar", [None, False], ids=["fehlt", "nicht ausführbar"])
+def test_ein_blender_das_nicht_startet_ist_keine_datei_der_mappe(
+        browser, server_modul, mappe, tmp_path, monkeypatch, capsys, ausfuehrbar):
+    blender = tmp_path / "blender"
+    if ausfuehrbar is False:
+        blender.write_text("#!/bin/sh\n", encoding="utf-8")
+        blender.chmod(0o644)
+    monkeypatch.setenv("AIIMAGING_BLENDER", str(blender))
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse) as tab:
+        tab.klicke("#rechnen")
+        satz = _grund_des_laufs(tab)
+    _sauber(satz, "Blender", "visbox --selbsttest")
+    assert "Mappe" not in satz, satz
+    assert "[Errno" in capsys.readouterr().err
+
+
+def test_nur_was_in_der_mappe_liegt_heisst_datei_der_mappe(server_modul, mappe):
+    def satz(pfad, nummer=errno.ENOENT):
+        return server_modul.klartext(f"render: FileNotFoundError: [Errno {nummer}] x: '{pfad}'", mappe)
+    assert "Datei der Mappe" in satz(mappe / "laeufe" / "tiefe.exr")
+    for nummer in (errno.ENOENT, errno.EACCES):
+        fremd = _sauber(satz(mappe.parent / "haus.glb", nummer), "«haus.glb» ausserhalb der Mappe")
+        assert "Datei der Mappe" not in fremd and "Ordner der Mappe" not in fremd
+    assert "kein Platz mehr" in satz("/tmp/x", errno.ENOSPC), "voll ist voll, gleich wo"

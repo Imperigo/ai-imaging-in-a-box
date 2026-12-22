@@ -564,15 +564,13 @@ SATZ_NICHT_BESCHREIBBAR = ("In den Ordner der Mappe lässt sich nichts schreiben
                            "ändern darfst und ob er schreibgeschützt ist.")
 SATZ_DATEI_SONST = ("Eine Datei der Mappe liess sich nicht lesen oder schreiben. Prüfe, ob der Ordner "
                     "noch am selben Ort liegt, und versuche es noch einmal.")
-SATZ_IFC_DEFEKT = ("Die IFC-Datei ist beschädigt oder unvollständig und lässt sich nicht lesen. Gib sie "
-                   "im CAD noch einmal aus und lade sie dann neu.")
-SATZ_IFC_LEER = ("In dieser IFC-Datei steht kein Bauteil mit einer Form. Gib sie im CAD mit den "
-                 "3D-Körpern noch einmal aus und lade sie dann neu.")
 SATZ_BLENDER_GRAFIK = ("Blender kann hier nicht rechnen, weil auf diesem Rechner ein Teil der "
                        "Grafiktreiber fehlt. Richte Blender nach der Installationsanleitung ein und "
                        "prüfe es mit «visbox --selbsttest».")
 SATZ_BLENDER_ABSTURZ = ("Blender ist beim Rechnen abgebrochen. Rechne noch einmal. Geschieht es "
                         "wieder, prüfe Blender mit «visbox --selbsttest».")
+SATZ_BLENDER_START = ("Blender startet nicht: Das Programm fehlt am eingestellten Ort oder darf nicht "
+                      "ausgeführt werden. Prüfe es mit «visbox --selbsttest».")
 SATZ_PROMPT_FEHLT = ("prompt fehlt noch. Beschreibe im Feld «prompt», was entstehen soll: Material, "
                      "Licht und Stimmung.")
 
@@ -589,7 +587,10 @@ def _protokoll(text) -> None:
     global _zuletzt_protokolliert
     if text and text != _zuletzt_protokolliert:
         _zuletzt_protokolliert = text
-        print(f"  Protokoll: {text}", file=sys.stderr, flush=True)
+        try:
+            print(f"  Protokoll: {text}", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass                       # das Protokoll liegt auf derselben vollen Platte
 
 
 def satz_dateifehler(nummer: int | None) -> str:
@@ -605,7 +606,27 @@ def _diagnose(text: str) -> str:
     return "" if not zeile or _ROH.search(zeile) else zeile[:200].rstrip(".")
 
 
-def klartext(text: str | None) -> str | None:
+def _satz_zum_pfad(text: str, nummer: int, ordner) -> str:
+    """Der Satz zur Fehlernummer. Von der Mappe ist nur die Rede, wenn die Datei in ihr liegt."""
+    fund = re.search(r"\[Errno \d+\][^\n]*?: '([^'\n]+)'", text)
+    if nummer in _VOLL or not fund:
+        return satz_dateifehler(nummer)
+    pfad = Path(fund[1])
+    try:
+        blender = seams.finde_blender()
+    except seams.SeamError:
+        blender = None
+    if blender and pfad == Path(blender):
+        return SATZ_BLENDER_START
+    if ordner is None or not pfad.is_absolute() \
+            or pfad.resolve().is_relative_to(Path(ordner).resolve()):
+        return satz_dateifehler(nummer)
+    return (f"Die Datei «{pfad.name}» ausserhalb der Mappe liess sich nicht lesen oder schreiben. "
+            "Prüfe, ob sie noch am selben Ort liegt und du darauf zugreifen darfst, und versuche es "
+            "noch einmal.")
+
+
+def klartext(text: str | None, ordner=None) -> str | None:
     """Ein Grund aus Bibliothek oder Kette, so wie ihn ein Architekt liest.
 
     Übersetzt werden nur die bekannten Lagen; alles andere geht unverändert hinaus. Ein Fehler,
@@ -615,18 +636,14 @@ def klartext(text: str | None) -> str | None:
         return text
     satz = None
     nummer = re.search(r"\[Errno (\d+)\]", text)
-    if "IFC→glb fehlgeschlagen" in text:
-        diagnose = _diagnose(text)
-        satz = (SATZ_IFC_LEER if "keine Geometrie" in text else
-                f"Die IFC-Datei liess sich nicht umwandeln: {diagnose}. Gib sie im CAD noch einmal aus."
-                if diagnose and "parse" not in diagnose else SATZ_IFC_DEFEKT)
+    # DIE PLATTE ZUERST, auch wenn Blender sie meldet: Noch einmal zu rechnen hilft dann nicht.
+    # Verbindungen (Nummern ab 100) sind keine Dateien: Dafür passt keiner der Sätze.
+    if nummer and (int(nummer[1]) < 100 or int(nummer[1]) in _VOLL):
+        satz = _satz_zum_pfad(text, int(nummer[1]), ordner)
     elif "Blender endete mit Code" in text or "Blender schrieb keinen Report" in text:
         diagnose = _diagnose(text)
         satz = (SATZ_BLENDER_GRAFIK if re.search(r"lib(EGL|GL|X\w*)\b", text) else
                 f"Blender konnte nicht rechnen: {diagnose}." if diagnose else SATZ_BLENDER_ABSTURZ)
-    # VERBINDUNGEN (Nummern ab 100) sind keine Dateien: Dafür passt keiner der drei Sätze.
-    elif nummer and (int(nummer[1]) < 100 or int(nummer[1]) in _VOLL):
-        satz = satz_dateifehler(int(nummer[1]))
     if satz is None:
         return text
     _protokoll(text)
@@ -4082,14 +4099,14 @@ def _schritte_gesamt(ordner, einstellungen: dict, *, entwurf: bool = False):
     return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert > 0 else None
 
 
-def _gruende(laeufe) -> str | None:
+def _gruende(laeufe, ordner=None) -> str | None:
     """Warum Läufe scheiterten — jeder Grund **einmal**, in der Reihenfolge der Läufe.
 
     Eine volle Grafikkarte trifft meist alle Varianten einer Reihe; achtmal derselbe Satz
     läse sich wie acht Fehler. Verschiedene Gründe stehen alle da. ``None``: keiner.
     """
     return "; ".join(dict.fromkeys(
-        klartext(lauf["error"]) for lauf in laeufe if lauf.get("error"))) or None
+        klartext(lauf["error"], ordner) for lauf in laeufe if lauf.get("error"))) or None
 
 
 def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *,
@@ -4137,7 +4154,7 @@ def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *
             "status": kette.STATUS_FEHLER if rote and status == kette.STATUS_OK else status,
             "vermerkt": ergebnis["vermerkt"],
             "modell_stand": ergebnis["modell_stand"],
-            "error": _gruende([*rote, ergebnis["lauf"]]),
+            "error": _gruende([*rote, ergebnis["lauf"]], ordner),
             # ANGEHALTEN IST NICHT GESCHEITERT (Entscheid 31) — und nicht fertig. Dazu,
             # wie viele Varianten gar nicht erst begannen: Sie fehlen, und das soll man
             # sehen, statt eine Reihe von zwei fuer eine Reihe von drei zu halten.
@@ -4160,9 +4177,9 @@ def _rechne_im_hintergrund(ordner, trotz_aenderung: bool, einstellungen: dict, *
         # DIE FEHLER DER BIBLIOTHEK OHNE TYPNAMEN — sie sind fuer einen Menschen
         # geschrieben.
         fehler_fuer_den_stand = (_satz_der_kette(fehler) if isinstance(fehler, kette.KettenError)
-                                 else klartext(str(fehler)))
+                                 else klartext(str(fehler), ordner))
     except Exception as fehler:                    # noqa: BLE001 — siehe Docstring
-        fehler_fuer_den_stand = klartext(f"{type(fehler).__name__}: {fehler}")
+        fehler_fuer_den_stand = klartext(f"{type(fehler).__name__}: {fehler}", ordner)
     finally:
         render.gib_grafikspeicher_frei()           # wirft nie
         LAUFSTAND.beende(ergebnis=ergebnis_fuer_den_stand, fehler=fehler_fuer_den_stand)
