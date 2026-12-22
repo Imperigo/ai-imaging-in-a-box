@@ -1228,6 +1228,30 @@ def _je_text(wert, regel):
     return wert, 0
 
 
+def satz_kein_projekt(wurzel) -> str:
+    """Der Satz für einen Ordner ohne Mappe, mit seinem Namen und **ohne Pfad** (A1354)."""
+    return (f"Im Ordner «{Path(wurzel).name}» liegt kein Projekt, die Datei «{PROJEKTDATEI}» "
+            f"fehlt. Wurde die Mappe umbenannt oder verschoben, öffne sie an ihrem neuen Ort.")
+
+
+def satz_unlesbar(wurzel, fehler: BaseException | None = None) -> str:
+    """Der Satz für eine Projektdatei, die da ist und sich nicht lesen lässt (A1354).
+
+    Ein ``OSError`` heisst: Rechte oder Platte. Alles andere heisst: Der Inhalt ist beschädigt.
+    Dass die Bilder noch da sind, steht nur im Satz, wenn es nachgesehen ist.
+    """
+    wurzel = Path(wurzel)
+    if isinstance(fehler, OSError):
+        return (f"Die Projektdatei der Mappe «{wurzel.name}» lässt sich nicht lesen. Prüfe, ob du "
+                f"den Ordner öffnen darfst und ob das Laufwerk verbunden ist.")
+    bilder = any(p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") for p in wurzel.rglob("*"))
+    return (f"Die Projektdatei der Mappe «{wurzel.name}» ist beschädigt. "
+            + ("Deine Bilder liegen noch im Ordner der Mappe, geändert wurde nichts. " if bilder
+               else "Geändert wurde nichts. ")
+            + f"Hole die Datei «{PROJEKTDATEI}» aus einer Sicherung zurück, oder lege aus deinem "
+              f"Modell eine neue Mappe an.")
+
+
 def oeffne(wurzel) -> dict:
     """Ein Projekt öffnen — **und sagen, ob das Modell noch dasselbe ist.**
 
@@ -1252,15 +1276,14 @@ def oeffne(wurzel) -> dict:
     wurzel = Path(wurzel)
     pfad = wurzel / PROJEKTDATEI
     if not pfad.exists():
-        raise ProjektError(
-            f"In {wurzel} liegt kein Projekt ({PROJEKTDATEI} fehlt). Ein neues legt "
-            f"`neu()` an.")
+        raise ProjektError(satz_kein_projekt(wurzel))
     try:
         projekt = json.loads(pfad.read_text(encoding="utf-8"))
     except (OSError, ValueError) as fehler:
-        raise ProjektError(
-            f"Die Projektdatei liess sich nicht lesen: {fehler}. Sie ist Text — ein Blick "
-            f"hinein zeigt meist, an welcher Stelle sie abgebrochen ist.") from fehler
+        # WAS PYTHON DAZU SAGT, haengt als Ursache daran; der Server schreibt es ins Protokoll.
+        raise ProjektError(satz_unlesbar(wurzel, fehler)) from fehler
+    if not isinstance(projekt, dict):
+        raise ProjektError(satz_unlesbar(wurzel))
 
     if not isinstance(projekt, dict) or projekt.get("schema") != SCHEMA:
         raise ProjektError(
