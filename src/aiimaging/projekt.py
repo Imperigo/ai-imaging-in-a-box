@@ -60,6 +60,7 @@ keine GPU, kein Netz.
 """
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import logging
@@ -365,6 +366,40 @@ def _modellstand(gespeichert: dict, jetzt: dict, angabe=None) -> tuple[str, str]
             "gerechnet und nichts verworfen. Was bisher gemessen wurde, gehört zum alten "
             "Stand — und gilt dafür weiter. Wer den neuen Stand beurteilt haben will, "
             "rechnet neu; wer den alten vergleichen will, hat ihn noch.")
+
+
+#: So heisst beim Ersetzen, was am Ort der neuen glb lag, bis gespeichert ist. Dahinter stehen die
+#: Nummer seiner Fassung und das Zeichen der Laufsperre, unter der ersetzt wird:
+#: ``.modell-vorig-f2-0a1b2c3d.glb`` (:func:`arbeitsgang.ersetze_modell`, A1445).
+VORIGE_GLB = ".modell-vorig"
+
+
+def _ersetzen_brach_ab(projekt: dict, wurzel: Path) -> bool:
+    """Liegt am Ort der glb eine neue, die nie gespeichert wurde? (A1445)
+
+    Dann wartet die alte daneben, mit der Nummer der Fassung, die noch in der Mappe steht. Ein
+    Rest allein genügt nicht: Ist die glb der Mappe dieselbe, fehlt ihr nichts. Und ein Ersetzen,
+    das gerade läuft, ist nicht abgebrochen: Es hält noch die Laufsperre, deren Zeichen im Namen steht.
+    """
+    glb = (projekt.get("import") or {}).get("glb")
+    try:
+        reste = list(wurzel.glob(f"{VORIGE_GLB}-f{modellfassung(projekt)}*.glb")) if glb else []
+        reste = [r for r in reste if re.fullmatch(r"-f\d+(-[0-9a-f]+)?\.glb", r.name[len(VORIGE_GLB):])]
+        if not reste:
+            return False
+        glb, ziel = loese_pfad(glb, wurzel), wurzel / "modell.glb"
+        if glb.name != ziel.name or glb.parent.resolve() != ziel.parent.resolve():
+            return False
+        filecmp.clear_cache()
+        if ziel.is_file() and any(filecmp.cmp(rest, ziel, shallow=False) for rest in reste):
+            return False
+        from aiimaging.arbeitsgang import ersetzen_laeuft                 # noqa: PLC0415
+        # ZULETZT NOCH EINMAL NACHSEHEN: Wer inzwischen fertig wurde, hat zuerst den Rest geräumt
+        # und dann die Sperre.
+        return not any(ersetzen_laeuft(wurzel, rest) for rest in reste) and any(
+            rest.is_file() for rest in reste)
+    except OSError:
+        return False
 
 
 def pfad_fuer_die_mappe(pfad, wurzel) -> str:
@@ -1295,6 +1330,11 @@ def oeffne(wurzel) -> dict:
     stand, grund = _modellstand(modell.get("abdruck") or {},
                                 fingerabdruck(loese_pfad(modell.get("pfad"), wurzel)),
                                 modell.get("pfad"))
+    if stand != MODELL_FEHLT and _ersetzen_brach_ab(projekt, wurzel):
+        stand, grund = MODELL_VERAENDERT, (
+            "Das letzte Ersetzen des Modells ist abgebrochen, bevor es gespeichert war. Bitte die "
+            "neue Datei noch einmal laden, oder die bisherige, um bei ihr zu bleiben. Bilder und "
+            "Skizzen bleiben und gehören weiter zur bisherigen Fassung.")
     return {"projekt": projekt, "modell_stand": stand, "modell_grund": grund, "pfad": pfad}
 
 
