@@ -68,6 +68,18 @@
   .nurvorlesen { position: absolute; width: 1px; height: 1px; overflow: hidden;
                  clip-path: inset(50%); white-space: nowrap; }
   .satz { color: var(--leise); font-size: 13px; margin-top: 4px; }
+  /* DIE LEISTE UEBER DER TAFEL BRICHT UM (A1483): In einer Zeile machte sie die Seite am Telefon
+     so breit, dass Tafel und Knoepfe nur mit waagrechtem Rollen zu erreichen waren. */
+  #skizzenblock .knopfzeile { flex-wrap: wrap; }
+  #unterlage { max-width: calc(100vw - 76px); }
+  /* DIE FRAGE VOR DEM VERLUST (A1483). Drei grosse Knoepfe untereinander: mit dem Finger zu
+     treffen, und auch am Telefon ohne waagrechtes Rollen. */
+  #strichfrage { width: min(420px, calc(100vw - 32px)); padding: 18px; border-radius: 8px;
+                 background: var(--feld); color: var(--schrift); border: 1px solid var(--leise); }
+  #strichfrage::backdrop { background: #000; opacity: .6; }
+  #strichfrage p { margin: 0 0 12px; overflow-wrap: anywhere; }
+  #strichfrage button { display: block; width: 100%; min-height: 44px; margin-top: 8px; }
+  #strichfrage button:focus { outline: 2px solid var(--schrift); outline-offset: 2px; }
   /* DER GRUND EINES LAUFS kommt aus der Bibliothek und kann lange Wörter tragen (A1195). */
   #laufsatz { overflow-wrap: anywhere; }
 
@@ -463,6 +475,13 @@
       <div id="stiftlage" class="satz">Noch kein Strich gezeichnet.</div>
       <div id="skizzen" class="leise">—</div>
     </div>
+    <dialog id="strichfrage" aria-labelledby="strichfragetext">
+      <p id="strichfragetext">Deine Striche liegen noch nicht in der Mappe. Beim Wechseln gehen sie verloren.</p>
+      <p id="strichfragegrund" class="meldung" role="alert" hidden></p>
+      <button id="frageAblegen" type="button">In die Mappe legen und wechseln</button>
+      <button id="frageVerwerfen" type="button">Verwerfen und wechseln</button>
+      <button id="frageBleiben" type="button" autofocus>Hier bleiben</button>
+    </dialog>
   </section>
 
   <section style="grid-column: 1 / -1">
@@ -1518,9 +1537,13 @@ function zeigeRechnen() {
 }
 
 /** «Öffnen» (Knopf und Eingabetaste): erst ein gelungenes Laden macht das Feld zur Mappe. */
-function oeffnen() {
+async function oeffnen() {
+  const ordner = $("ordner").value.trim();
+  // EINE ANDERE MAPPE LEERT DIE TAFEL; dieselbe noch einmal zu oeffnen nicht (A1483).
+  if (ordner !== zielMappe() && !await stricheFragen()) return;
   berichtMappe = null;            // gelingt es, gilt der alte Satz neben dem Bericht nicht mehr
-  return laden($("ordner").value.trim());
+  tafel.wechselt = ordner !== zielMappe();
+  try { await laden(ordner); } finally { tafel.wechselt = false; }
 }
 
 /** Die Mappe laden und zeigen. Ohne Angabe die offene (neu laden nach einer Aenderung),
@@ -2253,6 +2276,8 @@ const tafel = {
   neuerStrich: false,
   /** Der Weg des Bildes, das gerade unter der Tafel liegt — `null`, solange keines. */
   unterlagenWeg: null,
+  /** Sein Name, wie er in der Auswahl steht. */
+  unterlagenName: null,
   /** Breite und Hoehe je Bild der Mappe, vom Server aus der Datei gelesen (A1432). */
   masse: {},
   /** Die Uhr, nach der am Platz des Bildes steht, dass es noch laedt. */
@@ -2260,6 +2285,14 @@ const tafel = {
   /** Ob das Laden dieses Bildes gescheitert ist (`error`). Dann gilt der Weg als nicht
    *  gelegt, und derselbe Name wird beim naechsten Laden der Mappe neu versucht. */
   unterlageFehlt: false,
+  /** Ob gerade gewechselt wird und dafuer schon gefragt wurde: Bis es fertig ist, kein neuer
+   *  Strich, er ginge ungefragt verloren (A1483). */
+  wechselt: false,
+  /** Ob der Architekt die Seite trotz seiner Striche verlassen will; dann fragt der Browser
+   *  nicht ein zweites Mal. */
+  geht: false,
+  /** Ob Enter in der Frage neu gedrueckt wurde, siehe dort. */
+  enterNeu: false,
   /** Was das Geraet bisher wirklich gemeldet hat — fuer die Zeile unter der Flaeche.
    *  Das ist die einzige Messung, die diese Seite selbst vornimmt, und sie misst das
    *  GERAET, nicht die Zeichnung: Ohne sie weiss niemand, ob der Stift ankommt. */
@@ -2314,7 +2347,7 @@ function aufTafel(e) {
 }
 
 function zeichenStart(e) {
-  if (!$("tafel").width) return;
+  if (!$("tafel").width || tafel.wechselt) return;
   // JEDER NEUE STRICH IST EINE NEUE ZEICHNUNG — und bekommt beim Ablegen einen neuen
   // Schluessel (Befund der Durchsicht D-SERVER, 22.09.2026). Bis dahin galt der Schluessel
   // bis zum Leeren der Tafel: Kam die erste Sendung an und die Antwort nicht, und wurde
@@ -2424,6 +2457,60 @@ function tafelVergessen() {
   zeigeStiftlage();
 }
 
+/** Ob etwas auf der Tafel steht, das nicht in der Mappe liegt. `gezeichnet` allein genuegt
+ *  nicht: Wer alles wieder ausradiert hat, hat nichts zu verlieren und wird nicht gefragt. */
+function stricheOffen() {
+  const t = $("tafel");
+  if (!tafel.gezeichnet || !t.width || !t.height) return false;
+  let bild;
+  try {
+    bild = t.getContext("2d").getImageData(0, 0, t.width, t.height);
+  } catch (f) { return true; }                     // nicht zu lesen: lieber einmal zu viel fragen
+  const punkte = bild ? bild.data : [];
+  for (let i = 3; i < punkte.length; i += 4) if (punkte[i]) return true;
+  return false;
+}
+
+/** Vor jedem Schritt, der die Tafel leert: Darf gewechselt werden? (A1483)
+ *
+ *  Verworfen wird hier NICHTS. Das tut erst der Wechsel selbst: Laesst sich die andere Mappe
+ *  nicht oeffnen, stehen die Striche noch da. Esc und Enter heissen «Hier bleiben»; dort steht
+ *  der Fokus. */
+function stricheFragen() {
+  if (!stricheOffen()) return Promise.resolve(true);
+  const frage = $("strichfrage");
+  if (frage.open) return Promise.resolve(false);
+  const grund = $("strichfragegrund");
+  const sperre = (an) => { $("frageAblegen").disabled = $("frageVerwerfen").disabled = an; };
+  grund.hidden = true;
+  sperre(false);
+  return new Promise((fertig) => {
+    let darf = false;
+    // `close` kommt verzoegert: Das der VORIGEN Frage kann erst eintreffen, wenn diese schon
+    // offen ist, und beantwortet sie nicht.
+    frage.onclose = () => { if (!frage.open) fertig(darf); };
+    $("frageBleiben").onclick = () => frage.close();
+    $("frageVerwerfen").onclick = () => { darf = true; frage.close(); };
+    $("frageAblegen").onclick = async () => {
+      sperre(true);
+      const fehler = await skizzeAblegen();
+      if (!frage.open) return;                     // inzwischen «Hier bleiben» gewaehlt
+      // GESCHEITERT: Die Tafel bleibt, die Frage auch, und der Grund steht dabei.
+      if (fehler) {
+        grund.textContent = "Nicht abgelegt, deine Striche stehen noch da. " + fehler;
+        grund.hidden = false;
+        sperre(false);
+        $("frageBleiben").focus();
+        return;
+      }
+      darf = true;
+      frage.close();
+    };
+    tafel.enterNeu = false;
+    frage.showModal();
+  });
+}
+
 /** Ein Schluessel gegen Doppelsendung: 32 Zeichen aus dem Zufall des Browsers.
  *
  *  `crypto.getRandomValues` und nicht `crypto.randomUUID`: Das zweite gibt es nur auf
@@ -2436,11 +2523,20 @@ function neuerSchluessel() {
 
 function zeigeSkizzenteil(d) {
   const hat = (d.bilder || []).filter(bildDa);
+  // EIN BILD, AUF DEM STRICHE LIEGEN, VERSCHWINDET NICHT VON SELBST (A1483). `laden` ruft
+  // hierher auch ohne den Architekten, etwa am Ende eines Laufs: Fehlt das Bild dann in der
+  // Mappe, bleibt es als Unterlage stehen, bis er selbst wechselt.
+  const liegt = $("unterlage").value;
+  if (liegt && bildweg(zielMappe(), liegt) === tafel.unterlagenWeg
+      && !hat.some((b) => b.bild === liegt) && stricheOffen()) hat.push({bild: liegt});
   $("skizzenlage").hidden = hat.length > 0;
   $("skizzenblock").hidden = hat.length === 0;
   if (!hat.length) {
     $("skizzenlage").textContent =
       "Gezeichnet wird auf ein vorhandenes Bild — in diesem Projekt liegt noch keines.";
+    // DIE TAFEL IST DANN VERBORGEN UND LEER, sonst laegen Striche der vorigen Mappe darauf.
+    tafelLeeren();
+    tafel.unterlagenWeg = null;
     return;
   }
 
@@ -2663,6 +2759,18 @@ function zeigeLadesatz(l) {
   ziel.textContent = (laeuft ? `«${l.datei}»: ` : "") + l.satz;
 }
 
+/** Der Architekt waehlt ein anderes Bild: zuerst fragen, dann wechseln (A1483). */
+async function unterlageGewaehlt() {
+  const wahl = $("unterlage"), neu = wahl.value, alt = tafel.unterlagenName;
+  if (neu !== alt && stricheOffen()) {
+    // BIS ZUR ANTWORT GILT DAS ALTE BILD: Beim Ablegen gehoeren die Striche zu ihm.
+    wahl.value = alt;
+    if (!await stricheFragen()) return;
+    wahl.value = neu;
+  }
+  unterlageWechseln();
+}
+
 function unterlageWechseln() {
   const name = $("unterlage").value;
   if (!name) return;
@@ -2684,6 +2792,7 @@ function unterlageWechseln() {
   // tafelGroesse sie trotzdem — die Probe faehrt nur gleich grosse Bilder (23.09.2026).
   if (tafel.unterlagenWeg !== null && weg !== tafel.unterlagenWeg) tafelLeeren();
   tafel.unterlagenWeg = weg;
+  tafel.unterlagenName = name;
   tafel.unterlageFehlt = false;
   unterlagenPlatz(...(tafel.masse[name] || []));
   unterlagenSatz("");                                  // er galt dem vorigen Bild
@@ -2713,8 +2822,9 @@ function unterlageFehlt() {
   $("stand").append(unterlagenHinweis);
 }
 
+/** Die Zeichnung in die Mappe legen. Gibt den Grund zurueck, wenn es nicht gelang. */
 async function skizzeAblegen() {
-  if (!tafel.gezeichnet) { $("stand").textContent = "Es ist nichts gezeichnet."; return; }
+  if (!tafel.gezeichnet) { $("stand").textContent = "Es ist nichts gezeichnet."; return ""; }
   const daten = $("tafel").toDataURL("image/png").split(",")[1];
   // DERSELBE SCHLUESSEL, BIS DIE ZEICHNUNG ANGEKOMMEN IST: Ein zweiter Klick auf «In die
   // Mappe legen», waehrend der erste noch unterwegs ist, legt keine zweite Datei an —
@@ -2737,15 +2847,34 @@ async function skizzeAblegen() {
     // abgelegt und NICHT gerechnet wurde — eine Bestellung, die angenommen und nicht
     // ausgeliefert wird, ist schlimmer als eine abgelehnte.
     $("stand").textContent = d.fehler ? d.fehler : (d.skizze + " — " + d.hinweis);
-    if (!d.fehler) { tafelAbgelegt(zuege, bis, schluessel); await laden(); }
+    if (d.fehler) return d.fehler;
+    // NUR WEGNEHMEN, WAS ANGEKOMMEN IST (A1353, A1483): Wer waehrend des Ablegens weiterzeichnet,
+    // behaelt genau das Neue, und danach fragt der Wechsel noch einmal.
+    tafelAbgelegt(zuege, bis, schluessel);
+    await laden();
+    return "";
   } catch (f) {
-    $("stand").textContent = "Die Zeichnung liess sich nicht ablegen: " + f;
+    return $("stand").textContent = "Die Zeichnung liess sich nicht ablegen: " + f;
   }
+}
+
+// SCHLIESSEN UND NEULADEN kann nur der Browser aufhalten, mit seinem eigenen Satz.
+globalThis.onbeforeunload = (e) => { if (!tafel.geht && stricheOffen()) e.preventDefault(); };
+globalThis.onpageshow = () => { tafel.geht = false; };
+// DAS ENTER, DAS DIE FRAGE AUSLOESTE, BEANTWORTET SIE NICHT: Der Browser liefert denselben
+// Tastendruck noch an den Knopf, der inzwischen den Fokus hat. Es zaehlt erst ein Druck, der in
+// der Frage beginnt; eine gehaltene Taste auch nicht.
+for (const art of ["keydown", "keypress"]) {
+  $("strichfrage").addEventListener(art, (e) => {
+    if (e.key !== "Enter") return;
+    if (art === "keydown" && !e.repeat) tafel.enterNeu = true;
+    else if (e.repeat || !tafel.enterNeu) e.preventDefault();
+  }, true);
 }
 
 $("unterlagenbild").addEventListener("load", tafelGroesse);
 $("unterlagenbild").addEventListener("error", unterlageFehlt);
-$("unterlage").addEventListener("change", unterlageWechseln);
+$("unterlage").addEventListener("change", unterlageGewaehlt);
 $("tafel").addEventListener("pointerdown", zeichenStart);
 $("tafel").addEventListener("pointermove", zeichenZug);
 $("tafel").addEventListener("pointerup", zeichenEnde);
@@ -2782,9 +2911,18 @@ $("berichtladen").addEventListener("click", berichtLaden);
 // DIE KNOTENANSICHT OEFFNET DIE MAPPE, DIE HIER OFFEN IST — nicht die vom Start und nicht
 // die, die erst im Feld steht (A0831). Ohne offene Mappe bleibt es bei der Mappe, mit der
 // der Server gestartet wurde.
-$("knoten").addEventListener("click", (e) => {
+$("knoten").addEventListener("click", async (e) => {
   const ordner = zielMappe();
-  if (ordner) { e.preventDefault(); location.href = "/knoten/?ordner=" + encodeURIComponent(ordner); }
+  // DORT LAEDT MAN EIN NEUES MODELL, und die Tafel bleibt zurueck: zuerst fragen (A1483).
+  const offen = stricheOffen();
+  if (ordner || offen) e.preventDefault();
+  if (offen) {
+    if (!await stricheFragen()) return;
+    tafel.geht = true;
+  }
+  if (ordner || offen) {
+    location.href = "/knoten/" + (ordner ? "?ordner=" + encodeURIComponent(ordner) : "");
+  }
 });
 $("ordner").addEventListener("keydown", (e) => { if (e.key === "Enter") oeffnen(); });
 $("ordner").addEventListener("input", zeigeOrdnerhinweis);
