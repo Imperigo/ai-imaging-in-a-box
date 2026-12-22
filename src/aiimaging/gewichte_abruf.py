@@ -22,8 +22,12 @@ vorher die Lizenz (O-20261222-02). Darum gilt hier:
   ``….teil``. Erst wenn alle Dateien eines Gewichts ihre Prüfsumme bestanden haben, kommt sein Ordner
   in einem Schritt an seinen Platz. Ein Abbruch lässt dort nichts zurück.
 * **Ein Durchgang.** Die Prüfsumme entsteht beim Laden; 33 GB werden nicht ein zweites Mal gelesen.
-
-Ein abgebrochenes Gewicht beginnt beim nächsten Mal von vorne; die Wiederaufnahme ist A1202.
+* **Abgebrochen heisst nicht verloren** (A1202). Was geladen war, bleibt in der Werkstatt und zählt
+  nirgends als Gewicht. Der nächste Lauf verlangt nur den Rest. Neben ``….teil`` steht in ``….stand``,
+  für welche Prüfsumme das Stück gilt und bis wohin es sicher auf der Platte liegt; was darüber
+  hinausgeht (Stromausfall), wird abgeschnitten. Beim Fortsetzen rechnet die Visbox alles, was schon da
+  ist, noch einmal nach: Einem Rest von gestern wird nicht geglaubt. Passt er nicht, beginnt die Datei
+  einmal von vorne.
 
 Ausgang: 0 fertig oder nichts gewünscht; 2 abgewiesen, bevor etwas geladen wurde; 3 mindestens ein
 Gewicht nicht geholt (Satz je Gewicht); 130 abgebrochen.
@@ -37,6 +41,7 @@ import hashlib
 import http.client
 import os
 import re
+import select
 import shutil
 import signal
 import ssl
@@ -66,6 +71,9 @@ QWEN_NICHT_RECHENBAR = ("     Wichtig: Das Linux-Paket der Visbox kann mit Qwen-
                         "nützen dort erst mit einer neueren Visbox; bis dahin belegen sie nur Platz.\n")
 
 WERKSTATT = ".abruf-teil"
+#: So oft kommt Geladenes sicher auf die Platte, und so viel muss von einem Gewicht mindestens da sein,
+#: damit es nach einem Abbruch liegen bleibt. Weniger ist in Sekunden wieder geholt.
+STUECK = 64 << 20
 BLOCK = 1 << 20
 FRIST_S = 60.0
 #: Bleibt nach dem Laden mindestens frei, damit der Rechner nicht an einer vollen Platte steht.
@@ -544,6 +552,10 @@ def _oeffner(netz: Netz) -> urllib.request.OpenerDirector:
     return o
 
 
+def _proxy_eingetragen() -> bool:
+    return any(k in urllib.request.getproxies() for k in ("https", "all"))
+
+
 def _satz_zum_fehler(e: Exception) -> Fehler:
     """Aus einer technischen Ausnahme ein Satz mit nächstem Schritt."""
     if isinstance(e, urllib.error.HTTPError):
@@ -570,6 +582,11 @@ def _satz_zum_fehler(e: Exception) -> Fehler:
                       "eingerichteter Datenträger). Nächster Schritt: den Modellordner auf ein anderes Laufwerk legen.")
     if nummer in (errno.EACCES, errno.EPERM, errno.EROFS, errno.EIO, errno.ENOENT, errno.ENOTDIR):
         return Fehler(ORDNER_GESPERRT)
+    if _proxy_eingetragen():       # Büronetz: «sobald das Internet geht» schickte den Nutzer in die Irre (H4)
+        return Fehler("Die Verbindung zur Quelle kam nicht zustande oder brach ab. Auf diesem Rechner ist ein Proxy "
+                      "eingetragen; der Abruf benutzt ihn nicht, er braucht einen direkten Weg ins Internet. "
+                      "Nächster Schritt: denselben Befehl in einem Netz ohne Proxy starten oder die Person fragen, "
+                      "die das Netz betreut.")
     return Fehler(f"Die Verbindung zur Quelle kam nicht zustande oder brach ab. {NEU_STARTEN}, sobald das "
                   "Internet wieder geht.")
 
@@ -581,39 +598,193 @@ def pfad_ok(pfad: str) -> bool:
     return all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", t) for t in pfad.split("/"))
 
 
-def _lade_datei(url: str, d: Datei, ziel: Path, op, geladen) -> None:
-    """Eine Datei nach ``<ziel>.teil`` laden, dabei prüfen, dann umbenennen. ``geladen(n)`` zählt mit."""
-    ziel.parent.mkdir(parents=True, exist_ok=True)
-    teil = ziel.with_name(ziel.name + ".teil")
-    summe, stand = hashlib.sha256(), 0
-    anfrage = urllib.request.Request(url, headers={"User-Agent": "visbox-gewichte/1"})
-    with op.open(anfrage, timeout=FRIST_S) as q, open(teil, "wb") as o:
-        if q.status != 200:        # etwa 206: ein Stück statt der ganzen Datei
-            raise Fehler(f"Die Quelle antwortet gerade nicht wie erwartet (Antwort {q.status}). {NEU_STARTEN}.")
-        # Nie mehr als ein Byte über die erwartete Grösse: Eine falsche Antwort füllt nicht die Platte.
-        while block := q.read(min(BLOCK, d.groesse - stand + 1)):
-            stand += len(block)
-            if stand > d.groesse:
-                raise Fehler("Die Datei der Quelle ist grösser als erwartet, das Laden wurde angehalten. Nächster "
-                             "Schritt: nichts davon verwenden und diesen Satz melden.", weiter=True)
+class _VonVorne(Exception):
+    """Das angefangene Stück passt nicht zur Quelle; der Text sagt warum."""
+
+
+def _teil(ziel: Path) -> Path:
+    return ziel.with_name(ziel.name + ".teil")
+
+
+def _standdatei(ziel: Path) -> Path:
+    return ziel.with_name(ziel.name + ".stand")
+
+
+def _stand_lesen(ziel: Path, d: Datei) -> int:
+    """Bis wohin ``<ziel>.teil`` gilt. 0, wenn der Stand fehlt, unlesbar ist oder zu einer anderen Datei gehört."""
+    try:
+        if not _teil(ziel).is_file():
+            return 0
+        with open(_standdatei(ziel), encoding="ascii") as f:
+            m = re.fullmatch(r"([0-9a-f]{64}) ([0-9]{1,15})\n", f.read(100))
+        if m and m[1] == d.sha256 and int(m[2]) <= min(d.groesse, _teil(ziel).stat().st_size):
+            return int(m[2])
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def _stand_schreiben(ziel: Path, d: Datei, o, stand: int) -> None:
+    """Erst die Daten sicher auf die Platte, dann der Stand: Er verspricht nie mehr, als dort liegt."""
+    o.flush()
+    os.fsync(o.fileno())
+    neu = _standdatei(ziel).with_name(ziel.name + ".stand-neu")
+    with open(neu, "w", encoding="ascii") as f:
+        f.write(f"{d.sha256} {stand}\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(neu, _standdatei(ziel))
+
+
+def _einlesen(ort: Path, menge: int, geladen):
+    """Die Prüfsumme über die ersten ``menge`` Bytes von ``ort``; ``geladen(n)`` zählt mit."""
+    summe, offen = hashlib.sha256(), menge
+    with contextlib.suppress(OSError), open(ort, "rb") as f:     # unlesbare Stelle: gleich wie zu kurz
+        while offen and (block := f.read(min(BLOCK, offen))):
             summe.update(block)
-            o.write(block)
+            offen -= len(block)
             geladen(len(block))
-        if stand < d.groesse:
-            raise ConnectionError("zu kurz")
-        if summe.hexdigest() != d.sha256:
-            raise Fehler("Die Prüfsumme stimmt nicht: Was angekommen ist, ist nicht die geprüfte Datei. Sie wurde "
-                         f"nicht übernommen. {NEU_STARTEN}. Stimmt die Prüfsumme auch dann nicht, hat die Quelle "
-                         "die Datei geändert; dann diesen Satz melden.", weiter=True)
-        # Vor dem Umbenennen wirklich auf die Platte: Sonst stünde nach einem Stromausfall unter dem
-        # fertigen Namen eine Datei mit Lücken.
-        o.flush()
-        os.fsync(o.fileno())
+    if offen:
+        raise _VonVorne("Ein Teil davon liess sich nicht mehr lesen.")
+    return summe
+
+
+def _lade_datei(url: str, d: Datei, ziel: Path, op, geladen, sag) -> None:
+    """Eine Datei holen oder fortsetzen, prüfen, dann umbenennen.
+
+    Passt das angefangene Stück nicht, beginnt die Datei genau einmal von vorne; ein zweiter Fehler
+    liegt dann an der Quelle und nicht am Rest von gestern."""
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    stand = 0
+    for versuch in (1, 2):
+        gezaehlt = [0]
+
+        def zaehle(n):
+            gezaehlt[0] += n
+            geladen(n)
+        try:
+            if versuch == 1 and _fertig(ziel, d):          # geprüft in einem früheren Lauf, jetzt noch einmal
+                if _einlesen(ziel, d.groesse, zaehle).hexdigest() == d.sha256:
+                    return
+                raise _VonVorne("Die Datei hat sich seither verändert.")
+            stand = _stand_lesen(ziel, d) if versuch == 1 else 0
+            _lade_ab(url, d, ziel, stand, op, zaehle)
+            return
+        except _VonVorne as e:
+            sag(f"  {ziel.name}: Das Angefangene lässt sich nicht fortsetzen. {e} Diese Datei beginnt von vorne.")
+            geladen(-gezaehlt[0])
+            for p in (ziel, _teil(ziel), _standdatei(ziel)):
+                p.unlink(missing_ok=True)
+    raise AssertionError("ohne angefangenes Stück gibt es kein «von vorne»")
+
+
+def _lade_ab(url: str, d: Datei, ziel: Path, stand: int, op, geladen) -> None:
+    """``<ziel>.teil`` ab ``stand`` füllen. Bricht es ab, sagt ``….stand``, bis wohin es gilt."""
+    teil, fortgesetzt, ab = _teil(ziel), stand > 0, stand
+    summe = _einlesen(teil, stand, geladen) if fortgesetzt else hashlib.sha256()
+    kopf = {"User-Agent": "visbox-gewichte/1"}
+    if fortgesetzt:
+        kopf["Range"] = f"bytes={stand}-"
+    if not fortgesetzt:
+        _standdatei(ziel).unlink(missing_ok=True)
+    with open(teil, "r+b" if fortgesetzt else "wb") as o:
+        o.truncate(stand)          # was nach dem gesicherten Stand kam, gilt nicht
+        o.seek(stand)
+        gesichert = stand
+        try:
+            if stand < d.groesse:  # sonst fehlte nur noch die Prüfung
+                with _oeffne(op, urllib.request.Request(url, headers=kopf), fortgesetzt) as q:
+                    if fortgesetzt:
+                        _pruefe_bereich(q, ab, d)
+                    elif q.status != 200:    # etwa 206: ein Stück statt der ganzen Datei
+                        raise Fehler(f"Die Quelle antwortet gerade nicht wie erwartet (Antwort {q.status}). "
+                                     f"{NEU_STARTEN}.")
+                    # Nie mehr als ein Byte über die erwartete Grösse: Eine falsche Antwort füllt nicht die Platte.
+                    while block := q.read(min(BLOCK, d.groesse - stand + 1)):
+                        if stand + len(block) > d.groesse:
+                            _standdatei(ziel).unlink(missing_ok=True)
+                            raise Fehler("Die Datei der Quelle ist grösser als erwartet, das Laden wurde angehalten. "
+                                         "Nächster Schritt: nichts davon verwenden und diesen Satz melden.",
+                                         weiter=True)
+                        o.write(block)
+                        summe.update(block)
+                        stand += len(block)
+                        geladen(len(block))
+                        if stand - gesichert >= STUECK:
+                            _stand_schreiben(ziel, d, o, stand)
+                            gesichert = stand
+                if stand < d.groesse:
+                    raise ConnectionError("zu kurz")
+            # Vor dem Umbenennen wirklich auf die Platte: Sonst stünde nach einem Stromausfall unter dem
+            # fertigen Namen eine Datei mit Lücken.
+            o.flush()
+            os.fsync(o.fileno())
+        except (_VonVorne, Fehler):
+            raise
+        except BaseException:      # Netz weg, Platte voll, Strg+C: festhalten, was da ist
+            with contextlib.suppress(OSError):
+                if stand > gesichert:
+                    _stand_schreiben(ziel, d, o, stand)
+            raise
+    if summe.hexdigest() != d.sha256:
+        if fortgesetzt:
+            raise _VonVorne("Die Prüfsumme passt nicht zusammen.")
+        for p in (teil, _standdatei(ziel)):
+            p.unlink(missing_ok=True)
+        raise Fehler("Die Prüfsumme stimmt nicht: Was angekommen ist, ist nicht die geprüfte Datei. Sie wurde "
+                     f"nicht übernommen. {NEU_STARTEN}. Stimmt die Prüfsumme auch dann nicht, hat die Quelle "
+                     "die Datei geändert; dann diesen Satz melden.", weiter=True)
     os.replace(teil, ziel)
+    _standdatei(ziel).unlink(missing_ok=True)
+
+
+def _oeffne(op, anfrage, fortgesetzt: bool):
+    try:
+        return op.open(anfrage, timeout=FRIST_S)
+    except urllib.error.HTTPError as e:
+        if fortgesetzt and e.code == 416:      # hinter dem Ende: Die Datei der Quelle ist kürzer als das Stück
+            e.close()
+            raise _VonVorne("Die Quelle hat an dieser Stelle nichts mehr.") from None
+        raise
+
+
+def _pruefe_bereich(q, ab: int, d: Datei) -> None:
+    """Nur anhängen, was genau dort weitergeht. Alles andere ergäbe eine falsch zusammengesetzte Datei."""
+    if q.status == 200:
+        raise _VonVorne("Die Quelle gibt gerade nur ganze Dateien heraus.")
+    if q.status != 206:
+        raise Fehler(f"Die Quelle antwortet gerade nicht wie erwartet (Antwort {q.status}). {NEU_STARTEN}.")
+    m = re.fullmatch(r"bytes ([0-9]{1,15})-[0-9]{1,15}/([0-9]{1,15}|\*)", (q.headers.get("Content-Range") or "").strip())
+    if not m or int(m[1]) != ab or m[2] not in ("*", str(d.groesse)):
+        raise _VonVorne("Die Quelle schickt ein anderes Stück als verlangt.")
+
+
+def _fertig(ziel: Path, d: Datei) -> bool:
+    try:
+        return ziel.is_file() and ziel.stat().st_size == d.groesse
+    except OSError:
+        return False
+
+
+def angefangen(g: Gewicht, wurzel: Path) -> int:
+    """So viele Bytes dieses Gewichts liegen brauchbar in der Werkstatt; 0, wenn der nächste Lauf neu beginnt."""
+    halb = wurzel / WERKSTATT / g.schluessel
+    try:
+        if halb.parent.is_symlink() or not halb.is_dir() or any(
+                p.is_symlink() for p in (halb, *halb.rglob("*"))):
+            return 0               # ein Verweis führte hinaus; so etwas legt der Abruf nie an
+    except OSError:
+        return 0
+    da = sum(d.groesse if _fertig(halb / d.pfad, d) else _stand_lesen(halb / d.pfad, d) for d in g.dateien)
+    return da if da >= min(STUECK, g.groesse) else 0
 
 
 def _zahl(n: float) -> str:
     return f"{n:,.0f}".replace(",", " ")
+
+
+def _mb(n: int, g: Gewicht) -> str:
+    return f"{_zahl(n // 1_000_000)} von {_zahl(g.groesse // 1_000_000)} MB"
 
 
 def _gb(n: int) -> str:
@@ -629,6 +800,8 @@ class _Fortschritt:
 
     def __call__(self, n: int) -> None:
         self.stand += n
+        if n < 0:                  # eine Datei beginnt von vorne; der Satz dazu steht schon da
+            self.prozent = min(self.prozent, self.stand * 100 // self.g.groesse)
         prozent, jetzt = min(99, self.stand * 100 // self.g.groesse), time.monotonic()
         if prozent > self.prozent or jetzt - self.zeit >= 10:
             self.prozent, self.zeit = prozent, jetzt
@@ -638,8 +811,7 @@ class _Fortschritt:
         self._zeile(100, ", geprüft und abgelegt")
 
     def _zeile(self, prozent: int, zusatz: str = "") -> None:
-        self.sag(f"  {self.g.name}: {prozent} % ({_zahl(self.stand // 1_000_000)} von "
-                 f"{_zahl(self.g.groesse // 1_000_000)} MB){zusatz}")
+        self.sag(f"  {self.g.name}: {prozent} % ({_mb(self.stand, self.g)}){zusatz}")
 
 
 def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> None:
@@ -649,9 +821,11 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
             raise ValueError(f"unzulässiger Pfad in der Tabelle: {pfad!r}")
     halb, ziel = werkstatt / g.schluessel, wurzel / g.schluessel
     try:
+        if da := angefangen(g, wurzel):
+            sag(f"{g.name}: {_mb(da, g)} liegen schon da. Die Visbox prüft sie und lädt nur den Rest.")
         fortschritt = _Fortschritt(g, sag)
         for d in g.dateien:
-            _lade_datei(netz.adresse(g, d.pfad), d, halb / d.pfad, op, fortschritt)
+            _lade_datei(netz.adresse(g, d.pfad), d, halb / d.pfad, op, fortschritt, sag)
         if zustand(g, wurzel) != "fehlt":
             raise Fehler("Während des Ladens ist im Modellordner ein gleichnamiger Ordner entstanden. Er blieb "
                          f"unverändert. {NEU_STARTEN}.", weiter=True)
@@ -668,7 +842,8 @@ def _hole(g: Gewicht, wurzel: Path, werkstatt: Path, netz: Netz, op, sag) -> Non
     except (OSError, http.client.HTTPException) as e:
         raise _satz_zum_fehler(e) from e
     finally:
-        shutil.rmtree(halb, ignore_errors=True)
+        if not angefangen(g, wurzel):
+            shutil.rmtree(halb, ignore_errors=True)
 
 
 def _ordner_sichern(ordner: Path) -> None:
@@ -705,8 +880,9 @@ def _frei(ordner: Path) -> int:
 
 
 @contextlib.contextmanager
-def _werkstatt(wurzel: Path):
-    """Der eine Ort für Halbes, gesperrt gegen einen zweiten Abruf, vorher und nachher leer."""
+def _werkstatt(wurzel: Path, gewichte: tuple[Gewicht, ...]):
+    """Der eine Ort für Halbes, gesperrt gegen einen zweiten Abruf. Vorher und nachher liegt dort nur, was
+    ein nächster Lauf fortsetzen kann."""
     ort, sperre = wurzel / WERKSTATT, None
     try:
         while True:
@@ -738,11 +914,11 @@ def _werkstatt(wurzel: Path):
                 break              # sonst hat der andere Abruf den Ordner eben weggeräumt: noch einmal
             os.close(sperre)
             sperre = None
-        _leeren(ort)               # Reste eines Laufs, den Stromausfall oder Absturz beendet hat
+        _aufraeumen(ort, wurzel, gewichte)     # Reste eines Laufs, den Stromausfall oder Absturz beendet hat
         try:
             yield ort
         finally:
-            _leeren(ort)
+            _aufraeumen(ort, wurzel, gewichte)
             with contextlib.suppress(OSError):
                 ort.rmdir()
     except PermissionError:
@@ -753,8 +929,12 @@ def _werkstatt(wurzel: Path):
             os.close(sperre)
 
 
-def _leeren(ort: Path) -> None:
+def _aufraeumen(ort: Path, wurzel: Path, gewichte: tuple[Gewicht, ...]) -> None:
+    """Weg kommt, was niemand fortsetzt: Unbekanntes, zu Kleines und was im Modellordner schon da ist."""
+    behalten = {g.schluessel for g in gewichte if zustand(g, wurzel) != "da" and angefangen(g, wurzel)}
     for p in ort.iterdir():
+        if p.name in behalten:
+            continue
         if p.is_dir() and not p.is_symlink():
             shutil.rmtree(p, ignore_errors=True)
         else:
@@ -781,6 +961,21 @@ def _hinweisblock(g: Gewicht, netz: Netz) -> str:
             lizenz += f"\n     Wortlaut der Lizenz: {APACHE_WORTLAUT}"
     return (f"{g.nr:>3}  {g.name}\n     {g.hinweis}\n     {lizenz}\n"
             f"     Quelle: {netz.basis}/{g.quelle}, Revision {g.revision}\n")
+
+
+def _frage(text: str) -> str:
+    """Wie ``input``, nur geht am Terminal kein Signal verloren.
+
+    Trifft eines genau zwischen der gezeigten Frage und dem Warten auf die Taste ein, bliebe ``input``
+    stehen, bis jemand tippt (gemessen mit SIGTERM). Hier wird jede halbe Sekunde nachgesehen."""
+    if os.name != "posix" or not sys.stdin or not sys.stdin.isatty():
+        return input(text)
+    print(text, end="", flush=True)
+    while not select.select([sys.stdin], [], [], 0.5)[0]:
+        pass
+    if not (zeile := sys.stdin.readline()):
+        raise EOFError
+    return zeile
 
 
 def _antwort(frage, text: str) -> str:
@@ -813,6 +1008,13 @@ def _frage_auswahl(gewichte: list[Gewicht], frage, sag) -> list[Gewicht]:
     return []
 
 
+def _sag_angefangen(halb: dict[Gewicht, int], mit_nummern: bool, sag) -> None:
+    for g, da in halb.items():
+        sag(f"{g.name} ist angefangen: {_mb(da, g)} liegen schon da. Ein Ja lädt nur den Rest.")
+    if halb and mit_nummern:
+        sag(f"Zum Fortsetzen genügt: {', '.join(str(g.nr) for g in halb)}.")
+
+
 def _drucke(text: str) -> None:
     try:
         print(text, flush=True)
@@ -820,7 +1022,14 @@ def _drucke(text: str) -> None:
         raise AusgabeZu from None
 
 
-def abruf(wahl: list[str] | None = None, *, modellordner, frage=input, sag=None, netz: Netz = NETZ,
+def _sag_liegt_noch(gewichte: list[Gewicht], wurzel: Path, sag) -> None:
+    for g in gewichte:
+        if zustand(g, wurzel) == "fehlt" and (da := angefangen(g, wurzel)):
+            sag(f"{g.name}: {_mb(da, g)} bleiben in «{WERKSTATT}» im Modellordner liegen, der nächste Abruf setzt "
+                "dort fort. Benutzt wird davon nichts, bis alles da und geprüft ist.")
+
+
+def abruf(wahl: list[str] | None = None, *, modellordner, frage=_frage, sag=None, netz: Netz = NETZ,
           gewichte: tuple[Gewicht, ...] | None = None, frei=_frei, nur_zeigen: bool = False) -> int:
     """Der ganze Weg. ``wahl``: Namen aus ``--nur``; ``None`` heisst Standard-Abruf. Gibt den Ausgang zurück."""
     sag = sag or _drucke
@@ -849,12 +1058,14 @@ def abruf(wahl: list[str] | None = None, *, modellordner, frage=input, sag=None,
             "Visbox überschreibt es nicht. Nächster Schritt: diesen Ordner umbenennen und denselben Befehl noch "
             "einmal starten.")
     fehlend = [g for g in kandidaten if nur_zeigen or lage[g] == "fehlt"]
+    halb = {g: da for g in fehlend if lage[g] == "fehlt" and (da := angefangen(g, wurzel))}
 
     gewaehlt: list[Gewicht] = []
     if uebrige := [g for g in fehlend if not g.eigene_zustimmung]:
         for g in uebrige:
             sag(_hinweisblock(g, netz))
         if not nur_zeigen:
+            _sag_angefangen({g: halb[g] for g in uebrige if g in halb}, len(uebrige) > 1, sag)
             gewaehlt += _frage_auswahl(uebrige, frage, sag)
     for g in fehlend:              # einzeln, nie mit den übrigen zusammen
         if g.eigene_zustimmung:
@@ -864,6 +1075,7 @@ def abruf(wahl: list[str] | None = None, *, modellordner, frage=input, sag=None,
                 sag(QWEN_NICHT_RECHENBAR)
             if nur_zeigen:
                 continue
+            _sag_angefangen({g: halb[g]} if g in halb else {}, False, sag)
             if _antwort(frage, f"Ich habe die Lizenz gelesen und will {g.name} holen. «ja» oder «nein»: ") in ("ja", "j"):
                 gewaehlt.append(g)
             else:
@@ -882,8 +1094,9 @@ def abruf(wahl: list[str] | None = None, *, modellordner, frage=input, sag=None,
 
     gescheitert: list[Gewicht] = []
     try:
-        with _werkstatt(wurzel) as werkstatt:
-            noetig, platz = sum(g.groesse for g in gewaehlt) + RESERVE, frei(wurzel)
+        with _werkstatt(wurzel, gewichte) as werkstatt:
+            # Angefangenes belegt seinen Platz schon; nötig ist nur noch der Rest.
+            noetig, platz = sum(g.groesse - angefangen(g, wurzel) for g in gewaehlt) + RESERVE, frei(wurzel)
             if platz < noetig:
                 raise Abgewiesen(f"Der Platz reicht nicht: {_gb(platz)} frei, nötig sind {_gb(noetig)}. Es wurde "
                                  "nichts geladen. Nächster Schritt: Platz schaffen oder weniger Gewichte wählen.")
@@ -905,7 +1118,13 @@ def abruf(wahl: list[str] | None = None, *, modellordner, frage=input, sag=None,
     except OSError:                # ausserhalb von _hole gibt es kein Netz, nur den Ordner
         sag(ORDNER_GESPERRT)
         return 2
+    except KeyboardInterrupt:
+        with contextlib.suppress(OSError, ValueError):     # das Terminal ist vielleicht schon zu
+            sag("")                # neben dem «^C» des Terminals beginnt eine neue Zeile
+            _sag_liegt_noch(gewaehlt, wurzel, sag)
+        raise
     if gescheitert:
+        _sag_liegt_noch(gescheitert, wurzel, sag)
         sag(f"Noch nicht da: {', '.join(g.name for g in gescheitert)}. Was fertig ist, bleibt.")
     else:
         sag("Fertig. Alle gewählten Gewichte liegen geprüft im Modellordner.")
@@ -914,11 +1133,14 @@ def abruf(wahl: list[str] | None = None, *, modellordner, frage=input, sag=None,
 
 # --------------------------------------------------------------------------- Befehl
 
-def mit_signalen(tun) -> int:
-    """Strg+C, Beenden und ein geschlossenes Terminal enden gleich: aufräumen, ein Satz, Ausgang 130."""
+def mit_signalen(tun, gemeldet=lambda nr: None) -> int:
+    """Strg+C, Beenden und ein geschlossenes Terminal enden gleich: aufräumen, ein Satz, Ausgang 130.
+
+    ``gemeldet(nr)`` erfährt, welches Signal es war; ``visbox`` startet nach Strg+C noch, nach den anderen nicht."""
     zeichen = [getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n)]
 
-    def halt(*_):
+    def halt(nr, _rahmen):
+        gemeldet(nr)
         for s in zeichen:          # ein zweites Strg+C stört das Aufräumen nicht
             signal.signal(s, signal.SIG_IGN)
         raise Abbruch
@@ -928,8 +1150,7 @@ def mit_signalen(tun) -> int:
         return tun()
     except KeyboardInterrupt:
         with contextlib.suppress(OSError, ValueError):
-            _drucke("\nDer Abruf ist abgebrochen. Halbes wurde entfernt, fertige Gewichte bleiben. Derselbe Befehl "
-                  "beginnt das angefangene Gewicht von vorne.")
+            _drucke("\nDer Abruf ist abgebrochen. Fertige Gewichte bleiben.")
         return 130
     except AusgabeZu:
         # Sonst meldete Python beim Beenden noch einmal, dass es nicht schreiben kann.
