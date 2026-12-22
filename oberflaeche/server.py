@@ -1501,7 +1501,7 @@ def grundriss(glb, up_axis) -> dict:
 
         *Was nur über das Eintippen von Koordinaten erreichbar ist, wird nicht benutzt.*
 
-    Gelesen wird mit :func:`aiimaging.glbbox.bauwerksbox` — **ohne Blender**, hier, in
+    Gelesen wird mit :func:`aiimaging.glbbox.grundrissbox` — **ohne Blender**, hier, in
     Sekundenbruchteilen. Zurück kommt die Box in Weltkoordinaten mit Z oben; der Grundriss
     ist damit die X/Y-Ebene und die Höhe Z.
 
@@ -1519,10 +1519,9 @@ def grundriss(glb, up_axis) -> dict:
                           "ohne das lässt sich kein Grundriss zeichnen. Oben unter "
                           "up_axis 'Y' oder 'Z' angeben.")}
     try:
-        befund = glbbox.bauwerksbox(glb, up_axis=up_axis)
+        befund = glbbox.grundrissbox(glb, up_axis=up_axis)
     except glbbox.GlbError as fehler:
-        # DER SATZ DER BIBLIOTHEK, unveraendert. Er erklaert unter anderem, warum es fuer
-        # Z-up keine geratene Umrechnung gibt.
+        # DER SATZ DER BIBLIOTHEK, unveraendert.
         return {"bbox": None, "grund": str(fehler), "schrumpfung": None}
     except OSError as fehler:
         return {"bbox": None, "grund": f"Die glb liess sich nicht lesen: {fehler}",
@@ -1558,9 +1557,6 @@ SATZ_ZUERST_OBEN = "Wähle zuerst unter «Modell», was oben ist. Vorher wird ni
 SATZ_BAUM_OHNE_OBEN = ("Wähle zuerst unter «Modell», was oben ist. Danach steht hier, was "
                        "gerechnet würde.")
 SATZ_GRUNDRISS_OHNE_OBEN = "Wähle zuerst oben unter «Modell», was oben ist."
-#: :mod:`aiimaging.glbbox` zeichnet das Bauwerk nur für Y oben und sagt das mit Feldnamen.
-SATZ_GRUNDRISS_Z_OBEN = ("Für ein Modell mit Z oben gibt es hier noch keinen Grundriss. Ohne eigenen "
-                         "Standpunkt wird frontal von Süden gerechnet.")
 
 
 def _achse_der_mappe(einfuhr: dict, einstellungen: dict) -> str | None:
@@ -1720,8 +1716,6 @@ def sicht(ordner) -> dict:
     riss = grundriss(glb, achse)
     if glb and not achse:
         riss["grund"] = SATZ_GRUNDRISS_OHNE_OBEN
-    elif achse == "Z" and not riss["bbox"] and "up_axis" in riss["grund"]:
-        riss["grund"] = SATZ_GRUNDRISS_Z_OBEN
 
     return {
         "name": p.get("name"),
