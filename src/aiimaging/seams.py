@@ -1450,7 +1450,8 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = OBERGRENZE_IFC_S,
         bericht = json.loads(ergebnis.stdout)
     except json.JSONDecodeError as e:
         raise SeamError(f"Runner lieferte kein JSON: {e}\n{ergebnis.stdout[:400]}") from e
-    satz = satz_fehlende_bauteile(bericht.get("fehlende_bauteile")) if isinstance(bericht, dict) else ""
+    satz = (satz_fehlende_bauteile(bericht.get("fehlende_bauteile"), bericht.get("ohne_oeffnungen"))
+            if isinstance(bericht, dict) else "")
     if satz:                              # zuvorderst: Es wiegt schwerer als eine fehlende Farbe
         bericht["warnungen"] = [satz, *(bericht.get("warnungen") or ())]
     return bericht
@@ -1477,28 +1478,54 @@ BAUTEIL_NAMEN = {
 }
 
 
-def satz_fehlende_bauteile(fehlend) -> str:
-    """Was dem Modell fehlt, für den Menschen (A1421): «ACHTUNG: 8 Wände fehlen im Modell. …».
+#: Was in der Einzahl «ihre» Öffnungen hat; alles andere hat «seine».
+WEIBLICH = frozenset({"Wand", "Vorhangfassade", "Decke oder Platte", "Tür", "Stütze", "Treppe", "Rampe",
+                      "Bekleidung"})
 
-    ``fehlend`` zählt je IFC-Typ die Bauteile, die in der Datei einen Körper haben und in der glb
-    nicht. Genannt werden die drei häufigsten Arten. ``""``, wenn nichts fehlt.
+
+def _bauteile_gezaehlt(je_typ) -> tuple[str, int, str]:
+    """``("8 Wände und 1 Tür", 9, "ihre")`` aus einer Zählung je IFC-Typ, ``("", 0, "")`` ohne Zahl.
+
+    Genannt werden die drei häufigsten Arten.
     """
     uebrig = ("übriges Bauteil", "übrige Bauteile")
     je_name: dict[tuple[str, str], int] = {}
-    for typ, zahl in fehlend.items() if isinstance(fehlend, dict) else ():
+    for typ, zahl in je_typ.items() if isinstance(je_typ, dict) else ():
         if type(zahl) is int and zahl > 0:
             name = BAUTEIL_NAMEN.get(typ, uebrig)
             je_name[name] = je_name.get(name, 0) + zahl
     if not je_name:
-        return ""
+        return "", 0, ""
     # Bei gleicher Zahl nach dem Namen; das Übrige immer zuletzt.
     arten = sorted(je_name.items(), key=lambda e: (e[0] == uebrig, -e[1], e[0]))
     if len(arten) > 4:
         arten = [*arten[:3], (("weiteres Bauteil", "weitere Bauteile"), sum(z for _, z in arten[3:]))]
     teile = [f"{zahl} {name[zahl > 1]}" for name, zahl in arten]
-    liste = " und ".join(filter(None, [", ".join(teile[:-1]), teile[-1]]))
-    fehlt = "fehlt" if sum(je_name.values()) == 1 else "fehlen"
-    return (f"{FEHLT_ANFANG}{liste} {fehlt} {FEHLT_ENDE} Alles andere ist da und lässt sich rechnen. "
+    summe = sum(je_name.values())
+    return (" und ".join(filter(None, [", ".join(teile[:-1]), teile[-1]])), summe,
+            "ihre" if summe > 1 or arten[0][0][0] in WEIBLICH else "seine")
+
+
+def satz_fehlende_bauteile(fehlend, ohne_oeffnungen=None) -> str:
+    """Was dem Modell fehlt, für den Menschen (A1421): «ACHTUNG: 8 Wände fehlen im Modell. …».
+
+    ``fehlend`` zählt je IFC-Typ die Bauteile, die in der Datei einen Körper haben und in der glb
+    nicht, ``ohne_oeffnungen`` die, die dastehen, aber mit einer geschlossenen Öffnung (A1431).
+    ``""``, wenn nichts fehlt. Beides steht in **einem** Satzblock, mit :data:`FEHLT_ANFANG` und
+    :data:`FEHLT_ENDE`: Die Fläche liest aus der Mappe nur einen Hinweis.
+    """
+    ganz, n_ganz, _ = _bauteile_gezaehlt(fehlend)
+    halb, _, ihre = _bauteile_gezaehlt(ohne_oeffnungen)
+    if not ganz and not halb:
+        return ""
+    zu = "Mindestens eine Öffnung ist dort ganz oder teilweise zu. "
+    if ganz:
+        text = f"{ganz} {'fehlt' if n_ganz == 1 else 'fehlen'} {FEHLT_ENDE} "
+        if halb:
+            text += f"Dazu {halb} ohne {ihre} Öffnungen. {zu}"
+    else:
+        text = f"{halb} ohne {ihre} Öffnungen {FEHLT_ENDE} {zu}"
+    return (f"{FEHLT_ANFANG}{text}Alles andere ist da und lässt sich rechnen. "
             f"Nächster Schritt: diese Bauteile im CAD prüfen und die IFC neu ausgeben.")
 
 
