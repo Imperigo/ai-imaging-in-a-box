@@ -41,13 +41,13 @@ def _lade(s, dateiname, inhalt, kopf=None):
     return s.get("/knoten/modell-laden")[1]["laden"]
 
 
-def _neue_fassung(s):
+def _neue_fassung(s, antwort="neue_fassung"):
     """Auf die Rückfrage «gleicher Name, anderer Inhalt» antworten (A1339): Ersetzt wird nur mit der
     Kennung der gezeigten Frage."""
     kennung = s.get("/knoten/modell-laden")[1]["rueckfrage"]["kennung"]
-    code, antwort = s._frage(
-        "POST", f"/knoten/modell-laden?kennung={kennung}&antwort=neue_fassung")
-    assert code == 202, antwort
+    code, d = s._frage(
+        "POST", f"/knoten/modell-laden?kennung={kennung}&antwort={antwort}")
+    assert code == 202, d
     s.warte()
     return s.get("/knoten/modell-laden")[1]["laden"]
 
@@ -94,16 +94,25 @@ def test_der_satz_aus_der_mappe_am_mac_sagt_wo_sie_liegt_und_dass_am_mac_alles_b
     assert laden["satz"] == ("Mappe «Neubau» am Heim-PC angelegt — am Mac bleibt alles, wie es ist."), laden["satz"]
 
 
+def _neue_mappe(s, start, name) -> dict:
+    """Ohne Mac heisst die offene Mappe anders als die Datei: Seit A1423 wird zuerst gefragt."""
+    frage = _lade(s, name, _glb())
+    offen = s.get("/knoten/modell-laden")[1]["rueckfrage"]
+    assert frage["stand"] == "fehler" and offen["art"] == "andere_mappe", frage
+    assert not (start.parent / name.removesuffix(".glb")).exists(), "vor der Antwort entsteht nichts"
+    return _neue_fassung(s, "neue_mappe")
+
+
 def test_ohne_mac_bleibt_der_satz_wie_bisher(server, start):
     """Gegenprobe zu A0261: Am Heim-PC selbst ist «Mappe … angelegt.» richtig und bleibt."""
     s = _Server(server, start)
-    laden = _lade(s, "Neubau.glb", _glb())
-    assert laden["satz"] == "Mappe «Neubau» angelegt.", laden["satz"]
+    laden = _neue_mappe(s, start, "Neubau.glb")
+    assert laden["satz"] == ("Mappe «Neubau» angelegt. Bilder und Skizzen bleiben in der Mappe «Startbau»."), laden["satz"]
 
 
 def test_eine_vorher_geoeffnete_mappe_bleibt_die_zuletzt_geoeffnete(server, start):
     s = _Server(server, start)
-    _lade(s, "Altbau.glb", _glb())                                 # ohne Kopf: wie bisher
+    _neue_mappe(s, start, "Altbau.glb")                                   # ohne Kopf, auf die Antwort hin
     assert s.klasse.zuletzt_geoeffnet == str(start.parent / "Altbau")
     laden = _lade(s, "Neubau.glb", _glb(), MAC)
     assert laden["stand"] == "geladen" and laden["mappe"] == "Neubau"
@@ -164,22 +173,26 @@ def test_der_zwilling_darf_nie_die_offene_mappe_sein(server, start):
 
 def test_gegenprobe_ohne_kopf_wie_bisher(server, start):
     s = _Server(server, start)
-    laden = _lade(s, "Neubau.glb", _glb())
+    laden = _neue_mappe(s, start, "Neubau.glb")
     assert laden["stand"] == "geladen" and laden["zuletzt_geoeffnet"] is True
     assert "am_mac" not in laden
     assert s.klasse.zuletzt_geoeffnet == str(start.parent / "Neubau")
     assert s.get("/knoten/mappe")[1]["mappe"] == "Neubau"
     # Und dieselbe Datei wie die Start-Mappe ist ohne Kopf weiter eine neue Fassung (90b).
-    # Seit A1339 mit Rückfrage.
+    # Seit A1339 mit Rückfrage; offen ist jetzt «Neubau», die Start-Mappe steht darum als vorhandene
+    # zur Wahl (A1423).
     assert _lade(s, "Startbau.glb", _glb(ZWEI_TEILE))["stand"] == "fehler"
-    laden = _neue_fassung(s)
+    laden = _neue_fassung(s, "vorhandene")
     assert laden["mappe"] == "Startbau" and laden["ersetzt"] is True
 
 
 def test_gegenprobe_ein_schlechter_kopf_gilt_als_nicht_gesagt(server, start):
     s = _Server(server, start)
     laden = _lade(s, "Neubau.glb", _glb(), {"X-Mappe-Am-Mac": "..%2Fetc"})
-    assert laden["zuletzt_geoeffnet"] is True
+    assert laden["zuletzt_geoeffnet"] is True and "am_mac" not in laden
+    offen = s.get("/knoten/modell-laden")[1]["rueckfrage"]          # gefragt wie ohne Kopf (A1423)
+    assert offen["art"] == "andere_mappe" and offen["am_mac"] is None
+    assert _neue_fassung(s, "neue_mappe")["mappe"] == "Neubau"
     assert s.klasse.zuletzt_geoeffnet == str(start.parent / "Neubau")
 
 
@@ -203,7 +216,7 @@ def test_der_stand_des_ladens_veraltet_wenn_eine_andere_mappe_offen_ist(server, 
     """Befund ``auf-20261021-307`` B1: Der Stand ist einer für alle Geräte. Ist nach dem Laden
     eine andere Mappe offen, sagt er ``veraltet`` mit Satz — gelöscht wird nichts."""
     s = _Server(server, start)
-    laden = _lade(s, "Neubau.glb", _glb())
+    laden = _neue_mappe(s, start, "Neubau.glb")
     assert laden["veraltet"] is False and laden["zuletzt_geoeffnet"] is True
     assert "satz_veraltet" not in laden
     # ZURUECKSTELLEN wie der Helfer: die Start-Mappe wieder oeffnen.

@@ -18,7 +18,7 @@ import pytest
 from aiimaging import modellladen
 from test_a0851_klick_zum_bild import server_modul  # noqa: F401
 from test_a1339_gleicher_name import (  # noqa: F401
-    _abzug, _antworte, _fassung, _frage, _lade, _ruf, _stand, haeuser, lage)
+    _abzug, _antworte, _fassung, _frage, _lade, _lade_daneben, _ruf, _stand, haeuser, lage)
 
 OHNE_ZWILLING = {"X-Mappe-Am-Mac": "Haus%20am%20Mac"}
 MIT_ZWILLING = {**OHNE_ZWILLING, "X-Mappe-Heim": "Modell"}
@@ -40,7 +40,7 @@ def _holt_der_mac(laden) -> bool:
 @pytest.mark.parametrize("offen", ["Modell", "Anderes"])
 def test_vom_mac_wird_gefragt_was_auch_am_heim_pc_offen_ist(lage, haeuser, koepfe, offen):
     adresse, mappe, ort = lage
-    _lade(adresse, haeuser[0], "Anderes.glb")
+    _lade_daneben(adresse, haeuser[0], "Anderes.glb")
     _oeffne(adresse, ort / offen)
     vorher = _abzug(ort)
     laden = _lade(adresse, haeuser[1], koepfe=koepfe)
@@ -83,7 +83,7 @@ def test_die_antwort_bei_offener_mappe_am_heim_pc(lage, haeuser, koepfe, antwort
 
 def test_ein_nicht_offener_zwilling_bekommt_die_fassung_weiterhin_selbst(lage, haeuser):
     adresse, mappe, ort = lage
-    _lade(adresse, haeuser[0], "Anderes.glb")
+    _lade_daneben(adresse, haeuser[0], "Anderes.glb")
     _lade(adresse, haeuser[1], koepfe=MIT_ZWILLING)
     assert _antworte(adresse, "neue_fassung")[0] == 202
     laden = _stand(adresse)["laden"]

@@ -365,6 +365,13 @@ def test_server_laedt_eine_datei_und_die_mappe_ist_danach_die_zuletzt_geoeffnete
     assert code == 202 and antwort["laden"]["stand"] == "laeuft"
     assert antwort["laden"]["datei"] == "Neubau.glb"
     s.warte()
+    # Offen ist «Startbau»: Erst wird gefragt, angelegt wird auf die Antwort hin (A1423).
+    code, sicht = s.get("/knoten/modell-laden")
+    assert sicht["laden"]["stand"] == "fehler" and sicht["rueckfrage"]["art"] == "andere_mappe"
+    assert not (start.parent / "Neubau").exists() and str(start.parent) not in json.dumps(sicht)
+    kennung = sicht["rueckfrage"]["kennung"]
+    assert s._frage("POST", f"/knoten/modell-laden?kennung={kennung}&antwort=neue_mappe")[0] == 202
+    s.warte()
     code, sicht = s.get("/knoten/modell-laden")
     laden = sicht["laden"]
     assert laden["stand"] == "geladen", laden

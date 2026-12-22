@@ -26,7 +26,7 @@ from test_a1198_hochachse_vorschlag import WUERFEL, _gespeichert, _mappe
 from test_a1291_varianten import (  # noqa: F401 (Vorrichtungen)
     FENSTER, _bis_zum_ende, _Werk, browser)
 from test_a1338_einstellungen import _post, _standpunkt, _tippe, _uebernimm
-from test_a1339_gleicher_name import _lade
+from test_a1339_gleicher_name import _lade_daneben
 
 #: Was in keinem Satz stehen darf: Fehlernummern, Python, Pfade, Namen aus dem Programm.
 PROGRAMMTEXT = re.compile(
@@ -139,7 +139,7 @@ def test_kaputte_ifc_in_der_knotenansicht(server_modul, mappe, tmp_path, monkeyp
                                           rumpf, wort):
     monkeypatch.setenv("AIIMAGING_IFC_PYTHON", _stellvertreter(tmp_path, "ifcpython", rumpf))
     with _Flaeche(server_modul, mappe) as adresse:
-        laden = _lade(adresse, IFC, "Neubau.ifc")
+        laden = _lade_daneben(adresse, IFC, "Neubau.ifc")
     assert laden["stand"] == "fehler"
     _sauber(laden["satz"], "IFC", wort, "im CAD neu ausgeben")
     assert "IFC→glb fehlgeschlagen" in caplog.text
@@ -161,7 +161,7 @@ def test_eine_heile_ifc_heisst_nie_beschaedigt(server_modul, mappe, tmp_path, mo
         tmp_path, "ifcpython", f'echo "{zeile}" >&2; exit 1'))
     with _Flaeche(server_modul, mappe) as adresse:
         if weg == "Knoten":
-            satz = _lade(adresse, IFC, "Neubau.ifc")["satz"]
+            satz = _lade_daneben(adresse, IFC, "Neubau.ifc")["satz"]
         else:
             (tmp_path / "Neubau.ifc").write_bytes(IFC)
             anfrage = urllib.request.Request(
