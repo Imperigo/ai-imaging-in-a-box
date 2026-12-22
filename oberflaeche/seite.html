@@ -111,6 +111,18 @@
      der Karte, auf die der Sprung den Fokus setzt. */
   #stand a { color: var(--schrift); text-underline-offset: 3px; }
   #stand a:focus-visible, .bild:focus { outline: 2px solid var(--schrift); outline-offset: 2px; }
+  /* DER LAUF EINES ANDEREN FENSTERS (A1490) steht am unteren Rand des Kopfs, in der Luecke, die `main` dort ohnehin
+     laesst. AUSSERHALB DES UMBRUCHS: Als Teil der Zeilen brach er den Kopf bei manchen Breiten um, die Seite rollte
+     nach, und die Zeile lag ausserhalb des Bildes (Runde 1). Der Rand um das Wort (`::after`) ist zum Tippen. */
+  header { position: relative; }
+  #laufoben { position: absolute; left: 20px; top: 100%; z-index: 3; color: var(--schrift); font-size: 13px;
+              line-height: 20px; white-space: nowrap; text-underline-offset: 3px; }
+  #laufoben::after { content: ""; position: absolute; inset: -12px -8px; }
+  /* Der Platz des Stands haengt nicht an seinem Text: Aus «0 Bilder» wird nach dem Lauf «3 Bilder ansehen», und der
+     Kopf brach um. */
+  #stand { flex: 1 1 16em; }
+  #laufoben:focus-visible, #lauf:focus-visible { outline: 2px solid var(--schrift); outline-offset: 2px; }
+  .nur-vorlesen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   /* Nicht buendig an der Oberkante: sonst ist der Fokusring oben abgeschnitten. */
   #juengstes-bild { scroll-margin-top: 16px; }
 
@@ -350,6 +362,9 @@
        nicht in einem Menue. Sie oeffnet dieselbe Mappe; `?ordner=` setzt das Skript unten. -->
   <a id="knoten" class="knopf" href="/knoten/">Knotenansicht</a>
   <span id="stand" class="leise"></span>
+  <a id="laufoben" href="#lauf" hidden></a>
+  <!-- NUR BEGINN UND ENDE (A1490): Die Zeile daneben aendert sich mit jedem Schritt und meldet sich nicht. -->
+  <span id="laufansage" class="nur-vorlesen" role="status"></span>
   <!-- DER SATZ, SOLANGE FELD UND OFFENE MAPPE AUSEINANDERLIEGEN (A0831). Leer, sonst. -->
   <span id="ordnerhinweis" class="leise" aria-live="polite"></span>
   <!-- DER LEERE START (A0848, Audit Station 1): ein Satz mit den zwei Wegen statt viermal
@@ -374,7 +389,7 @@
   <section>
     <h2>Was gerechnet würde</h2>
     <div id="baum" class="leise">—</div>
-    <div id="lauf" hidden>
+    <div id="lauf" tabindex="-1" hidden>
       <div class="laufzeile">
         <span id="laufknoten" class="art"></span>
         <span id="laufzeichen" class="zeichen"></span>
@@ -1600,6 +1615,7 @@ async function laden(verlangt, gezeigt = [], nachLauf = false) {
     heutigeFassung = d.modell.fassung || null;
     // Der Satz zum letzten Lauf nennt seine Mappe, sobald eine andere offen ist (A1291).
     if (letzterStand && !letzterStand.laeuft) zeigeLauf(letzterStand);
+    zeigeLaufOben(letzterStand);
     zeigeRechnen();
     // OHNE EINTRAG ZEIGT DER SERVER DIE ZULETZT GEOEFFNETE MAPPE (Entscheid 90: etwa eine,
     // die gerade an den Knoten geladen wurde). Sie kommt ins Feld, damit Rechnen, Benennen
@@ -1663,6 +1679,41 @@ function gleicheMappe(d) {
 /** Der Name der Mappe, zu der der Lauf gehoert, wenn eine andere offen ist, sonst `null` (A1291). */
 function fremdeMappe(f) {
   return f.ordner && offenerOrdner && !gleicheMappe(f) ? mappenName(f.ordner) : null;
+}
+
+let eigenerLauf = null;            // seine Kennung, solange dieses Fenster auf ihn wartet
+/** DER KOPF NENNT DEN LAUF DER OFFENEN MAPPE (A1490), den ein anderes Fenster gestartet hat: Seine Karte
+ *  liegt am Handy weit unter dem sichtbaren Teil. Den eigenen nennt schon der Stand («rechnet …»). */
+function zeigeLaufOben(f) {
+  const zeile = $("laufoben");
+  if (!f || !f.laeuft) eigenerLauf = null;
+  else if (endeAusstehend && eigenerLauf === null) eigenerLauf = f.lauf;
+  // Schlief das Fenster, kann sein Lauf vorbei sein und schon ein fremder rechnen: Den nennt der Stand nicht.
+  const eigener = endeAusstehend && f && f.lauf === eigenerLauf && $("stand").textContent === "rechnet …";
+  const da = !!(f && f.laeuft && gleicheMappe(f) && !eigener);
+  const satz = !da ? "" : (f.abbruch_verlangt ? "Abbruch verlangt" : `Rechnet: Schritt ${f.nummer || "?"} von ${f.von || "?"}`) +
+    (f.variante ? ` · Variante ${f.variante.nummer} von ${f.variante.von}` : "");
+  const imFokus = document.activeElement === zeile;
+  if (zeile.textContent !== satz) zeile.textContent = satz;
+  zeile.hidden = !da;
+  if (imFokus && !da && !$("lauf").hidden) $("lauf").focus({preventScroll: true});
+}
+
+/** Von der Zeile im Kopf zur Karte. Der Fokus kommt auf die Karte, nicht auf «Lauf abbrechen». */
+function zumLauf() {
+  $("lauf").scrollIntoView({block: "center"});
+  $("lauf").focus({preventScroll: true});
+}
+
+/** Fuer Vorleseprogramme: Beginn und Ende je einmal (A1490). Den Ausgang nur, wenn es einen gibt: Nach einem Neustart
+ *  des Dienstes weiss niemand einen, die Karte ist weg, und in ihr steht noch der letzte Schritt. */
+let angesagterLauf = null;
+function sageLaufAn(f, vorbei) {
+  if (vorbei) $("laufansage").textContent = "Lauf beendet." + ($("lauf").hidden ? "" : ` ${$("laufsatz").textContent}`);
+  else if (f.laeuft && f.lauf !== angesagterLauf && gleicheMappe(f)) {
+    angesagterLauf = f.lauf;
+    $("laufansage").textContent = "Ein Lauf rechnet.";
+  }
 }
 
 function zeigeLauf(f) {
@@ -1783,6 +1834,7 @@ async function fortschrittHolen() {
   } catch (fehler) {
     if (laufUhr) { clearInterval(laufUhr); laufUhr = null; }
     endeAusstehend = false;
+    zeigeLaufOben(null);               // ob er noch rechnet, weiss gerade niemand
     $("stand").textContent = "Der Fortschritt liess sich nicht abfragen: " + fehler;
   }
 }
@@ -1874,6 +1926,8 @@ async function laufAnzeigen(f) {
   const vorbei = !f.laeuft && !!(laufUhr || endeAusstehend);
   const ansicht = vorbei || f.laeuft !== !!(letzterStand && letzterStand.laeuft) ? ansichtMerken() : null;
   zeigeLauf(f);
+  zeigeLaufOben(f);
+  sageLaufAn(f, vorbei);
   if (vorbei) $("stand").textContent = f.fehler ? f.fehler : "Lauf beendet.";
   if (ansicht) ansicht();
 
@@ -3160,6 +3214,7 @@ $("abbrechen").addEventListener("click", abbrechen);
 $("ebenenRechnen").addEventListener("click", ebenenRechnen);
 setInterval(nachsehen, 10000);
 setInterval(ladenNachsehen, 2000);
+$("laufoben").addEventListener("click", (e) => { e.preventDefault(); zumLauf(); });
 setInterval(laufNachsehen, 500);          // gefragt wird hoechstens alle drei Sekunden, siehe dort
 ladenNachsehen();
 $("laden").addEventListener("click", oeffnen);
