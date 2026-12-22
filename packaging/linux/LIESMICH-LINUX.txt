@@ -29,9 +29,9 @@ Nicht im Paket
   «visbox --selbsttest» nennt; ein Abruf beim ersten Start folgt in einer späteren Fassung.
 - Blender, die IFC-Umgebung, die Himmelsbilder und die Texturen holt auf Wunsch Visbox selbst:
   ./install-linux.sh --bausteine   (das Skript ruft dafür nur «python -I -m aiimaging.bausteine»
-  auf und enthält keinen Netzbefehl; rund 0,7 GB, das Netz wird nur dabei gebraucht, jede Datei wird
-  gegen ihre Prüfsumme geprüft; Fassung und Lizenz je Baustein: Abschnitt 5 in
-  HINWEIS-LIZENZEN.txt). Später nachholen, auch ohne das entpackte Paket: visbox --nur-bausteine.
+  auf und enthält keinen Netzbefehl; rund 1 GB, auf der Platte knapp 3 GB. Das Netz wird nur dabei
+  gebraucht, jede Datei wird gegen ihre Prüfsumme geprüft; Fassung und Lizenz je Baustein:
+  Abschnitt 5 in HINWEIS-LIZENZEN.txt). Später nachholen, auch ohne das entpackte Paket: visbox --nur-bausteine.
   Der Befehl sagt zuerst, wie viel er lädt, und holt nur, was fehlt. Was noch fehlt und woher es
   kommt, sagt ./install-linux.sh --bausteine-zeigen.
   visbox findet das Geholte danach bei jedem Start selbst, auch in einem neuen Terminal: Es liest

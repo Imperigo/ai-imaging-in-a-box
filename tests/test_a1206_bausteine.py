@@ -99,7 +99,7 @@ def test_der_vorsatz_stimmt_mit_dem_modul_ueberein():
     """Die Proben bauen ihre Stellvertreter aus der echten Tabelle; sie dürfen nicht an einer leeren hängen."""
     assert tuple(b.schluessel for b in B.BAUSTEINE) == SECHS
     assert len([d for d in B.DATEIEN if d.schluessel == "himmel"]) == 16
-    assert len([d for d in B.DATEIEN if d.schluessel == "material"]) == 11
+    assert len([d for d in B.DATEIEN if d.schluessel == "material"]) == 22
     assert [d.datei for d in B.DATEIEN if d.schluessel == "blender"] == [f"{TOP}.tar.xz"]
 
 
@@ -354,7 +354,7 @@ def test_satz1_die_dateien_liegen_dort_wo_visbox_sie_findet(geholt):
     himmel = sorted(p.name for p in (ordner / "himmel").glob("*.hdr"))
     assert len(himmel) == 16 and all(re.fullmatch(r"[a-z-]+__[a-z0-9_]+_[24]k\.hdr", n) for n in himmel), himmel
     material = {p.name for p in (ordner / "material").glob("*.jpg")}
-    assert len(material) == 11 * len(KARTEN), sorted(material)
+    assert len(material) == 22 * len(KARTEN), sorted(material)
     assert "sichtbeton-sandgestrahlt__Concrete037_1K-JPG_Color.jpg" in material
     assert (ordner / "umfeld").is_dir(), "der Ordner für das, was Visbox selbst lädt, fehlt"
     env = (ordner / "umgebung.sh").read_text(encoding="utf-8")

@@ -276,7 +276,7 @@ def test_die_ansage_nennt_die_groesse_vor_dem_ersten_abruf(server, heim, monkeyp
     assert offen["himmel"] == (16, sum(f.groesse for f in B.DATEIEN if f.schluessel == "himmel"))
     summe = sum(f.groesse for f in B.DATEIEN) + B.IFC_GROESSE
     assert B.umfang(lauf, offen).startswith(f"rund {-(-summe // 10**6)} MB: Blender 384 MB, IFC-Umgebung 65 MB, "
-                                            "Himmelsbilder 184 MB (16 Dateien), Texturen 82 MB (11 Dateien)")
+                                            "Himmelsbilder 184 MB (16 Dateien), Texturen 363 MB (22 Dateien)")
 
     gesehen = []
     echt = B.lade
