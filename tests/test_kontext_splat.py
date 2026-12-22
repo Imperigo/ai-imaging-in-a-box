@@ -31,7 +31,7 @@ import pytest
 from aiimaging import abholer, arbeitsgang, bildlesen, bildschreiben, contracts, kette, kontext
 from aiimaging import kosmo_szene
 from aiimaging import maske, seams
-from aiimaging.graph import Knoten
+from aiimaging.graph import FASSUNG_ANFANG, Knoten
 
 WURZEL = Path(__file__).resolve().parents[1]
 ERZEUGER = WURZEL / "tools" / "make_test_splat.py"
@@ -234,7 +234,9 @@ def _multipass_hash(**zusatz) -> str:
     return kette._knoten_hash(k, ["a" * 64])
 
 
-def test_knoten_hash_ohne_splat_ist_der_bisherige():
+def test_knoten_hash_ohne_splat_ist_der_bisherige(monkeypatch):
+    # A1403: multipass steht seither auf ANFANG + 1; die Probe gilt dem Schlüssel davor, ohne Splat.
+    monkeypatch.setitem(kette.FASSUNGEN, kette.ART_MULTIPASS, FASSUNG_ANFANG)
     assert _multipass_hash() == HASH_MULTIPASS_OHNE_SPLAT
 
 
@@ -275,7 +277,9 @@ def test_der_multipass_knoten_reicht_den_kontext_weiter(tmp_path, monkeypatch):
     assert gesehen["kontext_matrix"] == _ry(90.0)
 
 
-def test_speicherschluessel_des_abholers_ohne_splat_ist_der_bisherige(tmp_path):
+def test_speicherschluessel_des_abholers_ohne_splat_ist_der_bisherige(tmp_path, monkeypatch):
+    # A1403: multipass steht seither auf ANFANG + 1; die Probe gilt dem Schlüssel davor, ohne Splat.
+    monkeypatch.setitem(kette.FASSUNGEN, kette.ART_MULTIPASS, FASSUNG_ANFANG)
     glb = tmp_path / "m.glb"
     glb.write_bytes(b"glbinhalt")
     e = dict(glb_path=str(glb), up_axis="Y", kamera="s", aufloesung=512, samples=128,
