@@ -131,3 +131,32 @@ avahi startet der Zuhörer trotzdem, der Mac findet ihn dann aber nicht von selb
 über Tailscale neu gekoppelt wird. **Das Zertifikat tauschen:** beide `heimnetz-*.pem`
 löschen und neu starten — jeder Mac muss sich danach neu koppeln, weil er das alte angeheftet
 hat.
+
+## Gerät verloren?
+
+Alle Geräte, die direkt mit dem Heim-PC gekoppelt sind, benutzen dasselbe Kennwort. Ein verlorener
+Mac wird ausgesperrt, indem es ein neues gibt:
+
+1. **Kennwort erneuern**, am Heim-PC im Ordner der Visbox. Es steht danach nur in der Datei:
+
+       .venv-render/bin/python oberflaeche/server.py \
+           --kennwort-datei ~/.config/visbox/kennwort --kennwort-erneuern
+
+2. **Dienst neu starten.** Erst jetzt ist das verlorene Gerät draussen, auch wenn es gerade
+   verbunden war:
+
+       systemctl --user restart visbox-flaeche
+
+3. **Die anderen Geräte neu koppeln:** am Mac eine neue Zahl anfordern und eintippen.
+
+**Ist nur das iPad weg,** bleibt alles andere gekoppelt. Am Mac im Menü «iPad» diesen Punkt wählen:
+«iPad vergessen (über den Mac)». Das iPad ist nur am Mac angemeldet und kennt das Kennwort des
+Heim-PC nicht. Zwei Dinge dazu:
+
+* Ist der Punkt grau, bietet der Mac das iPad gerade nicht an. Es kommt dann nicht herein, beim
+  nächsten Einschalten aber wieder: einschalten und gleich vergessen.
+* War das iPad vor dem 21.10.2026 direkt mit dem Heim-PC gekoppelt, gehören die drei Schritte oben
+  dazu.
+
+**Was konnte das Gerät bis dahin öffnen?** Seit A1471 nur die Mappen, die der Heim-PC kennt. Vorher
+auch andere Ordner, die der Dienst lesen darf.
