@@ -1418,10 +1418,13 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
     # `None` heisst hier UNBEKANNT und nicht «weg»: Ohne Ordner ist die Frage nicht
     # gestellt worden. Das ist dieselbe Dreiteilung wie ueberall sonst.
     vorhanden = lesbar = None
+    geaendert = False
     if ordner is not None and eintrag.get("bild"):
         try:
             datei = bildpfad(ordner, str(eintrag["bild"]))
-            vorhanden, lesbar = True, bericht_pdf.bild_mangel(datei) is None
+            befund = bericht_pdf.bild_befund(eintrag, datei)
+            vorhanden, lesbar = True, befund != "unlesbar"
+            geaendert = befund == "geaendert" and urteil is not None
         except FlaechenError:
             vorhanden = False
     if vorhanden is False:
@@ -1430,6 +1433,8 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_FEHLT
     elif lesbar is False and urteil is not None:    # leer oder beschaedigt (A1374), ebenso
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_NICHT_LESBAR
+    elif geaendert:                  # heil, aber nicht die Datei, zu der das Urteil gehoert (A1369)
+        urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_GEAENDERT
     elif urteil is True:
         zeichen, satz = "bestanden", "Grobprüfung bestanden."
     elif urteil is False:
@@ -1459,10 +1464,11 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         "herkunft": eintrag.get("herkunft") or {},
         "vorhanden": vorhanden,
         **({"lesbar": False} if lesbar is False else {}),
+        **({"geaendert": True} if geaendert else {}),
         # DAS GEERBTE URTEIL BLEIBT EIN EIGENES FELD (E20). Es in `zeichen` zu mischen
         # hiesse, ein Bild der zweiten Stufe als geprueft anzuzeigen — genau der Fehler,
         # gegen den dieses Projekt seit Wochen anschreibt.
-        "basis": _basis_ohne_datei(basis, ordner),
+        "basis": _basis_ohne_datei(basis, ordner, bilder_der_mappe),
         # DIE ZAHL ZUM ZEICHEN (Entscheid 16: «Farbe, Wort und Zahl»), aus der Pruefung,
         # die das Urteil gefaellt hat — gelesen, nicht gerechnet. `None` heisst nicht
         # gemessen, auch bei einem aelteren Eintrag, der die Felder nicht fuehrt; nie 0.
@@ -1505,8 +1511,14 @@ SATZ_BILD_NICHT_LESBAR = ("Bild nicht lesbar: Die Datei ist leer oder beschädig
                           "heil an ihrem Ort, gilt wieder, was in der Mappe zu ihm steht.")
 
 
-def _basis_ohne_datei(basis, ordner):
-    """Die Unterlage, und ohne ihr geerbtes Urteil, wenn ihre Datei fehlt oder kaputt ist."""
+#: Ebenso, wenn die Datei heil ist, aber nicht mehr die, zu der das Urteil gehoert (A1369).
+SATZ_BILD_GEAENDERT = ("Bild geändert, Urteil gilt nicht: Die Datei ist nicht mehr dieselbe wie "
+                       "beim Urteil. Liegt die ursprüngliche wieder an ihrem Ort, gilt es wieder.")
+
+
+def _basis_ohne_datei(basis, ordner, bilder_der_mappe=None):
+    """Die Unterlage, und ohne ihr geerbtes Urteil, wenn ihre Datei fehlt, kaputt oder nicht
+    mehr die beurteilte ist. Die Pruefsumme steht am eigenen Eintrag der Unterlage."""
     if ordner is None or not isinstance(basis, dict) or not basis.get("bild"):
         return basis
     try:
@@ -1514,9 +1526,15 @@ def _basis_ohne_datei(basis, ordner):
     except FlaechenError:
         return {**basis, "vorhanden": False, "geometrie_bestanden": None,
                 "grund": SATZ_BILD_FEHLT}
-    if bericht_pdf.bild_mangel(datei) is not None:
+    eigener = next((b for b in bilder_der_mappe or [] if isinstance(b, dict)
+                    and b.get("bild") == basis["bild"]), None)
+    befund = bericht_pdf.bild_befund(eigener, datei)
+    if befund == "unlesbar":
         return {**basis, "vorhanden": True, "lesbar": False, "geometrie_bestanden": None,
                 "grund": SATZ_BILD_NICHT_LESBAR}
+    if befund == "geaendert":
+        return {**basis, "vorhanden": True, "geaendert": True, "geometrie_bestanden": None,
+                "grund": SATZ_BILD_GEAENDERT}
     return basis
 
 
@@ -1951,6 +1969,7 @@ def sicht(ordner) -> dict:
     riss = grundriss(glb, achse)
     if glb and not achse:
         riss["grund"] = SATZ_GRUNDRISS_OHNE_OBEN
+    bericht_pdf.bilder_vorauslesen(p.get("bilder"), ordner)
 
     return {
         "name": p.get("name"),

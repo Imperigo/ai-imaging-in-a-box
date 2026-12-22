@@ -380,6 +380,12 @@ def _mappe_mit(ort: Path, bilder: int) -> Path:
         from conftest import _mini_png
         for datei in wurzel.rglob("*.png"):
             datei.write_bytes(_mini_png(480, 270))
+        # Der Tausch macht jedes Bild zu einem anderen als dem beurteilten (A1369). Hier soll es
+        # eine Mappe ohne Prüfsummen sein, wie sie vor A1369 entstand.
+        p = projekt.oeffne(wurzel)["projekt"]
+        for b in p["bilder"]:
+            b.pop("bild_abdruck", None)
+        projekt.speichere(p, wurzel)
     return wurzel
 
 
