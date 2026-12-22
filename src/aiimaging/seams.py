@@ -1453,8 +1453,9 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = OBERGRENZE_IFC_S,
     satz = (satz_fehlende_bauteile(bericht.get("fehlende_bauteile"), bericht.get("ohne_oeffnungen"),
                                    bericht.get("oeffnungen_ungeprueft") is True)
             if isinstance(bericht, dict) else "")
-    if satz:                              # zuvorderst: Es wiegt schwerer als eine fehlende Farbe
-        bericht["warnungen"] = [satz, *(bericht.get("warnungen") or ())]
+    offen = satz_weggeschnitten(bericht.get("weggeschnitten_ohne_fuellung")) if isinstance(bericht, dict) else ""
+    if satz or offen:                     # zuvorderst: Es wiegt schwerer als eine fehlende Farbe
+        bericht["warnungen"] = [*filter(None, (satz, offen)), *(bericht.get("warnungen") or ())]
     return bericht
 
 
@@ -1534,6 +1535,20 @@ def satz_fehlende_bauteile(fehlend, ohne_oeffnungen=None, ungeprueft: bool = Fal
         text += "Die übrigen Öffnungen sind nicht alle geprüft. "
     return (f"{FEHLT_ANFANG}{text}Alles andere ist da und lässt sich rechnen. "
             f"Nächster Schritt: diese Bauteile im CAD prüfen und die IFC neu ausgeben.")
+
+
+def satz_weggeschnitten(zahlen) -> str:
+    """Bauteile, die ganz aus ihrer Öffnung bestehen, ohne Tür oder Fenster darin (A1473).
+
+    Kein «ACHTUNG»: Die Datei ist so gezeichnet, und gebildet ist sie richtig. ``""``, wenn es
+    keine gibt.
+    """
+    liste, summe, ihre = _bauteile_gezaehlt(zahlen)
+    if not liste:
+        return ""
+    return (f"GANZ OFFEN: {liste} {'besteht' if summe == 1 else 'bestehen'} ganz aus {ihre}r Öffnung, und darin "
+            f"steht weder Tür noch Fenster. Im Bild ist die Stelle offen. Ist das nicht gewollt: im "
+            f"Autorenprogramm Fenster und Türen mit ausgeben.")
 
 
 def _fehlertext(ergebnis, bericht=None) -> str:

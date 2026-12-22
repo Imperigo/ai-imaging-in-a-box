@@ -811,6 +811,45 @@ def _ganzes(bauteil) -> list:
     return [r.RelatingObject for r in getattr(bauteil, "Decomposes", None) or ()]
 
 
+def _oeffnungen(bauteil) -> list:
+    """Die Öffnungen eines Bauteils, samt denen des Ganzen, zu dem es als Teil gehört."""
+    return [r.RelatedOpeningElement for b in _alle(bauteil, _ganzes) for r in getattr(b, "HasOpenings", None) or ()]
+
+
+def _steht(bauteil, gebaut: set) -> bool:
+    """Ist das Bauteil in der glb, selbst oder mit einem seiner Teile?"""
+    return any(b.id() in gebaut for b in _alle(bauteil, _teile))
+
+
+def _ist_gefuellt(bauteil, gebaut: set) -> bool:
+    """Steht in einer der Öffnungen eine Tür oder ein Fenster, sichtbar in der glb?"""
+    return any(_steht(r.RelatedBuildingElement, gebaut)
+               for o in _oeffnungen(bauteil) for r in getattr(o, "HasFillings", None) or ())
+
+
+#: So weit darf das Bauteil über seine Öffnungen hinausstehen und gilt noch als weggeschnitten, in Metern.
+WEGGESCHNITTEN_SPIEL = 0.01
+
+
+def _ist_weggeschnitten(produkt, bilde, ohne_abzug) -> bool:
+    """Ist das Bauteil leer, weil seine Öffnungen es ganz wegnehmen (A1473)? Dann fehlt es nicht.
+
+    ``bilde(ding)`` und ``ohne_abzug(ding)`` geben die Ecken einer Form oder ``None``. Es genügt
+    nicht, dass ohne Abzug ein Körper entsteht: Leer kommt ein Bauteil auch heraus, wenn mittendrin
+    der Speicher ausging, und das Protokoll nennt es nicht immer (gemessen in A1421). Darum müssen
+    die Öffnungen zusammen mindestens so weit reichen wie das Bauteil.
+    """
+    oeffnungen = [o for o in _oeffnungen(produkt) if getattr(o, "Representation", None)]
+    koerper = ohne_abzug(produkt) if oeffnungen else None
+    if koerper is None:
+        return False
+    loecher = [e for e in map(bilde, oeffnungen) if e is not None]
+    return bool(loecher) and all(
+        min(e[:, k].min() for e in loecher) <= koerper[:, k].min() + WEGGESCHNITTEN_SPIEL
+        and max(e[:, k].max() for e in loecher) >= koerper[:, k].max() - WEGGESCHNITTEN_SPIEL
+        for k in range(3))
+
+
 def _tragende(form) -> list:
     """Die Teile einer Form, ohne die ihr etwas fehlt. Bei einer Differenz ist es nur der Körper,
     von dem abgezogen wird: Scheitert der andere, wird die Öffnung grösser, nicht kleiner."""
@@ -852,7 +891,7 @@ def ohne_oeffnungen(modell, gebaut: set, protokoll: str) -> tuple[dict[str, int]
             bauteil, oeffnung = ding.RelatingBuildingElement, ding.RelatedOpeningElement
             if (bauteil is not None and getattr(oeffnung, "Representation", None)
                     and any(f.id() in formen for k in _koerper(oeffnung) for f in _alle(k, _tragende))
-                    and any(b.id() in gebaut for b in _alle(bauteil, _teile))):
+                    and _steht(bauteil, gebaut)):
                 vermerke(bauteil)
         except Exception:                             # noqa: BLE001 — ein kaputter Verweis
             geprueft = False
@@ -900,6 +939,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     # Davon die, bei denen wirklich etwas fehlt: Die Datei trägt einen Körper, die glb nicht.
     fehlende_bauteile: dict[str, int] = {}
     gebaut: set[int] = set()
+    leer: list = []
 
     def fehlt(produkt, zaehler: dict[str, int]) -> None:
         for z in (zaehler, fehlende_bauteile) if _hat_koerper(produkt) else (zaehler,):
@@ -936,7 +976,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         ecken = np.asarray(form.geometry.verts, dtype="float64").reshape(-1, 3)
         flaechen = np.asarray(form.geometry.faces, dtype="int64").reshape(-1, 3)
         if len(ecken) == 0 or len(flaechen) == 0:
-            fehlt(produkt, ohne_geometrie)
+            leer.append(produkt)              # weggeschnitten oder fehlend: unten entschieden
             continue
         # DIE STILE DER DATEI, UND NUR SIE (F6, 08.10.2026). Je Flaeche sagt
         # `material_ids`, welches Material sie traegt. Ein Bauteil mit nur einem Material
@@ -1010,6 +1050,43 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
 
     if zu_bauen:
         melde("bauteile", len(zu_bauen), len(zu_bauen))
+    # LEER IST NICHT IMMER FEHLEND (A1473): Füllt eine Tür die ganze Wand, bleibt von ihr nichts übrig.
+    weggeschnitten: dict[str, int] = {}
+    weggeschnitten_ohne_fuellung: dict[str, int] = {}
+    ohne_abzug = ifcopenshell.geom.settings()
+    ohne_abzug.set("use-world-coords", True)
+    ohne_abzug.set("disable-opening-subtractions", True)
+
+    def ecken_von(ding, wie):
+        try:
+            form = ifcopenshell.geom.create_shape(wie, ding).geometry
+        except MemoryError:
+            raise
+        except Exception as fehler:
+            if "bad_alloc" in str(fehler):
+                raise MemoryError("bad_alloc") from fehler
+            return None
+        return np.asarray(form.verts, dtype="float64").reshape(-1, 3) if len(form.faces) else None
+
+    gescheitert = {int(n) for n in ABZUG_GESCHEITERT.findall(ifcopenshell.get_log())} if leer else ()
+    for produkt in leer:
+        try:
+            weg = (produkt.id() not in gescheitert and _hat_koerper(produkt) and _ist_weggeschnitten(
+                produkt, lambda d: ecken_von(d, einst), lambda d: ecken_von(d, ohne_abzug)))
+            leere_oeffnung = weg and not _ist_gefuellt(produkt, gebaut)
+        except MemoryError:
+            raise
+        except Exception:                             # noqa: BLE001 — ein kaputter Verweis: lieber gemeldet
+            weg = False
+        if weg:
+            typ = produkt.is_a()
+            ohne_geometrie[typ] = ohne_geometrie.get(typ, 0) + 1
+            weggeschnitten[typ] = weggeschnitten.get(typ, 0) + 1
+            if leere_oeffnung:
+                weggeschnitten_ohne_fuellung[typ] = weggeschnitten_ohne_fuellung.get(typ, 0) + 1
+        else:
+            fehlt(produkt, ohne_geometrie)
+
     # VERSCHLUCKT: Geht mitten in einem Bauteil der Speicher aus, liefert ifcopenshell es trotzdem,
     # zum Beispiel eine Wand ohne ihre Öffnungen. Das steht nur in seinem Protokoll (gemessen am
     # 22.12.2026 mit ifcopenshell 0.8.5).
@@ -1105,6 +1182,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         "fehlende_bauteile": dict(sorted(fehlende_bauteile.items())),
         "ohne_oeffnungen": halb,
         "oeffnungen_ungeprueft": not geprueft,
+        "weggeschnitten": dict(sorted(weggeschnitten.items())),
+        "weggeschnitten_ohne_fuellung": dict(sorted(weggeschnitten_ohne_fuellung.items())),
         # Merkmale an den Knoten (kind, openingType, role, ifc_type, PredefinedType) und
         # Durchlass an Glas-Materialien — siehe knoten_merkmale / glb_nachtragen.
         "knoten_mit_merkmalen": nachgetragen["knoten"],
