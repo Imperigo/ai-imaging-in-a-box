@@ -41,6 +41,17 @@ def _lade(s, dateiname, inhalt, kopf=None):
     return s.get("/knoten/modell-laden")[1]["laden"]
 
 
+def _neue_fassung(s):
+    """Auf die Rückfrage «gleicher Name, anderer Inhalt» antworten (A1339): Ersetzt wird nur mit der
+    Kennung der gezeigten Frage."""
+    kennung = s.get("/knoten/modell-laden")[1]["rueckfrage"]["kennung"]
+    code, antwort = s._frage(
+        "POST", f"/knoten/modell-laden?kennung={kennung}&antwort=neue_fassung")
+    assert code == 202, antwort
+    s.warte()
+    return s.get("/knoten/modell-laden")[1]["laden"]
+
+
 # ======================================================================== die Bibliothek
 
 def test_ersetzbar_leer_heisst_nie_in_eine_vorhandene_mappe(start):
@@ -118,7 +129,10 @@ def test_der_genannte_zwilling_bekommt_die_neue_fassung(server, start):
     s = _Server(server, start)
     erste = _lade(s, "Wohnhaus.glb", _glb(), MAC)
     assert erste["mappe"] == "Wohnhaus" and erste["fassung"] == 1
-    zweite = _lade(s, "Wohnhaus.glb", _glb(ZWEI_TEILE), {**MAC, "X-Mappe-Heim": "Wohnhaus"})
+    # Anderer Inhalt: Erst wird gefragt, ersetzt wird auf die Antwort hin (A1339).
+    frage = _lade(s, "Wohnhaus.glb", _glb(ZWEI_TEILE), {**MAC, "X-Mappe-Heim": "Wohnhaus"})
+    assert frage["stand"] == "fehler" and frage["ersetzt"] is False
+    zweite = _neue_fassung(s)
     assert zweite["mappe"] == "Wohnhaus" and zweite["ersetzt"] is True
     assert zweite["fassung"] == 2 and zweite["bauteile"] == 2
     assert s.klasse.zuletzt_geoeffnet is None
@@ -145,7 +159,9 @@ def test_gegenprobe_ohne_kopf_wie_bisher(server, start):
     assert s.klasse.zuletzt_geoeffnet == str(start.parent / "Neubau")
     assert s.get("/knoten/mappe")[1]["mappe"] == "Neubau"
     # Und dieselbe Datei wie die Start-Mappe ist ohne Kopf weiter eine neue Fassung (90b).
-    laden = _lade(s, "Startbau.glb", _glb(ZWEI_TEILE))
+    # Seit A1339 mit Rückfrage.
+    assert _lade(s, "Startbau.glb", _glb(ZWEI_TEILE))["stand"] == "fehler"
+    laden = _neue_fassung(s)
     assert laden["mappe"] == "Startbau" and laden["ersetzt"] is True
 
 
