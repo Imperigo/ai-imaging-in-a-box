@@ -1513,9 +1513,10 @@ function oeffnen() {
 /** Die Mappe laden und zeigen. Ohne Angabe die offene (neu laden nach einer Aenderung),
  *  mit Angabe die verlangte — scheitert sie, bleibt die bisherige mit ihrem Kopf stehen. */
 /** `gezeigt`: Felder, deren neuen Wert der Satz dazu gerade nennt (A1338). */
-async function laden(verlangt, gezeigt = []) {
+/** `nachLauf`: Niemand hat hier geklickt, darum bleibt auch, was zu sehen ist (A1444). */
+async function laden(verlangt, gezeigt = [], nachLauf = false) {
   const ordner = typeof verlangt === "string" ? verlangt : zielMappe();
-  $("stand").textContent = "lädt …";
+  if (!nachLauf) $("stand").textContent = "lädt …";
   try {
     const antwort = await fetch("/api/projekt?ordner=" + encodeURIComponent(ordner));
     const d = await antwort.json();
@@ -1529,6 +1530,9 @@ async function laden(verlangt, gezeigt = []) {
       $("stand").textContent = leererStart ? "" : d.fehler;
       zeigeOrdnerhinweis(); zeigeRechnen(); return;
     }
+    // INZWISCHEN IST EINE ANDERE MAPPE OFFEN (A1444): Das Neuladen nach einem Lauf holt sie nicht zurueck.
+    if (nachLauf && ordner !== zielMappe()) return;
+    const ansicht = nachLauf ? ansichtMerken() : null;
     // DIESELBE MAPPE: Was hier getippt und geklickt ist, bleibt (A1353). In einer anderen
     // haette es nichts zu suchen.
     const dieselbe = offenerOrdner !== null && gleicheMappe(d);
@@ -1563,6 +1567,7 @@ async function laden(verlangt, gezeigt = []) {
     eingabenZurueck(eingaben);
     zeigeOffeneEingaben();
     zeigeStand(d);
+    if (ansicht) ansicht();
     return true;
   } catch (f) {
     $("stand").textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + f;
@@ -1719,32 +1724,129 @@ async function abbrechen() {
   }
 }
 
+/** Der Stand des Laufs, und wann zuletzt danach gefragt wurde. */
+let letzteFrage = -Infinity;
+async function laufstandHolen() {
+  letzteFrage = performance.now();
+  return (await fetch("/api/fortschritt")).json();
+}
+
 async function fortschrittHolen() {
   try {
-    const f = await (await fetch("/api/fortschritt")).json();
-    zeigeLauf(f);
-
-    // LAEUFT EINER UND NIEMAND SIEHT HIN, wird hingesehen. Der Lauf haengt am Server und
-    // nicht am Fenster: Wer die Seite neu laedt, soll nicht denken, sein Lauf sei weg.
-    if (f.laeuft && !laufUhr) laufUhr = setInterval(fortschrittHolen, 1000);
-
-    if (!f.laeuft && (laufUhr || endeAusstehend)) {
-      clearInterval(laufUhr);
-      laufUhr = null;
-      endeAusstehend = false;
-      $("stand").textContent = f.fehler ? f.fehler : "Lauf beendet.";
-      await laden();
-      // DER AUSGANG BLEIBT IM KOPF STEHEN (A1195): `laden` schreibt ihn neu, darum danach.
-      const mappe = fremdeMappe(f);
-      if (laufGescheitert(f)) $("stand").prepend(mappe
-        ? `Lauf in der anderen Mappe «${mappe}» fehlgeschlagen. Offen ist «${mappenName(offenerOrdner)}»: `
-        : "Lauf fehlgeschlagen. ");
-    }
+    await laufAnzeigen(await laufstandHolen());
   } catch (fehler) {
     if (laufUhr) { clearInterval(laufUhr); laufUhr = null; }
     endeAusstehend = false;
     $("stand").textContent = "Der Fortschritt liess sich nicht abfragen: " + fehler;
   }
+}
+
+/** EIN LAUF AUS EINEM ANDEREN FENSTER (A1444), vom iPad oder von einem zweiten Geraet: Ein ruhendes
+ *  Fenster fragt hoechstens alle drei Sekunden nach, im Hintergrund gar nicht. Gezeigt wird nur ein Lauf
+ *  der offenen Mappe; die Uhr stellt danach `laufAnzeigen`. War er zwischen zwei Nachfragen schon
+ *  vorbei, steht sein Ausgang da, und die Bilder kommen dazu. */
+let fremdBeendet = null;           // der letzte Lauf einer anderen Mappe: spaeter keine Neuigkeit
+async function laufNachsehen() {
+  const ruht = () => !document.hidden && !laufUhr && !endeAusstehend && offenerOrdner !== null;
+  if (!ruht() || performance.now() - letzteFrage < 3000) return;
+  // OHNE ANTWORT KEIN SATZ IM KOPF: Hier wartet niemand auf einen Lauf, und die naechste Nachfrage kommt gleich.
+  const f = await laufstandHolen().catch(() => null);
+  // INZWISCHEN HIER GESTARTET: Diese Antwort ist von vorher und hiesse sonst «beendet».
+  if (!f || !ruht()) return;
+  if (!(letzterStand && letzterStand.laeuft)) {
+    const bekannt = f.lauf === null || f.lauf === fremdBeendet || (letzterStand && f.lauf === letzterStand.lauf);
+    if (!f.laeuft && bekannt) return;
+    if (!gleicheMappe(f)) { if (!f.laeuft) fremdBeendet = f.lauf; return; }
+  }
+  endeAusstehend = !f.laeuft;
+  await laufAnzeigen(f);
+}
+
+/** Merkt sich, was gerade zu sehen ist, und stellt es nach einer Aenderung der Seite wieder her:
+ *  aufgeklappte Knoten, Wischregler und die Stelle, an der die Seite steht (A1444). Chromium haelt
+ *  die Stelle zum Teil von selbst, Safari nicht; darum hier. */
+let nachstellenBeenden = null;     // es stellt immer nur einer nach, der letzte
+function ansichtMerken() {
+  if (nachstellenBeenden) nachstellenBeenden();
+  const name = (e) => e.dataset.bild || e.dataset.merk || e.id;
+  const alle = () => [...document.querySelectorAll("main [id], main [data-merk], main [data-bild]")];
+  const oben = (e) => e.getBoundingClientRect().top;
+  const zuSehen = alle().filter((e) => {
+    const r = e.getBoundingClientRect();
+    return r.height > 0 && r.bottom > 0 && r.top < innerHeight;
+  });
+  const anker = zuSehen.find((e) => e === document.activeElement) || zuSehen.find((e) => oben(e) >= 0) ||
+                zuSehen[zuSehen.length - 1];
+  const stelle = anker && {name: name(anker), oben: oben(anker)};
+  const offen = [...document.querySelectorAll("#baum .felder")].map((e) => !e.hidden);
+  const regler = [...document.querySelectorAll("#bilder [data-bild] .wischregler")]
+    .map((e) => [e.closest("[data-bild]").dataset.bild, e.value]);
+  // DIE MASSE DER BILDER: Neu gesetzt sind sie bis zum Laden null hoch, und die Seite faellt zusammen.
+  const masse = new Map([...document.querySelectorAll("#bilder img")].filter((e) => e.naturalWidth)
+    .map((e) => [e.src, [e.naturalWidth, e.naturalHeight]]));
+
+  return () => {
+    const felder = [...document.querySelectorAll("#baum .felder")];
+    if (felder.length === offen.length) felder.forEach((e, i) => { e.hidden = !offen[i]; });
+    for (const [bild, wert] of regler) {
+      const karte = [...document.querySelectorAll("#bilder [data-bild]")].find((e) => e.dataset.bild === bild);
+      const knopf = karte && !karte.querySelector(".wischregler") && karte.querySelectorAll(".umschalter button")[1];
+      if (knopf) knopf.click();
+      const neu = karte && karte.querySelector(".wischregler");
+      if (neu) { neu.value = wert; neu.dispatchEvent(new Event("input")); }
+    }
+    for (const e of document.querySelectorAll("#bilder img")) {
+      const m = masse.get(e.src);
+      if (m) [e.width, e.height] = m;
+    }
+    if (!stelle) return;
+    // NEUE BILDER DARUEBER haben noch kein Mass: Bis sie da sind, wird nachgestellt. Wer inzwischen
+    // selbst rollt, behaelt seine Stelle.
+    const wurzel = document.documentElement;
+    let zuletzt = null;
+    const halten = () => {
+      if (zuletzt !== null && Math.abs(scrollY - zuletzt) > 1) return ende();
+      const e = alle().find((x) => name(x) === stelle.name && x.getClientRects().length);
+      if (e) scrollBy({top: oben(e) - stelle.oben, behavior: "instant"});
+      zuletzt = scrollY;
+    };
+    const ende = () => {
+      document.removeEventListener("load", halten, true);
+      if (nachstellenBeenden !== ende) return;
+      wurzel.style.overflowAnchor = "";
+      nachstellenBeenden = null;
+    };
+    nachstellenBeenden = ende;
+    wurzel.style.overflowAnchor = "none";
+    document.addEventListener("load", halten, true);
+    setTimeout(ende, 5000);
+    halten();
+  };
+}
+
+async function laufAnzeigen(f) {
+  const vorbei = !f.laeuft && !!(laufUhr || endeAusstehend);
+  const ansicht = vorbei || f.laeuft !== !!(letzterStand && letzterStand.laeuft) ? ansichtMerken() : null;
+  zeigeLauf(f);
+  if (vorbei) $("stand").textContent = f.fehler ? f.fehler : "Lauf beendet.";
+  if (ansicht) ansicht();
+
+  // LAEUFT EINER UND NIEMAND SIEHT HIN, wird hingesehen. Der Lauf haengt am Server und
+  // nicht am Fenster: Wer die Seite neu laedt, soll nicht denken, sein Lauf sei weg.
+  if (f.laeuft && !laufUhr) laufUhr = setInterval(fortschrittHolen, 1000);
+  if (!vorbei) return;
+
+  clearInterval(laufUhr);
+  laufUhr = null;
+  endeAusstehend = false;
+  await laden(undefined, [], true);
+  if (!laufGescheitert(f)) return;
+  // DER AUSGANG BLEIBT IM KOPF STEHEN (A1195): `laden` schreibt ihn neu, darum danach.
+  const mappe = fremdeMappe(f), danach = ansichtMerken();
+  $("stand").prepend(mappe
+    ? `Lauf in der anderen Mappe «${mappe}» fehlgeschlagen. Offen ist «${mappenName(offenerOrdner)}»: `
+    : "Lauf fehlgeschlagen. ");
+  danach();
 }
 
 async function rechnen() {
@@ -2591,6 +2693,7 @@ $("abbrechen").addEventListener("click", abbrechen);
 $("ebenenRechnen").addEventListener("click", ebenenRechnen);
 setInterval(nachsehen, 10000);
 setInterval(ladenNachsehen, 2000);
+setInterval(laufNachsehen, 500);          // gefragt wird hoechstens alle drei Sekunden, siehe dort
 ladenNachsehen();
 $("laden").addEventListener("click", oeffnen);
 $("rechnen").addEventListener("click", rechnen);
