@@ -14,6 +14,7 @@ import time
 import tracemalloc
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 import pytest
@@ -189,6 +190,48 @@ def test_kommt_das_bild_nicht_steht_ein_satz_da_und_der_knopf_bleibt(
         assert tab.werte("getComputedStyle(document.getElementById('tafel')).pointerEvents") == "auto"
 
 
+WARTET = "Das Bild wird noch geladen …"
+FEHLT = "Dieses Bild liess sich nicht laden. Beim nächsten Laden der Mappe wird es neu versucht."
+
+
+def test_haengt_das_bild_steht_der_grund_da_und_der_knopf_bleibt(
+        browser, server_modul, bilder, tmp_path):  # noqa: F811
+    with _Flaeche(server_modul, _mappe(tmp_path)) as adresse, _Offen(browser, adresse) as tab:
+        vorher = _ruhig(tab)
+        tab.warte_auf(f"!{SATZ}.hidden")
+        assert tab.werte(f"{SATZ}.textContent") == WARTET
+        assert abs(_ruhig(tab) - vorher) <= 1
+        bilder.set()
+        tab.warte_auf(GELADEN)
+        assert tab.werte(f"{SATZ}.hidden")
+        time.sleep(2.5)                              # die Uhr ist abgestellt, der Satz kommt nicht wieder
+        assert tab.werte(f"{SATZ}.hidden") and abs(_ruhig(tab) - vorher) <= 1
+
+
+@pytest.mark.parametrize("da", [True, False], ids=["geladen", "fehlt"])
+def test_kommt_die_antwort_rasch_bleibt_der_wartesatz_weg(
+        browser, server_modul, bilder, tmp_path, da):  # noqa: F811
+    mappe = _mappe(tmp_path)
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse) as tab:
+        for datei in mappe.rglob("*.png") if not da else ():
+            datei.unlink()
+        bilder.set()
+        tab.warte_auf(GELADEN if da else f"!{SATZ}.hidden")
+        time.sleep(2.5)
+        assert tab.werte(f"{SATZ}.textContent") == ("" if da else FEHLT)
+
+
+def test_kommt_ein_haengendes_bild_doch_nicht_steht_der_andere_satz_da(
+        browser, server_modul, bilder, tmp_path):  # noqa: F811
+    mappe = _mappe(tmp_path)
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse) as tab:
+        tab.warte_auf(f"!{SATZ}.hidden")
+        for datei in mappe.rglob("*.png"):
+            datei.unlink()
+        bilder.set()
+        tab.warte_auf(f"{SATZ}.textContent === {json.dumps(FEHLT)}")
+
+
 # ======================================================= ohne Masse bleibt alles, wie es war
 
 @pytest.fixture
@@ -200,7 +243,9 @@ def test_ohne_masse_kommt_das_bild_wie_bisher(
         browser, server_modul, bilder, ohne_masse, tmp_path):  # noqa: F811
     """Nichts wird geraten: Platz gibt es, sobald das Bild seine Masse selbst mitbringt."""
     with _Flaeche(server_modul, _mappe(tmp_path)) as adresse, _Offen(browser, adresse) as tab:
+        time.sleep(2.5)
         assert tab.werte(f"{FELD}.height") == 2                    # nur der Rand
+        assert tab.werte(f"{SATZ}.hidden"), "Ohne Platz schöbe der Wartesatz den Knopf weg."
         bilder.set()
         tab.warte_auf(GELADEN)
         _ruhig(tab)
@@ -273,6 +318,119 @@ def test_die_masse_stehen_im_kopf_der_datei(server_modul, tmp_path, roh, soll): 
     datei = tmp_path / "bild"
     datei.write_bytes(roh)
     assert server_modul.bildmasse(datei) == soll
+
+
+def _tiff(drehung: int, ordnung: str = ">") -> bytes:
+    return ((b"MM\x00*" if ordnung == ">" else b"II*\x00") + struct.pack(ordnung + "IH", 8, 1)
+            + struct.pack(ordnung + "HHIHH", 0x0112, 3, 1, drehung, 0) + bytes(4))
+
+
+def _png(drehung: int, ordnung: str = ">", breite: int = 480, hoehe: int = 270) -> bytes:
+    """Ein PNG mit Drehvermerk (``eXIf``) zwischen Kopf und Bilddaten."""
+    roh, tiff = _mini_png(breite, hoehe), _tiff(drehung, ordnung)
+    teil = struct.pack(">I", len(tiff)) + b"eXIf" + tiff
+    return roh[:33] + teil + struct.pack(">I", zlib.crc32(teil[4:])) + roh[33:]
+
+
+WEBP = {
+    "VP8": _webp(b"VP8 ", b"\0\0\0\x9d\x01\x2a" + struct.pack("<HH", 640, 360)),
+    "VP8L": _webp(b"VP8L", b"\x2f" + struct.pack("<I", 639 | 359 << 14)),
+    "VP8X": _webp(b"VP8X", bytes(4) + (639).to_bytes(3, "little") + (359).to_bytes(3, "little"))}
+
+
+@pytest.mark.parametrize("roh, soll", [
+    (_png(3), (480, 270)), (_png(6), (270, 480)), (_png(8, "<"), (270, 480)),
+    (_png(6)[:33 + 8 + 12] + bytes(200), (480, 270)),       # der Vermerk ist kaputt: ungedreht
+    (_jpeg(640, 360, 6).replace(b"MM\x00*", b"XX\x00*"), (640, 360)),
+    (b"\xff\xd8\xff\xe1\x00\x04Ex" + _jpeg(640, 360)[2:], (640, 360)),
+    (b"\xff\xd8\xff\xe1\x00\x10Exif\0\0MM\x00*\x00\x00\x99\x99" + _jpeg(640, 360)[2:], (640, 360)),
+], ids=["kopfüber", "gedreht", "gedreht, andere Ordnung", "Vermerk kaputt", "jpeg, Vermerk kaputt",
+        "jpeg, Vermerk zu kurz", "jpeg, Vermerk abgeschnitten"])
+def test_der_drehvermerk_zaehlt_und_ein_kaputter_kostet_nichts(server_modul, tmp_path, roh, soll):  # noqa: F811
+    (tmp_path / "b.png").write_bytes(roh)
+    assert server_modul.bildmasse(tmp_path / "b.png") == soll
+
+
+def test_ein_gedrehtes_png_bewegt_den_knopf_nicht(
+        browser, server_modul, bilder, tmp_path):  # noqa: F811
+    mappe = _mappe(tmp_path)
+    for datei in mappe.rglob("*.png"):
+        datei.write_bytes(_png(6))
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse) as tab:
+        vorher = _ruhig(tab)
+        bilder.set()
+        tab.warte_auf(GELADEN)
+        assert tab.werte("document.getElementById('unterlagenbild').naturalHeight") == 480
+        assert abs(_ruhig(tab) - vorher) <= 1
+
+
+# ================================================= kein beschädigtes Bild hält die Mappe auf
+
+def _beschaedigt():
+    """Je Format: an jeder Stelle des Kopfs abgeschnitten, und jedes Byte auf drei Arten verfälscht."""
+    for art, roh in {"png": _png(6), "jpeg": _jpeg(640, 360, 6), "jpeg II": _jpeg(640, 360, 6, "<"),
+                     **WEBP}.items():
+        kopf = min(len(roh), 90)
+        for n in range(kopf):
+            yield f"{art} gekürzt auf {n}", roh[:n]
+            for wert in {0, 0xFF, roh[n] ^ 0x80} - {roh[n]}:
+                yield f"{art} Byte {n} = {wert}", roh[:n] + bytes([wert]) + roh[n + 1:]
+    for laenge in range(16):                                 # H1: ein EXIF, kürzer als sein Name
+        yield f"EXIF-Länge {laenge}", b"\xff\xd8\xff\xe1" + struct.pack(">H", laenge) + b"Exif\0\0" + bytes(40)
+
+
+def _oeffne(adresse, mappe) -> dict:
+    with urllib.request.urlopen(adresse + "api/projekt?" + a1285._weg(mappe).split("?")[1],
+                                timeout=20) as antwort:
+        assert antwort.status == 200
+        return json.load(antwort)
+
+
+def test_kein_beschaedigtes_bild_hindert_die_mappe_am_oeffnen(server_modul, tmp_path):  # noqa: F811
+    """Jede Beschädigung geht über ``/api/projekt``; die Antwort bleibt sonst, wie sie war."""
+    mappe = _mappe(tmp_path)
+    p = json.loads((mappe / "projekt.json").read_text())
+    faelle = list(_beschaedigt())
+    assert len(faelle) > 1000
+    namen = []
+    for nr, (_, roh) in enumerate(faelle):
+        namen.append(str(Path(p["bilder"][0]["bild"]).with_name(f"kaputt{nr}.png")))
+        (mappe / namen[-1]).write_bytes(roh)
+    p["bilder"] += [{**p["bilder"][0], "bild": n} for n in namen]
+    (mappe / "projekt.json").write_text(json.dumps(p))
+    with _Flaeche(server_modul, mappe) as adresse:
+        d = _oeffne(adresse, mappe)
+    assert len(d["bilder"]) == 3 + len(faelle)
+    assert all(len(m) == 2 and min(m) > 0 for m in d["bildmasse"].values())
+    assert d["bildmasse"][p["bilder"][1]["bild"]] == [480, 270], "Das heile Bild behält seinen Platz."
+
+
+def test_auch_ein_unerwarteter_fehler_beim_lesen_hindert_nichts(
+        server_modul, tmp_path, monkeypatch):  # noqa: F811
+    def platzt(datei):
+        raise MemoryError
+    monkeypatch.setattr(server_modul, "_png_masse", platzt)
+    mappe = _mappe(tmp_path)
+    with _Flaeche(server_modul, mappe) as adresse:
+        assert _oeffne(adresse, mappe)["bildmasse"] == {}
+
+
+@pytest.mark.parametrize("roh", [
+    b"\xff\xd8" + b"\xff\xe0\x00\x02" * 2**22, b"\xff\xd8" + b"\xff" * 2**24,
+    b"\xff\xd8\xff\xe1\x00\x07Exif\0\0" + bytes(2**24),
+    _mini_png(4, 4)[:33] + (bytes(4) + b"tEXt" + bytes(4)) * 2**20],
+    ids=["jpeg, leere Abschnitte", "jpeg, nur Füllung", "jpeg, Vermerk zu kurz", "png, leere Abschnitte"])
+def test_eine_grosse_kaputte_datei_wird_nicht_zu_ende_gelesen(server_modul, tmp_path, roh):  # noqa: F811
+    """Gezählt, nicht gestoppt: Eine Zeitgrenze wäre auf einem langsamen Gerät rot."""
+    (tmp_path / "b").write_bytes(roh)
+    with open(tmp_path / "b", "rb") as datei:
+        lese = server_modul._png_masse if roh[:1] == b"\x89" else server_modul._jpeg_masse
+        tracemalloc.start()
+        try:
+            lese(datei)
+            assert datei.tell() < 2**20 and tracemalloc.get_traced_memory()[1] < 2**20
+        finally:
+            tracemalloc.stop()
 
 
 @pytest.mark.parametrize("roh", [_mini_png(480, 270), _jpeg(480, 270, 3)], ids=["png", "jpeg"])

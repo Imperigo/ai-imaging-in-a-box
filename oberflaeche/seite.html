@@ -455,7 +455,7 @@
       <div class="zeichenflaeche">
         <div id="unterlagenplatz"></div>
         <img id="unterlagenbild" alt="">
-        <div id="unterlagensatz" class="satz" role="status" hidden>Dieses Bild liess sich nicht laden. Beim nächsten Laden der Mappe wird es neu versucht.</div>
+        <div id="unterlagensatz" class="satz" role="status" hidden></div>
         <canvas id="tafel"></canvas>
       </div>
       <div id="stiftlage" class="satz">Noch kein Strich gezeichnet.</div>
@@ -2118,6 +2118,8 @@ const tafel = {
   unterlagenWeg: null,
   /** Breite und Hoehe je Bild der Mappe, vom Server aus der Datei gelesen (A1432). */
   masse: {},
+  /** Die Uhr, nach der am Platz des Bildes steht, dass es noch laedt. */
+  wartet: 0,
   /** Ob das Laden dieses Bildes gescheitert ist (`error`). Dann gilt der Weg als nicht
    *  gelegt, und derselbe Name wird beim naechsten Laden der Mappe neu versucht. */
   unterlageFehlt: false,
@@ -2133,6 +2135,13 @@ function unterlagenPlatz(breite, hoehe) {
   if (breite && hoehe) $("unterlagenplatz").style.aspectRatio = breite + " / " + hoehe;
 }
 
+/** Was am Platz des Bildes steht, solange dort keines ist; leer nimmt den Satz weg. */
+function unterlagenSatz(text) {
+  clearTimeout(tafel.wartet);
+  $("unterlagensatz").textContent = text;
+  $("unterlagensatz").hidden = !text;
+}
+
 function tafelGroesse() {
   const leinwand = $("tafel"), bild = $("unterlagenbild");
   // DIE TAFEL BEKOMMT DIE PUNKTZAHL DES BILDES, nicht die des Bildschirms. Eine Skizze,
@@ -2140,7 +2149,7 @@ function tafelGroesse() {
   // gezeichnet wurde — und genau darauf soll sie ja angewandt werden.
   if (!bild.naturalWidth) return;
   unterlagenPlatz(bild.naturalWidth, bild.naturalHeight);
-  $("unterlagensatz").hidden = true;
+  unterlagenSatz("");
   bild.style.visibility = "";
   unterlagenHinweis.remove();
   leinwand.style.pointerEvents = "";
@@ -2513,7 +2522,13 @@ function unterlageWechseln() {
   tafel.unterlagenWeg = weg;
   tafel.unterlageFehlt = false;
   unterlagenPlatz(...(tafel.masse[name] || []));
-  $("unterlagensatz").hidden = true;                   // er galt dem vorigen Bild
+  unterlagenSatz("");                                  // er galt dem vorigen Bild
+  // HAENGT DAS BILD, steht der Grund da, warum sich nicht zeichnen laesst. Nur auf freigehaltenem
+  // Platz: Ohne ihn schoebe der Satz den Knopf weg.
+  if ($("unterlagenplatz").style.aspectRatio) {
+    $("unterlagensatz").style.position = "";
+    tafel.wartet = setTimeout(() => unterlagenSatz("Das Bild wird noch geladen …"), 2000);
+  }
   // BIS DAS BILD DA IST, KEIN STRICH: Mit ihm bekommt die Tafel seine Groesse und ist leer.
   $("tafel").style.pointerEvents = "none";
   $("unterlagenbild").src = weg;
@@ -2525,7 +2540,7 @@ const unterlagenHinweis = feld("span", "nurvorlesen", " Die Unterlage liess sich
  *  fuer einen neuen Versuch beim naechsten Laden der Mappe (siehe `unterlageWechseln`). */
 function unterlageFehlt() {
   tafel.unterlageFehlt = true;
-  $("unterlagensatz").hidden = false;
+  unterlagenSatz("Dieses Bild liess sich nicht laden. Beim nächsten Laden der Mappe wird es neu versucht.");
   // Ohne freigehaltenen Platz steht der Satz im Fluss, sonst waere er abgeschnitten.
   $("unterlagensatz").style.position = $("unterlagenplatz").style.aspectRatio ? "" : "static";
   $("unterlagenbild").style.visibility = "hidden";     // kein zerbrochenes Bildzeichen
