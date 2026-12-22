@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -224,11 +225,20 @@ class _Dienst:
         self.server.server_close()
 
 
+def _absturz(ausgang: int, fehlerausgabe: str) -> str:
+    """Ein Absturz von Chromium als eigener Satz, mit seinem Grund (A1414). Vorher stand da «Die Messung kam
+    nicht zurück» oder nur der Name des fehlenden Bilds, und der Grund war abgeschnitten."""
+    grund = [z for z in fehlerausgabe.splitlines() if ":FATAL:" in z] or [fehlerausgabe[-600:]]
+    was = (f"abgestürzt (Signal {-ausgang})" if ausgang < 0 else f"mit Ausgang {ausgang} beendet")
+    return f"Chromium ist {was}, über die Seite sagt das nichts. Grund: {grund[0]}"
+
+
 def _chrome_lauf(url: str, breite: int, hoehe: int, *, bild: Path | None = None) -> str:
     befehl = [finde_chrome(), "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
               f"--window-size={breite},{hoehe}", "--virtual-time-budget=8000"]
     befehl += [f"--screenshot={bild}"] if bild else ["--dump-dom"]
     lauf = subprocess.run(befehl + [url], capture_output=True, text=True, timeout=180)
+    assert lauf.returncode == 0, _absturz(lauf.returncode, lauf.stderr)
     if bild:
         return ""
     return lauf.stdout + "\n" + lauf.stderr[-600:]
@@ -416,3 +426,32 @@ def test_bildbelege(tmp_path):
             with _Dienst(text, fehler) as d:
                 _chrome_lauf(f"{d.url}?szenario=bild&schritt={schritt}", breite, hoehe, bild=bild)
             assert bild.is_file() and bild.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", bild.name
+
+
+#: Aufgezeichnet am 22.12.2026: Chromium, dem jemand seine Hilfsprozesse beendet, bricht mit Signal 6 ab. Der
+#: Grund steht oben, darunter folgt der Stapel; gekürzt um dessen übrige Zeilen.
+ABSTURZ = """[27148:27148:1222/135628.871497:FATAL:content/browser/gpu/gpu_data_manager_impl_private.cc:387] \
+GPU process isn't usable. Goodbye.
+Received signal 6
+""" + "".join(f"#{i} 0x55ff1e0501a3 (chrome+0x76591a2)\n" for i in range(30)) + "[end of stack trace]\n"
+
+
+@pytest.mark.parametrize("ende,satz", [
+    ("kill -ABRT $$", r"Chromium ist abgestürzt \(Signal 6\), .* Grund: .*GPU process isn't usable"),
+    ("exit 7", r"Chromium ist mit Ausgang 7 beendet, .* Grund: .*GPU process isn't usable")],
+    ids=["Absturz", "Ausgang 7"])
+@pytest.mark.parametrize("weg", ["Messung", "Bild"])
+def test_ein_absturz_von_chromium_steht_als_eigener_satz_da(tmp_path, monkeypatch, ende, satz, weg):
+    """A1414: Die Probe bleibt bei einem Absturz rot, und sie sagt, dass es einer war und warum."""
+    (tmp_path / "ausgabe").write_text(ABSTURZ, encoding="utf-8")
+    programm = tmp_path / "chrome"
+    programm.write_text(f"#!/bin/sh\ncat {shlex.quote(str(tmp_path / 'ausgabe'))} >&2\n{ende}\n",
+                        encoding="utf-8")
+    programm.chmod(0o755)
+    monkeypatch.setitem(globals(), "finde_chrome", lambda: str(programm))
+    with pytest.raises(AssertionError, match=satz):
+        if weg == "Messung":
+            fahre("bild")
+        else:
+            with _Dienst(SEITE.read_text(encoding="utf-8")) as d:
+                _chrome_lauf(f"{d.url}?szenario=bild&schritt=0", 1440, 900, bild=tmp_path / "bild.png")
