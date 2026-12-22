@@ -22,11 +22,11 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
-import sys
 from pathlib import Path
 
 import pytest
 
+from conftest import nachgeladene_module
 from aiimaging import backbone as backbone_modul
 from aiimaging.backbone import (
     BACKBONES,
@@ -583,10 +583,11 @@ def test_registry_laedt_keine_schweren_bibliotheken():
 
     Die Registry ist Daten. Zöge sie das Ökosystem nach, wäre sie genau dort nicht mehr
     lesbar, wo man sie am ehesten befragt: auf einem Rechner ohne GPU.
-    """
-    import aiimaging.backbone  # noqa: F401
 
-    schwer = [m for m in ("torch", "diffusers", "transformers") if m in sys.modules]
+    Im frischen Prozess (siehe ``conftest``): Seit A1371 laden Proben die echten Pakete, und was
+    eine andere Probe geladen hat, sagt nichts über die Registry.
+    """
+    schwer = nachgeladene_module("aiimaging.backbone", ("torch", "diffusers", "transformers"))
     assert not schwer, f"{schwer} wurde durch die Registry geladen"
 
 
