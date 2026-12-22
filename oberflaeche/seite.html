@@ -342,6 +342,8 @@
 <main>
   <!-- GLEICHER NAME, ANDERER INHALT (A1339): die offene Rueckfrage, sonst nicht zu sehen. -->
   <section id="modellfrage" style="grid-column: 1 / -1" aria-live="polite" hidden></section>
+  <!-- HIER WURDE DAS LADEN ABGEBROCHEN (A1406): beim Oeffnen einer solchen Mappe, sonst nicht zu sehen. -->
+  <section id="angefangen" style="grid-column: 1 / -1" aria-live="polite" hidden></section>
   <section>
     <h2>Modell</h2>
     <div id="modell" class="leise">Hier steht das Modell der offenen Mappe.</div>
@@ -1504,8 +1506,9 @@ async function laden(verlangt, gezeigt = []) {
     // Fehler (eine Mappe, die sich nicht oeffnen laesst) zeigt seinen Grund.
     const leererStart = d.fehler && !ordner && offeneMappe === null
       && /^Kein Projektordner angegeben/.test(d.fehler);
+    zeigeAngefangen(d.angefangen || null, d.fehler);
     if (d.fehler) {
-      $("stand").textContent = leererStart ? "" : d.fehler;
+      $("stand").textContent = leererStart || d.angefangen ? "" : d.fehler;
       zeigeOrdnerhinweis(); zeigeRechnen(); return;
     }
     // DIESELBE MAPPE: Was hier getippt und geklickt ist, bleibt (A1353). In einer anderen
@@ -2442,6 +2445,7 @@ async function nachsehen() {
  *  Heim-PC, bei einer grossen IFC viele Minuten. Hier steht, wie viele Bauteile fertig sind.
  *  Der Satz kommt vom Server. */
 let ladeKennung = null;
+let eigeneLadung = null;           // «true», solange die eigene Antwort unterwegs ist, dann ihre Kennung
 let beantworteteFrage = null;      // eine Antwort, die unterwegs war, holt die Frage nicht zurueck
 
 /** Der Stand des Ladens und die offene Rückfrage (A1339): eine Stelle, die danach fragt. */
@@ -2454,11 +2458,18 @@ async function ladenNachsehen() {
     const laeuft = !!l && l.stand === "laeuft";
     // EINE OFFENE RUECKFRAGE (A1339) IMMER, auch wenn das Laden schneller war als das Nachsehen.
     if (d.rueckfrage && d.rueckfrage.kennung !== beantworteteFrage) zeigeModellfrage(d.rueckfrage);
+    // AN EINEM ANDEREN GERAET BEANTWORTET (A1406): Der Server kennt sie nicht mehr, die Knoepfe gehen
+    // weg. Die hier beantwortete bleibt, denn dort steht, wie es ausging.
+    const gezeigt = $("modellfrage").dataset.kennung;
+    if (!d.rueckfrage && gezeigt && eigeneLadung !== true && gezeigt !== beantworteteFrage) zeigeModellfrage(null);
     // DAS ENDE NUR, WER DAS LADEN HIER GESEHEN HAT: Ein altes Ergebnis ist keine Neuigkeit.
     if (!laeuft && !(l && ladeKennung === l.kennung)) return;
     ladeKennung = l.kennung;
     // Der Satz einer Rueckfrage schickt auf die Web-Seite, und die ist schon offen.
-    $("ladesatz").hidden = !laeuft && !!l.frage;
+    // Und was bei der eigenen Antwort steht, steht hier nicht noch einmal.
+    const beiDerAntwort = (eigeneLadung === true || eigeneLadung === l.kennung)
+      && !($("modellfrage").hidden && $("angefangen").hidden);
+    $("ladesatz").hidden = (!laeuft && !!l.frage) || beiDerAntwort;
     $("ladesatz").textContent = (laeuft ? `«${l.datei}»: ` : "") + l.satz;
   } catch (f) {
     $("ladesatz").textContent = "Der Stand des Ladens liess sich nicht abfragen: " + f;
@@ -2620,6 +2631,7 @@ function zeigeModellfrage(f) {
 async function modellfrageAntworten(f, antwort, zeile, satz) {
   const sperre = (zu) => { for (const k of zeile.querySelectorAll("button")) k.disabled = zu; };
   sperre(true);
+  eigeneLadung = true;
   try {
     const a = await fetch("/knoten/modell-laden?kennung=" + encodeURIComponent(f.kennung) +
                           "&antwort=" + antwort, {method: "POST"});
@@ -2628,7 +2640,7 @@ async function modellfrageAntworten(f, antwort, zeile, satz) {
     beantworteteFrage = f.kennung;
     if (antwort === "nichts") { zeigeModellfrage(null); return; }
     let stand = d.laden;
-    const kennung = stand.kennung;
+    const kennung = ladeKennung = eigeneLadung = stand.kennung;
     while (stand && stand.kennung === kennung && stand.stand === "laeuft") {
       satz.textContent = stand.satz;
       await new Promise((weiter) => setTimeout(weiter, 500));
@@ -2647,7 +2659,49 @@ async function modellfrageAntworten(f, antwort, zeile, satz) {
   } catch (fehler) {
     satz.textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + fehler;
     sperre(false);
+  } finally {
+    if (eigeneLadung === true) eigeneLadung = null;
   }
+}
+
+/** EIN ABGEBROCHENES LADEN (A1406): der Satz des Servers und, liegt die Datei ganz in der Mappe, der
+ *  Knopf, der sie noch einmal laedt. ``null`` nimmt den Kasten weg. */
+function zeigeAngefangen(a, text) {
+  const ziel = $("angefangen");
+  ziel.hidden = !a;
+  ziel.replaceChildren();
+  if (!a) return;
+  const satz = feld("div", "satz", text);
+  ziel.append(feld("h2", null, "Das Laden wurde nicht fertig"), satz);
+  if (!a.ganz) return;
+  const knopf = feld("button", null, "«" + a.datei + "» noch einmal laden");
+  knopf.type = "button";
+  knopf.addEventListener("click", async () => {
+    knopf.disabled = true;
+    eigeneLadung = true;
+    try {
+      const d = await (await fetch("/knoten/modell-laden?weiter=" + encodeURIComponent(a.ordner),
+                                   {method: "POST"})).json();
+      if (d.fehler) { satz.textContent = d.fehler; return; }
+      let stand = d.laden;
+      const kennung = ladeKennung = eigeneLadung = stand.kennung;
+      while (stand && stand.kennung === kennung && stand.stand === "laeuft") {
+        satz.textContent = stand.satz;
+        await new Promise((weiter) => setTimeout(weiter, 500));
+        stand = (await ladestandHolen()).laden;
+      }
+      if (stand && stand.kennung === kennung && stand.stand !== "geladen") { satz.textContent = stand.satz; return; }
+      await laden(a.ordner);
+    } catch (fehler) {
+      satz.textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + fehler;
+    } finally {
+      if (eigeneLadung === true) eigeneLadung = null;
+      knopf.disabled = false;
+    }
+  });
+  const zeile = feld("div", "knopfzeile");
+  zeile.append(knopf);
+  ziel.append(zeile);
 }
 globalThis.addEventListener?.("focus", modellfrageHolen);
 document.addEventListener?.("visibilitychange", () => { if (!document.hidden) modellfrageHolen(); });

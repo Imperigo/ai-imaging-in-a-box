@@ -40,6 +40,7 @@ import contextvars
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1294,6 +1295,20 @@ def _starte_beaufsichtigt(cmd: list[str], timeout, *, _uhr=time.monotonic) -> su
         "".join(fehler))
 
 
+def _vom_kern_beendet() -> int | None:
+    """Wie viele Prozesse der Kern seit dem Start mangels Speicher beendet hat (``oom_kill``).
+
+    Wen er so beendet, der sagt nichts mehr (A1406). Stieg die Zahl während des Laufs, war es der
+    Speicher und nicht jemand, der den Umwandler von Hand beendet hat. ``None``, wo der Kern nicht zählt."""
+    try:
+        for zeile in Path("/proc/vmstat").read_text(encoding="ascii").splitlines():
+            if zeile.startswith("oom_kill "):
+                return int(zeile.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def _ifc_lauf(starte, cmd: list[str], frist, *, satz: str = SATZ_OBERGRENZE_IFC):
     """Einen IFC-Lauf starten; die abgelaufene Frist wird zum Satz statt zur rohen Ausnahme.
 
@@ -1391,8 +1406,12 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = OBERGRENZE_IFC_S,
 
     cmd = [ifc_python, str(IFC_RUNNER), str(ifc_path), str(glb_path)]
 
+    vorher = _vom_kern_beendet()
     ergebnis = _ifc_lauf(starte, cmd, frist)
     if ergebnis.returncode != 0:
+        if ergebnis.returncode == -signal.SIGKILL and _vom_kern_beendet() != vorher:
+            raise SeamError(f"IFC→glb fehlgeschlagen (Code {ergebnis.returncode}):\nMemoryError: Das "
+                            f"System hat den Umwandler beendet, der Arbeitsspeicher war aus.")
         # HIER STAND `(stderr or stdout)`, UND DAS HAT DIE DIAGNOSE VERWORFEN.
         #
         # Gemessen am 19.09.2026 an einer umbenannten JPG mit der Endung `.ifc`:
@@ -1529,7 +1548,12 @@ def _fehlertext(ergebnis, bericht=None) -> str:
         teile.append(ergebnis.stderr.strip())
     if not teile and (ergebnis.stdout or "").strip():
         teile.append(ergebnis.stdout.strip())
-    return "\n".join(teile)[:800] or "(keine Ausgabe)"
+    text = "\n".join(teile)
+    if len(text) > 800:
+        # Die eigentliche Ursache steht bei langen Meldungen am Schluss (A1406): numpy nennt nach
+        # einer Seite Ratschläge zuletzt, dass sich eine Bibliothek nicht in den Speicher legen liess.
+        text = f"{text[:800]}\n…\n{text[-300:]}"
+    return text or "(keine Ausgabe)"
 
 
 def ifc_raeume(ifc_path, *, timeout: float = GESAMTFRIST_IFC_S, _starte=None) -> dict:

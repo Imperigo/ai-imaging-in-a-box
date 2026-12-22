@@ -1400,6 +1400,28 @@ SATZ_UNERWARTET = (
     "laden. Bleibt der Fehler, die Einrichtung mit «visbox --selbsttest» prüfen; die "
     "Einzelheiten stehen im Protokoll von Visbox.")
 
+
+def satz_angefangen(mappe, datei: str, ganz: bool) -> str:
+    """Der Satz zu einer Mappe, in der das Laden abgebrochen wurde (A1406)."""
+    return (f"In der Mappe «{Path(mappe).name}» wurde das Laden von «{datei}» nicht fertig, "
+            f"wahrscheinlich wurde Visbox dabei beendet. Gelöscht ist nichts. Nächster Schritt: "
+            + ("die Datei noch einmal laden, sie liegt schon in der Mappe." if ganz else
+               "die Datei noch einmal laden; in der Mappe liegt nur ein Teil davon."))
+
+
+#: Der Satz, wenn der Arbeitsspeicher nicht reicht.
+SATZ_SPEICHER = (
+    "Dieses Modell ist zu gross für den Arbeitsspeicher dieses Rechners. Nächster "
+    "Schritt: andere Programme schliessen oder ein kleineres Modell ausgeben, zum "
+    "Beispiel geschossweise oder ohne Möblierung, und noch einmal laden.")
+#: Woran ein Mangel an Arbeitsspeicher in der Diagnose zu erkennen ist (A1406). Fehlt er schon beim
+#: Start, melden ihn der Kern oder die Rechenbibliothek, und die Umgebung sieht unvollständig aus.
+_SPEICHER_AUS = re.compile(r"MemoryError|bad_alloc|Cannot allocate memory|\[Errno 12\]|"
+                           r"failed to map segment|Memory allocation still failed")
+#: Woran ein fehlender Teil des Umwandlers zu erkennen ist: Paket, Bibliothek oder Python selbst.
+_TEIL_FEHLT = re.compile(r"\b(?:ModuleNotFound|Import)Error\b|module '[\w.]+' has no attribute|"
+                         r"error while loading shared libraries")
+
 #: Zeilen, die keine Diagnose sind, sondern Rauschen eines Programms.
 _RAUSCHEN = re.compile(r"Exception ignored|Warning|\(keine Ausgabe\)|\.py\b|^None$|^File ")
 #: Wo ein Plattenpfad beginnt: ``/…``, ``~/…``, ``./…``, ``C:\\…``, ``\\\\Rechner…``.
@@ -1423,6 +1445,23 @@ def _grund(text: str, name: str) -> str:
     return ""
 
 
+def _wieder_holen(variable: str, was: str) -> str:
+    """Wie ein fehlender oder unvollständiger Umwandler wiederkommt: der Befehl, der ihn holt, und
+    danach Neustart und Selbsttest (A1406). Eine eigene Einstellung geht dem Geholten vor; ihren
+    Namen nennt der Selbsttest."""
+    from aiimaging import start  # noqa: PLC0415 — nur hier gebraucht
+
+    holen = f"im Terminal «{start.BEFEHL_BAUSTEINE}» starten, das installiert {was}"
+    if start._bausteine_holbar():
+        if os.environ.get(variable) and variable not in start._GESETZTE_ORTE:
+            holen = f"die eigene Einstellung entfernen, die der Selbsttest nennt, und {holen}"
+    else:
+        holen = (f"{was} von Hand installieren («{start.BEFEHL_BAUSTEINE}» holt sie nur unter Linux "
+                 f"auf einem 64-Bit-Rechner von Intel oder AMD)")
+    return (f"Nächster Schritt: {holen}; danach Visbox neu starten und mit «visbox --selbsttest» "
+            f"prüfen.")
+
+
 def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
     """Der Satz für «Anlegen» und den Modell-Knoten, wenn die Umwandlung gar nicht zu einem
     Bericht kam.
@@ -1431,7 +1470,7 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
     Meldungen aus :mod:`aiimaging.seams` tragen Pfade und Tracebacks. Ob das Werkzeug
     fehlt, wird hier nachgesehen statt aus dem Fehlertext geraten, ausser es lief schon.
     """
-    from aiimaging import heimstand  # noqa: PLC0415 — heimstand lädt dieses Modul mit
+    from aiimaging import heimstand, start  # noqa: PLC0415 — beide laden dieses Modul mit
 
     # Der 3DM-Weg fasst jeden Fehlschlag schon selbst in seinen Satz (A1209).
     if weg_fuer_endung(Path(modell).suffix) == WEG_3DM and isinstance(fehler, ImporteurError):
@@ -1439,11 +1478,11 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
     if isinstance(fehler, seams.IfcAbbruch):
         return str(fehler)                 # schon der Satz für den Menschen (A1383)
     name = Path(modell).name
-    teil, finde, nachsehen, was, holen = {
+    teil, finde, nachsehen, was, variable = {
         WEG_IFC: ("der IFC-Umgebung", seams.finde_ifc_python, heimstand.ifc_umgebung,
-                  "ein Zusatz von Visbox, die IFC-Umgebung", "den Zusatz"),
+                  "ein Zusatz von Visbox, die IFC-Umgebung", "AIIMAGING_IFC_PYTHON"),
         WEG_BLENDER: ("Blender", seams.finde_blender, heimstand.blender,
-                      "das Programm Blender", "Blender"),
+                      "das Programm Blender", "AIIMAGING_BLENDER"),
     }.get(weg_fuer_endung(Path(modell).suffix), (None,) * 5)
     selbsttest = "mit «visbox --selbsttest» prüfen"
     werkzeug = None
@@ -1455,15 +1494,16 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
         try:
             werkzeug = finde()
         except seams.SeamError:
-            return (f"Zum Umwandeln dieser Datei fehlt {was}. Nächster Schritt: {holen} "
-                    f"installieren (unter Linux im entpackten Visbox-Ordner im Terminal "
-                    f"«./install-linux.sh --nur-bausteine» starten und der Anzeige am Ende "
-                    f"folgen), danach Visbox neu starten und {selbsttest}.")
+            return f"Zum Umwandeln dieser Datei fehlt {was}. {_wieder_holen(variable, was.split(', ')[-1])}"
         if not nachsehen()["da"]:
+            if variable in start._GESETZTE_ORTE:       # von Visbox geholt und nicht mehr da
+                return (f"Zum Umwandeln dieser Datei fehlt {was}. "
+                        f"{_wieder_holen(variable, was.split(', ')[-1])}")
             return (f"{teil.replace('der ', 'Die ')} ist eingestellt, aber das Programm fehlt am "
                     f"eingestellten Ort oder lässt sich nicht starten. Nächster Schritt: im "
                     f"Terminal «visbox --selbsttest» starten. Der Selbsttest nennt die "
-                    f"Einstellung; sie berichtigen und Visbox neu starten.")
+                    f"Einstellung; sie berichtigen, oder sie entfernen und «{start.BEFEHL_BAUSTEINE}» "
+                    f"starten, und danach Visbox neu starten.")
     if isinstance(fehler, subprocess.TimeoutExpired):
         return (f"Die Umwandlung hat das Zeitlimit überschritten und wurde abgebrochen. "
                 f"Nächster Schritt: ein kleineres Modell ausgeben, zum Beispiel ohne "
@@ -1476,10 +1516,9 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
     # Auch ein Fehler der Platte, den der Umwandler meldet (A1383): Dort hilft Platz und nicht,
     # die Datei neu auszugeben.
     gemeldet = re.search(r"\[Errno (\d+)\]", diagnose.group(1)) if diagnose else None
-    if diagnose and re.search(r"MemoryError|bad_alloc", diagnose.group(1)):
-        return ("Dieses Modell ist zu gross für den Arbeitsspeicher dieses Rechners. Nächster "
-                "Schritt: andere Programme schliessen oder ein kleineres Modell ausgeben, zum "
-                "Beispiel geschossweise oder ohne Möblierung, und noch einmal laden.")
+    if ((diagnose and _SPEICHER_AUS.search(diagnose.group(1)))
+            or getattr(fehler, "errno", None) == errno.ENOMEM):
+        return SATZ_SPEICHER
     if isinstance(fehler, OSError) or teil is None or gemeldet:
         nummer = int(gemeldet.group(1)) if gemeldet else getattr(fehler, "errno", None)
         ursache = {errno.ENOSPC: ": Der Speicherplatz ist voll",
@@ -1499,16 +1538,30 @@ def satz_zum_fehlschlag(modell, fehler: BaseException) -> str:
     # Bericht, ist sein Ausgabetext zufällig («Read prefs: …») und kein Befund.
     grund = _grund(diagnose.group(1), name) if diagnose else ""
     if diagnose and teil == "der IFC-Umgebung":
-        # A1354: «beschädigt» nur, wenn der Leser an der Datei scheiterte; fehlt ein Paket, ist
-        # sie heil. Der Leser meldet einen kaputten Kopf als «parse» oder als nackte Schlüsselzahl.
-        if re.search(r"\b(?:ModuleNotFound|Import)Error\b", diagnose.group(1)):
+        # A1354: «beschädigt» nur, wenn der Leser an der Datei scheiterte; fehlt ein Paket oder kennt
+        # er die Fassung nicht (A1406), ist sie heil. Einen kaputten Kopf meldet er als «parse» oder
+        # als nackte Schlüsselzahl; die schreibt er beim Aufräumen auch nach einer fremden Fassung.
+        text = diagnose.group(1)
+        if _TEIL_FEHLT.search(text):
             return (f"Die IFC-Umgebung ist unvollständig, mit der Datei hat das nichts zu tun. "
-                    f"Nächster Schritt: den Zusatz neu installieren (unter Linux im entpackten "
-                    f"Visbox-Ordner im Terminal «./install-linux.sh --nur-bausteine» starten), "
-                    f"danach Visbox neu starten und {selbsttest}.")
-        if re.search(r"\bparse\b|\bKeyError: \d+", diagnose.group(1)):
+                    f"{_wieder_holen(variable, 'die fehlenden Teile')}")
+        fassung = re.search(r"Unsupported schema:[ \t]*([A-Za-z0-9_]{1,40})?", text)
+        if fassung:
+            genannt = f"der Fassung {fassung.group(1).upper()}" if fassung.group(1) else "einer Fassung"
+            return (f"Diese IFC ist in {genannt} geschrieben, und die liest Visbox nicht. Nächster "
+                    f"Schritt: das Modell im CAD als IFC4 oder IFC2x3 neu ausgeben, oder als glTF 2.0 "
+                    f"(.glb), und noch einmal laden.")
+        if re.search(r"\bparse\b|\bKeyError: \d+", text):
             grund = f"Die Datei ist beschädigt oder unvollständig{f' ({grund})' if grund else ''}"
         elif "keine Geometrie" in grund:
             grund = f"In der Datei steht kein Bauteil mit einer Form ({grund})"
+        else:
+            grund = ""                             # fremder Programmtext, der steht im Protokoll
+        if not grund and re.match(r"IFC→glb fehlgeschlagen \(Code -\d+\)", str(fehler)):
+            # ABGESTÜRZT, ohne ein Wort dazu: Der Speicher ist möglich und nicht belegt.
+            return ("Die Umwandlung ist mitten in der Arbeit abgestürzt. Das kann am Arbeitsspeicher "
+                    "liegen oder an einem Bauteil der Datei. Nächster Schritt: andere Programme "
+                    "schliessen und noch einmal laden. Bleibt der Fehler, das Modell im CAD kleiner "
+                    "neu ausgeben, zum Beispiel geschossweise oder ohne Möblierung.")
     return (f"Die Umwandlung mit {teil} ist gescheitert.{f' Befund: {grund}.' if grund else ''} "
             f"{NEU_AUSGEBEN} Bleibt der Fehler, die Einrichtung {selbsttest}.")

@@ -2642,6 +2642,12 @@ class Flaeche(BaseHTTPRequestHandler):
         try:
             self._sende(sicht(Path(ordner)))
         except projekt.ProjektError as fehler:
+            offen = modellladen.angefangen(Path(ordner))
+            if offen:                   # HIER WURDE DAS LADEN ABGEBROCHEN (A1406)
+                self._sende({"fehler": offen["satz"], "angefangen": {
+                    "ordner": str(ordner), "datei": offen["datei"],
+                    "ganz": offen["quelle"] is not None}}, 404)
+                return
             self._fehler(str(fehler), 404)
             return
         # DIE ZULETZT GEOEFFNETE MAPPE (Entscheid 85 B, 14.10.2026): Die Mac-App oeffnet die
@@ -2940,6 +2946,10 @@ class Flaeche(BaseHTTPRequestHandler):
         if "antwort" in frage:
             self._modell_antwort({k: v[0] for k, v in frage.items()})
             return
+        if "weiter" in frage:
+            with Flaeche.reihe:
+                self._laden_fertigstellen(Path(frage["weiter"][0]))
+            return
         laufend = klasse.modell_laden
         if laufend and laufend.get("stand") == "laeuft":
             self._fehler(f"Es wird schon eine Datei geladen («{laufend.get('datei')}»). "
@@ -3087,6 +3097,26 @@ class Flaeche(BaseHTTPRequestHandler):
         self._starte_laden(frage["start"], frage["datei"], inhalt, None if nur_heim else am_mac,
                            ersetzbar, nur_am_heim_pc=nur_heim, antwort=antwort,
                            bevorzugt=frage["mappe"])
+
+    def _laden_fertigstellen(self, mappe: Path) -> None:
+        """``POST /knoten/modell-laden?weiter=<Mappe>``: ein abgebrochenes Laden noch einmal, mit der
+        Datei, die schon in der Mappe liegt (A1406)."""
+        klasse = type(self)
+        if (klasse.modell_laden or {}).get("stand") == "laeuft":
+            self._fehler("Es wird gerade eine andere Datei geladen. Warte, bis sie da ist.", 409)
+            return
+        offen = modellladen.angefangen(mappe)
+        if not offen or offen["quelle"] is None:
+            self._fehler("In dieser Mappe liegt keine Datei mehr, deren Laden offen ist. Öffne die "
+                         "Mappe noch einmal, oder lade die Datei in der Knotenansicht.", 409)
+            return
+        try:
+            inhalt = offen["quelle"].read_bytes()
+        except OSError as fehler:
+            self._dateifehler(fehler)
+            return
+        self._starte_laden(Path(self.ordner) if self.ordner else None, offen["datei"], inhalt,
+                           None, None, wieder_in=mappe)
 
     def _starte_laden(self, start, dateiname: str, inhalt: bytes, am_mac, ersetzbar, *,
                       nur_am_heim_pc: bool = False, **wahl) -> None:
