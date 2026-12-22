@@ -18,16 +18,17 @@ Do not report a **security vulnerability** there. Use the private channel instea
 3. Operating system and graphics card.
 4. The version: `visbox --version`
 5. The self-test. It starts nothing and says what is missing, in German. This line (Linux,
-   macOS) replaces the path of your home directory with `~`:
+   macOS) replaces your home directory with `~` and your user name in other paths:
 
    ```
-   visbox --selbsttest | sed "s#$HOME#~#g"
+   visbox --selbsttest | sed "s#$HOME#~#g; s#/$(id -un)#/<user>#g"
    ```
 
    On Windows: `visbox --selbsttest`, and replace the user name with `<user>` by hand.
 
 ## What to leave out
 
-- No paths containing a user name. Read the output through before you submit it.
+- No paths containing a user name. Copy only the output, not the command line (it shows your
+  user and computer name), and read it through before you submit it.
 - No real project data: no models, plans or images from commissions, no names of offices,
   clients or projects, not in file names or screenshots either.

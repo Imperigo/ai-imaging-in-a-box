@@ -72,14 +72,15 @@ one that also appears without them.
 -->
 
 Output of `visbox --version` and `visbox --selbsttest` (the self-test). The self-test names
-folders in your home directory; this line (Linux, macOS) puts `~` in their place:
-`visbox --selbsttest | sed "s#$HOME#~#g"`
+folders whose path contains your user name; this line (Linux, macOS) replaces it:
+`visbox --selbsttest | sed "s#$HOME#~#g; s#/$(id -un)#/<user>#g"`
 
 ```
 (paste here)
 ```
 
-**Paths containing a user name and real project data do not belong here:** read the output
+**Paths containing a user name and real project data do not belong here:** copy
+only the output, not the command line (it shows your user and computer name), and read it
 through before you submit it (Rule 3).
 
 ## Where it happened

@@ -71,16 +71,17 @@ QA-Kette laufen ohne GPU. Wenn ein Fehler NUR mit Gewichten auftritt, ist das ei
 andere Ecke des Programms als einer, der auch ohne auftritt.
 -->
 
-Ausgabe von `visbox --version` und `visbox --selbsttest`. Der Selbsttest nennt Ordner in
-Ihrem Heim; diese Zeile (Linux, macOS) setzt dort `~` ein:
-`visbox --selbsttest | sed "s#$HOME#~#g"`
+Ausgabe von `visbox --version` und `visbox --selbsttest`. Der Selbsttest nennt
+Ordner, in denen Ihr Benutzername steht; diese Zeile (Linux, macOS) ersetzt ihn:
+`visbox --selbsttest | sed "s#$HOME#~#g; s#/$(id -un)#/<nutzer>#g"`
 
 ```
 (hier einfügen)
 ```
 
-**Pfade mit Benutzernamen und echte Projektdaten gehören nicht hierher:** Lesen Sie die
-Ausgabe durch, bevor Sie sie absenden (Regel 3).
+**Pfade mit Benutzernamen und echte Projektdaten gehören nicht hierher:** Kopieren
+Sie nur die Ausgabe, nicht die Eingabezeile (dort stehen Benutzer- und Rechnername), und
+lesen Sie sie durch, bevor Sie sie absenden (Regel 3).
 
 ## Wo es passiert ist
 
