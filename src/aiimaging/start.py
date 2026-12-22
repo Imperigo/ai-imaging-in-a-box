@@ -18,7 +18,9 @@ Bestellen mit 503 «Keine Auftragsablage». Jetzt tippt er ``visbox``.
   bleiben, wie sie sind. Dieser Einstieg ruft sie als eigene Prozesse mit ``sys.executable``
   auf, statt sie einzubinden: Dann gilt für sie genau das, was heute gilt.
 * Kein Netzverkehr durch den Einstieg selbst (Vision 26, nichts verlässt das Gerät). Die
-  Kinder lauschen nur auf 127.0.0.1.
+  Kinder lauschen nur auf 127.0.0.1. Eine Ausnahme, und nur nach einem Ja: Fehlen die Gewichte,
+  fragt ``visbox`` vor dem Start der Fläche, ob es sie holen soll (A1202, siehe
+  :func:`_gewichte_zuerst`). Der Abruf selbst steht in :mod:`aiimaging.gewichte_abruf`.
 
 Gesucht werden Fläche und Abholer zuerst in ``aiimaging/_beilage/`` neben dem Paket (das
 liefert A1178 im Wheel), dann im Checkout (zwei Ebenen über dem Paket, ``src/aiimaging``).
@@ -312,7 +314,8 @@ NAECHSTER_SCHRITT = {
              "«In drei Schritten»).",
     "Grafikkarte": "den aktuellen NVIDIA-Treiber installieren und danach «nvidia-smi» im "
                    "Terminal prüfen; ohne Karte laufen nur Fläche und Selbsttest.",
-    "Gewichte": "die Gewichte des Bildmodells an den genannten Ort legen "
+    "Gewichte": "«visbox --gewichte» zeigt die Lizenzen, fragt und holt die Gewichte; oder die "
+                "Gewichte des Bildmodells selbst an den genannten Ort legen "
                 "(Installationsanleitung, Abschnitt «Nicht im Paket»).",
     "Assistent": "Ollama starten («ollama serve») und das Sprachmodell laden («ollama pull "
                  "<Modell>», den Namen nennt der Satz); Bilder gehen auch ohne Assistent.",
@@ -412,7 +415,7 @@ def _gewichte_zeile(render) -> None:
     name = render.VORGABE_BACKBONE
     try:
         ordner = render.wurzel_fuer(name)
-        da = ordner.is_dir() and any(f.is_file() for f in ordner.rglob("*.safetensors"))
+        da = _bildmodell_da(ordner)
     except Exception as fehler:  # noqa: BLE001 — der Selbsttest endet mit 0
         print(f"  Gewichte: nicht geprüft ({type(fehler).__name__}). Nächster Schritt: die Rechte "
               f"am Modellordner prüfen, der Benutzer muss ihn lesen können.")
@@ -423,6 +426,80 @@ def _gewichte_zeile(render) -> None:
         print(f"  Gewichte: fehlen. Das Bildmodell {name} gehört nach {ordner}; die Gewichte "
               f"sind nicht im Paket. Ohne sie laufen Fläche und Selbsttest, Bilder noch nicht. "
               f"Nächster Schritt: {NAECHSTER_SCHRITT['Gewichte']}")
+
+
+def _bildmodell_da(ordner: Path) -> bool:
+    return ordner.is_dir() and any(f.is_file() for f in ordner.rglob("*.safetensors"))
+
+
+#: Der Befehl, mit dem der Abruf später startet; er gilt überall, wo ``visbox`` gilt.
+BEFEHL_GEWICHTE = "visbox --gewichte"
+
+
+def _jemand_da() -> bool:
+    """Kann hier jemand eine Frage lesen und beantworten? Nur an einem Terminal, und nur im Vordergrund.
+
+    Ein Dienst, ein Skript oder ``visbox > datei`` bekäme die Frage nie zu Gesicht und hinge; ``visbox &``
+    hielte das System beim Lesen an (SIGTTIN). In all diesen Fällen startet die Fläche wie bisher."""
+    try:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return False
+        return not hasattr(os, "tcgetpgrp") or os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+    except (AttributeError, OSError, ValueError):      # keine Eingabe, oder sie ist geschlossen
+        return False
+
+
+def _gewichte_holen(wahl: list[str] | None) -> tuple[int, int | None]:
+    """Den Abruf fahren. Gibt seinen Ausgang zurück und das Signal, das ihn beendete (sonst ``None``)."""
+    from aiimaging import gewichte_abruf, render
+    alt = {nr: signal.getsignal(nr) for nr in _BEENDE_SIGNALE}
+    signale: list[int] = []
+    try:
+        ausgang = gewichte_abruf.mit_signalen(
+            lambda: gewichte_abruf.abruf(wahl, modellordner=render.modellwurzel()[0]), signale.append)
+    finally:
+        for nr, handler in alt.items():
+            signal.signal(nr, signal.SIG_DFL if handler is None else handler)
+    return ausgang, signale[0] if signale else None
+
+
+def _gewichte_zuerst() -> bool:
+    """Der erste Start: fehlen die Gewichte, zeigt ``visbox`` die Lizenzen und fragt, bevor die Fläche startet.
+
+    Ja holt sie, Nein und Strg+C führen gleich weiter zur Fläche; ohne Bildmodell steht dann da, was
+    geht, was nicht, und mit welchem Befehl der Abruf später startet. ``False`` heisst: Das Terminal ist
+    zu oder ``visbox`` soll enden, es startet nichts mehr (A1180).
+
+    Gefragt wird, wenn das Bildmodell fehlt oder ein Gewicht angefangen ist. Fehlt nur Weiteres aus der
+    Grundausstattung, genügt ein Satz: Wer es bewusst weglässt, wird nicht bei jedem Start gefragt.
+    """
+    from aiimaging import gewichte_abruf, render
+    try:
+        ordner, wurzel = render.wurzel_fuer(render.VORGABE_BACKBONE), render.modellwurzel()[0]
+        ohne = not _bildmodell_da(ordner)
+        halb = [g.schluessel for g in gewichte_abruf.GEWICHTE
+                if gewichte_abruf.zustand(g, wurzel) == "fehlt" and gewichte_abruf.angefangen(g, wurzel)]
+        if (ohne or halb) and _jemand_da():
+            print("Bevor die Fläche startet: " + (
+                "Auf diesem Rechner fehlen die Gewichte für das Bildmodell." if ohne else
+                "Ein Abruf von Gewichten ist noch nicht fertig.")
+                + " Ein Nein oder Strg+C führt ohne Abruf direkt zur Fläche.\n")
+            _, zeichen = _gewichte_holen(None if ohne else halb)
+            if zeichen is not None and zeichen != signal.SIGINT:
+                return False
+            ohne = not _bildmodell_da(ordner)
+        offen = [g.name for g in gewichte_abruf.GEWICHTE
+                 if g.vorgabe and gewichte_abruf.zustand(g, wurzel) == "fehlt"]
+    except Exception as fehler:  # noqa: BLE001 — der Abruf ist ein Angebot, er hält die Fläche nie auf
+        print(f"Die Gewichte liessen sich nicht prüfen ({type(fehler).__name__}); die Fläche startet trotzdem. "
+              f"Nächster Schritt: «visbox --selbsttest» zeigt, was da ist.")
+        return True
+    if ohne:
+        print("\nDie Fläche startet ohne Bildmodell: Projekte öffnen und einrichten geht, Bilder rechnen noch nicht. "
+              f"Die Gewichte holst du später mit «{BEFEHL_GEWICHTE}».\n")
+    elif offen:
+        print(f"Noch nicht im Modellordner: {', '.join(offen)}. Holen mit «{BEFEHL_GEWICHTE}».")
+    return True
 
 
 def _positiv(text: str) -> float:
@@ -453,6 +530,11 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="store_true", help="Die Fassung nennen und enden")
     ap.add_argument("--selbsttest", action="store_true",
                     help="Prüfen, was am Rechner da ist, und enden; startet keinen Server")
+    ap.add_argument("--gewichte", action="store_true",
+                    help="Die Gewichte der Bildmodelle holen (erst die Lizenzen, dann die Frage) und enden; "
+                         "ein abgebrochener Abruf setzt fort")
+    ap.add_argument("--nur", nargs="+", metavar="NAME", default=None,
+                    help="Mit --gewichte: nur diese Gewichte")
     ap.add_argument("--trocken", action="store_true",
                     help="Die zwei Befehle nennen, die gestartet würden, und enden")
     return ap
@@ -474,6 +556,9 @@ def main(argv=None) -> int:
             # 130 ist der Ausgang für «vom Benutzer abgebrochen», nicht «Baustein fehlt».
             print("Selbsttest abgebrochen.")
             return 130
+
+    if a.gewichte or a.nur:
+        return _gewichte_holen(a.nur)[0]
 
     server = finde_flaeche()
     if server is None:
@@ -516,6 +601,14 @@ def main(argv=None) -> int:
         print(f"Der Datenordner liess sich nicht anlegen: {fehler.strerror or fehler}. "
               f"Nächster Schritt: Schreibrechte für den Ordner prüfen oder XDG_DATA_HOME auf "
               f"einen beschreibbaren Ort setzen.")
+        return 2
+
+    if not _gewichte_zuerst():
+        return 0
+    # Ein Abruf dauert Stunden; der Anschluss kann inzwischen vergeben sein.
+    satz = _anschluss_satz(a.anschluss)
+    if satz:
+        print(satz)
         return 2
 
     env = dict(os.environ)
