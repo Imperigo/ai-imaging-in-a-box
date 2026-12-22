@@ -1,4 +1,4 @@
-"""Bausteine holen (A1206, A1229 Runde 2): Blender, IFC-Umgebung, Himmelsbilder, Texturen.
+"""Bausteine holen (A1206, A1229 Runde 2): Blender, IFC-Umgebung, Himmelsbilder, Texturen, Rhino-Leser.
 
 Das Installationsskript ``packaging/linux/install-linux.sh`` enthält seit A1229 Runde 2 keinen
 Netzbefehl mehr. ``install-linux.sh --bausteine`` ruft nur noch dieses Modul auf::
@@ -6,7 +6,7 @@ Netzbefehl mehr. ``install-linux.sh --bausteine`` ruft nur noch dieses Modul auf
     "$ziel/bin/python" -I -m aiimaging.bausteine            # holen
     "$ziel/bin/python" -I -m aiimaging.bausteine --zeigen   # nur sagen, was fehlt; ohne Netz
 
-«visbox --nur-bausteine» (A1341) ruft dasselbe ``main``. Die Orte des Geholten stehen in ``umgebung.sh``;
+«visbox --nur-bausteine» (A1341) ruft dasselbe ``main`` und fragt am Terminal vor dem Holen (A1365). Die Orte des Geholten stehen in ``umgebung.sh``;
 ``visbox`` liest sie bei jedem Start als Daten (``orte_lesen``) und führt die Datei nie aus.
 
 Erlaubnisliste statt Sperrliste (Entscheid Steuerung 19.12.2026, nach G-A1229 R1):
@@ -23,7 +23,7 @@ Erlaubnisliste statt Sperrliste (Entscheid Steuerung 19.12.2026, nach G-A1229 R1
   Tabelle); danach folgt keine mehr. Keine allgemeine Erlaubnis, keine Wildcard; der Ziel-Host steht in
   keiner Host-Liste. Die Prüfsumme bleibt die einzige Vertrauensgrundlage und gilt unverändert.
 * Keine Konfigurationsdatei wird gelesen (``.curlrc``, ``.wgetrc``, ``pip.conf``, ``.netrc``):
-  urllib liest keine, und pip läuft für die IFC-Umgebung mit ``--isolated``, ``--require-hashes``,
+  urllib liest keine, und pip läuft für die IFC-Umgebung und den Rhino-Leser mit ``--isolated``, ``--require-hashes``,
   fester ``--index-url`` und einer Umgebung ohne Proxy- und ``PIP_*``-Variablen.
 * Jede Datei wird unter ``<ziel>.teil`` geladen, gegen die Prüfsumme geprüft und erst dann unter
   ihrem Namen abgelegt; stimmt sie nicht, wird sie gelöscht, und der Baustein endet mit Fehler.
@@ -97,10 +97,10 @@ class Datei:
     groesse: int = 0   # erwartete Grösse in Bytes (A1240); 0 heisst: keine Angabe, es gilt MAX_DATEI
 
 
-ORDNUNG = ("blender", "ifc", "himmel", "material", "umfeld", "sprache")
-GEHOLT = ("blender", "ifc", "himmel", "material")
+ORDNUNG = ("blender", "ifc", "himmel", "material", "rhino", "umfeld", "sprache")
+GEHOLT = ("blender", "ifc", "himmel", "material", "rhino")
 
-#: Die einzigen Hosts, von denen dieses Modul selbst lädt (``DATEIEN``). pip lädt die IFC-Umgebung vom
+#: Die einzigen Hosts, von denen dieses Modul selbst lädt (``DATEIEN``). pip lädt die IFC-Umgebung und den Rhino-Leser vom
 #: Standard-Paketindex (``PIP_INDEX``); dessen Host steht in ``ERLAUBTE_HOSTS``.
 ABRUF_HOSTS = frozenset({"download.blender.org", "dl.polyhaven.org", "ambientcg.com"})
 #: Jeder Host, den Visbox für die Bausteine nennt oder abruft (Abruf, Bezugsort), Entscheid Steuerung
@@ -130,6 +130,8 @@ PIP_INDEX = "https://pypi.org/simple"
 #: Was pip für die IFC-Umgebung lädt: die Summe der zehn Wheels aus ``IFC_ANFORDERUNGEN`` für Python 3.12, wie der
 #: Paketindex sie am 22.12.2026 nennt. Nur für die Ansage vor dem Abruf (A1341); geprüft wird je Wheel die Prüfsumme.
 IFC_GROESSE = 64_056_484
+#: Dasselbe für den Rhino-Leser (A1365): das grössere der zwei Wheels aus ``RHINO_ANFORDERUNGEN``.
+RHINO_GROESSE = 3_885_728
 FRIST_S = 60.0
 #: Längste Dauer eines einzelnen Versuchs eines Netzaufrufs (A1249). Danach prüft die Schleife die Abbruchmarke und
 #: versucht es weiter, bis die Frist des Aufrufs (``FRIST_S``) abgelaufen ist: Strg+C wirkt so auch im
@@ -153,6 +155,7 @@ BAUSTEINE = (
     Baustein('ifc', 'IFC-Umgebung', 'IfcOpenShell 0.8.5', 'LGPL-3.0-or-later (das Wheel bindet CGAL, GPL-3.0-or-later, ein), nur im eigenen Environment', 'geholt', 'https://pypi.org/project/ifcopenshell/0.8.5/', 'IfcOpenShell 0.8.5 mit trimesh in einer eigenen Umgebung anlegen (fertige Wheels vom Paketindex, jedes mit Prüfsumme).'),
     Baustein('himmel', 'Himmelsbilder', '8 Vorgabe-Himmel in 2k und 4k (Poly Haven, Stand 22.12.2026)', 'CC0-1.0', 'geholt', 'https://polyhaven.com/hdris', 'Acht Himmelsbilder von Poly Haven laden, je in 2k (Vorschau) und 4k (volles Bild).'),
     Baustein('material', 'Texturen', '11 Materialien in 1K-JPG und 2K-JPG (ambientCG, Stand 22.12.2026)', 'CC0-1.0', 'geholt', 'https://ambientcg.com', 'Elf Materialien von ambientCG laden, je in 1K (Vorschau) und 2K (volles Bild), und die Karten ablegen.'),
+    Baustein('rhino', 'Rhino-Leser', 'rhino3dm 9.2.0', 'MIT', 'geholt', 'https://pypi.org/project/rhino3dm/9.2.0/', 'rhino3dm 9.2.0 in einer eigenen Umgebung anlegen (ein fertiges Wheel vom Paketindex, mit Prüfsumme).'),
     Baustein('umfeld', 'Umfeld-Modelle', 'Poly Haven (Bäume, Büsche, Asphalt), Kenney Car Kit 3.1, ambientCG Grass004', 'CC0-1.0', 'verlangt', 'https://polyhaven.com/models', 'Bäume, Büsche, Autos, Gras und Asphalt lädt Visbox beim ersten Umfeld-Knoten selbst, mit Prüfsumme, in den Ordner AIIMAGING_UMFELD_ORDNER; das Skript holt sie nicht, weil die feste Adresse des Kenney-Pakets seit dem 19.12.2026 kein Zip mehr liefert und Poly Haven nur MD5 nennt.'),
     Baustein('sprache', 'Sprachmodell', 'qwen3:14b über Ollama', 'Apache-2.0 (qwen3:14b), MIT (Ollama)', 'verlangt', 'https://ollama.com/download', 'Das Sprachmodell für «Lot» (rund 9 GB) holt das Skript nicht: Ollama von ollama.com installieren (eigenes Programm, eigener Dienst) und danach «ollama pull qwen3:14b» ausführen.'),
 )
@@ -225,9 +228,26 @@ trimesh==5.2.5 \
     --hash=sha256:4e0bc8cfa393a2367d3a08a442f9f41e2de36537cb9f258ce7d7cba2d523f503
 """
 
+#: Der Rhino-Leser (A1365): zuerst das Wheel für Python 3.11, dann das für Python ab 3.12 (stabile Schnittstelle).
+RHINO_ANFORDERUNGEN = """\
+rhino3dm==9.2.0 \
+    --hash=sha256:600704a2afb84f71c733b6f1247fb09b074c03eee3f438b078218e16b43d839e \
+    --hash=sha256:644ee2ef8f10102368432eee8a3590fe074e0a391cc54a237ad1632085a3a1d4
+"""
+
+#: Ausgang 0, wenn eines der zwei Wheels zu diesem Python passt; das zweite passt nicht zur Bauart ohne GIL.
+RHINO_PYTHON = ("import sys, sysconfig; sys.exit(not (sys.implementation.name == 'cpython' and sys.version_info >= (3, 11) "
+                "and not sysconfig.get_config_var('Py_GIL_DISABLED')))")
+
 
 class Fehler(Exception):
-    """Ein Baustein ist gescheitert; der Text ist der Satz für den Bericht."""
+    """Ein Baustein ist gescheitert; der Text ist der Satz für den Bericht.
+
+    ``schritt`` steht an der Stelle von ``SATZ_NEU``, wo ein neuer Lauf allein nichts ändert (A1365)."""
+
+    def __init__(self, satz: str, schritt: str = ""):
+        super().__init__(satz)
+        self.schritt = schritt
 
 
 class Abgewiesen(Exception):
@@ -786,6 +806,7 @@ class Lauf:
     bausteine: tuple = BAUSTEINE
     dateien: tuple = DATEIEN
     ifc_anforderungen: str = IFC_ANFORDERUNGEN
+    rhino_anforderungen: str = RHINO_ANFORDERUNGEN
     hosts: frozenset = ABRUF_HOSTS
     schemata: tuple = ("https",)
     op: urllib.request.OpenerDirector | None = None
@@ -828,7 +849,7 @@ def _blender_pfad(lauf: Lauf) -> Path | None:
 
 def ort(lauf: Lauf, k: str) -> Path | None:
     return {"blender": _blender_pfad(lauf), "ifc": lauf.ordner / "ifc-venv" / "bin" / "python",
-            "himmel": lauf.ordner / "himmel", "material": lauf.ordner / "material",
+            "rhino": lauf.ordner / "3dm-venv" / "bin" / "python", "himmel": lauf.ordner / "himmel", "material": lauf.ordner / "material",
             "umfeld": lauf.ordner / "umfeld"}.get(k)
 
 
@@ -869,7 +890,23 @@ def _karten_da(lauf: Lauf, f: Datei) -> bool:
         return all(f"{basis}_{k}.jpg" in da for k in KARTEN_PFLICHT)
 
 
+def leser_da(python: Path | str, fassung: str, ausfuehren=subprocess.run) -> bool:
+    """Lädt dieses Python den Rhino-Leser, und beginnt dessen Fassung mit ``fassung`` («9.2.0» oder «9»)? (A1365)
+
+    Geladen wird er wirklich, im eigenen Prozess: Sonst hiesse ein halb gelöschter Leser «da», und der Satz beim
+    Laden einer Rhino-Datei schickte vergeblich hierher."""
+    try:
+        return ausfuehren([str(python), "-I", "-c", "import sys, importlib.metadata as m, rhino3dm; sys.exit(not "
+                           "(m.version('rhino3dm') + '.').startswith(sys.argv[1] + '.'))", fassung],
+                          capture_output=True, env=_sauber_env(), timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def da(lauf: Lauf, k: str) -> bool:
+    if k == "rhino":
+        py = ort(lauf, k)
+        return py.is_file() and leser_da(py, lauf.b(k).fassung.split()[-1], lauf.ausfuehren)
     if k == "blender":
         p = _blender_pfad(lauf)
         return bool(p) and p.is_file() and os.access(p, os.X_OK)
@@ -1021,14 +1058,55 @@ def hole_material(lauf: Lauf) -> None:
                     _weg(teil)
 
 
+def hole_rhino(lauf: Lauf) -> None:
+    """Der Rhino-Leser in seiner eigenen Umgebung ``3dm-venv`` (A1365).
+
+    Hierher führt nur, was ``da`` als unbrauchbar kennt; die Umgebung entsteht darum immer neu (``--clear``), auch
+    eine von Hand angelegte, eine mit älterer Fassung und eine, deren Python nicht mehr da ist."""
+    def tun(argv: list[str], env: dict, frist: int) -> str | None:
+        try:
+            r = lauf.ausfuehren(argv, capture_output=True, text=True, env=env, timeout=frist)
+        except (OSError, subprocess.SubprocessError) as e:
+            return type(e).__name__
+        if r.returncode == 0:
+            return None
+        text = (r.stderr or r.stdout or "").strip()
+        if "DO NOT MATCH THE HASHES" in text:
+            raise Fehler("die Prüfsumme stimmt nicht; nichts davon wurde eingerichtet")
+        return " ".join(text.splitlines()[-3:])
+    py = ort(lauf, "rhino")
+    venv = py.parents[1]
+    if tun([lauf.python, "-I", "-c", RHINO_PYTHON], _sauber_env(), 60) is not None:
+        raise Fehler("der Rhino-Leser braucht Python 3.11 oder neuer in der üblichen Bauart (CPython mit GIL), und "
+                     "Visbox läuft hier mit einem anderen",
+                     "Nächster Schritt: Python 3.12 installieren und Visbox damit neu einrichten («./install-linux.sh "
+                     "--python <Pfad>»), danach «visbox --nur-bausteine». Alles andere läuft auch ohne den Leser.")
+    if venv.is_symlink():
+        raise Fehler("der Ordner «3dm-venv» ist eine Verknüpfung; Visbox leert keinen fremden Ordner",
+                     "Nächster Schritt: die Verknüpfung entfernen und «visbox --nur-bausteine» erneut starten.")
+    if (grund := tun([lauf.python, "-I", "-m", "venv", str(venv), "--clear"], _sauber_env(), 600)) is not None:
+        raise Fehler(f"die Umgebung 3dm-venv liess sich nicht anlegen (das Paket python3-venv fehlt, der Platz ist "
+                     f"voll, oder der Ordner gehört einem anderen Konto): {grund}")
+    with tempfile.TemporaryDirectory(prefix="visbox-rhino-") as tmp:
+        anf = Path(tmp) / "anforderungen-rhino.txt"
+        anf.write_text(lauf.rhino_anforderungen, encoding="utf-8")
+        grund = tun([str(py), "-I", "-m", "pip", "install", "--isolated", "--no-input", "--disable-pip-version-check",
+                     "--require-hashes", "--only-binary=:all:", "--index-url", PIP_INDEX, "-r", str(anf)],
+                    pip_umgebung(), 900)
+    if grund is not None:
+        raise Fehler(f"pip hat den Rhino-Leser nicht installiert (Netz oder zu wenig Platz): {grund}")
+    if not da(lauf, "rhino"):
+        raise Fehler("der Rhino-Leser startet nach der Installation nicht")
+
+
 def fehlt(lauf: Lauf) -> dict[str, tuple[int, int]]:
     """Was ein Lauf jetzt holt (A1341): ``{baustein: (dateien, bytes)}``, nur für unvollständige Bausteine."""
     offen: dict[str, tuple[int, int]] = {}
     for k in GEHOLT:
         if da(lauf, k):
             continue
-        if k == "ifc":
-            offen[k] = (0, IFC_GROESSE)
+        if k in ("ifc", "rhino"):
+            offen[k] = (0, IFC_GROESSE if k == "ifc" else RHINO_GROESSE)
             continue
         d = lauf.d(k)
         if k == "himmel":
@@ -1040,8 +1118,9 @@ def fehlt(lauf: Lauf) -> dict[str, tuple[int, int]]:
 
 
 #: Was ein Baustein auf der Platte belegt, als Vielfaches des Geladenen (gemessen 22.12.2026). Die Archive bleiben
-#: liegen: Blender 383 MB als Archiv und 1243 MB entpackt, Texturen im Zip und noch einmal als Karten.
-PLATZ_FAKTOR = {"blender": 4.3, "ifc": 4.3, "himmel": 1.0, "material": 1.7}
+#: liegen: Blender 383 MB als Archiv und 1243 MB entpackt, Texturen im Zip und noch einmal als Karten; der
+#: Rhino-Leser 4 MB geladen, mit pip in seiner Umgebung bis 38 MB (A1365).
+PLATZ_FAKTOR = {"blender": 4.3, "ifc": 4.3, "himmel": 1.0, "material": 1.7, "rhino": 10.0}
 
 
 def platzbedarf(lauf: Lauf, offen: dict[str, tuple[int, int]]) -> int:
@@ -1061,7 +1140,26 @@ def umfang(lauf: Lauf, offen: dict[str, tuple[int, int]]) -> str:
     return f"rund {mb(sum(n for _, n in offen.values()))} MB: {', '.join(teile)}"
 
 
-HOLER = {"blender": hole_blender, "ifc": hole_ifc, "himmel": hole_himmel, "material": hole_material}
+def angaben(lauf: Lauf, offen: dict[str, tuple[int, int]]) -> str:
+    """Je Baustein, der geholt wird, eine Zeile mit Grösse, Fassung, Lizenz und Quelle (A1365)."""
+    return "\n".join(f"  {b.name}: {-(-n // 1_000_000)} MB, {b.fassung}, Lizenz {b.lizenz}, Quelle {b.bezug}"
+                     for b, n in ((lauf.b(k), n) for k, (_, n) in offen.items()))
+
+
+def _frage(text: str) -> bool:
+    """Eine Frage am Terminal; nur ein ausdrückliches Ja zählt (A1365). Gewartet wird in kurzen Versuchen: die
+    Signalbehandler werfen nie, und ``input`` bliebe nach Strg+C stehen."""
+    print(text, end="", flush=True)
+    while not select.select([sys.stdin], [], [], VERSUCH_S)[0]:
+        _pruefe()
+    try:
+        return sys.stdin.readline().strip().lower() in ("j", "ja", "y", "yes")
+    except (OSError, ValueError):   # Terminal zu, keine lesbaren Zeichen
+        return False
+
+
+HOLER = {"blender": hole_blender, "ifc": hole_ifc, "himmel": hole_himmel, "material": hole_material,
+         "rhino": hole_rhino}
 
 
 def bericht(k: str, zustand: str, text: str) -> None:
@@ -1185,7 +1283,8 @@ def _halbe_weg(ordner: Path) -> None:
                 shutil.rmtree(p, ignore_errors=True)
 
 
-def holen(lauf: Lauf) -> int:
+def holen(lauf: Lauf, *, fragen: bool = False) -> int:
+    """Holt, was fehlt. Mit ``fragen`` erst nach einem Ja (A1365); ohne gilt der Aufruf selbst als Zustimmung."""
     lauf = dataclasses.replace(lauf, ausfuehren=_wachsam(lauf.ausfuehren))
     tabelle_pruefen(lauf)
     if not _schreibbar(lauf.ordner):
@@ -1209,9 +1308,17 @@ def holen(lauf: Lauf) -> int:
     except OSError:
         raise Abgewiesen(f"{lauf.ordner} liess sich nicht anlegen. Nächster Schritt: die Rechte des eigenen "
                          "Heimordners prüfen.") from None
+    if offen and fragen:
+        print(f"Zu holen: {umfang(lauf, offen)}\n{angaben(lauf, offen)}")
+        if not _frage("Jetzt holen? (j/N) "):
+            _pruefe()
+            print("Nichts geholt. «visbox --nur-bausteine» fragt jederzeit wieder.")
+            return 0
     if offen:
         print(f"Hole die Bausteine, {umfang(lauf, offen)}. Das Netz wird nur jetzt gebraucht; jede Datei wird gegen "
               "ihre Prüfsumme geprüft.", flush=True)
+        if not fragen:
+            print(angaben(lauf, offen), flush=True)
     else:
         print("Alle Bausteine sind da, es wird nichts geholt.", flush=True)
     status: dict[str, tuple[str, str]] = {}
@@ -1236,7 +1343,7 @@ def holen(lauf: Lauf) -> int:
             _pruefe()   # ein vom Wecker angehaltener Kindprozess ist ein Abbruch, kein Fehler des Bausteins
             fehler += 1
             status[k] = ("abgebrochen", f"{b.name}: {e}")
-            print(f"Visbox-Bausteine: Baustein {b.name} abgebrochen: {e}. {SATZ_NEU}", file=sys.stderr, flush=True)
+            print(f"Visbox-Bausteine: Baustein {b.name} abgebrochen: {e}. {e.schritt or SATZ_NEU}", file=sys.stderr, flush=True)
         finally:
             _halbe_weg(lauf.ordner)
     try:
@@ -1262,6 +1369,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -I -m aiimaging.bausteine",
                                  description="Bausteine von Visbox holen (nur aus der festen Tabelle).")
     ap.add_argument("--zeigen", action="store_true", help="nur sagen, was fehlt; ohne Netz, ändert nichts")
+    ap.add_argument("--fragen", action="store_true", help="erst zeigen, was geholt wird, und auf ein Ja warten")
     a = ap.parse_args(argv)
     lauf = Lauf(ordner=datenordner() / "visbox" / "bausteine")
     # HUP (Terminal geschlossen), INT und TERM gleich: aufräumen, Satz, Ausgang 130 (A1234, G-A1232 R2 Rest R1)
@@ -1295,7 +1403,7 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(s, abbruch)
     try:
         try:
-            rc = zeigen(lauf) if a.zeigen else holen(lauf)
+            rc = zeigen(lauf) if a.zeigen else holen(lauf, fragen=True) if a.fragen else holen(lauf)
         except Abgewiesen as e:
             _pruefe()
             print(f"Visbox-Bausteine: {e}", file=sys.stderr)
