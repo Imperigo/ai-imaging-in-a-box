@@ -2645,9 +2645,18 @@ def _accessor(js, binaer, index):
     return werte
 
 
-def _dreiecke(js, binaer, namen, hoechstens=DREIECKE_HOECHSTENS):
+def _nach_welt(up_axis):
+    """Ein Punkt der Datei in Weltkoordinaten (Z oben), wie Blender ihn stellt. Mit Z oben ist die Welt die Datei
+    (:func:`glbbox.grundrissbox`), mit Y oben gilt ``welt = (x, −z, y)`` (:func:`glbbox.nach_welt`)."""
+    if str(up_axis).strip().upper() == "Z":
+        return lambda v: (v[0], v[1], v[2])
+    return lambda v: (v[0], -v[2], v[1])
+
+
+def _dreiecke(js, binaer, namen, hoechstens=DREIECKE_HOECHSTENS, *, up_axis: str = "Y"):
     """Die Dreiecke der Knoten ``namen`` in Weltkoordinaten (Z oben), oder ``None``."""
     from .glbbox import _EINHEIT, _knotenmatrix, _mal
+    nach_welt = _nach_welt(up_axis)
     knoten = js.get("nodes") or []
     szenen = js.get("scenes") or []
     nummer = js.get("scene", 0)
@@ -2675,7 +2684,7 @@ def _dreiecke(js, binaer, namen, hoechstens=DREIECKE_HOECHSTENS):
                 for p in pos:
                     v = [welt[i][0] * p[0] + welt[i][1] * p[1] + welt[i][2] * p[2] + welt[i][3]
                          for i in range(3)]
-                    welt_pos.append((v[0], -v[2], v[1]))       # glTF Y-oben → Z-oben
+                    welt_pos.append(nach_welt(v))
                 for k in range(0, len(idx) - 2, 3):
                     dreiecke.append((welt_pos[idx[k]], welt_pos[idx[k + 1]], welt_pos[idx[k + 2]]))
                     if len(dreiecke) > hoechstens:
@@ -2685,12 +2694,13 @@ def _dreiecke(js, binaer, namen, hoechstens=DREIECKE_HOECHSTENS):
     return dreiecke
 
 
-def _dreiecke_je_knoten(js, binaer, namen, hoechstens=DREIECKE_HOECHSTENS) -> dict:
+def _dreiecke_je_knoten(js, binaer, namen, hoechstens=DREIECKE_HOECHSTENS, *, up_axis: str = "Y") -> dict:
     """Die Dreiecke je Knoten ``namen`` in Weltkoordinaten (Z oben), wie :func:`_dreiecke`, aber getrennt:
     ``{name: [Dreieck, …] | None}``. ``None``, wo ein Netz nicht lesbar ist (Draco, ausserhalb des BIN-Blocks,
     Instanzen); trägt ein Name mehrere Knoten, gilt der letzte (wie bei den Boxen in :func:`lies_glb_umfeld`).
     Über ``hoechstens`` Dreiecke insgesamt hört das Lesen auf; die übrigen Knoten bekommen ``None``."""
     from .glbbox import EXT_INSTANZEN, _EINHEIT, _knotenmatrix, _mal
+    nach_welt = _nach_welt(up_axis)
     knoten = js.get("nodes") or []
     szenen = js.get("scenes") or []
     nummer = js.get("scene", 0)
@@ -2725,7 +2735,7 @@ def _dreiecke_je_knoten(js, binaer, namen, hoechstens=DREIECKE_HOECHSTENS) -> di
                     welt_pos = []
                     for q in pos:
                         v = [welt[i][0] * q[0] + welt[i][1] * q[1] + welt[i][2] * q[2] + welt[i][3] for i in range(3)]
-                        welt_pos.append((v[0], -v[2], v[1]))       # glTF Y-oben → Z-oben
+                        welt_pos.append(nach_welt(v))
                     for k in range(0, len(idx) - 2, 3):
                         dreiecke.append((welt_pos[idx[k]], welt_pos[idx[k + 1]], welt_pos[idx[k + 2]]))
                 gesamt += len(dreiecke)
@@ -2741,12 +2751,12 @@ def _dreiecke_je_knoten(js, binaer, namen, hoechstens=DREIECKE_HOECHSTENS) -> di
 
 def grundrisse_im_glb(js, binaer, namen, *, up_axis: str = "Y") -> dict:
     """Der echte Grundriss je Bauteil (:func:`aiimaging.grundriss.aus_dreiecken`), ``{name: Stücke | None}``.
-    Nur für ``up_axis`` «Y» (die Umrechnung von :func:`_dreiecke`); sonst für keinen Knoten (die Box gilt)."""
+    Nur für ``up_axis`` «Y» und «Z» (:func:`_nach_welt`); sonst für keinen Knoten (die Box gilt)."""
     from .grundriss import aus_dreiecken
-    if str(up_axis).strip().upper() != "Y":
+    if str(up_axis).strip().upper() not in ("Y", "Z"):
         return {name: None for name in namen}
     try:
-        roh = _dreiecke_je_knoten(js, binaer, set(namen))
+        roh = _dreiecke_je_knoten(js, binaer, set(namen), up_axis=up_axis)
     except (KeyError, ValueError, IndexError, TypeError, struct.error):
         roh = {}
     return {name: (aus_dreiecken(roh[name]) if roh.get(name) else None) for name in namen}
@@ -2767,10 +2777,12 @@ def lies_glb_umfeld(pfad, *, up_axis: str = "Y") -> dict:
     from .maske import ist_umfeld
     js, binaer = _glb_teile(pfad)
     alle = glbbox.knotenboxen(js)["knoten"]
-    box = glbbox.bauwerksbox(pfad, up_axis=up_axis)
+    box = glbbox.grundrissbox(pfad, up_axis=up_axis)             # A1629: auch mit Z oben, mit Y wie bauwerksbox
+    z_oben = str(up_axis).strip().upper() == "Z"
     rolle = kosmo_szene.gelaende_in_glb(pfad) or {}
     gelaende_namen = set(box.get("gelaende_namen") or ()) | set(rolle.get("knoten") or ())
-    welt = {name: glbbox.nach_welt(lo, hi, up_axis=up_axis) for name, lo, hi in alle}
+    welt = {name: (list(lo), list(hi)) if z_oben else glbbox.nach_welt(lo, hi, up_axis=up_axis)
+            for name, lo, hi in alle}
     gel, bau, umfeld, strassen = [], [], [], []
     for name, _, _ in alle:
         if name in gelaende_namen:
@@ -2784,7 +2796,7 @@ def lies_glb_umfeld(pfad, *, up_axis: str = "Y") -> dict:
     dreiecke, hoehe_aus = None, "keine"
     if gel:
         try:
-            dreiecke = _dreiecke(js, binaer, set(gel))
+            dreiecke = _dreiecke(js, binaer, set(gel), up_axis=up_axis)
         except (KeyError, ValueError, IndexError, struct.error):
             dreiecke = None
         hoehe_aus = "dreiecke" if dreiecke else "box"
