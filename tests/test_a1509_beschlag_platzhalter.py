@@ -443,6 +443,52 @@ def test_lage_und_richtung_aller_waende_sind_vor_und_nach_dem_anonymisieren_glei
     assert _waende(aus) == vorher
 
 
+#: Was sich am Schild dieselbe Achszeile teilt (#{a}); #{w} ist die Lage der Wand, #{s} die des Schilds.
+GETEILT = {
+    "Schild auf Schild": ["#{0}=IFCLOCALPLACEMENT(#{s},#{a});", "#{1}=IFCBUILDINGELEMENTPROXY('{g}1',$,'Schild',$,$,#{s},#75,$,$);",
+                          "#{2}=IFCBUILDINGELEMENTPROXY('{g}2',$,'Schild',$,$,#{0},#75,$,$);"],
+    "das obere zuerst": ["#{0}=IFCLOCALPLACEMENT(#{s},#{a});", "#{1}=IFCBUILDINGELEMENTPROXY('{g}1',$,'Schild',$,$,#{0},#75,$,$);",
+                         "#{2}=IFCBUILDINGELEMENTPROXY('{g}2',$,'Schild',$,$,#{s},#75,$,$);"],
+    "zwei Lagen ohne Teil dazwischen": ["#{0}=IFCLOCALPLACEMENT(#{s},#{a});", "#{1}=IFCLOCALPLACEMENT(#{0},#{a});",
+                                        "#{2}=IFCBUILDINGELEMENTPROXY('{g}1',$,'Schild',$,$,#{1},#75,$,$);"],
+    "am Ort der Wand": ["#{0}=IFCBUILDINGELEMENTPROXY('{g}1',$,'Schild',$,$,#{w},#75,$,$);"],
+    "Wand auf Schild": ["#{0}=IFCLOCALPLACEMENT(#{s},#{a});", "#{1}=IFCBUILDINGELEMENTPROXY('{g}1',$,'Schild',$,$,#{s},#75,$,$);",
+                        "#{2}=IFCWALL('{g}2',$,'Wand',$,$,#{0},#41,$,.SOLIDWALL.);"],
+    "Schild mit Öffnung": ["#{0}=IFCLOCALPLACEMENT(#{s},#{a});", "#{1}=IFCBUILDINGELEMENTPROXY('{g}1',$,'Schild',$,$,#{s},#75,$,$);",
+                           "#{2}=IFCOPENINGELEMENT('{g}2',$,$,$,$,#{0},#75,$,$);",
+                           "#{3}=IFCRELVOIDSELEMENT('{g}3',$,$,$,#{1},#{2});"],
+    "Schild mit Anschluss": ["#{0}=IFCLOCALPLACEMENT(#{s},#{a});", "#{1}=IFCBUILDINGELEMENTPROXY('{g}1',$,'Schild',$,$,#{s},#75,$,$);",
+                             "#{2}=IFCDISTRIBUTIONPORT('{g}2',$,$,$,$,#{0},$,$,$,$);",
+                             "#{3}=IFCRELNESTS('{g}3',$,$,$,#{1},(#{2}));"],
+}
+
+
+@mit_ifc
+@pytest.mark.parametrize("fall", GETEILT)
+def test_geteilte_achszeilen_halten_das_anonymisieren_nicht_auf(tmp_path, fall):
+    """Eine Zeile, die zwei Wege nennen, wird einmal entfernt, und die Wand bleibt (Gegenlesung R2, M2)."""
+    neu = []
+    for i, richtung in enumerate(("0.8,-0.6,0.", "-1.,0.,0.", "0.6,0.8,0."), start=1):
+        n = 900 + 20 * i
+        neu += [f"#{n}=IFCDIRECTION(({richtung}));", f"#{n + 1}=IFCCARTESIANPOINT(({7000 * i}.,{500 * i}.,0.));",
+                f"#{n + 2}=IFCAXIS2PLACEMENT3D(#{n + 1},#2,#{n});", f"#{n + 3}=IFCLOCALPLACEMENT(#20,#{n + 2});",
+                f"#{n + 4}=IFCWALL('2CmWMHdsVVgcmF50$jqn{i}J',$,'Wand',$,$,#{n + 3},#41,$,.SOLIDWALL.);",
+                f"#{n + 5}=IFCCARTESIANPOINT((0.,0.,{i}.));", f"#{n + 6}=IFCAXIS2PLACEMENT3D(#{n + 5},#2,#{n});",
+                f"#{n + 7}=IFCLOCALPLACEMENT(#{n + 3},#{n + 6});"]
+        neu += [z.format(*range(n + 10, n + 14), a=n + 6, w=n + 3, s=n + 7, g=f"1apQlHYLeqbOpFhrwIH{i}0") for z in GETEILT[fall]]
+    ein, aus = tmp_path / "ein.ifc", tmp_path / "aus.ifc"
+    ein.write_text(QUER.replace("KosmoOrbit", "Anderes").replace("ENDSEC;\nEND-ISO", "\n".join(neu) + "\nENDSEC;\nEND-ISO"),
+                   encoding="ascii")
+    seams.ifc_neutralisieren(ein, aus)
+    kopie = aus.read_text(encoding="ascii")
+    assert "IFCBUILDINGELEMENTPROXY" not in kopie and "IFCDISTRIBUTIONPORT" not in kopie
+    vorher = _waende(ein)
+    assert len(vorher) == (7 if fall == "Wand auf Schild" else 4)
+    assert _waende(aus) == vorher
+    if fall not in ("Wand auf Schild", "am Ort der Wand"):    # dort gehört die Lage des Schilds noch jemandem oder niemandem
+        assert not [z for z in kopie.split("\n") for i in (1, 2, 3) if z.startswith((f"#{906 + 20 * i}=", f"#{907 + 20 * i}="))]
+
+
 @mit_ifc
 def test_die_anonyme_kopie_laesst_vom_beschlag_keine_platzierung_zurueck(tmp_path):
     ein, aus = tmp_path / "ein.ifc", tmp_path / "aus.ifc"
