@@ -1927,9 +1927,9 @@ SATZ_ANDERES_GERAET = ("Ein anderes Gerät hat den Graph dieser Mappe inzwischen
 def graph_stand(ordner) -> str:
     """Der Stand des gesicherten Graphen: ein Fingerabdruck der Datei (16 Zeichen), ohne Datei
     :data:`GRAPH_STAND_LEER`. Ändert ein anderes Gerät den Graph, ändert sich der Stand."""
-    ziel = Path(ordner) / GRAPH_DATEI
     try:
-        return hashlib.sha256(ziel.read_bytes()).hexdigest()[:16]
+        ziel = projekt.ziel_in_der_mappe(Path(ordner), GRAPH_DATEI)       # zeigt er hinaus: keiner (A1541)
+        return hashlib.sha256(ziel.read_bytes()).hexdigest()[:16] if ziel else GRAPH_STAND_LEER
     except FileNotFoundError:
         return GRAPH_STAND_LEER
 
@@ -2023,12 +2023,17 @@ def schreibe_graph(ordner, graphen, stand=None) -> dict:
         return {"gesichert": len(graphen), "stand": graph_stand(ordner)}
 
 
+#: Statt einer leeren Ansicht ohne Wort (Gegenlesung A1541).
+SATZ_GRAPH_HINAUS = ("Der gesicherte Graph liegt nicht in der Mappe: Dort steht nur eine Verknüpfung, die "
+                     "hinausführt oder ins Leere zeigt. Sicherst du, kommt ein neuer Graph an ihre Stelle.")
+
+
 def lies_graph(ordner) -> dict:
     """``{graphen: [...]}`` aus der Mappe — leer, wenn noch keiner gesichert ist. Eine
     unlesbare Datei heisst leer mit Satz, nicht Absturz: Der Architekt fängt dann neu an."""
-    ziel = Path(ordner) / GRAPH_DATEI
-    if not ziel.is_file():
-        return {"graphen": [], "satz": None}
+    ziel = projekt.datei_in_der_mappe(ordner, GRAPH_DATEI)
+    if ziel is None:
+        return {"graphen": [], "satz": SATZ_GRAPH_HINAUS if os.path.islink(Path(ordner) / GRAPH_DATEI) else None}
     try:
         daten = json.loads(ziel.read_text(encoding="utf-8"))
         if daten.get("format") != GRAPH_FORMAT:

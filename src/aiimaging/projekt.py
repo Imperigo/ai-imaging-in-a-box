@@ -60,6 +60,7 @@ keine GPU, kein Netz.
 """
 from __future__ import annotations
 
+import errno
 import filecmp
 import hashlib
 import json
@@ -743,6 +744,77 @@ def loese_pfad(gespeichert, wurzel):
         if gefunden is not None:
             return gefunden
     return _roher_pfad(gespeichert, wurzel)
+
+
+def ziel_in_der_mappe(ordner: Path, name: str) -> Path | None:
+    """Wohin der Name führt, Verknüpfungen aufgelöst, oder ``None``: hinaus aus der Mappe.
+
+    **Der eine Prüfweg für alles, was die Mappe beim Namen nennt** (A1528, A1541): Liste, Paket,
+    Öffnen, Bericht und Skizze.
+
+    **Ausserhalb wird nicht nachgesehen, auch nicht, ob es dort etwas gibt.** ``Path.resolve``
+    täte das: Es folgt jedem Weg und fragt erst danach, wo er endet.
+
+    Raises:
+        OSError, ValueError: Das Dateisystem nimmt den Namen nicht an, oder dort liegt nichts.
+    """
+    wurzel, genannt = ordner.resolve(), Path(os.path.abspath(ordner))
+    hier, offen, verweise = wurzel, list(reversed(Path(name).parts)), 0
+    while offen:
+        teil = offen.pop()
+        if teil == "..":
+            hier = hier.parent
+            continue
+        hier = hier / teil                       # ein ganzer Pfad beginnt von selbst von vorn
+        if hier == genannt:
+            hier = wurzel
+        if wurzel not in hier.parents:
+            continue
+        try:
+            verweis = _ist_verweis(hier.lstat())
+        except FileNotFoundError:                # ist der ganze Name zu lang, sagt es das System hier
+            if ".." not in offen:
+                hier.joinpath(*reversed(offen)).lstat()
+            raise
+        if verweis:
+            verweise += 1
+            if verweise > 40:
+                raise OSError(errno.ELOOP, "Verknüpfungen im Kreis")
+            offen += reversed(Path(_verweisziel(hier)).parts)
+            hier = hier.parent
+    if wurzel not in hier.parents:
+        return None
+    # HIER IST JEDE VERKNUEPFUNG SCHON VERFOLGT. Kennt das System eine Art, die Python nicht als
+    # solche meldet, faellt sie an dieser Stelle auf, bevor etwas gelesen wird.
+    echt = hier.resolve()
+    return echt if wurzel in echt.parents else None
+
+
+def _ist_verweis(st) -> bool:
+    """Verknüpfung oder Windows-Abzweigung (Junction). Die zweite ist für Python keine Verknüpfung,
+    führt aber ebenso hinaus. Eine Datei, die OneDrive erst noch holt, ist keines von beiden."""
+    return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == 0xA0000003
+
+
+def _verweisziel(pfad) -> str:
+    """Wohin eine Verknüpfung zeigt, ohne den Vorsatz, den Windows davorsetzt."""
+    ziel = os.readlink(pfad)
+    if ziel.startswith("\\\\?\\UNC\\"):                              # ein Netzlaufwerk
+        return "\\\\" + ziel[8:]
+    return ziel.removeprefix("\\\\?\\")
+
+
+def datei_in_der_mappe(ordner, name) -> Path | None:
+    """Die Datei **in** der Mappe unter diesem Namen, sonst ``None``. Ausserhalb wird nicht nachgesehen.
+
+    **Wer sie liest, öffnet genau diesen Pfad.** :func:`loese_pfad` macht aus demselben Namen einen
+    anderen: «~/…» führt dort ins Heim, und für ``<nutzer>`` sucht es draussen (Gegenlesung A1541).
+    """
+    try:
+        ziel = ziel_in_der_mappe(Path(ordner), str(name))
+        return ziel if ziel is not None and stat.S_ISREG(ziel.lstat().st_mode) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 #: Unter diesem Namen merkt sich die Mappe, **welche Datei** hinter einem ``<nutzer>`` lag:
@@ -1439,6 +1511,62 @@ def _bildnamen(wert) -> set[str]:
     return namen
 
 
+def _gewaehlte_wege(projekt: dict) -> list[str]:
+    """Die relativen Wege zu Dateien, die jemand gewählt hat: Modell, Umgebung, Eingangsbild (A1541)."""
+    from aiimaging import kette  # noqa: PLC0415  kette liest ihrerseits diese Datei
+
+    einstellungen = projekt.get("einstellungen")
+    einstellungen = einstellungen if isinstance(einstellungen, dict) else {}
+    felder = [feld for gruppe in kette.EINGABEDATEIEN.values() for feld in gruppe] + ["eingangsbild"]
+    wege = [d[k] for d, k in _modellpfade(projekt)] + [einstellungen.get(feld) for feld in felder]
+    return [w for w in wege if isinstance(w, str) and w.startswith("..")]
+
+
+#: Woran ein Text am Ende eines Wegs als Datei gilt. Alles andere mit Punkt kann ein Kontoname sein.
+_DATEIENDUNGEN = frozenset(
+    ".pdf .txt .md .doc .docx .xls .xlsx .csv .json .html .zip .png .jpg .jpeg .tif .tiff .gif .svg .webp .heic "
+    ".hdr .exr .mp4 .mov .ply .splat .glb .gltf .obj .mtl .fbx .stl .dae .3ds .ifc .3dm .skp .dwg .dxf .rvt "
+    ".pln .blend".split())
+
+
+def _heime_der_konten() -> set[str]:
+    """Die Heime der Menschen, die dieses Gerät kennt, nach der Liste der Konten, nicht nach der Platte."""
+    try:
+        import pwd
+    except ImportError:
+        return set()
+    return {k.pw_dir for k in pwd.getpwall()
+            if k.pw_uid >= ERSTE_PERSON and k.pw_uid not in ERSATZBESITZER and k.pw_dir not in ("", "/")}
+
+
+def _saeubere_freien_weg(text: str, wurzel: Path) -> tuple[str, int]:
+    """Den Namen einer Person aus einem Text nehmen, der mit «..» beginnt, **ohne nachzusehen**.
+
+    Was unter ``home`` oder ``Users`` steht, gilt hier immer als Person, und der Ordner darin auch:
+    Ob es ein Firmenordner mit Heimen ist (``home/<firma>/<name>``), wüsste nur die Platte. Dazu
+    kommen die Heime der Konten dieses Geräts.
+    """
+    teile, ort, anzahl = _teile(text), wurzel.resolve(), 0
+    konten, eben = _heime_der_konten(), None
+    for i, teil in enumerate(teile):
+        if teil in ("", "."):
+            continue
+        if teil == "..":
+            ort = ort.parent
+            continue
+        ort = ort / teil
+        ist_datei = i == len(teile) - 1 and Path(teil).suffix.lower() in _DATEIENDUNGEN
+        person = ort.parent.name in ("home", "Users") or ort.parent == eben or str(ort) in konten
+        if person and teil != NUTZER_ERSATZ and not ist_datei and not _im_eigenen_heim(ort):
+            if ort.parent != eben:
+                eben = ort
+            teile[i], n = NUTZER_ERSATZ, 1
+        else:
+            teile[i], n = ohne_kennungen(teil)
+        anzahl += n
+    return ("/".join(teile), anzahl) if anzahl else (text, 0)
+
+
 def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]:
     """Die ganze Mappe säubern: jede Zeichenkette, die Modellpfade für sich.
 
@@ -1448,6 +1576,10 @@ def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]
     **Ein Bildname ist kein Weg** (A1528): Er gilt nur in der Mappe, also wird ihm nie
     nachgegangen, auch nicht mit «..» am Anfang. Sonst läse das Speichern die fremde Datei und
     legte ihre Prüfsumme in die Mappe. Steht er schon in der Datei, bleibt er, wie er ist.
+
+    **Freier Text auch nicht** (A1541). Als Weg gelten nur die Modellpfade und die Einstellungen,
+    die eine Datei nennen (:func:`_gewaehlte_wege`). Titel, Bemerkung oder Prompt werden
+    gesäubert, ohne auf der Platte nachzusehen.
     """
     bildnamen = _bildnamen([projekt.get(k) for k in BILDLISTEN])
     try:
@@ -1502,7 +1634,7 @@ def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]
         return neu, n
 
     modelle = [modellweg(d[k], d.get("abdruck"), k == "glb") for d, k in _modellpfade(projekt)]
-    _je_text(projekt, lambda t: weg(t) if t.startswith("..") and t not in bildnamen else (t, 0))
+    gewaehlt = {t: weg(t) for t in _gewaehlte_wege(projekt) if t not in bildnamen}
     ordner = sorted(map(str, verborgen), key=len, reverse=True)
     # NUR AUS «..» BESTEHT DER WEG, wenn die Mappe selbst in diesem Ordner liegt. Er nennt
     # niemanden; ihn zu ersetzen, traf jeden anderen relativen Weg der Mappe (A1388).
@@ -1510,18 +1642,27 @@ def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]
                if o.startswith("..") and set(_teile(o)) != {".."}]
 
     def text(t: str) -> tuple[str, int]:
-        n = 0
+        n, vorher, frei = 0, t, t not in bildnamen and t not in gewaehlt
         if t in bildnamen:
             if t in bild_dort:
                 return t, 0
+        elif t in gewaehlt:
+            t, n = gewaehlt[t]
         elif t.startswith(".."):
-            t, n = weg(t)
+            t, n = _saeubere_freien_weg(t, wurzel)
         for o in ordner:                   # der tiefste zuerst: die Person vor der Firma
             t, m = re.subn(re.escape(o) + r"(?![\w-])",
                            lambda _, o=o: os.path.join(os.path.dirname(o), NUTZER_ERSATZ), t)
             n += m
         # WAS SCHON ERSETZT IST, zaehlt `ohne_kennungen` ein zweites Mal; darum die Differenz.
         t, m = ohne_kennungen(t)
+        if frei and t != vorher:
+            # EIN FREIER TEXT IST NIE DIESELBE DATEI wie ein gewaehlter Weg: Ungeprueft bekommt er
+            # das «./», das ihn unterscheidet. Sonst zeigte er auf das Modell einer anderen Person.
+            while t in wege:
+                teile = _teile(t)
+                teile.insert(_verborgene_stelle(teile), ".")
+                t = "/".join(teile)
         return t, max(n, m)
 
     gesaeubert, ersetzt = _je_text(projekt, text)

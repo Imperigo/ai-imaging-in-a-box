@@ -4627,8 +4627,8 @@ def skizze_fuer_frische_grundlage(auftrag: dict, *, _lege_an=None, wurzel=None,
     if mappe is None:
         raise AbholerError(SATZ_SKIZZE_OHNE_MAPPE)
     eintrag = _pruefe_skizzenname(mappe, skizze.get("name"))
-    pfad = Path(knotenweg.projekt.loese_pfad(skizze.get("name"), mappe))
-    if not pfad.is_file():
+    pfad = knotenweg.projekt.datei_in_der_mappe(mappe, skizze.get("name"))
+    if pfad is None:
         raise AbholerError(
             f"Die Datei der Skizze {skizze.get('name')!r} liegt nicht in der Mappe. Die Mappe "
             f"nennt sie, aber es gibt nichts, das die frische Grundlage fuehren koennte.")

@@ -47,6 +47,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 import struct
 import sys
 import tempfile
@@ -601,12 +602,16 @@ def _bild_fehlt(wurzel: Path, name) -> str | None:
     """Warum es zu diesem Eintrag keine Bilddatei in der Mappe gibt, oder ``None``."""
     if not isinstance(name, str) or not name.strip():
         return "der Eintrag nennt keine Bilddatei"
+    from aiimaging import projekt as mappe  # noqa: PLC0415
+
     weg = Path(name)
     try:
-        if (weg.is_absolute() or ".." in weg.parts
-                or not (wurzel / weg).resolve().is_relative_to(wurzel.resolve())):
+        ziel = None if weg.is_absolute() or ".." in weg.parts else mappe.ziel_in_der_mappe(wurzel, name)
+        if ziel is None:
             return "die Bilddatei liegt nicht in der Mappe"
-        return None if (wurzel / weg).is_file() else "die Datei fehlt in der Mappe"
+        return None if stat.S_ISREG(ziel.lstat().st_mode) else "die Datei fehlt in der Mappe"
+    except (FileNotFoundError, NotADirectoryError):
+        return "die Datei fehlt in der Mappe"
     except (OSError, RuntimeError, ValueError):
         return "die Datei lässt sich nicht lesen"
 

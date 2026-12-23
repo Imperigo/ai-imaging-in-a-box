@@ -1871,12 +1871,8 @@ def _eingangsbild(p: dict, wurzel: Path, name: str, pfad_skizze: Path, ueber) ->
                 f"nicht in der Mappe. Ohne ihre Unterlage wird sie nicht gerechnet: Vor "
                 f"einem neutralen Grund wäre es eine andere Bestellung, die aussieht wie "
                 f"die richtige.")
-        unterlage = Path(projekt.loese_pfad(ueber, wurzel))
-        try:
-            drin = unterlage.resolve().is_relative_to(Path(wurzel).resolve())
-        except OSError:
-            drin = False
-        if not drin or not unterlage.is_file():
+        unterlage = projekt.datei_in_der_mappe(wurzel, ueber)
+        if unterlage is None:
             raise ArbeitsgangError(
                 f"Die Unterlage {ueber!r} der Skizze {name!r} liegt nicht als Datei in der "
                 f"Mappe. Die Mappe nennt sie, aber es gibt nichts, worauf die Skizze "
@@ -1960,8 +1956,8 @@ def _skizze_der_mappe(p: dict, wurzel: Path, name: str, anweisung):
         raise ArbeitsgangError(
             f"Die Skizze {name!r} ist verworfen — bewusst liegengelassen. Sie wird nicht "
             f"still wieder aufgenommen; wer sie doch will, legt sie neu ab.")
-    pfad = projekt.loese_pfad(name, wurzel)
-    if not Path(pfad).is_file():
+    pfad = projekt.datei_in_der_mappe(wurzel, name)
+    if pfad is None:
         raise ArbeitsgangError(
             f"Die Datei der Skizze {name!r} liegt nicht in der Mappe. Die Mappe nennt sie, "
             f"aber es gibt nichts zu rechnen.")
@@ -1979,7 +1975,7 @@ def _skizze_der_mappe(p: dict, wurzel: Path, name: str, anweisung):
             f"wird bewusst nicht genommen: Er beschreibt, was entstehen soll, nicht was "
             f"sich ändern soll.")
     ueber = eintrag.get("ueber")
-    return Path(pfad), text, (str(ueber) if ueber else None)
+    return pfad, text, (str(ueber) if ueber else None)
 
 
 def _gruppenkennung(art: str) -> str:

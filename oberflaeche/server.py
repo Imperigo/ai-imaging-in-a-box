@@ -1167,6 +1167,10 @@ class BildnameUnlesbar(FlaechenError):
     """Der Name selbst taugt nicht: Er ist beschädigt oder zeigt aus der Mappe heraus (A1484)."""
 
 
+class BildAusserhalb(BildnameUnlesbar):
+    """Der Name ist heil, aber eine Verknüpfung in der Mappe führt aus ihr hinaus (A1541)."""
+
+
 #: So lehnt das Dateisystem einen Namen ab. Jeder andere Fehler, etwa eine Freigabe, die nicht
 #: antwortet, sagt nichts über den Namen.
 _NAME_ABGELEHNT = (errno.ENAMETOOLONG, errno.EINVAL, errno.EILSEQ, errno.ELOOP)
@@ -1195,14 +1199,15 @@ def bildpfad(ordner, name: str) -> Path:
 
     **3 · Danach trotzdem noch einmal nachsehen, wohin es wirklich zeigt.** Die ersten
     beiden Prüfungen lesen den *Namen*; ein Verweis (Symlink) im Ordner kann trotzdem
-    irgendwohin zeigen. ``resolve()`` folgt ihm, und erst das Ergebnis wird verglichen.
+    irgendwohin zeigen. :func:`aiimaging.projekt.ziel_in_der_mappe` folgt ihm Schritt für
+    Schritt und hört an der Grenze der Mappe auf: Draussen wird nicht nachgesehen (A1541).
     *Ein Name sagt, wie etwas heisst, nicht wo es liegt.*
 
     .. important::
        **Die dritte ist die tragende, und die ersten beiden fangen nichts, was sie
        durchliesse.** Das ist gemessen und nicht vermutet: Eine Mutationsprobe am
        21.09.2026 hat Prüfung 1 und 2 ausgeschaltet — **alle Proben blieben grün**, weil
-       ``resolve()`` sowohl den absoluten Pfad als auch den Aufstieg aus dem Ordner
+       die dritte sowohl den absoluten Pfad als auch den Aufstieg aus dem Ordner
        herausfallen lässt.
 
        Sie bleiben trotzdem stehen, und zwar aus **einem** Grund: für die **Meldung**.
@@ -1219,7 +1224,6 @@ def bildpfad(ordner, name: str) -> Path:
     Raises:
         FlaechenError: mit dem Satz, der dem Benutzer gesagt wird.
     """
-    wurzel = Path(ordner).resolve()
     roh = Path(name)
 
     if roh.is_absolute() or ".." in roh.parts:
@@ -1234,25 +1238,18 @@ def bildpfad(ordner, name: str) -> Path:
         raise BildnameUnlesbar(kein_name)            # Linux naehme es an, aber keine Antwort kann es nennen
     fehlt = (f"{name!r} steht in der Mappe, die Datei gibt es nicht (mehr). Das Projekt "
              f"nennt sie weiter — gelöscht wird hier nichts hinter dem Rücken.")
+    # Vor der Endung, denn einem abgeschnittenen überlangen Namen fehlt sie.
     try:
-        ziel = (wurzel / roh).resolve()
+        ziel = projekt.ziel_in_der_mappe(Path(ordner), str(name))
+        da = ziel is not None and stat.S_ISREG(ziel.lstat().st_mode)
     except (ValueError, OSError, RuntimeError) as fehler:
         if _liegt_am_namen(fehler):
             raise BildnameUnlesbar(kein_name) from None
-        raise FlaechenError(fehlt) from None
-    if ziel != wurzel and wurzel not in ziel.parents:
-        raise BildnameUnlesbar(
-            f"{name!r} liegt nicht im Projektordner. (Ein Verweis darin kann anderswohin "
-            f"zeigen — darum wird der aufgelöste Pfad verglichen, nicht der Name.)")
-
-    # Erst hier, denn ausserhalb der Mappe wird nicht einmal nachgesehen, ob es etwas gibt. Und vor der
-    # Endung, denn einem abgeschnittenen überlangen Namen fehlt sie.
-    try:
-        da = stat.S_ISREG(ziel.stat().st_mode)
-    except (ValueError, OSError) as fehler:
-        if _liegt_am_namen(fehler):
-            raise BildnameUnlesbar(kein_name) from None
-        da = False
+        ziel, da = roh, False
+    if ziel is None:
+        raise BildAusserhalb(
+            f"{name!r} liegt nicht in der Mappe. (Eine Verknüpfung darin zeigt hinaus. Draussen "
+            f"wird nicht nachgesehen.)")
 
     if ziel.suffix.lower() not in BILDTYPEN:
         raise FlaechenError(
@@ -1660,19 +1657,21 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
     # gestellt worden. Das ist dieselbe Dreiteilung wie ueberall sonst.
     vorhanden = lesbar = None
     geaendert = False
-    name_kaputt = False
+    name_kaputt = ausserhalb = False
     if ordner is not None and eintrag.get("bild"):
         try:
             datei = bildpfad(ordner, str(eintrag["bild"]))
             befund = bericht_pdf.bild_befund(eintrag, datei)
             vorhanden, lesbar = True, befund != "unlesbar"
             geaendert = befund == "geaendert" and urteil is not None
-        except BildnameUnlesbar:
+        except BildnameUnlesbar as fehler:
             vorhanden, name_kaputt = False, True
+            ausserhalb = isinstance(fehler, BildAusserhalb)
         except FlaechenError:
             vorhanden = False
     if name_kaputt:
-        urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILDNAME_UNLESBAR
+        urteil, zeichen, satz = None, "nicht-gemessen", (
+            SATZ_BILD_AUSSERHALB if ausserhalb else SATZ_BILDNAME_UNLESBAR)
     elif vorhanden is False:
         # OHNE BILD KEIN URTEIL (A1361): In der Mappe bleibt es stehen und gilt wieder, sobald
         # die Datei an ihrem Ort liegt. Kein neues Zeichen, damit aeltere Apps es lesen.
@@ -1755,6 +1754,11 @@ SATZ_BILD_FEHLT = ("Bild fehlt: Die Datei liegt nicht in der Mappe. Liegt sie wi
 
 #: Ebenso, wenn schon der Name in der Mappe nicht taugt (A1484). :func:`sicht` hängt die Zahl an.
 SATZ_BILDNAME_UNLESBAR = "Bild fehlt: Sein Name in der Mappe ist beschädigt oder zeigt aus ihr heraus."
+
+
+#: Ebenso, wenn der Name heil ist, aber eine Verknüpfung aus der Mappe hinausführt (A1541).
+SATZ_BILD_AUSSERHALB = ("Bild fehlt: Die Datei liegt nicht in der Mappe. Eine Verknüpfung zeigt hinaus, "
+                        "und dort wird nicht nachgesehen.")
 
 
 #: Ebenso, wenn die Datei da ist, aber leer oder beschaedigt (A1374).

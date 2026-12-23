@@ -209,40 +209,12 @@ def finde(kennung, start=None, zuletzt=None, *, offen=None, rueckfall=None) -> P
     raise MappenpaketError(f"Eine Mappe «{k}» gibt es auf diesem Heim-PC nicht.", 404)
 
 
-def _ziel(ordner: Path, name: str) -> Path | None:
-    """Wohin der Name führt, Verknüpfungen aufgelöst, oder ``None``: hinaus aus der Mappe.
-
-    **Ausserhalb wird nicht nachgesehen, auch nicht, ob es dort etwas gibt** (A1528).
-    ``Path.resolve`` täte das: Es folgt jedem Weg und fragt erst danach, wo er endet.
-
-    Raises:
-        OSError, ValueError: Das Dateisystem nimmt den Namen nicht an, oder dort liegt nichts.
-    """
-    wurzel, genannt = ordner.resolve(), Path(os.path.abspath(ordner))
-    hier, offen, verweise = wurzel, list(reversed(Path(name).parts)), 0
-    while offen:
-        teil = offen.pop()
-        if teil == "..":
-            hier = hier.parent
-            continue
-        hier = hier / teil                       # ein ganzer Pfad beginnt von selbst von vorn
-        if hier == genannt:
-            hier = wurzel
-        if wurzel in hier.parents and stat.S_ISLNK(os.lstat(hier).st_mode):
-            verweise += 1
-            if verweise > 40:
-                raise OSError(errno.ELOOP, "Verknüpfungen im Kreis")
-            offen += reversed(Path(os.readlink(hier)).parts)
-            hier = hier.parent
-    return hier if wurzel in hier.parents else None
-
-
 def _unbrauchbar(ordner: Path, name) -> bool:
     """Kann es unter diesem Namen **nie** eine Datei der Mappe geben? Eine fehlende zählt nicht."""
     if not isinstance(name, str) or any("\ud800" <= z <= "\udfff" for z in name):
         return True
     try:
-        return _ziel(ordner, name) is None
+        return projekt.ziel_in_der_mappe(ordner, name) is None
     except ValueError:
         return True
     except OSError as fehler:
@@ -254,7 +226,7 @@ def _innen(ordner: Path, name) -> str | None:
     if not isinstance(name, str) or Path(name).suffix.lower() not in BILDENDUNGEN:
         return None
     try:
-        ziel = _ziel(ordner, name)
+        ziel = projekt.ziel_in_der_mappe(ordner, name)
         if ziel is None or not stat.S_ISREG(os.lstat(ziel).st_mode):
             return None
     except (OSError, ValueError):
