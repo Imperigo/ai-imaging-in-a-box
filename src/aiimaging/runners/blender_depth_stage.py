@@ -2215,6 +2215,44 @@ def _glb_laden(pfad) -> dict:
     return {material.name: str(name or "") for material, name in gemerkt}
 
 
+def _texturen_liegen_quer(a) -> bool:
+    """Ob die Datei Z oben nur in der Lage nach Y oben dreht und die Netze stehen lässt (A1654).
+
+    So schreibt der IFC-Umwandler jedes Bauteil: Es steht richtig, seine eigenen Koordinaten haben aber Z oben, und die
+    Texturen folgen ihnen. ``True`` nur, wenn eine Textur bestellt ist, am Haus oder als Wiese, und
+
+    * **jeder** oberste Knoten mit einem Körper genau diese Drehung trägt, und
+    * mindestens ein Körper mit seiner Z-Achse nach oben steht und keiner mit seiner Y-Achse: Manche Programme nehmen
+      die Drehung weiter unten zurück, dort liegen die Texturen schon richtig.
+
+    Alles andere, auch eine Datei mit gespeicherter Bewegung, bleibt, wie es ist.
+    """
+    import mathutils
+    achsen = _achsen_modul()
+    wiese = getattr(a, "umfeld", None) and (json.loads(
+        Path(a.umfeld).read_text(encoding="utf-8")).get("plan") or {}).get("wiese")
+    if achsen is None or not (getattr(a, "materialien", None) or wiese) or getattr(a, "umgebung_weiss", False):
+        return False
+    if any(obj.animation_data for obj in bpy.data.objects):
+        return False
+    bpy.context.view_layer.update()
+    oberste, z_oben, y_oben = set(), False, False
+    for obj in bpy.data.objects:
+        if obj.type == "MESH":
+            # Der Import legt die Achsen der Datei um: Ihr Z ist am Körper −Y, ihr Y ist Z.
+            lage = obj.matrix_world.to_3x3()
+            z_oben |= (lage @ mathutils.Vector((0, -1, 0))).normalized().z > 0.9999
+            y_oben |= (lage @ mathutils.Vector((0, 0, 1))).normalized().z > 0.9999
+            while obj.parent is not None:
+                obj = obj.parent
+            oberste.add(obj)
+    halb = math.radians(achsen.DREHUNG_Z_UP_GRAD) / 2
+    soll = (math.cos(halb), math.sin(halb), 0.0, 0.0)        # 1e-5 ist ein Tausendstel Grad
+    return z_oben and not y_oben and all(
+        abs(ist - s) < 1e-5 for obj in oberste
+        for ist, s in zip(obj.matrix_basis.to_quaternion(), soll, strict=True))
+
+
 def _materialien_setzen(a, gelaende_namen=(), dateinamen=None) -> dict:
     """Die Materialwahl je Bauteil-Art auf die Szene legen — **vor dem Schönbild**.
 
@@ -4836,7 +4874,10 @@ def main() -> int:
     _szene_leeren()
     dateinamen = _glb_laden(a.glb)
 
-    if getattr(a, "rotiere_z_up", False):
+    # A1654: Eine Datei, die schon richtig steht, dreht nur ihre Netze; ihre Lage bleibt.
+    z_oben = bool(getattr(a, "rotiere_z_up", False))
+    netze_quer = not z_oben and _texturen_liegen_quer(a)
+    if getattr(a, "rotiere_z_up", False) or netze_quer:
         # Quelle war Z-up (glTF verlangt Y-up). Ohne diese Drehung läge der Bau auf der
         # Seite — und Tiefenkarte, Kamera und Geometrie-QA wären still verdreht.
         #
@@ -4893,6 +4934,10 @@ def main() -> int:
             bpy.context.view_layer.update()
             for obj in bewegt:
                 obj.animation_data_clear()
+        # A1654: Weit weg vom Nullpunkt, bei Landeskoordinaten, rundet Blender die Drehung einer Lage um Zentimeter. Ein
+        # Körper, der schon steht, bleibt genau dort, sonst spränge er zwischen dem Bild mit und dem ohne Textur.
+        orte = {} if z_oben else {obj: obj.matrix_world @ obj.data.vertices[0].co for obj in bpy.data.objects
+                                  if obj.type == "MESH" and obj.parent_type == "OBJECT" and obj.data.vertices}
         for netz in bpy.data.meshes:
             netz.transform(dreh, shape_keys=True)
         for obj in bpy.data.objects:
@@ -4900,13 +4945,27 @@ def main() -> int:
             obj.rotation_mode = "QUATERNION"
             drehung, masse = obj.rotation_quaternion.copy(), obj.scale.copy()
             if obj.parent is None:
-                obj.matrix_world = dreh @ obj.matrix_world
-                drehung = dreh.to_quaternion() @ drehung
+                if z_oben:
+                    obj.matrix_world = dreh @ obj.matrix_world
+                    drehung = dreh.to_quaternion() @ drehung
             elif obj.parent.type == "MESH":
                 obj.matrix_parent_inverse = dreh @ obj.matrix_parent_inverse
             if obj.type == "MESH":
                 drehung, masse = drehung @ ausgleich, masse.xzy
             obj.rotation_quaternion, obj.scale = drehung, masse
+        ebenen = {}
+        for obj in orte:
+            tiefe, oben = 0, obj
+            while oben.parent is not None:
+                tiefe, oben = tiefe + 1, oben.parent
+            ebenen.setdefault(tiefe, []).append(obj)
+        for _, koerper in sorted(ebenen.items()):          # von oben nach unten: Was darunter hängt, rückt mit
+            bpy.context.view_layer.update()
+            for obj in koerper:
+                rest = orte[obj] - obj.matrix_world @ obj.data.vertices[0].co
+                if obj.parent is not None:
+                    rest = (obj.parent.matrix_world @ obj.matrix_parent_inverse).to_3x3().inverted_safe() @ rest
+                obj.location += rest
         # A1394: Die Lage der Körper UNTER den gedrehten Objekten rechnet Blender erst beim nächsten Auswerten nach, und
         # seit A1648 auch die Box jedes gedrehten Netzes. Ohne diese Zeile misst die Hüllbox den Stand vor dem Drehen,
         # und die Kamera rahmt danach.
@@ -5213,6 +5272,8 @@ def main() -> int:
         "hoehe": a.hoehe or a.aufloesung,
         "seitenverhaeltnis": a.aufloesung / (a.hoehe or a.aufloesung),
         "rotiert": bool(getattr(a, "rotiere_z_up", False)),
+        # A1654: Nur die Netze gedreht, damit die Texturen liegen; die Lage ist dieselbe.
+        "netze_gedreht": netze_quer,
         "blender": bpy.app.version_string,
         "error": fehler,
         # Neu mit dem Multipass.
