@@ -53,6 +53,8 @@ import {
   type ModellLadeZustand,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
 import {
+  graphHatMappe,
+  graphMappe,
   graphUngelesen,
   holeNeuenGraph,
   merkeNeuenGraph,
@@ -444,6 +446,12 @@ export async function holeMappe(): Promise<GeholteMappe> {
   return { mappe, glb: modell.rumpf };
 }
 
+/**
+ * A1578: Scheitert der Wechsel, bevor hier je ein Modell gelesen war, gilt die Mappe des Graphen: Ein
+ * spätes erstes Lesen darf dann keine andere darüberlegen. `null`: jede.
+ */
+let nurNochMappe: string | null = null;
+
 /** Die schon geholte Mappe für das nächste `ladeMappe` (A1511): dann wird ohne Warten gelegt. */
 let vorgeholt: GeholteMappe | undefined;
 
@@ -477,6 +485,9 @@ export async function ladeMappe(): Promise<string | null> {
     mappe = (await antwort.json()) as MappeAntwort;
     if (dieses !== juengstes) return null;
   }
+  if (nurNochMappe && (mappe.mappe ?? mappe.name) !== nurNochMappe) {
+    return `Hier bleibt «${nurNochMappe}» offen, das Modell einer anderen Mappe wird nicht gezeigt.`;
+  }
   offeneMappe = mappe.mappe ?? mappe.name ?? null;
   offeneAntwort = mappe;
   raeumeGelegtes();
@@ -500,7 +511,9 @@ export async function ladeMappe(): Promise<string | null> {
     return mappe.grund || 'Die Mappe hat noch kein Modell.';
   }
 
-  const modell = geholt ? null : await fetch(`./modell.glb${location.search}`);
+  const modell = geholt ? null : await fetch(
+    `./modell.glb${location.search || (mappe.ort ? `?ort=${encodeURIComponent(mappe.ort)}` : '')}`,
+  );
   const glb = !modell ? geholt!.glb : modell.ok ? await modell.arrayBuffer() : null;
   if (!geholt && dieses !== juengstes) return null;
   if (modell && !glb) {
@@ -784,6 +797,9 @@ export async function verfolge(
     const vorherOrt = offeneAntwort?.ort;
     // A1511: «lesbar» heisst, die Ansicht hat eine Mappe gelesen, in die gesichert werden kann.
     const hatte = offeneAntwort !== null && Boolean(vorher);
+    // A1578: Zu bewahren ist auch ein Graph, dessen Modell noch nicht oder nie gelesen wurde.
+    const bewahren = hatte || (!amMac && graphHatMappe());
+    if (bewahren && offeneAntwort === null) nurNochMappe = graphMappe();
     const ungelesen = !amMac && Boolean(jetzt.vorher) && graphUngelesen();
     if (!amMac && (jetzt.vorher || !vorher)) warne(jetzt);
     // A1511: eine andere Mappe ist auch eine gleichnamige an einem anderen Ort.
@@ -798,17 +814,18 @@ export async function verfolge(
         const andere = (geholt.mappe.mappe ?? geholt.mappe.name ?? null) !== vorher || andererOrt(geholt.mappe);
         if (beiAndererMappe && andere) {
           graph = await holeNeuenGraph(fetch, geholt.mappe.ort, AbortSignal.timeout(WECHSEL_HOECHSTENS_MS));
-          if (hatte) await sichereVorDemWechsel();
+          if (bewahren) await sichereVorDemWechsel();
         }
       } catch (fehler) {
-        if (hatte) return bleibtOffen(jetzt, fehler);
+        if (bewahren) return bleibtOffen(jetzt, fehler);
         geholt = undefined; // Es gibt nichts zu bewahren: weiter wie beim Öffnen.
         graph = undefined;
       }
     }
     if (location.search) history.replaceState(null, '', location.pathname);
+    nurNochMappe = null;
     vorgeholt = geholt;
-    merkeNeuenGraph(graph, !hatte);
+    merkeNeuenGraph(graph, !bewahren);
     await ladeMappe();
     // Generalprobe 327 (S2): eine ANDERE Mappe bringt ihren Graph mit (oder den fertigen Anfang) —
     // eine neue Fassung in derselben Mappe behält den Graph, an dem gerade gearbeitet wird.
@@ -845,13 +862,14 @@ function bleibtOffen(jetzt: LadeStand, fehler: unknown): ModellLadeZustand {
   // Neuladen sollen trotzdem die hier offene meinen.
   if (offeneAntwort?.ort) history.replaceState(null, '', `${location.pathname}?ort=${encodeURIComponent(offeneAntwort.ort)}`);
   // B1: eine neue Fassung in der offenen Mappe. Es gibt keine «neue», nur das Modell ist noch das alte.
-  const dieselbe = !jetzt.vorher && jetzt.mappe === offeneMappe;
+  const bleibt = offeneMappe ?? graphMappe() ?? '';
+  const dieselbe = !jetzt.vorher && jetzt.mappe === bleibt;
   return {
     stand: 'fehler',
     datei: jetzt.datei,
     satz: dieselbe
       ? `«${jetzt.datei}» ist in der Mappe «${jetzt.mappe ?? ''}» angekommen, hier steht noch das alte Modell: ${grund} Lade diese Ansicht neu, sobald er wieder antwortet.`
-      : `«${jetzt.datei}» liegt jetzt in der Mappe «${jetzt.mappe ?? ''}». Hier bleibt «${offeneMappe ?? ''}» offen: ${grund} Für die neue: auf der Visbox-Seite öffnen und von dort zur Knotenansicht.`,
+      : `«${jetzt.datei}» liegt jetzt in der Mappe «${jetzt.mappe ?? ''}». Hier bleibt «${bleibt}» offen: ${grund} Für die neue: auf der Visbox-Seite öffnen und von dort zur Knotenansicht.`,
     ...(bisher?.stand === 'geladen'
       ? { noch: { bauteile: bisher.bauteile, herkunft: bisher.herkunft, mappe: bisher.mappe, ...(bisher.fassung ? { fassung: bisher.fassung } : {}) } }
       : {}),

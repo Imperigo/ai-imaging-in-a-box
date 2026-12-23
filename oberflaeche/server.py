@@ -3537,7 +3537,7 @@ class Flaeche(BaseHTTPRequestHandler):
             for kandidat in mappenpaket._orte(self.ordner, type(self).zuletzt_geoeffnet,
                                               modellladen.mappen_ordner()):
                 if self._platz_fuer(kandidat) == platz:
-                    return str(kandidat)
+                    return self._fuer_dieses_geraet(kandidat)
             raise knotenweg.KnotenwegError(
                 f"Die {NAME} ist neu gestartet und findet die Mappe dieser Ansicht nicht. Nichts ist "
                 f"gesichert. Öffne sie auf der {NAME}-Seite und tippe hier weiter.", 409)
@@ -3546,7 +3546,12 @@ class Flaeche(BaseHTTPRequestHandler):
         if not self._ist_noch_da(ordner):
             raise knotenweg.KnotenwegError(
                 f"Eine Mappe «{Path(ordner).name}» gibt es auf diesem Heim-PC nicht. Nichts ist gesichert.", 404)
-        return ordner
+        return self._fuer_dieses_geraet(ordner)
+
+    def _fuer_dieses_geraet(self, ordner) -> str:
+        """Ein gekoppeltes Gerät schreibt nur, wo es auch lesen darf (A1471). Der ``platz`` ist aus dem
+        Pfad gerechnet und darum kein Geheimnis."""
+        return str(ordner if self._am_rechner() else self._bekannte_mappe(ordner))
 
     @staticmethod
     def _ist_noch_da(ordner) -> bool:
