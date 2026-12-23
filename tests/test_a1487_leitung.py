@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent import futures
 from pathlib import Path
 
 import pytest
@@ -395,6 +396,93 @@ def test_die_aelteste_ohne_anmeldung_macht_platz(mappe):
             leitung.settimeout(0.1)
             with pytest.raises(TimeoutError):
                 leitung.recv(1)
+
+
+@contextlib.contextmanager
+def _draengler(anschluss, anzahl=110, adresse="127.0.0.2"):
+    """Ein anderes Gerät: Jede Verbindung, die der Server beendet, öffnet es gleich wieder."""
+    offen, blick, ende = {}, select.poll(), threading.Event()
+
+    def neu():
+        leitung = socket.socket()
+        leitung.bind((adresse, 0))
+        leitung.setblocking(False)
+        leitung.connect_ex(("127.0.0.1", anschluss))
+        offen[leitung.fileno()] = leitung
+        blick.register(leitung, select.POLLIN | select.POLLHUP | select.POLLERR)
+
+    def lauf():
+        for _ in range(anzahl):
+            neu()
+        while not ende.is_set():
+            for nummer, _ in blick.poll(50):
+                blick.unregister(nummer)
+                offen.pop(nummer).close()
+                neu()
+    faden = threading.Thread(target=lauf, daemon=True)
+    faden.start()
+    try:
+        time.sleep(1.5)
+        yield
+    finally:
+        ende.set()
+        faden.join()
+        for leitung in offen.values():
+            leitung.close()
+
+
+@contextlib.contextmanager
+def _traege(anschluss, laufzeit):
+    """Eine Leitung zum Server, auf der alles in jeder Richtung eine halbe ``laufzeit`` unterwegs ist."""
+    tuer = socket.create_server(("127.0.0.1", 0), backlog=50)
+
+    def pumpe(von, nach):
+        with contextlib.suppress(OSError):
+            while stueck := von.recv(65536):
+                time.sleep(laufzeit / 2)
+                nach.sendall(stueck)
+        for leitung in (von, nach):
+            with contextlib.suppress(OSError):
+                leitung.shutdown(socket.SHUT_RDWR)
+
+    def nimm():
+        with contextlib.suppress(OSError):
+            while True:
+                vorn = tuer.accept()[0]
+                hinten = socket.create_connection(("127.0.0.1", anschluss))
+                for paar in ((vorn, hinten), (hinten, vorn)):
+                    threading.Thread(target=pumpe, args=paar, daemon=True).start()
+    threading.Thread(target=nimm, daemon=True).start()
+    try:
+        yield tuer.getsockname()[1]
+    finally:
+        tuer.close()
+
+
+@pytest.mark.parametrize("laufzeit", [0.1, 0.2])
+def test_ueber_eine_traege_leitung_kommt_der_besitzer_neben_einem_draengler_herein(mappe, zertifikat, laufzeit):
+    """Seine Anmeldung ist länger unterwegs, als der andere zum Neuöffnen braucht."""
+    def frage(_):
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            return dienst.frage(frist=10)[0]
+    with _dienst(mappe, zertifikat, grenze=1024) as dienst, _draengler(dienst.anschluss):
+        with _traege(dienst.anschluss, laufzeit) as dienst.anschluss, futures.ThreadPoolExecutor(3) as zugleich:
+            antworten = list(zugleich.map(frage, range(30)))
+    assert antworten == [200] * 30
+
+
+def test_es_weicht_die_aelteste_des_geraets_mit_den_meisten(server, monkeypatch):
+    monkeypatch.setattr(server, "_protokoll", lambda _: None)
+    monkeypatch.setattr(server, "LEITUNGEN_HOECHSTENS", 4)
+    monkeypatch.setattr(server, "LEITUNG_SCHONFRIST_S", 0)
+    leitungen, meine, *andere = server._Leitungen(), *(socket.socket() for _ in range(7))
+    leitungen.nimm(meine, "192.0.2.1")
+    for leitung in andere:
+        leitungen.nimm(leitung, "192.0.2.2")
+    beendet = [leitungen.platz(x).beendet for x in (meine, *andere)]
+    for leitung in (meine, *andere):
+        leitung.close()
+    assert beendet == [False, True, True, True, False, False, False]
 
 
 def test_neue_haben_kurz_zeit_und_das_protokoll_bleibt_kurz(server, monkeypatch):

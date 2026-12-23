@@ -103,6 +103,7 @@ if __name__ == "__main__":
 import argparse
 import base64
 import binascii
+import collections
 import contextlib
 import errno
 import hashlib
@@ -2608,42 +2609,45 @@ class _AnfrageSteht(Exception):
 class _Platz:
     """Eine offene Verbindung (A1487). ``fest``: angemeldet, sie wird nie beendet, um Platz zu machen."""
 
-    def __init__(self, leitung):
-        self.leitung, self.seit = leitung, time.monotonic()
+    def __init__(self, leitung, adresse=""):
+        self.leitung, self.adresse, self.seit = leitung, adresse, time.monotonic()
         self.fest = self.am_rechner = self.beendet = False
 
 
 class _Leitungen:
-    """Die offenen Verbindungen beider Server. Kommt eine zu viel, geht die älteste ohne Anmeldung.
+    """Die offenen Verbindungen beider Server. Kommt eine zu viel, weicht eine ohne Anmeldung.
 
-    So kommt der Besitzer immer herein: Seine Verbindung ist die neueste und meldet sich sofort an. Es
-    zählt die Anmeldung und nicht die Adresse, denn über Tailscale kommt jede Anfrage von 127.0.0.1.
+    Es ist die älteste des Geräts, das am meisten offen hat. So hat der Besitzer Zeit, sich anzumelden,
+    auch über eine träge verschlüsselte Leitung. Über Tailscale kommt jede Anfrage von 127.0.0.1; dort
+    ist es die älteste von allen, und sicher ist nur, wer angemeldet ist.
     """
 
     def __init__(self):
         self._sperre, self._plaetze = threading.Lock(), {}
         self._gemeldet = -math.inf
 
-    def nimm(self, leitung) -> None:
+    def nimm(self, leitung, adresse="") -> None:
         """Einen Platz belegen. Läuft beim Annehmen: Die kurze Pause bremst nur den Andrang."""
         if (pause := self._zu_jung()) > 0:
             time.sleep(pause)
         with self._sperre:
-            fremde = self._fremde()
-            if len(fremde) >= LEITUNGEN_HOECHSTENS:
-                self._beende(min(fremde, key=lambda p: p.seit))
-            self._plaetze[leitung] = _Platz(leitung)
+            if platz := self._wer_weicht():
+                self._beende(platz)
+            self._plaetze[leitung] = _Platz(leitung, adresse)
 
-    def _fremde(self) -> list[_Platz]:
-        return [p for p in self._plaetze.values() if not (p.fest or p.beendet)]
+    def _wer_weicht(self) -> _Platz | None:
+        """Die nächste, die Platz macht; ``None``, solange noch einer frei ist."""
+        fremde = [p for p in self._plaetze.values() if not (p.fest or p.beendet)]
+        if len(fremde) < LEITUNGEN_HOECHSTENS:
+            return None
+        je_geraet = collections.Counter(p.adresse for p in fremde)
+        return min(fremde, key=lambda p: (-je_geraet[p.adresse], p.seit))
 
     def _zu_jung(self) -> float:
-        """Wie lange die älteste noch geschont ist, wenn kein Platz frei ist."""
+        """Wie lange die nächste, die weicht, noch geschont ist."""
         with self._sperre:
-            fremde = self._fremde()
-            if len(fremde) < LEITUNGEN_HOECHSTENS:
-                return 0.0
-            return min(p.seit for p in fremde) + LEITUNG_SCHONFRIST_S - time.monotonic()
+            platz = self._wer_weicht()
+            return platz.seit + LEITUNG_SCHONFRIST_S - time.monotonic() if platz else 0.0
 
     def _beende(self, platz: _Platz) -> None:
         platz.beendet = True
@@ -2686,7 +2690,7 @@ class _MitPlatz:
             raise
 
     def process_request(self, request, client_address):
-        self.leitungen.nimm(request)
+        self.leitungen.nimm(request, client_address[0])
         super().process_request(request, client_address)
 
     def shutdown_request(self, request):
