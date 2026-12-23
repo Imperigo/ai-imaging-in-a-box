@@ -3825,9 +3825,17 @@ class Flaeche(BaseHTTPRequestHandler):
                 antwort["ort"] = self._ort_fuer(ordner)
                 self._sende(antwort)
             elif pfad == WEG_KNOTEN_MODELL_LADEN:
-                self._sende({**modell_laden_sicht(type(self).modell_laden,
-                                                  type(self).zuletzt_geoeffnet),
-                             "rueckfrage": _rueckfrage_sicht(type(self).modell_frage)})
+                stand = type(self).modell_laden
+                sicht = modell_laden_sicht(stand, type(self).zuletzt_geoeffnet)
+                if stand and stand.get("mappe_pfad"):
+                    # WELCHE MAPPE GELADEN IST (A1584): Bis die Ansicht sie liest, kann hier schon
+                    # wieder eine andere offen sein, oder eine zweite heisst gleich. Mit dem Kennzeichen
+                    # liest man sie, darum bekommt es ein Gerät nur, wenn die Mappe für Geräte offen ist.
+                    try:
+                        sicht["laden"]["ort"] = self._ort_fuer(self._fuer_dieses_geraet(stand["mappe_pfad"]))
+                    except _NurMappen:
+                        pass
+                self._sende({**sicht, "rueckfrage": _rueckfrage_sicht(type(self).modell_frage)})
             elif pfad in (WEG_KNOTEN_MAPPEN, WEG_KNOTEN_MAPPE_PAKET, WEG_KNOTEN_MAPPE_DATEI):
                 self._mappenpaket_lesen(pfad, frage or {})
             elif pfad == WEG_KNOTEN_STANDPUNKTE:
@@ -4164,6 +4172,27 @@ class Flaeche(BaseHTTPRequestHandler):
         faden.start()
         self._sende(modell_laden_sicht(stand), 202)
 
+    def _mappe_der_bestellung(self) -> str | None:
+        """Die Mappe, deren Modell bestellt wird (A1584): die am ``ort``, den die Ansicht nennt.
+
+        Brach dort ein Wechsel ab, ist hier schon die neue Mappe die zuletzt geöffnete, das Modell in
+        der Bestellung aber das der bisherigen. **Wer einen ``ort`` nennt, bekommt diese Mappe oder
+        eine Absage**, nie die zuletzt geöffnete. Ohne ``ort`` (ältere Ansicht, Mac-App) wie bisher.
+        """
+        frage = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query, keep_blank_values=True)
+        if "ort" not in frage:
+            return self._knoten_ordner(None)
+        ordner = self._ordner_zum_ort(frage["ort"][0])
+        if ordner and self._ist_noch_da(ordner):
+            try:
+                return self._fuer_dieses_geraet(ordner)
+            except _NurMappen:
+                pass            # derselbe Satz: Die Absage verrät nicht, dass es sie gibt
+        # 410 gibt es nur hier: Daran erkennt die Knotenansicht die Absage und zeigt ihren Satz.
+        raise knotenweg.KnotenwegError(
+            "Nichts bestellt: Die Mappe dieser Ansicht ist auf dem Heim-PC nicht mehr zu finden. Öffne sie "
+            f"auf der {NAME}-Seite und von dort die Knotenansicht.", 410)
+
     def _auftrag_annehmen(self, laenge: int) -> None:
         """``POST /bruecke/jobs`` — **ausserhalb der Reihe** gelesen und zerlegt, nur das
         Anlegen in ihr (:func:`ausserhalb_der_reihe`).
@@ -4202,14 +4231,13 @@ class Flaeche(BaseHTTPRequestHandler):
                 # Ablage bleibt die vom Start, die der Abholer liest — auch fuer eine Mappe,
                 # die «Datei laden …» erst danach angelegt hat. Der Laufzettel traegt den
                 # Namen der Mappe, aus der bestellt wurde (`knotenweg.lege_an`).
-                aus_mappe = self._knoten_ordner(None)
                 # SCHRITT 3 (21.10.2026): DIE MAPPE LIEGT AM MAC. Dann nennt der Laufzettel
                 # IHREN Namen, und eine Skizze rechnet in der Zwillingsmappe hier (falls der Mac
                 # sie nennt) — nie in der, die hier zuletzt offen war.
                 am_mac = _mappenname_aus_kopf(self.headers.get(KOPF_MAPPE_AM_MAC))
+                aus_mappe = None if am_mac else self._mappe_der_bestellung()
                 if am_mac:
                     heim = (self.headers.get(KOPF_MAPPE_HEIM) or "").strip()
-                    aus_mappe = None
                     if heim:
                         try:
                             aus_mappe = str(mappenpaket.finde(

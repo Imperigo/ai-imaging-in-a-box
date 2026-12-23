@@ -48,11 +48,14 @@ import { newId, setzeModellGlb, type FreeMesh, type Storey } from '@kosmo/kernel
 import { melde as meldeUnten } from '@kosmo/ui';
 import { useProject } from '../../kosmo-orbit/src/state/project-store';
 import {
+  geltendesModell,
+  modellLadeStand,
   setzeModellLadeZustand,
   type ModellLadeWirt,
   type ModellLadeZustand,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
 import {
+  gehoertZumGraph,
   graphHatMappe,
   graphMappe,
   graphUngelesen,
@@ -150,6 +153,8 @@ export interface LadeStand {
   schritt: string | null;
   seit_s: number;
   mappe?: string | null;
+  /** A1584: das Kennzeichen dieser Mappe, dasselbe wie in `./mappe`. */
+  ort?: string;
   herkunft?: string | null;
   fassung?: number | null;
   bauteile?: number | null;
@@ -271,7 +276,64 @@ export function brueckeSagtDenSatz(roh: typeof fetch, seite: () => string = () =
   };
 }
 
+/** Die Mappe, deren Modell gerade bereitliegt (`setzeModellGlb`), also das, was eine Bestellung mitnimmt. */
+let modellVon: { mappe: MappeAntwort; glb: ArrayBuffer | null } | null = null;
+
+function legeModell(mappe: MappeAntwort, glb: ArrayBuffer | null): void {
+  modellVon = { mappe, glb };
+  setzeModellGlb(glb);
+}
+
+export const SATZ_NOCH_NICHT_GELESEN = 'Nichts bestellt: Die Mappe ist hier noch nicht gelesen. Warte, bis ihr Modell da ist.';
+/** Ein Wechsel ist abgebrochen, die neue Mappe hier nicht gelesen. */
+let nichtGelesen = false;
+export const SATZ_ERST_LESEN =
+  'Nichts bestellt: Die neue Mappe ist hier noch nicht gelesen. Zuerst am Modell-Knoten «Nochmals versuchen» oder die Ansicht neu laden.';
+export const SATZ_INZWISCHEN_GEWECHSELT = 'Nichts bestellt: Inzwischen ist hier ein anderes Modell offen. Bestelle noch einmal.';
+export const SATZ_NICHT_DIESELBE_MAPPE =
+  'Nichts bestellt: Modell und Graph dieser Ansicht gehören nicht zur selben Mappe. Öffne die Mappe auf der Visbox-Seite und von dort die Knotenansicht.';
+
+/** Ist das Modell in der Bestellung noch das, das hier bereitliegt? */
+async function traegtDiesesModell(rumpf: BodyInit | null | undefined, glb: ArrayBuffer | null): Promise<boolean> {
+  const teil = rumpf instanceof FormData ? rumpf.get('model') : null;
+  if (!(teil instanceof Blob)) return true; // eine Variante: ihr Modell liegt schon beim Heim-PC
+  if (!glb || teil.size !== glb.byteLength) return false;
+  const bestellt = new Uint8Array(await teil.arrayBuffer());
+  const hier = new Uint8Array(glb);
+  return bestellt.every((b, i) => b === hier[i]);
+}
+
+/**
+ * A1584: **Eine Bestellung nennt die Mappe, deren Modell sie trägt** (`POST /bruecke/jobs?ort=…`). Der
+ * Heim-PC nahm sonst die zuletzt geöffnete, und das ist nach einem abgebrochenen Wechsel schon die neue:
+ * Der Auftrag trug ihren Namen und das alte Modell. Das Kennzeichen kommt aus der gelesenen Mappe, nie
+ * aus der Adresse. Findet der Heim-PC sie nicht (410), steht sein Satz am Render-Knoten.
+ *
+ * Mit einer Mappe am Mac nennt die App sie selbst (`X-Mappe-Am-Mac`), hier ändert sich nichts.
+ */
+export function bestellungNenntDieMappe(roh: typeof fetch, seite: () => string = () => location.href): typeof fetch {
+  return async (eingabe: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const adresse = new URL(typeof eingabe === 'string' || eingabe instanceof URL ? String(eingabe) : eingabe.url, seite());
+    if (init?.method !== 'POST' || adresse.pathname !== BRUECKE_SATZ_PFAD) return roh(eingabe, init);
+    if (!modellVon) throw new Error(SATZ_NOCH_NICHT_GELESEN);
+    const { mappe, glb } = modellVon;
+    if (mappe.am_mac) return roh(eingabe, init);
+    if (!mappe.ort) {
+      // Ein älterer Heim-PC gibt kein Kennzeichen und nähme nach einem Abbruch die neue Mappe.
+      if (nichtGelesen) throw new Error(SATZ_ERST_LESEN);
+      return roh(eingabe, init);
+    }
+    if (!(await traegtDiesesModell(init.body, glb))) throw new Error(SATZ_INZWISCHEN_GEWECHSELT);
+    if (!(await gehoertZumGraph(mappe.ort, init.signal ?? undefined))) throw new Error(SATZ_NICHT_DIESELBE_MAPPE);
+    adresse.searchParams.set('ort', mappe.ort);
+    const antwort = await roh(adresse.href, init);
+    if (antwort.status === 410) throw new Error(await fehlerSatz(antwort));
+    return antwort;
+  };
+}
+
 export function brueckeAufDiesenServer(): void {
+  window.fetch = bestellungNenntDieMappe(window.fetch.bind(window));
   try {
     localStorage.setItem('kosmo.bridge', brueckenAdresse());
   } catch {
@@ -435,11 +497,25 @@ async function liesGanz(weg: string): Promise<{ antwort: Response; rumpf: ArrayB
   }
 }
 
-/** A1511: holt die Mappe und ihr Modell, ohne die Ansicht zu ändern. Wirft mit dem Grund, wenn es nicht geht. */
-export async function holeMappe(): Promise<GeholteMappe> {
-  const { antwort, rumpf } = await liesGanz('./mappe');
+const SATZ_NEUE_NICHT_ZU_FINDEN = 'Der Heim-PC findet die neue Mappe nicht mehr, vermutlich wurde er neu gestartet.';
+
+async function liesMappe(weg: string): Promise<MappeAntwort> {
+  const { antwort, rumpf } = await liesGanz(weg);
   if (!antwort.ok) throw new Error(await satzZurMappenAntwort(antwort));
-  const mappe = JSON.parse(new TextDecoder().decode(rumpf!)) as MappeAntwort;
+  return JSON.parse(new TextDecoder().decode(rumpf!)) as MappeAntwort;
+}
+
+/**
+ * A1511: holt die Mappe und ihr Modell, ohne die Ansicht zu ändern. Wirft mit dem Grund, wenn es nicht geht.
+ *
+ * A1584: `ort` ist das Kennzeichen der Mappe, in die geladen wurde. Die zuletzt geöffnete ist es nicht
+ * sicher: Ein anderes Gerät kann seither eine geöffnet haben, und zwischen Abbruch und neuem Versuch liegt
+ * beliebig viel Zeit. Nach einem Neustart kennt der Heim-PC das Kennzeichen nicht mehr; dann kommt eine
+ * andere zurück, und die Ansicht wechselt nicht.
+ */
+export async function holeMappe(ort?: string): Promise<GeholteMappe> {
+  const mappe = await liesMappe(ort ? `./mappe?ort=${encodeURIComponent(ort)}` : './mappe');
+  if (ort && mappe.ort !== ort) throw new Error(SATZ_NEUE_NICHT_ZU_FINDEN);
   if (!mappe.glb) return { mappe, glb: null };
   const modell = await liesGanz(mappe.ort ? `./modell.glb?ort=${encodeURIComponent(mappe.ort)}` : './modell.glb');
   if (!modell.antwort.ok) throw new Error('Das Modell der neuen Mappe liess sich nicht laden.');
@@ -448,7 +524,8 @@ export async function holeMappe(): Promise<GeholteMappe> {
 
 /**
  * A1578: Scheitert der Wechsel, bevor hier je ein Modell gelesen war, gilt die Mappe des Graphen: Ein
- * spätes erstes Lesen darf dann keine andere darüberlegen. `null`: jede.
+ * spätes erstes Lesen darf dann keine andere darüberlegen. `null`: jede. Der Name steht im Satz, erkannt
+ * wird sie am Platz (A1584).
  */
 let nurNochMappe: string | null = null;
 
@@ -485,8 +562,14 @@ export async function ladeMappe(): Promise<string | null> {
     mappe = (await antwort.json()) as MappeAntwort;
     if (dieses !== juengstes) return null;
   }
-  if (nurNochMappe && (mappe.mappe ?? mappe.name) !== nurNochMappe) {
-    return `Hier bleibt «${nurNochMappe}» offen, das Modell einer anderen Mappe wird nicht gezeigt.`;
+  if (nurNochMappe) {
+    const bleibt = nurNochMappe;
+    const name = mappe.mappe ?? mappe.name;
+    const dieselbe = name === bleibt && (!mappe.ort || (await gehoertZumGraph(mappe.ort).catch(() => false)));
+    if (dieses !== juengstes) return null;
+    if (!dieselbe) {
+      return `Hier bleibt «${bleibt}» offen, das Modell einer anderen Mappe${name === bleibt ? ' gleichen Namens' : ''} wird nicht gezeigt.`;
+    }
   }
   offeneMappe = mappe.mappe ?? mappe.name ?? null;
   offeneAntwort = mappe;
@@ -505,24 +588,25 @@ export async function ladeMappe(): Promise<string | null> {
   // Entscheide 95/95a: eine andere Mappe hat andere Skizzen — der Knoten liest sie neu.
   void aktualisiereSkizzen();
   if (!mappe.glb) {
-    setzeModellGlb(null);
+    legeModell(mappe, null);
     setzeModellLadeZustand(zustand);
     useProject.setState((s) => ({ revision: s.revision + 1 }));
     return mappe.grund || 'Die Mappe hat noch kein Modell.';
   }
 
   const modell = geholt ? null : await fetch(
-    `./modell.glb${location.search || (mappe.ort ? `?ort=${encodeURIComponent(mappe.ort)}` : '')}`,
+    // A1584: das Modell genau dieser Mappe, auch wenn die Adresse inzwischen eine andere nennt.
+    `./modell.glb${mappe.ort ? `?ort=${encodeURIComponent(mappe.ort)}` : location.search}`,
   );
   const glb = !modell ? geholt!.glb : modell.ok ? await modell.arrayBuffer() : null;
   if (!geholt && dieses !== juengstes) return null;
   if (modell && !glb) {
     // Die glb der vorigen Mappe gilt nicht mehr: das 3D-Fenster sagt «Modell nicht lesbar».
-    setzeModellGlb(null);
+    legeModell(mappe, null);
     setzeModellLadeZustand(zustand);
     return 'Das Modell der Mappe liess sich nicht laden.';
   }
-  setzeModellGlb(glb);
+  legeModell(mappe, glb);
 
   if (!mappe.huellbox_m) {
     setzeModellLadeZustand(zustand);
@@ -653,20 +737,21 @@ export function zeigeOeffnen(satz: string | null): void {
  * öffnet so klein, dass den Satz im Knoten niemand liest.
  */
 async function mitSatzUnten<Z extends ModellLadeZustand | null>(laden: (zeige: (satz: string, ton?: 'info' | 'fehler') => void) => Promise<Z>): Promise<Z> {
-  const zeige = (satz: string, ton: 'info' | 'fehler' = 'fehler') => {
+  const zeige = (satz: string, ton: 'info' | 'fehler' = 'fehler', nochmals?: () => void) => {
     if (satz === satzUnten) return; // `verfolge` hat ihn in diesem Versuch schon gezeigt
     if (satzUnten !== null) raeumeSatzUnten();
     satzUnten = satz;
     meldeUnten(satz, {
       ton,
       dauerMs: BLEIBT_STEHEN_MS,
+      ...(nochmals ? { aktion: { label: 'Nochmals versuchen', run: nochmals, testid: 'modell-nochmals-unten' } } : {}),
     });
   };
   raeumeSatzUnten();
   try {
     const ende = await laden(zeige);
     // Eine Rückfrage (A1339) ist kein Fehlschlag: Sie steht mit ihren Knöpfen im Knoten.
-    if (ende?.stand === 'fehler' && !ende.frage) zeige(ende.satz);
+    if (ende?.stand === 'fehler' && !ende.frage) zeige(ende.satz, 'fehler', ende.nochmals);
     if (ende?.stand === 'geladen' && ende.vorher && ende.satz) zeige(ende.satz, 'info');
     if (satzUnten?.endsWith(SATZ_NICHTS_EINTIPPEN)) raeumeSatzUnten(); // kein anderer Satz hat ihn abgelöst
     return ende;
@@ -762,7 +847,9 @@ export async function verfolge(
       } catch (fehler) {
         fehlversuche += 1;
         if (fehlversuche >= 5) {
-          return { stand: 'fehler', datei: stand.datei, satz: `Der Heim-PC antwortet nicht: ${String(fehler)}` };
+          // A1584: Am Heim-PC lädt es vielleicht fertig. Der neue Versuch fragt weiter nach.
+          if (wechselt && !jetzt.am_mac) nichtGelesen = true;
+          return { stand: 'fehler', datei: stand.datei, satz: `Der Heim-PC antwortet nicht: ${String(fehler)}`, nochmals: () => void versucheNochmals(jetzt, wechselt) };
         }
       }
     }
@@ -810,14 +897,14 @@ export async function verfolge(
     let graph: NeuerGraph | undefined;
     if (!amMac) {
       try {
-        geholt = await holeMappe();
+        geholt = await holeMappe(jetzt.ort);
         const andere = (geholt.mappe.mappe ?? geholt.mappe.name ?? null) !== vorher || andererOrt(geholt.mappe);
         if (beiAndererMappe && andere) {
           graph = await holeNeuenGraph(fetch, geholt.mappe.ort, AbortSignal.timeout(WECHSEL_HOECHSTENS_MS));
           if (bewahren) await sichereVorDemWechsel();
         }
       } catch (fehler) {
-        if (bewahren) return bleibtOffen(jetzt, fehler);
+        if (bewahren) return bleibtOffen(jetzt, fehler, wechselt);
         geholt = undefined; // Es gibt nichts zu bewahren: weiter wie beim Öffnen.
         graph = undefined;
       }
@@ -826,6 +913,7 @@ export async function verfolge(
     nurNochMappe = null;
     vorgeholt = geholt;
     merkeNeuenGraph(graph, !bewahren);
+    const zuvor = offeneAntwort;
     await ladeMappe();
     // Generalprobe 327 (S2): eine ANDERE Mappe bringt ihren Graph mit (oder den fertigen Anfang) —
     // eine neue Fassung in derselben Mappe behält den Graph, an dem gerade gearbeitet wird.
@@ -833,6 +921,9 @@ export async function verfolge(
     // Gleicher Name an anderem Ort (A1511).
     else if (andererOrt(offeneAntwort) && beiAndererMappe) await beiAndererMappe();
     else merkeNeuenGraph(undefined);
+    // A1584: `ladeMappe` sagt einen Fehler nur als Satz. Ist nichts gelesen, ist auch nicht gewechselt.
+    if (!amMac && !geholt && offeneAntwort === zuvor) return bleibtOffen(jetzt, new Error(SATZ_MAPPE_NICHT_LESBAR), wechselt);
+    nichtGelesen = false;
     // MIT MAPPE AM MAC zeigt der Knoten, was IN DER MAPPE AM MAC liegt — nicht die Zahl des Heim-PC.
     // Bis 0.3.67 stand hier «38 Bauteile» vom Heim-PC, die Mappe am Mac hatte weiter 30.
     if (amMac) return zustandNachDemHolen(jetzt, offeneAntwort);
@@ -848,11 +939,26 @@ export async function verfolge(
   });
 }
 
+/** A1584: «Nochmals versuchen» liest die neue Mappe noch einmal und wechselt, wenn alles da ist. */
+async function versucheNochmals(jetzt: LadeStand, wechselt: boolean): Promise<void> {
+  const { zustand } = modellLadeStand();
+  if (zustand.stand === 'laeuft') return; // ein zweiter Klick, oder es lädt schon eine andere Datei
+  const vorher = geltendesModell(zustand);
+  setzeModellLadeZustand({ stand: 'laeuft', datei: jetzt.datei, satz: `«${jetzt.datei}» wird noch einmal geholt …` });
+  let ende: ModellLadeZustand;
+  try {
+    ende = await verfolge(jetzt, setzeModellLadeZustand, wechselt);
+  } catch (fehler) {
+    ende = { stand: 'fehler', datei: jetzt.datei, satz: fehler instanceof Error ? fehler.message : String(fehler) };
+  }
+  setzeModellLadeZustand(ende.stand === 'fehler' && vorher && !ende.noch ? { ...ende, noch: vorher } : ende);
+}
+
 /**
  * A1511: Die Ansicht kann nicht in die neue Mappe. Dann bleibt die bisherige ganz offen (auch am
- * Modell-Knoten, H5), und der Satz sagt, wo die Datei liegt und wie man dorthin kommt.
+ * Modell-Knoten, H5), und der Satz sagt, wo die Datei liegt. A1584: «Nochmals versuchen» führt dorthin.
  */
-function bleibtOffen(jetzt: LadeStand, fehler: unknown): ModellLadeZustand {
+function bleibtOffen(jetzt: LadeStand, fehler: unknown, wechselt: boolean): ModellLadeZustand {
   const bisher = offeneAntwort ? zustandAusMappe(offeneAntwort) : null;
   const roh = fehler instanceof Error ? fehler.message : String(fehler);
   const grund = fehler instanceof TypeError || (fehler as { name?: unknown } | null)?.name === 'TimeoutError'
@@ -864,12 +970,15 @@ function bleibtOffen(jetzt: LadeStand, fehler: unknown): ModellLadeZustand {
   // B1: eine neue Fassung in der offenen Mappe. Es gibt keine «neue», nur das Modell ist noch das alte.
   const bleibt = offeneMappe ?? graphMappe() ?? '';
   const dieselbe = !jetzt.vorher && jetzt.mappe === bleibt;
+  nichtGelesen = true;
+  const hier = bleibt ? `Hier bleibt «${bleibt}» offen` : 'Hier ist noch keine Mappe gelesen';
   return {
     stand: 'fehler',
     datei: jetzt.datei,
+    nochmals: () => void versucheNochmals(jetzt, wechselt),
     satz: dieselbe
-      ? `«${jetzt.datei}» ist in der Mappe «${jetzt.mappe ?? ''}» angekommen, hier steht noch das alte Modell: ${grund} Lade diese Ansicht neu, sobald er wieder antwortet.`
-      : `«${jetzt.datei}» liegt jetzt in der Mappe «${jetzt.mappe ?? ''}». Hier bleibt «${bleibt}» offen: ${grund} Für die neue: auf der Visbox-Seite öffnen und von dort zur Knotenansicht.`,
+      ? `«${jetzt.datei}» ist in der Mappe «${jetzt.mappe ?? ''}» angekommen, hier steht noch das alte Modell: ${grund}`
+      : `Die neue Mappe «${jetzt.mappe ?? ''}» ist angelegt, hier aber noch nicht gelesen. ${hier}: ${grund}`,
     ...(bisher?.stand === 'geladen'
       ? { noch: { bauteile: bisher.bauteile, herkunft: bisher.herkunft, mappe: bisher.mappe, ...(bisher.fassung ? { fassung: bisher.fassung } : {}) } }
       : {}),

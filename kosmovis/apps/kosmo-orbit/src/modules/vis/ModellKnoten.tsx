@@ -232,7 +232,7 @@ export function ModellKnotenKoerper({
   const knopf = (text: string) => (
     <KButton
       size="sm"
-      tone={zustand.stand === 'geladen' ? 'quiet' : 'accent'}
+      tone={zustand.stand === 'geladen' || (zustand.stand === 'fehler' && zustand.nochmals) ? 'quiet' : 'accent'}
       data-testid="modell-datei-laden"
       onClick={oeffne}
       onPointerDown={(e) => e.stopPropagation()}
@@ -302,7 +302,21 @@ export function ModellKnotenKoerper({
           </div>
           {zustand.frage ? <ModellRueckfrage frage={zustand.frage} /> : null}
           {/* A0266: der Knopf direkt unter dem Satz, vor dem vorigen Modell und seinem 3D-Fenster. */}
-          {knopf('Andere Datei …')}
+          {zustand.nochmals ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--k-s2)' }}>
+              <KButton
+                size="sm"
+                tone="accent"
+                data-testid="modell-nochmals"
+                onClick={zustand.nochmals}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="vis-modell-knopf"
+              >
+                Nochmals versuchen
+              </KButton>
+              {knopf('Andere Datei …')}
+            </div>
+          ) : knopf('Andere Datei …')}
           {/* KV-STARTGRAPH: das vorige Modell gilt weiter — der Knoten sagt es. */}
           {zustand.noch ? (
             <>

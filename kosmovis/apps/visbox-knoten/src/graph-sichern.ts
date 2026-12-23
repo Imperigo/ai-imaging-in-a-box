@@ -76,6 +76,23 @@ export function graphHatMappe(): boolean {
   return platzDesGraphen !== null && mappeDesGraphen !== null;
 }
 
+/**
+ * A1584: Gehört die Mappe mit diesem Kennzeichen zum Graph, der hier steht? Am Platz erkannt, nicht am
+ * Namen: Zwei Mappen an verschiedenen Orten können gleich heissen. Ohne gelesenen Graph `true`. Wirft,
+ * wenn der Heim-PC nicht antwortet.
+ */
+export async function gehoertZumGraph(ort: string, signal?: AbortSignal): Promise<boolean> {
+  if (platzDesGraphen === null) return true;
+  if (geprueft?.ort !== ort) {
+    const antwort = await fetch(`./graph?ort=${encodeURIComponent(ort)}`, signal ? { signal } : {});
+    if (!antwort.ok) return false;
+    geprueft = { ort, platz: text(((await antwort.json()) as { platz?: unknown } | null)?.platz) };
+  }
+  return geprueft.platz === platzDesGraphen;
+}
+/** Der Platz zum zuletzt geprüften Kennzeichen; er ändert sich nicht. */
+let geprueft: { ort: string; platz: string | null } | null = null;
+
 export function graphStand(): string | null {
   return standDesGraphen;
 }

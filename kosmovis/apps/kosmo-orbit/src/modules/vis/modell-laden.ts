@@ -55,6 +55,9 @@ export type ModellLadeZustand =
       /** A1339 (Visbox): Der Name ist gleich, der Inhalt anders. Nichts ist geändert, der Knoten
        *  stellt die Frage mit drei Knöpfen. */
       frage?: ModellFrage;
+      /** A1584 (Visbox): Die neue Mappe ist angelegt, hier aber nicht gelesen. Der Knoten bietet
+       *  «Nochmals versuchen», das ruft dies. */
+      nochmals?: () => void;
     };
 
 /** Die Rückfrage des Wirts vor dem Ersetzen (A1339). `kennung` geht mit der Antwort zurück. */
