@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -400,6 +401,217 @@ def test_hier_bleiben_geht_auch_waehrend_des_ablegens(offen, monkeypatch, server
     weiter.set()
     tab.warte_auf(f"{PUNKTE} === 0 && {RUHT}")
     assert tab.werte(WAHL) == alt and len(_skizzen(mappe)) == 1
+
+
+# ================================================= Runde 2: überholte Antworten, laufender Strich
+
+@pytest.fixture
+def bremse(server_modul, monkeypatch):  # noqa: F811
+    """``bremse(mappe)`` hält die nächste Antwort zu dieser Mappe zurück, bis ``frei`` gesetzt ist.
+
+    Gelesen wird die Mappe sofort, geliefert später: wie bei einem langsamen Laufwerk."""
+    echt, halt = server_modul.Flaeche.do_GET, []
+
+    def get(anfrage):
+        teile = urllib.parse.urlparse(anfrage.path)
+        ordner = urllib.parse.parse_qs(teile.query).get("ordner", [""])[0]
+        treffer = next((h for h in halt if teile.path == "/api/projekt" and h["ordner"] == ordner), None)
+        if treffer is None:
+            return echt(anfrage)
+        halt.remove(treffer)
+        schreibe, stuecke = anfrage.wfile.write, []
+        anfrage.wfile.write = lambda b: stuecke.append(bytes(b)) or len(b)
+        try:
+            echt(anfrage)
+        finally:
+            anfrage.wfile.write = schreibe
+        treffer["da"].set()
+        assert treffer["frei"].wait(30)
+        if treffer["bricht_ab"]:
+            anfrage.close_connection = True
+            return None
+        for b in stuecke:
+            schreibe(b)
+
+    monkeypatch.setattr(server_modul.Flaeche, "do_GET", get)
+    alle = []
+
+    def an(mappe, bricht_ab=False):
+        halt.append({"ordner": str(mappe), "da": threading.Event(), "frei": threading.Event(),
+                     "bricht_ab": bricht_ab})
+        alle.append(halt[-1])
+        return halt[-1]
+
+    yield an
+    for h in alle:
+        h["frei"].set()
+
+
+@pytest.mark.parametrize("bricht_ab", [False, True], ids=["antwortet", "bricht ab"])
+def test_eine_verspaetete_antwort_der_alten_mappe_gilt_nicht(offen, tmp_path, bremse, bricht_ab):
+    """Ein Lauf endet, die Seite lädt seine Mappe neu; der Architekt ist inzwischen in einer anderen."""
+    tab, mappe = offen
+    andere = _mappe(tmp_path / "b", "Zweite")
+    alt = bremse(mappe, bricht_ab)
+    tab.werte("void laden()")
+    assert alt["da"].wait(10)
+    _oeffne(tab, andere)
+    tab.warte_auf(f"zielMappe() === {json.dumps(str(andere))} && {RUHT} && !tafel.wechselt")
+    n, stand = _zeichne(tab), tab.werte(STAND)
+    alt["frei"].set()
+    time.sleep(1)
+    assert (tab.werte("zielMappe()"), tab.werte(PUNKTE), tab.werte(STAND)) == (str(andere), n, stand)
+
+
+def test_zwei_mappen_kurz_nacheinander_die_letzte_gilt(offen, tmp_path, bremse):
+    tab, mappe = offen
+    b, c = _mappe(tmp_path / "b", "Zweite"), _mappe(tmp_path / "c", "Dritte")
+    hb, hc = bremse(b), bremse(c)
+    _oeffne(tab, b)
+    assert hb["da"].wait(10)
+    _oeffne(tab, c)
+    assert hc["da"].wait(10)
+    hb["frei"].set()
+    time.sleep(0.7)
+    assert tab.werte("zielMappe()") == str(mappe) and tab.werte("tafel.wechselt")
+    _ziehe(tab)
+    assert tab.werte(PUNKTE) == 0, "dieser Strich ginge mit der dritten Mappe verloren"
+    hc["frei"].set()
+    tab.warte_auf(f"zielMappe() === {json.dumps(str(c))} && {RUHT} && !tafel.wechselt")
+    _zeichne(tab)
+
+
+def test_zurueck_zur_offenen_mappe_haelt_die_andere_auf(offen, tmp_path, bremse):
+    """B dauert; der Architekt überlegt es sich anders und öffnet wieder die offene Mappe."""
+    tab, mappe = offen
+    b = _mappe(tmp_path / "b", "Zweite")
+    hb = bremse(b)
+    _oeffne(tab, b)
+    assert hb["da"].wait(10)
+    _oeffne(tab, mappe)
+    tab.warte_auf(f"{RUHT} && !tafel.wechselt")
+    n = _zeichne(tab)
+    hb["frei"].set()
+    time.sleep(1)
+    assert (tab.werte("zielMappe()"), tab.werte(PUNKTE)) == (str(mappe), n)
+
+
+def test_ein_neuladen_unterwegs_verhindert_das_oeffnen_nicht(offen, tmp_path, bremse):
+    """Während B noch lädt, endet ein Lauf und lädt A neu: B geht trotzdem auf."""
+    tab, _ = offen
+    b = _mappe(tmp_path / "b", "Zweite")
+    hb = bremse(b)
+    _oeffne(tab, b)
+    assert hb["da"].wait(10)
+    tab.werte("laden()")
+    hb["frei"].set()
+    tab.warte_auf(f"zielMappe() === {json.dumps(str(b))} && {RUHT} && !tafel.wechselt")
+
+
+def test_eine_aeltere_liste_derselben_mappe_ersetzt_keine_neuere(offen, bremse):
+    tab, mappe = offen
+    alt = bremse(mappe)
+    tab.werte("void laden()")
+    assert alt["da"].wait(10)
+    datei = mappe / "projekt.json"
+    stand = json.loads(datei.read_text())
+    stand["bilder"] = stand["bilder"][:2]
+    datei.write_text(json.dumps(stand))
+    tab.werte("laden()")
+    anzahl = "document.getElementById('unterlage').options.length"
+    assert tab.werte(anzahl) == 2
+    alt["frei"].set()
+    time.sleep(1)
+    assert tab.werte(anzahl) == 2
+
+
+def _halte_skizze(server_modul, monkeypatch):  # noqa: F811
+    da, weiter, echt = threading.Event(), threading.Event(), server_modul.Flaeche._skizze
+
+    def warte(anfrage, wunsch):
+        da.set()
+        assert weiter.wait(20)
+        echt(anfrage, wunsch)
+
+    monkeypatch.setattr(server_modul.Flaeche, "_skizze", warte)
+    return da, weiter
+
+
+def _maus(tab):
+    """``(Taste, Ort)``: die Maus auf der Tafel, Orte als Anteile der Breite und Höhe."""
+    tab.warte_auf(GELADEN)
+    tab.werte("document.getElementById('tafel').scrollIntoView({block: 'center'})")
+    x, y, b, h = tab.werte("(() => { const r = document.getElementById('tafel')"
+                           ".getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()")
+
+    def tu(art, fx, fy):
+        tab.rufe("Input.dispatchMouseEvent", type=art, x=x + b * fx, y=y + h * fy, button="left",
+                 buttons=1, clickCount=1)
+    return tu
+
+
+def test_ein_strich_der_beim_ablegen_weiterlaeuft_bleibt(offen, monkeypatch, server_modul):  # noqa: F811
+    """Die eine Hand zeichnet noch, die andere tippt auf «In die Mappe legen»."""
+    tab, mappe = offen
+    da, weiter = _halte_skizze(server_modul, monkeypatch)
+    maus = _maus(tab)
+    maus("mousePressed", 0.3, 0.3)
+    maus("mouseMoved", 0.5, 0.3)
+    erst = tab.werte(PUNKTE)
+    tab.werte("void skizzeAblegen()")
+    assert da.wait(10)
+    maus("mouseMoved", 0.5, 0.6)
+    maus("mouseReleased", 0.5, 0.6)
+    mehr = tab.werte(PUNKTE)
+    assert mehr > erst > 0
+    weiter.set()
+    tab.warte_auf(f"!/lädt|legt ab/.test({STAND})")
+    assert tab.werte(PUNKTE) == mehr and len(_skizzen(mappe)) == 1
+    tab.werte("skizzeAblegen()")
+    assert tab.werte(PUNKTE) == 0 and len(_skizzen(mappe)) == 2, "der ganze Strich liegt jetzt auch da"
+
+
+def test_laeuft_der_strich_waehrend_der_frage_weiter_wird_nicht_gewechselt(offen, monkeypatch,
+                                                                        server_modul):  # noqa: F811
+    tab, mappe = offen
+    alt, neu = _bilder(mappe)[:2]
+    da, weiter = _halte_skizze(server_modul, monkeypatch)
+    maus = _maus(tab)
+    maus("mousePressed", 0.3, 0.3)
+    maus("mouseMoved", 0.5, 0.3)
+    _waehle(tab, neu)
+    tab.warte_auf(OFFEN)
+    tab.werte(f"document.querySelector('{ABLEGEN}').click()")
+    assert da.wait(10)
+    # Der Finger bleibt an der Tafel, auch wenn die Frage davor liegt.
+    tab.werte("""(() => { const t = document.getElementById('tafel'), r = t.getBoundingClientRect();
+      t.dispatchEvent(new PointerEvent('pointermove', {pointerId: tafel.stift, pointerType: 'pen',
+        pressure: 0.5, clientX: r.x + r.width * 0.5, clientY: r.y + r.height * 0.7})); })()""")
+    mehr = tab.werte(PUNKTE)
+    weiter.set()
+    tab.warte_auf("!document.getElementById('strichfragegrund').hidden")
+    assert tab.werte(OFFEN) and (tab.werte(WAHL), tab.werte(PUNKTE)) == (alt, mehr)
+    assert "dazugekommen" in tab.werte("document.getElementById('strichfragegrund').textContent")
+    maus("mouseReleased", 0.5, 0.3)
+    _antworte(tab, ABLEGEN)
+    tab.warte_auf(f"{WAHL} === {json.dumps(neu)} && {PUNKTE} === 0")
+    assert [s["ueber"] for s in _skizzen(mappe)] == [alt, alt]
+
+
+def test_ein_eben_angesetzter_strich_endet_mit_dem_wechsel(offen, tmp_path, bremse):
+    """Aufgesetzt und noch nicht gezogen: Es gibt nichts zu fragen und danach nichts zu verlieren."""
+    tab, _ = offen
+    b = _mappe(tmp_path / "b", "Zweite")
+    hb, maus = bremse(b), _maus(tab)
+    maus("mousePressed", 0.3, 0.3)
+    tab.werte(f"document.getElementById('ordner').value = {json.dumps(str(b))}; void oeffnen()")
+    assert hb["da"].wait(10)
+    maus("mouseMoved", 0.6, 0.3)
+    maus("mouseReleased", 0.6, 0.3)
+    assert tab.werte(PUNKTE) == 0
+    hb["frei"].set()
+    tab.warte_auf(f"zielMappe() === {json.dumps(str(b))} && {RUHT} && !tafel.wechselt")
+    _zeichne(tab)
 
 
 # ============================================================ Satz 4: Schliessen und Neuladen
