@@ -2460,6 +2460,7 @@ function tafelAbgelegt(zuege, bis, schluessel) {
   tafelWischen();
   rest.forEach(zeichneZug);
   if (tafel.schluessel === schluessel) tafel.schluessel = null;
+  zwischenstandSichern();                          // auch dort nur noch das Neue
 }
 
 /** Die Tafel ist leer — und die Seite vergisst, was darauf war. Gerufen, wo die Leinwand
@@ -2485,7 +2486,7 @@ function tafelVergessen() {
 const zwischen = {
   id: neuerSchluessel(),
   schreibt: false, nochmal: false, geschrieben: false,
-  /** Ob schon gesagt wurde, dass sich nichts speichern laesst. */
+  /** Ob schon gesagt wurde, dass sich nichts speichern laesst; seit dem letzten Gelingen. */
   gemeldet: false,
   /** Welches Angebot zuletzt zusammengestellt wurde; ein aelteres zeigt sich nicht mehr. */
   angebot: 0,
@@ -2549,6 +2550,7 @@ async function zwischenstandSichern() {
     zwischen.geschrieben = true;
     await imSpeicher("readwrite", (s) => s.put(eintrag));
     $("speichersatz").hidden = true;
+    zwischen.gemeldet = false;                     // wieder voll waere wieder eine Nachricht
     return true;
   } catch (f) {
     if (!zwischen.gemeldet) {
