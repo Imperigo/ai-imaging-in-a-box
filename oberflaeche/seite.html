@@ -321,6 +321,11 @@
   /* Die Bedienteile bleiben einzeilig; umbrechen darf nur der Statussatz daneben. */
   #standpunkt .knopfzeile > button { white-space: nowrap; flex-shrink: 0; }
   #rissstatus { flex: 1 1 12em; margin-top: 0; }
+  /* AB WELCHER HÖHE DIE AUGENHÖHE ZÄHLT (A1597), direkt unter dem Feld. */
+  #rissboden, #rissgespeichert { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+  #rissboden[hidden], #rissgespeichert[hidden] { display: none; }
+  #rissgespeichert { margin-bottom: 10px; }
+  #rissboden > span, #rissgespeichert > span { flex: 0 1 auto; min-width: 0; }
   /* DER BERICHT (A1285): Knopf und Satz in einer Zeile über den Bildkarten. */
   #berichtzeile { margin: 0 0 12px; }
   #berichtladen { flex-shrink: 0; }
@@ -460,6 +465,9 @@
     <h2>Standpunkt</h2>
     <div id="rissgrund" class="meldung">Den Standpunkt klickst du im Grundriss an, sobald ein Modell offen ist.</div>
     <div id="rissblock" hidden>
+      <!-- EIN GESPEICHERTER STANDPUNKT UNTER DEM GELÄNDE (A1597): Er bleibt, wie er ist, bis jemand drückt. -->
+      <div id="rissgespeichert" class="meldung" role="status" hidden><span id="rissgespeichertsatz"></span>
+        <button id="rissaufboden" type="button">Auf den Boden stellen</button></div>
       <!-- ERST DER SATZ, DANN DIE FLAECHE (A0849, Audit 24.11.2026 Station 4): Wer den
            Grundriss sieht, liest zuerst, was zu tun ist. Der Satz wechselt mit jedem Schritt. -->
       <div id="rissanleitung" class="anleitung" aria-live="polite">Schritt 1 von 2: Klicke in den Grundriss, wo du stehst, oder trag den Standort in Metern ein.</div>
@@ -505,6 +513,8 @@
         <!-- FEHLER UND BESTAETIGUNG STEHEN AN DER AKTION, nicht oben im Kopf der Seite. -->
         <span id="rissstatus" class="satz" role="status" aria-live="polite"></span>
       </div>
+      <div id="rissboden" class="satz" role="status" hidden><span id="rissbodensatz"></span>
+        <button id="rissnaechster" type="button" hidden>Nächsten Punkt auf dem Gelände nehmen</button></div>
       <div id="risssatz" class="satz"></div>
     </div>
   </section>
@@ -1053,6 +1063,7 @@ function getippteWerte() {
  *  gespeicherten alten Prompt, und der getippte war danach weg. Laesst es sich nicht speichern,
  *  startet kein Lauf: Ein Bild zum falschen Text waere ein falsches Ergebnis. */
 async function getipptesUebernehmen(knopf) {
+  if (!await standpunktAbwarten()) return false;
   const werte = getippteWerte(), mappe = zielMappe();
   if (!Object.keys(werte).length) return true;
   const ausgang = await einstellungenSchicken(werte,
@@ -1078,6 +1089,7 @@ async function getipptesUebernehmen(knopf) {
  *  Flaeche mit eigenen Regeln ueber zulaessige Werte haette dieselbe Regel zweimal.
  */
 async function uebernehmen() {
+  if (standpunktOffen) await standpunktZug;
   const werte = getippteWerte();
   if (!Object.keys(werte).length) {
     if (!await laden()) return;        // dann steht im Kopf, warum nichts zu sehen ist
@@ -2188,7 +2200,7 @@ async function rechnen() {
 
 // `gespeichert`: was zuletzt uebernommen wurde, solange die Punkte genau das zeigen, sonst null.
 const riss = { bbox: null, auge: null, ziel: null, rand: 0.35, grund: "", ordner: undefined,
-               gespeichert: null, aenderungen: 0 };
+               gespeichert: null, aenderungen: 0, naechster: null, alt: null };
 /** So viel weiter als sonst darf der Ausschnitt fuer einen getippten Punkt hoechstens werden. */
 const RISS_HOECHSTENS = 6;
 
@@ -2303,6 +2315,154 @@ function rissGeaendert() {
   $("rissstatus").textContent = "";
   zeichneRiss();
   zeigeRisssatz();
+  zeigeBoden();
+}
+
+// ── DER BODEN AM STANDORT (A1597) ───────────────────────────────────────────────────────
+// Die Augenhöhe zählt ab dem Gelände an diesem Punkt. Gemessen wird im Server, mit derselben
+// Rechnung wie beim Rechnen des Bildes; die Seite zeigt es nur und zählt die Augenhöhe dazu.
+const rissHoehe = () => Number($("augenhoeheRiss").value) || 1.6;
+
+/** Eine Höhe in der Welt oder ein Abstand, mit Dezimalkomma. */
+const meter = (wert, stellen = 2) => (Number(wert.toFixed(stellen)) || 0).toFixed(stellen).replace(".", ",") + "\u00a0m";
+
+/** Der Boden an `punkt`, oder `null`, wenn der Server ihn nicht nennt. `z`: ein gespeichertes Auge. */
+async function bodenHolen(punkt, z, hoehe = rissHoehe()) {
+  const frage = new URLSearchParams({ordner: riss.ordner, x: punkt[0], y: punkt[1], hoehe});
+  if (z !== undefined) frage.set("z", z);
+  try {
+    const d = await (await fetch("/api/boden?" + frage)).json();
+    if (d.fehler) return null;
+    return {...d, z: typeof d.z === "number" ? d.z : riss.bbox[0][2]};
+  } catch (f) { return null; }
+}
+
+function bodenSatz(b) {
+  const auge = b.z + rissHoehe();
+  if (b.gelaende === "da") {
+    const steht = `Das Auge steht ${meter(rissHoehe())} über dem Boden, auf der Höhe ${meter(auge)}.`;
+    return b.darauf
+      ? `Gezählt ab dem Gelände an diesem Punkt, Höhe ${meter(b.z)}. ${steht}`
+      : `Dieser Punkt liegt neben dem Gelände. Gezählt ab dem nächsten passenden Gelände, ` +
+        `${meter(b.abstand_m, 1)} entfernt, Höhe ${meter(b.z)}. ${steht}`;
+  }
+  return (b.gelaende === "unlesbar" ? "Das Gelände lässt sich nicht lesen. " : "Im Modell ist kein Gelände zu erkennen. ") +
+    `Gezählt ab der Unterkante des Hauses, Höhe ${meter(b.z)}. Das Auge steht auf der Höhe ${meter(auge)}.`;
+}
+
+let bodenUhr = 0, bodenFrage = 0;
+/** Neben dem Feld: ab wo gezählt wird. Wartet kurz, damit nicht jede Taste den Server fragt. */
+function zeigeBoden() {
+  const nummer = ++bodenFrage;
+  clearTimeout(bodenUhr);
+  riss.naechster = null;
+  $("rissnaechster").hidden = true;
+  $("rissboden").hidden = !riss.auge;
+  $("rissbodensatz").textContent = riss.auge ? "Der Boden wird gemessen …" : "";
+  if (!riss.auge) return;
+  bodenUhr = setTimeout(async () => {
+    const b = await bodenHolen(riss.auge);
+    if (nummer !== bodenFrage) return;
+    $("rissbodensatz").textContent = b ? bodenSatz(b)
+      : "Der Boden an diesem Punkt liess sich nicht messen. Prüfe, ob die Visbox noch läuft.";
+    riss.naechster = b && b.naechster || null;
+    $("rissnaechster").hidden = !riss.naechster;
+  }, 200);
+}
+
+function rissNaechster() {
+  if (!riss.naechster) return;
+  riss.auge = riss.naechster;
+  rissGeaendert();
+  rissFelderZeigen(["auge"]);
+  $("augenhoeheRiss").focus();              // der Knopf verschwindet, der Fokus bleibt in der Zeile
+}
+
+let gespeichertFrage = 0;
+/** Steht das gespeicherte Auge unter dem Gelände, bietet die Seite an, es auf den Boden zu stellen. */
+async function pruefeGespeicherten(einstellungen) {
+  const nummer = ++gespeichertFrage, auge = einstellungen.auge;
+  riss.alt = null;
+  $("rissgespeichert").hidden = true;
+  if (!Array.isArray(auge) || auge.length !== 3 || !auge.every(Number.isFinite)) return;
+  const b = await bodenHolen(auge, auge[2]);
+  if (nummer !== gespeichertFrage || !b || typeof b.unter !== "number") return;
+  riss.alt = auge;
+  $("rissgespeichertsatz").textContent =
+    `Dein gespeicherter Standpunkt liegt ${meter(Math.max(0.1, b.unter - auge[2]), 1)} unter dem Gelände. ` +
+    "Von dort gibt es kein Bild. Der Knopf stellt ihn an derselben Stelle auf den Boden, mit der Augenhöhe unten.";
+  $("rissgespeichert").hidden = false;
+}
+
+// ── EINE ÜBERNAHME NACH DER ANDEREN (A1597) ─────────────────────────────────────────────
+// Vor dem Speichern misst der Server den Boden. Bei einem grossen Gelände dauert das Sekunden, und in
+// dieser Zeit darf weder eine ältere Übernahme eine jüngere überschreiben noch ein Lauf mit dem alten
+// Standpunkt beginnen.
+let standpunktZug = Promise.resolve("gut"), standpunktOffen = 0, standpunktNummer = 0;
+
+/** `arbeit` läuft, wenn die Übernahme davor fertig ist; `ueberholt()` sagt ihr, ob seither eine
+ *  jüngere kam. Dann speichert sie nichts mehr. Hat sich die Mappe anderswo geändert, gilt die
+ *  Rückfrage auch für die jüngere: Sie hat davon beim Drücken nichts gewusst. */
+function standpunktDanach(arbeit) {
+  const nummer = ++standpunktNummer, ueberholt = () => nummer !== standpunktNummer;
+  const davor = standpunktOffen ? standpunktZug : Promise.resolve("gut");
+  standpunktOffen += 1;
+  $("rissaufboden").disabled = true;
+  standpunktZug = davor
+    .then((ausgang) => ausgang === "geaendert" ? ausgang : ueberholt() ? "ueberholt" : arbeit(ueberholt))
+    .finally(() => { standpunktOffen -= 1; $("rissaufboden").disabled = standpunktOffen > 0; });
+  return standpunktZug;
+}
+
+/** Wer während der Messung eine andere Mappe öffnet, erfährt, dass der Standpunkt nicht gespeichert ist. */
+function mappeVerlassen(ordner) {
+  $("stand").textContent = `Dein Standpunkt in der Mappe «${mappenName(ordner)}» ist nicht übernommen. ` +
+    "Du hast sie verlassen, bevor er gespeichert war. Öffne sie und setze ihn neu.";
+  return "fehler";
+}
+
+let wartetAufStandpunkt = false;
+/** Vor jedem Lauf: Eine laufende Übernahme gilt noch für ihn. Scheitert sie, startet er nicht. */
+async function standpunktAbwarten() {
+  if (!standpunktOffen) return true;
+  if (wartetAufStandpunkt) return false;             // zweimal gedrückt: Es startet ein Lauf
+  const mappe = zielMappe();
+  wartetAufStandpunkt = true;
+  let zug, ausgang;
+  try {
+    do {
+      $("stand").textContent = "Wartet, bis der Standpunkt übernommen ist …";
+      zug = standpunktZug;
+      ausgang = await zug;
+    } while (zug !== standpunktZug);
+  } finally { wartetAufStandpunkt = false; }
+  if (zielMappe() !== mappe) {
+    sageUebernahme("Nicht gerechnet. Inzwischen ist eine andere Mappe offen.", true);
+    return false;
+  }
+  if (ausgang === "gut") return true;
+  sageUebernahme("Nicht gerechnet. " + $("rissstatus").textContent.replace(/^Nicht (übernommen|geändert): /, ""), true);
+  return false;
+}
+
+async function rissAufBoden() {
+  const auge = riss.alt, ordner = riss.ordner, hoehe = rissHoehe();
+  if (!auge) return;
+  await standpunktDanach(async (ueberholt) => {
+    const b = await bodenHolen(auge, undefined, hoehe);
+    if (ueberholt()) return "ueberholt";
+    if (riss.ordner !== ordner) return mappeVerlassen(ordner);
+    const ausgang = b
+      ? await einstellungenSchicken({auge: [auge[0], auge[1], b.z + hoehe]},
+        "Dein Standpunkt ist darum noch nicht auf den Boden gestellt.") : "fehler";
+    if (riss.ordner !== ordner || (ueberholt() && ausgang !== "geaendert")) return ausgang;
+    $("rissstatus").textContent = ausgang === "gut"
+      ? `Der Standpunkt steht jetzt ${meter(hoehe)} über dem Boden.`
+      : b ? $("stand").textContent
+        : "Nicht geändert: Der Boden liess sich nicht messen. Prüfe, ob die Visbox noch läuft.";
+    if (ausgang === "gut") $("augenhoeheRiss").focus();
+    return ausgang;
+  });
 }
 
 // ── STANDORT UND BLICKZIEL PER TASTATUR (A0850) ─────────────────────────────────────────
@@ -2405,7 +2565,7 @@ function zeigeRisssatz() {
   const weite = Math.hypot(dx, dy);
   $("risssatz").textContent =
     `Abstand ${weite.toFixed(1)} m. «Standpunkt übernehmen» speichert Standort und Blickziel in ` +
-    `der Mappe; der Standort liegt um die Augenhöhe über der Unterkante des Hauses.` + (riss.grund ? " " + riss.grund : "");
+    `der Mappe.` + (riss.grund ? " " + riss.grund : "");
 }
 
 function zeigeGrundriss(d) {
@@ -2431,7 +2591,9 @@ function zeigeGrundriss(d) {
   riss.grund = g.grund || "";
   $("rissblock").hidden = !riss.bbox;
   $("rissgrund").hidden = !!riss.bbox;
+  if (!gleich) zeigeBoden();
   if (!riss.bbox) {
+    gespeichertFrage += 1;
     $("rissgrund").textContent = g.grund ||
       "Für dieses Projekt lässt sich kein Grundriss zeichnen.";
     return;
@@ -2442,6 +2604,7 @@ function zeigeGrundriss(d) {
   zeichneRiss();
   zeigeRisssatz();
   if (!gleich) rissFelderZeigen();
+  pruefeGespeicherten(e);
 }
 
 async function rissUebernehmen() {
@@ -2455,45 +2618,53 @@ async function rissUebernehmen() {
   // WER NOCH EINMAL DRUECKT, HAT WIEDER EINE OFFENE EINGABE (A1392): Fragt der Server zurueck, laedt
   // die Seite neu und darf genau diese Punkte nicht als ueberholt wegraeumen.
   riss.gespeichert = null;
-  const hoehe = Number($("augenhoeheRiss").value) || 1.6;
-  const unterkante = riss.bbox[0][2];
+  const hoehe = rissHoehe(), auge = riss.auge, ziel = riss.ziel;
   // DIE HOEHE DES ZIELS ist die halbe Bauwerkshoehe — nicht der Boden. Wer auf den Boden
   // zielt, bekommt ein Bild, in dem das Haus nach hinten kippt.
   const mitte = (riss.bbox[0][2] + riss.bbox[1][2]) / 2;
-  const neu = {
-    auge: [riss.auge[0], riss.auge[1], unterkante + hoehe],
-    blick_auf: [riss.ziel[0], riss.ziel[1], mitte],
-  };
   $("rissstatus").textContent = "Übernimmt …";
-  const stehenNoch =
-    "Deine zwei Punkte stehen noch da. Sollen sie gelten, drücke noch einmal «Standpunkt übernehmen».";
-  const ausgang = await einstellungenSchicken(neu, stehenNoch);
-  // INZWISCHEN IST EINE ANDERE MAPPE OFFEN (A1392): Neben ihrem Grundriss gilt dieser Satz nicht.
-  if (riss.ordner !== ordner) return;
-  const vollstaendig = !!(riss.auge && riss.ziel);
-  if (ausgang === "geaendert" && !vollstaendig) {
-    sageUebernahme($("stand").textContent.replace(stehenNoch, "Deine Punkte stehen nicht mehr da. " +
-      "Soll dein Standpunkt gelten, setze Standort und Blickziel neu."), true);
-  }
-  // DIE ANTWORT STEHT AUCH AN DER AKTION. `einstellungenSchicken` schreibt sie wie bisher in
-  // den Kopf (gemeinsamer Weg mit «Einstellungen übernehmen»); hier wird sie nur gelesen.
-  const antwort = $("stand").textContent;
-  // UEBERNOMMENE PUNKTE BLEIBEN STEHEN (A0850), sonst fiele der Fokus vom gesperrten Knopf. Als
-  // offene Eingabe zaehlen sie nicht mehr, ausser jemand hat waehrend des Speicherns geaendert.
-  if (ausgang === "gut") {
-    if (riss.aenderungen !== stand) {
-      $("rissstatus").textContent = vollstaendig
-        ? "Deine letzte Änderung ist noch nicht übernommen. Soll sie gelten, " +
-          "drücke noch einmal «Standpunkt übernehmen»."
-        : "Gespeichert ist der Standpunkt von vorhin. Soll ein anderer gelten, setze Standort und Blickziel.";
-      return;
+  await standpunktDanach(async (ueberholt) => {
+    // DER BODEN WIRD HIER NOCH EINMAL GEFRAGT (A1597): Der Satz unter dem Feld kann von eben sein.
+    const boden = await bodenHolen(auge, undefined, hoehe);
+    if (ueberholt()) return "ueberholt";
+    if (riss.ordner !== ordner) return mappeVerlassen(ordner);
+    if (!boden) {
+      $("rissstatus").textContent = "Nicht übernommen: Der Boden an diesem Punkt liess sich nicht messen. " +
+        "Prüfe, ob die Visbox noch läuft, und drücke noch einmal «Standpunkt übernehmen».";
+      return "fehler";
     }
-    if (vollstaendig) riss.gespeichert = neu;
-  }
-  if (ausgang === "geaendert") { $("rissstatus").textContent = antwort; return; }
-  $("rissstatus").textContent = antwort === "Einstellungen übernommen."
-    ? "Standpunkt übernommen: Standort und Blickziel stehen in den Einstellungen."
-    : "Nicht übernommen: " + antwort + " Prüfe Punkte und Augenhöhe und drücke noch einmal «Standpunkt übernehmen».";
+    const neu = {auge: [auge[0], auge[1], boden.z + hoehe], blick_auf: [ziel[0], ziel[1], mitte]};
+    const stehenNoch =
+      "Deine zwei Punkte stehen noch da. Sollen sie gelten, drücke noch einmal «Standpunkt übernehmen».";
+    const ausgang = await einstellungenSchicken(neu, stehenNoch);
+    // INZWISCHEN IST EINE ANDERE MAPPE OFFEN (A1392): Neben ihrem Grundriss gilt dieser Satz nicht.
+    if (riss.ordner !== ordner || (ueberholt() && ausgang !== "geaendert")) return ausgang;
+    const vollstaendig = !!(riss.auge && riss.ziel);
+    if (ausgang === "geaendert" && !vollstaendig) {
+      sageUebernahme($("stand").textContent.replace(stehenNoch, "Deine Punkte stehen nicht mehr da. " +
+        "Soll dein Standpunkt gelten, setze Standort und Blickziel neu."), true);
+    }
+    // DIE ANTWORT STEHT AUCH AN DER AKTION. `einstellungenSchicken` schreibt sie wie bisher in
+    // den Kopf (gemeinsamer Weg mit «Einstellungen übernehmen»); hier wird sie nur gelesen.
+    const antwort = $("stand").textContent;
+    // UEBERNOMMENE PUNKTE BLEIBEN STEHEN (A0850), sonst fiele der Fokus vom gesperrten Knopf. Als
+    // offene Eingabe zaehlen sie nicht mehr, ausser jemand hat waehrend des Speicherns geaendert.
+    if (ausgang === "gut") {
+      if (riss.aenderungen !== stand) {
+        $("rissstatus").textContent = vollstaendig
+          ? "Deine letzte Änderung ist noch nicht übernommen. Soll sie gelten, " +
+            "drücke noch einmal «Standpunkt übernehmen»."
+          : "Gespeichert ist der Standpunkt von vorhin. Soll ein anderer gelten, setze Standort und Blickziel.";
+        return ausgang;
+      }
+      if (vollstaendig) riss.gespeichert = neu;
+    }
+    if (ausgang === "geaendert") { $("rissstatus").textContent = antwort; return ausgang; }
+    $("rissstatus").textContent = antwort === "Einstellungen übernommen."
+      ? "Standpunkt übernommen: Standort und Blickziel stehen in den Einstellungen."
+      : "Nicht übernommen: " + antwort + " Prüfe Punkte und Augenhöhe und drücke noch einmal «Standpunkt übernehmen».";
+    return ausgang;
+  });
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════
@@ -3656,6 +3827,8 @@ for (const id of [...RISSFELDER.auge, ...RISSFELDER.ziel]) {
   $(id).addEventListener("keydown", rissFeldTaste);
 }
 $("rissuebernehmen").addEventListener("click", rissUebernehmen);
+$("rissnaechster").addEventListener("click", rissNaechster);
+$("rissaufboden").addEventListener("click", rissAufBoden);
 
 $("abbrechen").addEventListener("click", abbrechen);
 $("ebenenRechnen").addEventListener("click", ebenenRechnen);
