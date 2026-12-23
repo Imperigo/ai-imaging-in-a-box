@@ -1423,7 +1423,7 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
     elif lesbar is False and urteil is not None:    # leer oder beschaedigt (A1374), ebenso
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_NICHT_LESBAR
     elif urteil is True:
-        zeichen, satz = "bestanden", "Die Geometrieprüfung ist bestanden."
+        zeichen, satz = "bestanden", "Grobprüfung bestanden."
     elif urteil is False:
         zeichen, satz = "durchgefallen", "Die Geometrieprüfung ist nicht bestanden."
     else:

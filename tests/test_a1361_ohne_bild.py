@@ -119,13 +119,13 @@ def test_eine_fehlende_unterlage_gibt_kein_geerbtes_urteil(server_modul, tmp_pat
 
 def test_der_bericht_zaehlt_ein_fehlendes_bild_nicht_zu_den_bestandenen(mappe):
     vorher = _bericht(mappe)
-    assert "3 Bilder: 3 bestanden, 0 nicht bestanden, 0 ohne Urteil." in vorher[0]
+    assert "3 Bilder. Grobprüfung: 3 bestanden, 0 durchgefallen, 0 ohne Urteil." in vorher[0]
     weg = _namen(mappe)[1]
     inhalt = (mappe / weg).read_bytes()
     (mappe / weg).unlink()
     seiten = _bericht(mappe)
     deckblatt = " ".join(seiten[0].split())
-    assert ("3 Bilder: 2 bestanden, 0 nicht bestanden, 0 ohne Urteil, "
+    assert ("3 Bilder. Grobprüfung: 2 bestanden, 0 durchgefallen, 0 ohne Urteil, "
             "1 ohne Bilddatei (Bild fehlt).") in deckblatt
     assert "Urteil: Bild fehlt" in seiten[2] and not BEHAUPTET.search(seiten[2]), seiten[2]
     assert seiten[1] == vorher[1] and seiten[3] == vorher[3]
@@ -139,7 +139,7 @@ def test_auch_ein_durchgefallenes_bild_ohne_datei_zaehlt_nicht(mappe):
     projekt.speichere(p, mappe)
     (mappe / _namen(mappe)[0]).unlink()
     seiten = _bericht(mappe)
-    assert "2 bestanden, 0 nicht bestanden" in " ".join(seiten[0].split())
+    assert "2 bestanden, 0 durchgefallen" in " ".join(seiten[0].split())
     assert "Urteil: Bild fehlt" in seiten[1]
 
 
@@ -168,14 +168,14 @@ def test_die_seite_zeigt_bild_fehlt_in_mappe_reihe_und_urteil(server_modul, mapp
         for ort in (KARTE, REIHE):
             text = tab.werte(ort % 1)
             assert "BILD FEHLT" in text and not BEHAUPTET.search(text), text
-            assert "GEPRÜFT" in tab.werte(ort % 0)
+            assert "GROB GEPRÜFT" in tab.werte(ort % 0)
         assert "Bild fehlt" in tab.werte(KARTE % 1).splitlines()[0]
         assert "2 von 3 Bildern da" in tab.werte("document.getElementById('bilder').innerText")
         gruen = "document.querySelectorAll('#bilder > .bild')[1].querySelectorAll('.bestanden').length"
         assert tab.werte(gruen) == 0
         (mappe / weg).write_bytes(inhalt)
         tab.werte("laden()")
-        tab.warte_auf(f"({KARTE % 1}).includes('GEPRÜFT')")
+        tab.warte_auf(f"({KARTE % 1}).includes('GROB GEPRÜFT')")
         assert "0.91" in tab.werte(KARTE % 1)
 
 
@@ -214,4 +214,4 @@ def test_ein_bild_das_sich_nicht_laden_laesst_traegt_kein_urteil(server_modul, m
             tab.werte(f"document.querySelectorAll('{feld}')[1].scrollIntoView()")
             tab.warte_auf(f"({ort % 1}).includes('BILD NICHT GELADEN')")
             assert not BEHAUPTET.search(tab.werte(ort % 1)), tab.werte(ort % 1)
-        assert "GEPRÜFT" in tab.werte(KARTE % 0)
+        assert "GROB GEPRÜFT" in tab.werte(KARTE % 0)

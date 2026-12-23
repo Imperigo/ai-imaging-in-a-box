@@ -340,7 +340,7 @@ def test_dieselbe_datei_noch_einmal_laesst_das_urteil_gelten(browser, lage, haeu
         assert _lade(adresse, haeuser[0])["fassung"] == fassung
     with _Offen(browser, adresse) as tab:
         (karte,) = tab.werte(_KARTEN)
-        assert "GEPRÜFT" in karte["auflage"] and karte["gruen"], karte
+        assert "GROB GEPRÜFT" in karte["auflage"] and karte["gruen"], karte
         assert "Die geladene Fassung 3 ist dieselbe Datei" in karte["text"]
         assert "von damals" not in karte["text"]
     _ersetze(adresse, haeuser[1])
@@ -367,7 +367,7 @@ def test_das_alte_bild_steht_nicht_als_urteil_unter_dem_neuen_modell(
     adresse, mappe, _ = lage
     with _Offen(browser, adresse, *groesse) as tab:
         (karte,) = tab.werte(_KARTEN)
-        assert "GEPRÜFT" in karte["auflage"] and karte["gruen"], karte
+        assert "GROB GEPRÜFT" in karte["auflage"] and karte["gruen"], karte
         assert "Gehört zu Fassung 1" in karte["text"]
     _ersetze(adresse, haeuser[1])
     p = projekt.oeffne(mappe)["projekt"]
@@ -380,8 +380,8 @@ def test_das_alte_bild_steht_nicht_als_urteil_unter_dem_neuen_modell(
         assert "GEPRÜFT" not in alt["text"] and not alt["gruen"], alt
         assert "GEHÖRT ZU FASSUNG 1" in alt["auflage"] and "0.95" in alt["auflage"]
         assert "Geladen ist Fassung 2" in alt["auflage"]
-        assert "Für Fassung 1: Die Geometrieprüfung ist bestanden." in alt["auflage"]
-        assert "GEPRÜFT" in neu["auflage"] and neu["gruen"]
+        assert "Für Fassung 1: Grobprüfung bestanden." in alt["auflage"]
+        assert "GROB GEPRÜFT" in neu["auflage"] and neu["gruen"]
         assert "Gehört zu Fassung 2 des Modells, sie ist geladen." in neu["text"]
         assert tab.werte("document.documentElement.scrollWidth - window.innerWidth") <= 0
 

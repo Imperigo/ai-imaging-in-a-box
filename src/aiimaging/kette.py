@@ -2057,8 +2057,8 @@ def bildeingang_lage(backbone_name: str) -> dict:
 #: Der Satz am Bild, das nur mit der Trennhilfe besteht (A1591). Er behauptet nicht, dass das Haus
 #: stimmt, und auch nicht, dass es falsch ist.
 SATZ_NUR_MIT_TRENNHILFE = (
-    "Vor oder unter dem Haus zeigt das Bild etwas, das im Modell fehlt, meist gemalten Boden. "
-    "Darum kann die Prüfung nicht sicher entscheiden. Vergleiche das Bild selbst mit dem Modell.")
+    "Die Prüfung kann bei diesem Bild nicht entscheiden, ob das Haus stimmt. "
+    "Ein möglicher Grund ist gemalter Boden vor dem Haus.")
 
 
 def _messboden_vermerk(urteil: dict, strategie: str) -> dict | None:

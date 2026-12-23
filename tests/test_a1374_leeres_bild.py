@@ -77,7 +77,7 @@ def test_kaputt_ist_nirgends_bestanden(server_modul, mappe, fall):  # noqa: F811
 
     deckblatt, _, seite, _ = _bericht(mappe)
     flach = " ".join(deckblatt.split())
-    assert "2 bestanden, 0 nicht bestanden, 0 ohne Urteil, 1 mit unlesbarer Bilddatei" in flach
+    assert "2 bestanden, 0 durchgefallen, 0 ohne Urteil, 1 mit unlesbarer Bilddatei" in flach
     assert "Urteil: Bild nicht lesbar" in seite and not BEHAUPTET.search(seite), seite
 
 
@@ -87,7 +87,7 @@ def test_heil_behaelt_sein_urteil(server_modul, mappe, fall):  # noqa: F811
     with _Flaeche(server_modul, mappe) as adresse:
         zwei = _hole(adresse, mappe)[1]
     assert zwei["zeichen"] == "bestanden" and zwei["score"] == 0.91 and "lesbar" not in zwei
-    assert "Urteil: bestanden" in _bericht(mappe)[2]
+    assert "Urteil: Grobprüfung bestanden" in _bericht(mappe)[2]
 
 
 def test_fehlend_und_unlesbar_werden_getrennt_gezaehlt(mappe):  # noqa: F811
@@ -95,7 +95,7 @@ def test_fehlend_und_unlesbar_werden_getrennt_gezaehlt(mappe):  # noqa: F811
     (mappe / namen[0]).unlink()
     (mappe / namen[1]).write_bytes(b"")
     flach = " ".join(_bericht(mappe)[0].split())
-    assert ("1 bestanden, 0 nicht bestanden, 0 ohne Urteil, 1 ohne Bilddatei (Bild fehlt), "
+    assert ("1 bestanden, 0 durchgefallen, 0 ohne Urteil, 1 ohne Bilddatei (Bild fehlt), "
             "1 mit unlesbarer Bilddatei (Bild nicht lesbar).") in flach
 
 
@@ -174,7 +174,7 @@ def test_die_seite_sagt_nicht_lesbar(server_modul, mappe, tab, fall):  # noqa: F
         for ort in (KARTE, REIHE):
             text = tab.werte(ort % 1)
             assert "BILD NICHT LESBAR" in text.upper() and not BEHAUPTET.search(text), text
-            assert "GEPRÜFT" in tab.werte(ort % 0)
+            assert "GROB GEPRÜFT" in tab.werte(ort % 0)
         abzeichen = "document.querySelectorAll('#bilder > .bild')[1].querySelector('.kopf .zeichen')"
         assert tab.werte(abzeichen + ".innerText").lower() == "bild nicht lesbar"
         assert "2 von 3 Bildern da" in tab.werte("document.body.innerText")

@@ -421,6 +421,26 @@ def _urteil(eintrag: dict) -> str:
     return "unklar (der Eintrag trägt kein gültiges Urteil)"
 
 
+#: Die Wörter der Seite (``urteilswort`` in ``seite.html``): dasselbe Bild, dasselbe Urteil (A1593).
+BESTANDEN = "Grobprüfung bestanden"
+DURCHGEFALLEN = "durchgefallen"
+NICHT_BEURTEILBAR = "nicht beurteilbar"
+SATZ_GROB = "Die Prüfung ist grob. Vergleiche das Bild selbst mit deinem Modell."
+
+
+def _urteilswort(eintrag: dict) -> str:
+    """Das Urteil, wie es im Bericht steht. :func:`_urteil` behält seine Wörter, denn die
+    Vorführkette zählt mit ihnen."""
+    wort = _urteil(eintrag)
+    if wort == "nicht gemessen":
+        # Gemessen, aber ohne Urteil: dasselbe Zeichen, an dem die Seite es erkennt.
+        herkunft = eintrag.get("herkunft")
+        messung = herkunft.get("messung") if isinstance(herkunft, dict) else None
+        if isinstance(messung, dict) and messung.get("gesamtwert_anwendbar") is False:
+            return NICHT_BEURTEILBAR
+    return {"bestanden": BESTANDEN, "nicht bestanden": DURCHGEFALLEN}.get(wort, wort)
+
+
 def _marke(herkunft: dict) -> str:
     lizenz = herkunft.get("lizenz")
     if not isinstance(lizenz, dict):
@@ -491,27 +511,28 @@ def _deckblatt(projekt: dict, ohne: list) -> _Seite:
     from aiimaging import __version__  # noqa: PLC0415
 
     bilder = _bilder(projekt)
-    zahl = {"bestanden": 0, "nicht bestanden": 0}
+    zahl = {BESTANDEN: 0, DURCHGEFALLEN: 0}
     fehlen, unlesbar = ohne.count("fehlt"), ohne.count("unlesbar")
     for eintrag, mangel in zip(bilder, ohne):
         # OHNE BILD KEIN URTEIL (A1361, A1374): Es zählt in keiner der beiden Zahlen.
         if mangel:
             continue
-        wort = _urteil(eintrag) if isinstance(eintrag, dict) else ""
+        wort = _urteilswort(eintrag) if isinstance(eintrag, dict) else ""
         if wort in zahl:
             zahl[wort] += 1
-    rest = len(bilder) - zahl["bestanden"] - zahl["nicht bestanden"] - fehlen - unlesbar
+    rest = len(bilder) - zahl[BESTANDEN] - zahl[DURCHGEFALLEN] - fehlen - unlesbar
     seite = _Seite()
     seite.zeile(_kodiere("Prüfbericht"), fett=True, groesse=20, abstand=22)
     seite.luecke(10)
     seite.absatz(f"Projekt: {_angabe(projekt.get('name'))}", fett=True, groesse=13, abstand=18)
     seite.luecke(8)
-    seite.absatz(f"{len(bilder)} {'Bild' if len(bilder) == 1 else 'Bilder'}: "
-                 f"{zahl['bestanden']} bestanden, {zahl['nicht bestanden']} nicht bestanden, "
+    seite.absatz(f"{len(bilder)} {'Bild' if len(bilder) == 1 else 'Bilder'}. "
+                 f"Grobprüfung: {zahl[BESTANDEN]} bestanden, {zahl[DURCHGEFALLEN]} durchgefallen, "
                  f"{rest} ohne Urteil"
                  + (f", {fehlen} ohne Bilddatei (Bild fehlt)" if fehlen else "")
                  + (f", {unlesbar} mit unlesbarer Bilddatei (Bild nicht lesbar)" if unlesbar else "")
                  + ".")
+    seite.absatz(SATZ_GROB)
     nummer = (projekt.get("modell") or {}).get("fassung")
     seite.absatz(f"Modellfassung der Mappe: "
                  f"{nummer if isinstance(nummer, int) and nummer >= 1 else 1}.")
@@ -552,8 +573,8 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
             seite.ohne = "unlesbar"
     seite.luecke(8)
 
-    urteil, grund = _urteil(eintrag), _angabe(herkunft.get("grund"))
-    if seite.ohne and urteil in ("bestanden", "nicht bestanden"):
+    urteil, grund = _urteilswort(eintrag), _angabe(herkunft.get("grund"))
+    if seite.ohne and urteil in (BESTANDEN, DURCHGEFALLEN, NICHT_BEURTEILBAR):
         # Ohne Bild kein Urteil (A1361). «nicht gemessen» und «Entwurf» behaupten keines.
         urteil = "Bild fehlt" if fehlt else "Bild nicht lesbar"
         grund = "Liegt die Datei wieder an ihrem Ort, steht hier das frühere Urteil."

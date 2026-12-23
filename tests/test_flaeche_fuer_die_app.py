@@ -897,7 +897,7 @@ const lauf = new Function(...Object.keys(ctx), skript + `
   const auflagen = bilder.alle(c => c.classList && c.classList.contains("auflage"));
   pruefe(auflagen.some(a => a.textContent.includes("SKIZZE NICHT ANGEKOMMEN")),
          "der Skizze-Hinweis steht nicht auf dem Bild");
-  pruefe(auflagen.some(a => a.textContent.startsWith("GEPRÜFT · 0.81 (Schwelle 0.80)")),
+  pruefe(auflagen.some(a => a.textContent.startsWith("GROB GEPRÜFT · 0.81 (Schwelle 0.80)")),
          "Zahl und Schwelle stehen nicht auf dem Bild");
   // ENTSCHEID 73: Die Mappe fuehrt keinen Standpunkt — unter jedem Bild die Zeile, mit
   // dem Verweis zum Grundriss. Und nicht auf dem Bild: eine Auskunft, kein Vorbehalt.

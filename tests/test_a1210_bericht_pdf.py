@@ -252,11 +252,11 @@ def test_bericht_nennt_je_bild_urteil_begruendung_herkunft_und_marke(mappe):
     bildseiten = seiten[bericht_pdf.SEITEN_VOR_DEN_BILDERN:]
     assert len(bildseiten) == 3
     erwartet = [
-        ("bilder/ansicht_sued.png", "Urteil: bestanden", "Kanten und Öffnungen liegen auf dem Modell.",
+        ("bilder/ansicht_sued.png", "Urteil: Grobprüfung bestanden", "Kanten und Öffnungen liegen auf dem Modell.",
          "Modell: z-image-turbo", "Fassung: Modellfassung 1", "Seed: 41", "Marke: keine"),
-        ("bilder/ansicht_west.png", "Urteil: bestanden", "Dachrand und Traufe stimmen mit der Vorgabe überein.",
+        ("bilder/ansicht_west.png", "Urteil: Grobprüfung bestanden", "Dachrand und Traufe stimmen mit der Vorgabe überein.",
          "Modell: sdxl-controlnet", "Fassung: Modellfassung 2", "Seed: 42", "Marke: keine"),
-        ("bilder/hof.png", "Urteil: nicht bestanden", "Das Fensterband im Obergeschoss fehlt im Bild.",
+        ("bilder/hof.png", "Urteil: durchgefallen", "Das Fensterband im Obergeschoss fehlt im Bild.",
          "Modell: qwen-image-edit", "Fassung: Modellfassung 2", "Seed: 43", "Marke: Lizenz offen"),
     ]
     for text, soll in zip(bildseiten, erwartet):
@@ -265,7 +265,7 @@ def test_bericht_nennt_je_bild_urteil_begruendung_herkunft_und_marke(mappe):
             assert teil in einzeilig, f"{teil!r} fehlt auf der Seite:\n{text}"
         assert "Begründung:" in text and "Herkunft" in text
     # Das Urteil «bestanden» steht nicht auf der Seite des durchgefallenen Bildes.
-    assert "Urteil: bestanden" not in bildseiten[2]
+    assert "Urteil: Grobprüfung bestanden" not in bildseiten[2]
     # Jede Bildseite trägt das Bild selbst.
     pdf = bericht_pdf.baue(projekt, wurzel)
     assert pdf.count(b"/Subtype /Image") == 3
@@ -279,7 +279,7 @@ def test_seitenzahl_ist_die_vorgegebene(mappe):
     assert len(seiten) == 4
     # Die erste Seite fasst zusammen: Projekt, Zahl der Bilder, wie viele bestanden.
     deckblatt = " ".join(seiten[0].split())
-    for teil in ("Prüfbericht", "Wohnhaus Grünegg", "3 Bilder", "2 bestanden", "1 nicht bestanden"):
+    for teil in ("Prüfbericht", "Wohnhaus Grünegg", "3 Bilder", "2 bestanden", "1 durchgefallen"):
         assert teil in deckblatt, (teil, deckblatt)
 
 
@@ -379,7 +379,7 @@ def test_zahl_statt_urteil_und_entwurf_werden_nicht_zu_bestanden(mappe):
     seiten = textauszug(bericht_pdf.baue(projekt, wurzel))
     assert "Urteil: unklar" in seiten[1] and "bestanden" not in seiten[1].split("Begründung")[0]
     assert "Urteil: Entwurf, nicht geprüft" in seiten[2]
-    assert "0 bestanden, 1 nicht bestanden, 2 ohne Urteil" in " ".join(seiten[0].split())
+    assert "0 bestanden, 1 durchgefallen, 2 ohne Urteil" in " ".join(seiten[0].split())
 
 
 def test_zeichen_ausserhalb_von_winansi_und_steuerzeichen_brechen_nichts(mappe):
@@ -420,7 +420,7 @@ def test_zweihundert_bilder_in_kurzer_zeit_und_mit_einer_seite_je_bild(tmp_path)
     anfang = time.monotonic()
     seiten = textauszug(bericht_pdf.baue(projekt, tmp_path))
     assert time.monotonic() - anfang < 60
-    assert len(seiten) == 201 and "200 Bilder: 100 bestanden, 100 nicht bestanden" in seiten[0]
+    assert len(seiten) == 201 and "200 Bilder. Grobprüfung: 100 bestanden, 100 durchgefallen" in seiten[0]
 
 
 def test_abbruch_beim_schreiben_laesst_den_alten_bericht_stehen(mappe, monkeypatch):

@@ -207,12 +207,12 @@ def test_palette_kleine_bittiefe_und_verschraenkt_behalten_ihren_satz(tmp_path, 
     _nur_der_satz(tmp_path)
 
 
-def _nur_der_satz(wurzel: Path, urteil: str = "Urteil: bestanden") -> None:
+def _nur_der_satz(wurzel: Path, urteil: str = "Urteil: Grobprüfung bestanden") -> None:
     pdf = bericht_pdf.baue(_projekt("a.png"), wurzel)
     seiten = textauszug(pdf)
     assert len(seiten) == 2 and SATZ_KEIN_PNG in " ".join(seiten[1].split()), seiten[1]
     assert b"/Subtype /Image" not in pdf and urteil in seiten[1]
-    assert ("Urteil: bestanden" in seiten[1]) is (urteil == "Urteil: bestanden")
+    assert ("Urteil: Grobprüfung bestanden" in seiten[1]) is (urteil == "Urteil: Grobprüfung bestanden")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -284,7 +284,8 @@ def test_ein_kaputtes_bild_unter_guten_laesst_die_anderen_stehen(tmp_path):
                         ("c.png", _VOLL)):
         (tmp_path / name).write_bytes(daten)
     pdf = bericht_pdf.baue(_projekt("a.png", "b.png", "c.png"), tmp_path)
-    assert ["Bild nicht lesbar" in s for s in textauszug(pdf)] == [False, False, True, False]
+    # Das Deckblatt zählt es in Klammern mit; ob der Umbruch das trennt, hängt am Satz davor (A1593).
+    assert ["Bild nicht lesbar" in s for s in textauszug(pdf)[1:]] == [False, True, False]
     assert [b[3] for b in _aus_dem_pdf(pdf)] == [_wie_vorher(tmp_path / "a.png")[3]] * 2
 
 
