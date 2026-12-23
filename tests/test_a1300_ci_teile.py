@@ -23,7 +23,7 @@ import yaml
 WURZEL = Path(__file__).resolve().parents[1]
 WERKZEUG = WURZEL / "tools" / "proben_teil.py"
 ABLAUF = WURZEL / ".github" / "workflows" / "pruefung.yml"
-VON = 8
+VON = 10
 
 
 def _werkzeug():
@@ -89,7 +89,7 @@ def test_eine_neue_probendatei_kommt_ohne_pflege_in_genau_einen_teil(tmp_path):
     (tmp_path / "tools").mkdir()
     shutil.copy(WERKZEUG, tmp_path / "tools" / "proben_teil.py")
     (tmp_path / "tests" / "unter").mkdir(parents=True)
-    for i in range(9):
+    for i in range(VON + 1):  # sonst bliebe ein Teil leer
         (tmp_path / "tests" / f"test_alt_{i}.py").write_text("", encoding="utf-8")
     (tmp_path / "tests" / "conftest.py").write_text("", encoding="utf-8")
     vorher = _teile_per_cli(tmp_path)
@@ -175,7 +175,7 @@ def _schritt(job: dict, name: str) -> dict:
 def test_der_probenlauf_ist_in_vier_teile_geteilt_und_keiner_bricht_die_anderen_ab():
     job = _jobs()["proben"]
     assert job["strategy"]["fail-fast"] is False
-    assert job["strategy"]["matrix"] == {"teil": [1, 2, 3, 4, 5, 6, 7, 8]}
+    assert job["strategy"]["matrix"] == {"teil": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
     assert "max-parallel" not in job["strategy"]
     assert job["timeout-minutes"] == 15
     assert "if" not in job and "continue-on-error" not in job
@@ -197,7 +197,7 @@ def _probenschritt_fahren(tmp_path: Path, werkzeug_ausgang: int, werkzeug_druckt
         'if [ "$1" = "tools/proben_teil.py" ]; then\n'
         f"  printf '%s' '{werkzeug_druckt}'; exit {werkzeug_ausgang}\n"
         "fi\n"
-        'z="$1 $2 $3 $4"; shift 4; for d in "$@"; do z="$z <$d>"; done; echo "$z" >> aufrufe.txt\n'
+        'z="$1 $2 $3 $4"; shift 4; for d in "$@"; do case "$d" in -o|junit_family=*|--junitxml=*) continue;; esac; z="$z <$d>"; done; echo "$z" >> aufrufe.txt\n'
         'echo "FAILED tests/test_x.py::test_y - rot"\n'
         f"exit {pytest_ausgang}\n",
         encoding="utf-8",

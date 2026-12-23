@@ -49,7 +49,7 @@ jobs:
     name: Proben ohne GPU, ohne Blender (Teil ${{ matrix.teil }} von ${{ strategy.job-total }})
     runs-on: ubuntu-latest
     # IN TEILEN (A1300, 22.12.2026): Als ein Job brach der Lauf bei rund 42 Prozent an der
-    # Zeitgrenze ab, ohne eine rote Probe. ACHT STATT VIER (A1500, 23.12.2026): Teil 2 lief
+    # Zeitgrenze ab, ohne eine rote Probe. ZEHN STATT VIER (A1500, 23.12.2026): Teil 2 lief
     # wieder in die Grenze, obwohl alles gruen war. Die Zahl steht NUR in der Matrix; die Teile
     # zaehlen von 1 an lueckenlos, sonst bricht der Aufruf ab. Welche Datei wohin gehoert, rechnet
     # `tools/proben_teil.py` aus gemessenen Dauern; eine Liste pflegt niemand. Ohne
@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        teil: [1, 2, 3, 4, 5, 6, 7, 8]
+        teil: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # GESETZT, nicht gemessen: Fuenfzehn Minuten je Teil geben Luft fuer eine langsamere
     # Maschine und schneiden einen haengenden Lauf ab, statt ihn sechs Stunden stehen zu
     # lassen (die Vorgabe von GitHub).
@@ -105,10 +105,16 @@ jobs:
           test -n "$liste"
           dateien=()
           while IFS= read -r d; do dateien+=("$d"); done <<< "$liste"
-          python -m pytest -q -rf "${dateien[@]}" 2>&1 | tee proben.log || {
+          # DAUERT DER TEIL LAENGER ALS ZEHN MINUTEN (A1500), nennt ein Hinweis die langsamsten
+          # Dateien ohne Messwert, auch bei einem roten Teil. Er macht nichts rot.
+          beginn=$SECONDS
+          ausgang=0
+          python -m pytest -q -rf -o junit_family=xunit1 --junitxml=proben.xml "${dateien[@]}" 2>&1 | tee proben.log || ausgang=1
+          python tools/proben_teil.py hinweis proben.xml $((SECONDS - beginn)) || true
+          if [ "$ausgang" != 0 ]; then
             grep -E "^(FAILED|ERROR) " proben.log | head -30 | while IFS= read -r z; do echo "::error::${z:0:400}"; done
             exit 1
-          }
+          fi
 
       - name: Der Einbau-Stand, zum Mitlesen
         # KEIN TOR, sondern eine Auskunft — darum `continue-on-error`. Sie steht hier,
