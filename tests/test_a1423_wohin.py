@@ -27,7 +27,8 @@ DATEI = "haus.glb"
 EINSTELLUNGEN = {"prompt": "Seehaus", "auge": [1.0, 2.0, 1.6], "blick_auf": [5.0, 5.0, 4.0],
                  "up_axis": "Y"}
 BLEIBT = ("bilder", "skizzen", "laeufe", "einstellungen", "name")
-GEBLIEBEN = "Bilder und Skizzen bleiben in der Mappe «Umbau»."
+OEFFNEN = "Wieder öffnen: auf der Visbox-Seite oben im Feld den Ordner von «Umbau» eintragen und «Öffnen» klicken."
+GEBLIEBEN = "Bilder und Skizzen bleiben in der Mappe «Umbau». " + OEFFNEN
 
 
 def _oeffne(adresse, mappe) -> None:
@@ -139,7 +140,7 @@ def test_gibt_es_schon_eine_mappe_dieser_datei_steht_sie_zur_wahl(lage, haeuser)
     assert _antworte(adresse, "vorhandene")[0] == 202
     laden = _laden(adresse)
     assert (laden["mappe"], laden["fassung"], laden["vorher"]) == ("haus", 2, "Umbau")
-    assert laden["satz"].endswith("bleiben. Die Mappe «Umbau» ist unverändert.") and _fassung(mappe) == 1
+    assert laden["satz"].endswith("bleiben. Die Mappe «Umbau» ist unverändert. " + OEFFNEN) and _fassung(mappe) == 1
     assert _mappen(ort) == ["Umbau", "haus"]
 
 
@@ -201,7 +202,7 @@ def test_hat_sich_die_gemeinte_mappe_seither_geaendert_gilt_die_antwort_nicht(
 
 # ---------------------------------------------------------------------------- Satz 2
 
-def test_die_neue_mappe_sagt_was_in_der_alten_blieb_und_es_geht_zurueck(lage, haeuser):
+def test_die_neue_mappe_sagt_was_in_der_alten_blieb_und_wie_man_sie_oeffnet(lage, haeuser):
     adresse, mappe, ort = lage
     alt = _abzug(mappe)
     _lade(adresse, haeuser[1], DATEI)
@@ -209,23 +210,7 @@ def test_die_neue_mappe_sagt_was_in_der_alten_blieb_und_es_geht_zurueck(lage, ha
     laden = _laden(adresse)
     assert laden["satz"].startswith(f"Mappe «haus» angelegt. {GEBLIEBEN}"), laden["satz"]
     assert laden["mappe"] == "haus" and laden["vorher"] == "Umbau" and _abzug(mappe) == alt
-    assert str(ort) not in json.dumps(laden) and "vorher_pfad" not in laden
-    assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("haus")
-    neu = _abzug(ort / "haus")
-    assert _ruf(adresse, "knoten/modell-laden?zurueck=falsch", b"")[0] == 409
-    code, d = _ruf(adresse, f"knoten/modell-laden?zurueck={laden['kennung']}", b"")
-    assert code == 200 and d["laden"]["veraltet"] and not d["laden"]["zuletzt_geoeffnet"]
-    assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("Umbau")
-    assert _abzug(mappe) == alt and _abzug(ort / "haus") == neu, "zurück ändert an keiner Mappe etwas"
-
-
-def test_ist_die_alte_mappe_weg_sagt_zurueck_es(lage, haeuser):
-    adresse, mappe, ort = lage
-    _lade(adresse, haeuser[1], DATEI)
-    _antworte(adresse, "neue_mappe")
-    mappe.rename(ort.parent / "verschoben")
-    code, d = _ruf(adresse, f"knoten/modell-laden?zurueck={_laden(adresse)['kennung']}", b"")
-    assert code == 404 and "«Umbau»" in d["fehler"] and str(ort) not in d["fehler"]
+    assert str(ort) not in json.dumps(laden)
     assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("haus")
 
 
@@ -454,7 +439,7 @@ def test_nach_einem_neustart_wird_nicht_geraten(lage, haeuser):
     shutil.copytree(mappe, ort.parent / "b" / "Umbau")
     vorher = _abzug(ort.parent)
     code, d = _schicke(adresse, haeuser[1], mappe=b"Umbau", ort=b"von-vor-dem-neustart")
-    assert code == 409 and "Lade die Seite neu" in d["fehler"] and _abzug(ort.parent) == vorher
+    assert code == 409 and "Öffne die Mappe auf der Visbox-Seite" in d["fehler"] and _abzug(ort.parent) == vorher
     assert _frage(adresse) is None
 
 
@@ -486,7 +471,7 @@ _AUSFALL = """(() => { const alt = window.fetch; window.brich = () => false;
     ? Promise.reject(new TypeError('Netz weg')) : alt(weg, o); return 1; })()"""
 
 
-@pytest.mark.parametrize("gesehen", [True, False], ids=["satz-und-knopf", "nichts"])
+@pytest.mark.parametrize("gesehen", [True, False], ids=["satz", "nichts"])
 def test_nach_einem_aussetzer_steht_wieder_was_dort_stand(browser, lage, haeuser, gesehen):
     adresse, _, _ = lage
     with _Offen(browser, adresse, 1024, 640) as tab:
@@ -495,7 +480,7 @@ def test_nach_einem_aussetzer_steht_wieder_was_dort_stand(browser, lage, haeuser
             tab.werte("window.dispatchEvent(new Event('focus'))")
             tab.warte_auf("!document.getElementById('modellfrage').hidden")
             tab.klicke("#modellfrage button[data-antwort=neue_mappe]")
-            tab.warte_auf("!!document.querySelector('#ladesatz .zurueck')", 30)
+            tab.warte_auf("document.getElementById('ladesatz').textContent.includes('Wieder öffnen')", 30)
         satz = "document.getElementById('ladesatz').textContent"
         vorher = tab.werte(satz)
         tab.werte(_AUSFALL)
@@ -504,11 +489,10 @@ def test_nach_einem_aussetzer_steht_wieder_was_dort_stand(browser, lage, haeuser
         tab.werte("(window.brich = () => false, 1)")
         tab.warte_auf(f"!{satz}.includes('nicht abfragen')", 15)
         assert tab.werte(satz) == vorher
-        assert tab.werte("!!document.querySelector('#ladesatz .zurueck')") is gesehen
 
 
 @pytest.mark.parametrize("groesse", FENSTER, ids=["1024x640", "1440x900"])
-def test_die_web_seite_fragt_sagt_wohin_und_fuehrt_zurueck(browser, lage, haeuser, groesse):
+def test_die_web_seite_fragt_und_sagt_wohin(browser, lage, haeuser, groesse):
     adresse, _, _ = lage
     with _Offen(browser, adresse, *groesse) as tab:
         _lade(adresse, haeuser[1], DATEI)
@@ -523,25 +507,18 @@ def test_die_web_seite_fragt_sagt_wohin_und_fuehrt_zurueck(browser, lage, haeuse
         unten = tab.werte("document.getElementById('modellfrage').getBoundingClientRect().bottom")
         assert unten <= groesse[1], "die Frage liegt nicht ganz im Fenster"
         tab.klicke("#modellfrage button[data-antwort=neue_mappe]")
-        tab.warte_auf("!!document.querySelector('#stand .zurueck') && !!document.querySelector('#ladesatz .zurueck')", 30)
+        tab.warte_auf("document.getElementById('ladesatz').textContent.includes('Wieder öffnen')", 30)
         # IM FENSTER, ohne zu rollen: Darunter fragt die neue Mappe zuerst nach der Hochachse.
-        kopf = tab.werte("document.getElementById('stand').innerText")
-        assert GEBLIEBEN in kopf and "Zurück zu «Umbau»" in kopf
-        assert tab.werte("""(() => { const k = document.querySelector('#stand .zurueck'),
-            r = k.getBoundingClientRect(); return r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
-            && k === document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); })()""")
-        satz = tab.werte("document.getElementById('ladesatz').innerText")
-        assert f"Mappe «haus» angelegt. {GEBLIEBEN}" in satz and "Zurück zu «Umbau»" in satz
+        assert GEBLIEBEN in tab.werte("document.getElementById('stand').innerText")
+        assert tab.werte("""(() => { const r = document.getElementById('stand').getBoundingClientRect();
+            return r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()""")
+        assert f"Mappe «haus» angelegt. {GEBLIEBEN}" in tab.werte("document.getElementById('ladesatz').innerText")
         assert tab.werte("/haus$/.test(document.getElementById('ordner').value)")
-        # Das Nachsehen alle zwei Sekunden zeichnet den Knopf nicht neu, er behält den Fokus.
-        tab.werte("document.querySelector('#ladesatz .zurueck').focus({preventScroll: true})")
-        tab.werte("(window.gesehen = false, ladenNachsehen().then(() => { window.gesehen = true; }), 1)")
-        tab.warte_auf("window.gesehen")
-        assert tab.werte("document.activeElement.matches('#ladesatz .zurueck')")
-        tab.klicke("#stand .zurueck")
-        tab.warte_auf("/Umbau$/.test(document.getElementById('ordner').value)")
-        tab.warte_auf("document.getElementById('ladesatz').hidden")
-        assert "2 Bilder" in tab.werte("document.getElementById('stand').textContent")
+        # Der Weg, den der Satz nennt.
+        tab.werte("(document.getElementById('ordner').value = document.getElementById('ordner').value.replace(/haus$/, 'Umbau'), 1)")
+        tab.klicke("#laden")
+        tab.warte_auf("document.getElementById('stand').textContent.includes('2 Bilder')")
+    assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("Umbau")
 
 
 def test_wer_tippt_verliert_den_fokus_nicht(browser, lage, haeuser):
@@ -557,10 +534,8 @@ def test_wer_tippt_verliert_den_fokus_nicht(browser, lage, haeuser):
 # ---------------------------------------------------------------------------- der Modell-Knoten
 
 @pytest.mark.parametrize("groesse", FENSTER, ids=["1024x640", "1440x900"])
-@pytest.mark.parametrize("antwort,wo", [("neue_mappe", "modell-zurueck"), ("neue_mappe", "modell-zurueck-unten"),
-                                        ("neue_fassung", None)])
-def test_der_modell_knoten_fragt_sagt_wohin_und_fuehrt_zurueck(
-        browser, lage, haeuser, tmp_path, antwort, wo, groesse):
+@pytest.mark.parametrize("antwort", ["neue_mappe", "neue_fassung"])
+def test_der_modell_knoten_fragt_und_sagt_wohin(browser, lage, haeuser, tmp_path, antwort, groesse):
     adresse, mappe, ort = lage
     datei = tmp_path / "neu" / DATEI
     datei.parent.mkdir()
@@ -586,78 +561,14 @@ def test_der_modell_knoten_fragt_sagt_wohin_und_fuehrt_zurueck(
         tab.warte_auf("!!document.querySelector('[data-testid=modell-satz]')", 30)
         if antwort == "neue_fassung":
             assert "«Umbau» · Fassung 2" in tab.werte(zeile)
-            assert not tab.werte("!!document.querySelector('[data-testid^=modell-zurueck]')")
             return
         assert "«haus»" in tab.werte(zeile)
         assert GEBLIEBEN in tab.werte("document.querySelector('[data-testid=modell-satz]').title")
-        assert tab.werte("document.querySelector('[data-testid=modell-zurueck]').textContent") \
-            == "Zurück zu «Umbau»"
-        # Die Ansicht öffnet so klein, dass im Knoten niemand liest: Unten steht es lesbar, mit Knopf.
+        # Die Ansicht öffnet so klein, dass im Knoten niemand liest: Unten steht es lesbar.
         unten = "document.querySelector('[data-testid=meldung-info]')"
         assert GEBLIEBEN in tab.werte(unten + ".innerText")
-        assert tab.werte(f"""(() => {{ const k = document.querySelector('[data-testid=modell-zurueck-unten]'),
-            r = k.getBoundingClientRect(), t = {unten}.querySelector('.k-meldung-text');
+        assert tab.werte(f"""(() => {{ const t = {unten}.querySelector('.k-meldung-text'), r = t.getBoundingClientRect();
             return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth
-              && k.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
-              && parseFloat(getComputedStyle(t).fontSize) >= 12 && t.scrollWidth <= t.clientWidth + 1; }})()""")
-        tab.klicke(f"[data-testid={wo}]")
-        tab.warte_auf(f"/«Umbau»/.test({zeile})", 30)
-        assert not tab.werte("!!document.querySelector('[data-testid=modell-zurueck]')")
-        tab.warte_auf(f"!{unten}")
-    assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("Umbau") and _mappen(ort) == ["Umbau", "haus"]
-
-
-def _in_die_neue(tab, haeuser, tmp_path) -> None:
-    """Aus der offenen «Umbau» in die neue «haus», bis der Knopf zurück dasteht."""
-    datei = tmp_path / "neu" / DATEI
-    datei.parent.mkdir()
-    datei.write_bytes(haeuser[1])
-    tab.warte_auf("!!document.querySelector('[data-testid=modell-mappe]')", 30)
-    _waehle_datei(tab, datei)
-    tab.warte_auf("!!document.querySelector('[data-testid=modell-antwort-neue_mappe]')", 30)
-    tab.klicke("[data-testid=modell-antwort-neue_mappe]")
-    tab.warte_auf("!!document.querySelector('[data-testid=modell-zurueck]')", 30)
-    tab.warte_auf("!!document.querySelector('[data-testid=prompt-text]')", 30)
-    tab.werte(_AUSFALL)
-
-
-_TIPPE = """(() => { const feld = document.querySelector('[data-testid=prompt-text]');
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(feld, 'Merksatz');
-  feld.dispatchEvent(new Event('input', {bubbles: true}));
-  feld.dispatchEvent(new FocusEvent('focusout', {bubbles: true})); return 1; })()"""
-
-
-def _hat_merksatz(mappe) -> bool:
-    graph = mappe / "knotengraph.json"
-    return graph.exists() and "Merksatz" in graph.read_text(encoding="utf-8")
-
-
-def test_zurueck_sichert_zuerst_die_letzte_aenderung(browser, lage, haeuser, tmp_path):
-    adresse, mappe, ort = lage
-    with _knotenansicht(browser, adresse, (1440, 900)) as tab:
-        _in_die_neue(tab, haeuser, tmp_path)
-        # Geht es nicht, bleibt die Mappe mit der Änderung offen, auch am Heim-PC.
-        tab.werte("(window.brich = (weg, wie) => wie === 'POST' && weg.includes('/graph'), 1)")
-        tab.werte(_TIPPE)
-        tab.klicke("[data-testid=modell-zurueck]")
-        tab.warte_auf("/letzte Änderung ist nicht gesichert/.test(document.querySelector('[data-testid=modell-satz]').title)", 15)
-        assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("haus") and not _hat_merksatz(ort / "haus")
-        tab.werte("(window.brich = () => false, 1)")
-        tab.klicke("[data-testid=modell-zurueck]")
-        tab.warte_auf("/«Umbau»/.test((document.querySelector('[data-testid=modell-mappe]') || {}).textContent)", 30)
-        assert _hat_merksatz(ort / "haus")
-        time.sleep(2)                     # länger als die Sekunde bis zum nächsten Sichern
-    assert not _hat_merksatz(mappe)
-
-
-@pytest.mark.parametrize("was", ["/mappe", "/modell.glb"])
-def test_laesst_sich_die_bisherige_nicht_lesen_steht_nicht_weiter_die_andere_da(
-        browser, lage, haeuser, tmp_path, was):
-    adresse, _, _ = lage
-    with _knotenansicht(browser, adresse, (1440, 900)) as tab:
-        _in_die_neue(tab, haeuser, tmp_path)
-        tab.werte(f"(window.brich = (weg) => weg.includes('{was}'), 1)")
-        tab.klicke("[data-testid=modell-zurueck]")
-        tab.warte_auf("/Lade die Seite neu/.test((document.querySelector('[data-testid=meldung-fehler]') || {}).innerText)", 15)
-        assert "«haus»" not in tab.werte("(document.querySelector('[data-testid=modell-mappe]') || {}).textContent || ''")
-    assert _ruf(adresse, "api/projekt")[1]["ordner"].endswith("Umbau")
+              && parseFloat(getComputedStyle(t).fontSize) >= 12 && t.scrollWidth <= t.clientWidth + 1
+              && t.scrollHeight <= t.clientHeight + 1; }})()""")
+    assert _mappen(ort) == ["Umbau", "haus"]

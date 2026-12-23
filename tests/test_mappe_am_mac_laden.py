@@ -107,7 +107,8 @@ def test_ohne_mac_bleibt_der_satz_wie_bisher(server, start):
     """Gegenprobe zu A0261: Am Heim-PC selbst ist «Mappe … angelegt.» richtig und bleibt."""
     s = _Server(server, start)
     laden = _neue_mappe(s, start, "Neubau.glb")
-    assert laden["satz"] == ("Mappe «Neubau» angelegt. Bilder und Skizzen bleiben in der Mappe «Startbau»."), laden["satz"]
+    assert laden["satz"] == ("Mappe «Neubau» angelegt. Bilder und Skizzen bleiben in der Mappe «Startbau». Wieder öffnen: "
+                              "auf der Visbox-Seite oben im Feld den Ordner von «Startbau» eintragen und «Öffnen» klicken."), laden["satz"]
 
 
 def test_eine_vorher_geoeffnete_mappe_bleibt_die_zuletzt_geoeffnete(server, start):

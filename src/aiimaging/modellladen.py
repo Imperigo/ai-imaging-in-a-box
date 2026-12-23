@@ -999,6 +999,8 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     if andere:
         satz = (f"{satz} Die Mappe «{andere.name}» ist unverändert." if ersetzen else
                 f"{satz} Bilder und Skizzen bleiben in der Mappe «{andere.name}».")
+        satz += (f" Wieder öffnen: auf der Visbox-Seite oben im Feld den Ordner von «{andere.name}» "
+                 f"eintragen und «Öffnen» klicken.")
     return {
         "stand": "geladen",
         "satz": " ".join([satz + bleibt, *_import_hinweise(ergebnis["import_bericht"])]),

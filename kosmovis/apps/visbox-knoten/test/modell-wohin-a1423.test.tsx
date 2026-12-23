@@ -10,12 +10,10 @@ import {
   setzeModellLadeZustand,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
 import { ladeMappe, ladeWirt } from '../src/mappe';
-import { legeGraphen, renderGraphen, sichereBeiAenderung, sichereJetzt } from '../src/graph-sichern';
-import type { VisGraph } from '@kosmo/kernel';
 
 /**
  * A1423: Heisst die offene Mappe anders als die Datei, stellt der Knoten dieselbe Rückfrage mit anderen
- * Worten, vorgegeben die neue Mappe; danach führt ein Knopf zurück. Den echten Server und den
+ * Worten, vorgegeben die neue Mappe. Den echten Server und den
  * Bildschirm fährt `tests/test_a1423_wohin.py`.
  */
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -82,72 +80,21 @@ describe('A1423 · Laden sagt wohin', () => {
     expect(anfragen.at(-1)).toBe('POST ./modell-laden?kennung=abc&antwort=vorhandene');
   }, 20000);
 
-  it('nach der neuen Mappe steht der Knopf zurück; er öffnet die bisherige', async () => {
+  it('nach der neuen Mappe steht da, was in der bisherigen blieb', async () => {
     await oeffne('Umbau');
     antworte = (weg, m) => (m === 'POST' ? json({ laden: laden({ stand: 'geladen', mappe: 'haus', vorher: 'Umbau', bauteile: 3 }) })
       : weg.startsWith('./modell.glb') ? new Response(new ArrayBuffer(8)) : json(mappe('haus')));
     await waehle();
-    expect(q('modell-zurueck')!.textContent).toBe('Zurück zu «Umbau»');
-    antworte = (weg, m) => (m === 'POST' ? json({ laden: laden({ stand: 'geladen' }) })
-      : weg.startsWith('./modell.glb') ? new Response(new ArrayBuffer(8)) : json(mappe('Umbau')));
-    anfragen.length = 0;
-    await act(async () => { q('modell-zurueck')!.click(); });
-    expect(anfragen[0]).toBe('POST ./modell-laden?zurueck=l1');
-    expect(modellLadeStand().zustand).toMatchObject({ stand: 'geladen', ...NOCH });
-    expect(q('modell-zurueck')).toBeNull();
+    expect(q('modell-satz')!.textContent).toBe('Satz.');
+    expect(modellLadeStand().zustand).toMatchObject({ stand: 'geladen', mappe: 'haus', vorher: 'Umbau' });
   }, 20000);
 
-  it('geht es nicht zurück, bleibt die neue Mappe, der Satz sagt warum, und der Knopf bleibt', async () => {
-    setzeModellLadeZustand({ stand: 'geladen', ...NOCH, mappe: 'haus', satz: 'Satz.', zurueck: { kennung: 'l1', mappe: 'Umbau' } });
-    antworte = () => json({ fehler: 'Die Mappe «Umbau» lässt sich nicht mehr öffnen.' }, 404);
-    await act(async () => { await Promise.resolve(); });
-    await act(async () => { q('modell-zurueck')!.click(); });
-    expect(q('modell-satz')!.textContent).toContain('lässt sich nicht mehr öffnen');
-    expect(modellLadeStand().zustand).toMatchObject({ stand: 'geladen', mappe: 'haus' });
-    expect(q('modell-zurueck')).not.toBeNull();
-  });
-
-  it('bleibt das Modell in der offenen Mappe, steht kein Knopf zurück', async () => {
+  it('bleibt das Modell in der offenen Mappe, ist keine andere genannt', async () => {
     await oeffne('Umbau');
     antworte = (weg, m) => (m === 'POST' ? json({ laden: laden({ stand: 'geladen', mappe: 'Umbau', vorher: null, fassung: 2 }) })
       : weg.startsWith('./modell.glb') ? new Response(new ArrayBuffer(8)) : json(mappe('Umbau')));
     await waehle();
     expect(modellLadeStand().zustand).toMatchObject({ stand: 'geladen', mappe: 'Umbau' });
-    expect(q('modell-zurueck')).toBeNull();
+    expect(modellLadeStand().zustand).not.toHaveProperty('vorher');
   }, 20000);
-});
-
-describe('A1423 · vor dem Weg zurück ist alles gesichert', () => {
-  const aendere = (id: string) =>
-    legeGraphen([{ id, kind: 'visgraph', name: id, nodes: [{ id: 'n1', type: 'prompt', x: 0, y: 0, params: { text: 'Hof' } }], edges: [] } as unknown as VisGraph]);
-
-  it('wartet auch auf eine Änderung, die während des Sicherns dazukam', async () => {
-    const gesendet: string[] = [];
-    const antworten: ((a: Response) => void)[] = [];
-    const ab = sichereBeiAenderung((rumpf) => { gesendet.push(rumpf); return new Promise<Response>((r) => antworten.push(r)); }, 60000);
-    let fertig = false;
-    aendere('erste');
-    const warten = sichereJetzt().then(() => { fertig = true; });
-    aendere('zweite');
-    void sichereJetzt();
-    antworten[0]!(json({ stand: 's1' }));
-    await vi.waitFor(() => expect(gesendet).toHaveLength(2));
-    expect(fertig).toBe(false);
-    expect(gesendet[1]).toBe(JSON.stringify({ graphen: renderGraphen() }));
-    antworten[1]!(json({ stand: 's2' }));
-    await warten;
-    // Nichts Neues: Es wird nichts geschickt. Abgemeldet: Niemand sichert mehr.
-    await sichereJetzt();
-    ab();
-    aendere('dritte');
-    await sichereJetzt();
-    expect(gesendet).toHaveLength(2);
-  });
-
-  it('weist der Heim-PC ab, sagt der Fehler warum', async () => {
-    const ab = sichereBeiAenderung(async () => json({ fehler: 'Ein anderes Gerät hat gesichert.' }, 409), 60000);
-    aendere('vierte');
-    await expect(sichereJetzt()).rejects.toThrow('nicht gesichert, darum bleibt diese Mappe offen. Ein anderes Gerät hat gesichert.');
-    ab();
-  });
 });

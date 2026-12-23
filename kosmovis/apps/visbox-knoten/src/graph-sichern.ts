@@ -225,6 +225,7 @@ let oeffnenImWirt: Omit<GraphOeffnen, 'holen' | 'suche'> | null = null;
 /** Der Wirt (`main.tsx`) meldet an, wie er öffnet: Anfang nur bei bestätigt leerer Mappe, Sichern erst nach dem Lesen. */
 export function registriereGraphOeffnen(wege: Omit<GraphOeffnen, 'holen' | 'suche'> | null): void {
   oeffnenImWirt = wege;
+  ungelesen = false;
   lesungGelungen = null;
 }
 
@@ -264,16 +265,23 @@ export function satzZurLesung(lesung: GraphLesung): string {
 /**
  * Schliesst den Satz mit «Nochmals laden», falls er noch steht (Wechsel der Mappe, Lesen gelungen). Die
  * Meldung selbst bietet kein Schliessen von aussen; hier der ✕-Knopf ihrer Karte, über den Knopf
- * «Nochmals laden» gefunden. Ohne Seite (Proben ohne DOM) ist das nichts.
+ * «Nochmals laden» gefunden. Ohne Seite (Proben ohne DOM) ist das nichts. Liegt die Karte unter zwei
+ * neueren verdeckt, gibt es sie auf der Seite gerade nicht: dann noch einmal, bis nichts verdeckt ist (A1494).
  */
+let spaeterSchliessen: ReturnType<typeof setTimeout> | undefined;
 function schliesseLesefehlerSatz(): void {
   if (typeof document === 'undefined') return;
+  clearTimeout(spaeterSchliessen);
+  if (document.querySelector('[data-testid="meldung-stapel-hinweis"]')) {
+    spaeterSchliessen = setTimeout(schliesseLesefehlerSatz, 500);
+  }
   for (const knopf of Array.from(document.querySelectorAll('[data-testid="graph-nochmals-laden"]'))) {
     knopf.closest('.k-meldung')?.querySelector<HTMLButtonElement>('.k-meldung-schliessen')?.click();
   }
 }
 
 function zeigeLesefehler(satz: string, nochmals: () => Promise<GraphLesung>): void {
+  clearTimeout(spaeterSchliessen); // der neue Satz gilt
   melde(satz, {
     ton: 'fehler',
     dauerMs: BLEIBT_STEHEN_MS,
@@ -301,6 +309,12 @@ export interface GraphOeffnen {
  */
 let lesungGelungen: (() => void) | null = null;
 
+/** Steht der Satz zum Lesefehler (A0832)? Dann wird nichts gesichert, und der Wechsel sagt es (A1494). */
+let ungelesen = false;
+export function graphUngelesen(): boolean {
+  return ungelesen;
+}
+
 /**
  * A0832: **das Öffnen der Knotenansicht im Wirt.** Nur eine bestätigt leere Mappe bekommt den fertigen
  * Anfang (`legeAnfangBeimOeffnen` erst dann an), und die automatische Sicherung startet erst nach einem
@@ -320,6 +334,7 @@ export async function oeffneGesichertenGraph(wege: GraphOeffnen = {}): Promise<G
     }
     // Mangel 5 (Gegenlesen 19.12.2026): der Kreis sagt nach dem Fehler wieder «Gesichert», nicht erst nach
     // dem nächsten Sichern; der Satz mit «Nochmals laden» geht mit dem Fehler.
+    ungelesen = false;
     if (fehlerSteht) {
       fehlerSteht = false;
       wege.meldeLage?.({ stand: 'gesichert', iso: null });
@@ -333,6 +348,7 @@ export async function oeffneGesichertenGraph(wege: GraphOeffnen = {}): Promise<G
     const lesung = await leseGesichertenGraph(wege.holen ?? fetch, wege.suche);
     if (lesung.art === 'nicht_erreichbar' || lesung.art === 'nicht_lesbar') {
       fehlerSteht = true;
+      ungelesen = true;
       wege.meldeLage?.({ stand: 'fehler', iso: null, grund: 'Der gesicherte Graph ist nicht geladen.' });
       zeigeSatz(satzZurLesung(lesung), versuche);
       return lesung;
@@ -394,16 +410,6 @@ export async function graphDerNeuenMappe(holen: typeof fetch = fetch): Promise<n
   return startGraphAnlegen() ? 1 : 0;
 }
 
-let jetztSichern: (() => Promise<void>) | null = null;
-
-/**
- * A1423: Sichert eine ausstehende Änderung sofort und wartet, bis der Heim-PC sie hat. Vor «Zurück zu …»
- * nötig, denn danach ist der Graph dieser Mappe nicht mehr in der Ansicht. Wirft, wenn es nicht geht.
- */
-export async function sichereJetzt(): Promise<void> {
-  await jetztSichern?.();
-}
-
 /**
  * Sichert die Graphen nach jeder Änderung (mit Verzögerung, und nur, wenn sich etwas
  * geändert hat). Gibt eine Abmeldung zurück.
@@ -429,9 +435,6 @@ export function sichereBeiAenderung(
   let offenFuer: number | null = null;
   let wartet = false;
   let abgemeldet = false;
-  // Der offene Aufruf bis zum Ende seiner Antwort, und warum der letzte scheiterte (`sichereJetzt`).
-  let laufend: Promise<void> | null = null;
-  let woran = '';
   const sichern = (): void => {
     const rumpf = JSON.stringify({ graphen: renderGraphen() });
     if (rumpf === zuletzt) return;
@@ -447,7 +450,7 @@ export function sichereBeiAenderung(
       if (offenFuer === nummer) offenFuer = null;
     };
     melde({ stand: 'sichert', iso: gesichertUm });
-    laufend = senden(rumpf)
+    void senden(rumpf)
       .then(async (antwort) => {
         if (nummer !== anfrageNummer) return frei(); // späte Antwort einer früheren Mappe
         const grund = await abgewiesen(antwort);
@@ -466,21 +469,9 @@ export function sichereBeiAenderung(
         if (nummer !== anfrageNummer) return;
         wartet = false;
         zuletzt = ''; // beim nächsten Mal noch einmal versuchen
-        woran = fehler instanceof Error ? fehler.message : String(fehler);
-        melde({ stand: 'fehler', iso: gesichertUm, grund: woran });
+        melde({ stand: 'fehler', iso: gesichertUm, grund: fehler instanceof Error ? fehler.message : String(fehler) });
       });
   };
-  const sofort = async (): Promise<void> => {
-    if (uhr) clearTimeout(uhr);
-    uhr = null;
-    sichern();
-    // Eine Änderung während des Wartens schickt `sichern` nach, darum bis keiner mehr offen ist.
-    for (let offen = laufend; offen; offen = laufend === offen ? null : laufend) await offen;
-    if (JSON.stringify({ graphen: renderGraphen() }) !== zuletzt) {
-      throw new Error(`Deine letzte Änderung ist nicht gesichert, darum bleibt diese Mappe offen. ${woran}`.trim());
-    }
-  };
-  jetztSichern = sofort;
   const abmelden = useProject.subscribe((s, vorher) => {
     if (s.revision === vorher.revision) return;
     if (uhr) clearTimeout(uhr);
@@ -491,7 +482,6 @@ export function sichereBeiAenderung(
   });
   return () => {
     abgemeldet = true;
-    if (jetztSichern === sofort) jetztSichern = null;
     if (uhr) clearTimeout(uhr);
     abmelden();
   };

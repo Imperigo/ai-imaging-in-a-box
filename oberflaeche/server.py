@@ -3203,10 +3203,6 @@ class Flaeche(BaseHTTPRequestHandler):
             with Flaeche.reihe:
                 self._laden_fertigstellen(Path(frage["weiter"][0]))
             return
-        if "zurueck" in frage:
-            with Flaeche.reihe:
-                self._modell_zurueck(frage["zurueck"][0])
-            return
         laufend = klasse.modell_laden
         if laufend and laufend.get("stand") == "laeuft":
             self._fehler(f"Es wird schon eine Datei geladen («{laufend.get('datei')}»). "
@@ -3305,7 +3301,8 @@ class Flaeche(BaseHTTPRequestHandler):
         if feld("ort"):
             raise knotenweg.KnotenwegError(
                 f"Die {NAME} ist neu gestartet und kennt die offene Mappe dieser Ansicht nicht mehr. "
-                f"Nichts ist geändert. Lade die Seite neu und dann die Datei noch einmal.", 409)
+                f"Nichts ist geändert. Öffne die Mappe auf der {NAME}-Seite, lade diese Ansicht neu und dann "
+                f"die Datei noch einmal.", 409)
         hier, name = self._knoten_ordner(None), feld("mappe")
         if not name or (hier and Path(hier).name == name):
             return hier
@@ -3316,23 +3313,6 @@ class Flaeche(BaseHTTPRequestHandler):
                 f"Es gibt mehrere Mappen namens «{name}». Nichts ist geändert. Öffne die richtige auf "
                 f"der {NAME}-Seite und lade die Datei dann noch einmal.", 409)
         return str(passend[0]) if passend else hier
-
-    def _modell_zurueck(self, kennung: str) -> None:
-        """``POST /knoten/modell-laden?zurueck=…``: wieder die Mappe öffnen, die vor diesem Laden
-        offen war (A1423). Ohne Pfad im Browser (Regel 3); an keiner Mappe ändert sich etwas."""
-        klasse = type(self)
-        stand = klasse.modell_laden or {}
-        if stand.get("kennung") != kennung or not stand.get("vorher_pfad"):
-            self._fehler("Seither wurde noch einmal geladen. Öffne die Mappe auf der "
-                         f"{NAME}-Seite.", 409)
-            return
-        try:
-            projekt.oeffne(stand["vorher_pfad"])
-        except projekt.ProjektError:
-            self._fehler(f"Die Mappe «{stand['vorher']}» lässt sich nicht mehr öffnen.", 404)
-            return
-        klasse.zuletzt_geoeffnet = stand["vorher_pfad"]
-        self._sende(modell_laden_sicht(stand, klasse.zuletzt_geoeffnet))
 
     def _modell_antwort(self, wunsch: dict) -> None:
         """``POST /knoten/modell-laden?kennung=…&antwort=…``: «neue Fassung», «neue Mappe» oder «nichts ändern» (A1339).
@@ -4692,7 +4672,7 @@ def modell_laden_sicht(stand: dict | None, zuletzt_geoeffnet=None) -> dict:
     ihn fuer die offene Mappe. Ein Laden aus der Mappe am Mac war nie die offene (``false``)."""
     sicht = None
     if stand:
-        sicht = {k: v for k, v in stand.items() if k not in ("begonnen", "mappe_pfad", "vorher_pfad")}
+        sicht = {k: v for k, v in stand.items() if k not in ("begonnen", "mappe_pfad")}
         # DER EXPORTWEG AUS RHINO nennt das Feld der Kette beim Namen; hier liest ihn ein Mensch.
         for a in ("Y", "Z"):
             sicht["satz"] = str(sicht.get("satz") or "").replace(f"up_axis='{a}'", f"«{a} oben»")
@@ -4813,9 +4793,9 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
             "frage": ergebnis.get("frage"), "frage_mappe": ergebnis.get("frage_mappe"),
             "mappe": None, "bauteile": None, "zuletzt_geoeffnet": ersetzbar is None,
             "vorher": None}
-    # DIE MAPPE, DIE VORHER OFFEN WAR (A1423): für den Knopf zurück. Ihr Pfad bleibt hier.
+    # DIE MAPPE, DIE VORHER OFFEN WAR (A1423): nur ihr Name, der Satz sagt, wie man sie öffnet.
     if ergebnis.get("vorher"):
-        ende.update(vorher=ergebnis["vorher"].name, vorher_pfad=str(ergebnis["vorher"]))
+        ende["vorher"] = ergebnis["vorher"].name
     mappe = ergebnis.get("mappe")
     if ergebnis["stand"] == "geladen" and mappe:
         ende["mappe"] = Path(mappe).name

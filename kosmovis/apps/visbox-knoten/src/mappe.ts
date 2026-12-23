@@ -51,9 +51,8 @@ import {
   setzeModellLadeZustand,
   type ModellLadeWirt,
   type ModellLadeZustand,
-  zurueckZurMappe,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
-import { sichereJetzt } from './graph-sichern';
+import { graphUngelesen } from './graph-sichern';
 import {
   registriereHeimStandpunkte,
   registriereStandpunkteNachgezogen,
@@ -490,7 +489,7 @@ let zuSchliessen: string[] = [];
 let schliesser: ReturnType<typeof setInterval> | undefined;
 
 /** Schliesst die Karten der alten Sätze über ihren ✕-Knopf (wie `graph-sichern.ts`, von aussen geht es nur so). */
-function schliesseAlte(): void {
+function schliesseAlte(sofort = false): void {
   const verdeckt = document.querySelector('[data-testid="meldung-stapel-hinweis"]') !== null;
   zuSchliessen = zuSchliessen.filter((satz) => {
     const karten = Array.from(document.querySelectorAll('[data-testid="meldung-fehler"], [data-testid="meldung-info"]')).filter(
@@ -501,7 +500,7 @@ function schliesseAlte(): void {
       karten[0]?.querySelector<HTMLButtonElement>('.k-meldung-schliessen')?.click();
       return false;
     }
-    return verdeckt;
+    return verdeckt || sofort; // eben erst gezeigt, ist die Karte noch nicht da: gleich noch einmal
   });
   if (zuSchliessen.length === 0) {
     clearInterval(schliesser);
@@ -514,8 +513,8 @@ function raeumeSatzUnten(): void {
   if (satzUnten === null || typeof document === 'undefined') return;
   zuSchliessen.push(satzUnten);
   satzUnten = null;
-  schliesser ??= setInterval(schliesseAlte, 500);
-  schliesseAlte();
+  schliesser ??= setInterval(() => schliesseAlte(), 500);
+  schliesseAlte(true);
 }
 
 /**
@@ -524,26 +523,25 @@ function raeumeSatzUnten(): void {
  * ein neuer Versuch beginnt.
  *
  * A1423: Ebenso, wenn das Modell jetzt in einer anderen Mappe liegt als der offenen. Die Knotenansicht
- * öffnet so klein, dass den Satz im Knoten niemand liest; der Knopf zurück steht darum auch hier.
+ * öffnet so klein, dass den Satz im Knoten niemand liest.
  */
-async function mitSatzUnten<Z extends ModellLadeZustand | null>(laden: () => Promise<Z>): Promise<Z> {
-  const zeige = (satz: string, zurueck?: { mappe: string }) => {
+async function mitSatzUnten<Z extends ModellLadeZustand | null>(laden: (zeige: (satz: string, ton?: 'info' | 'fehler') => void) => Promise<Z>): Promise<Z> {
+  const zeige = (satz: string, ton: 'info' | 'fehler' = 'fehler') => {
     if (satz === satzUnten) return; // `verfolge` hat ihn in diesem Versuch schon gezeigt
+    if (satzUnten !== null) raeumeSatzUnten();
     satzUnten = satz;
     meldeUnten(satz, {
-      ton: zurueck ? 'info' : 'fehler',
+      ton,
       dauerMs: BLEIBT_STEHEN_MS,
-      ...(zurueck
-        ? { aktion: { label: `Zurück zu «${zurueck.mappe}»`, testid: 'modell-zurueck-unten', run: () => void zurueckZurMappe() } }
-        : {}),
     });
   };
   raeumeSatzUnten();
   try {
-    const ende = await laden();
+    const ende = await laden(zeige);
     // Eine Rückfrage (A1339) ist kein Fehlschlag: Sie steht mit ihren Knöpfen im Knoten.
     if (ende?.stand === 'fehler' && !ende.frage) zeige(ende.satz);
-    if (ende?.stand === 'geladen' && ende.zurueck && ende.satz) zeige(ende.satz, ende.zurueck);
+    if (ende?.stand === 'geladen' && ende.vorher && ende.satz) zeige(ende.satz, 'info');
+    if (satzUnten?.endsWith(SATZ_NICHTS_EINTIPPEN)) raeumeSatzUnten(); // kein anderer Satz hat ihn abgelöst
     return ende;
   } catch (fehler) {
     zeige(fehler instanceof Error ? fehler.message : String(fehler)); // derselbe Satz wie im Knoten
@@ -571,7 +569,7 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
       if (!antwort.ok) return { stand: 'fehler', datei: datei.name, satz: await fehlerSatz(antwort) };
       const begonnen = ((await antwort.json()) as LadeSicht).laden;
       if (!begonnen) return { stand: 'fehler', datei: datei.name, satz: 'Der Heim-PC hat das Laden nicht begonnen.' };
-      return verfolge(begonnen, melde);
+      return verfolge(begonnen, melde, !offeneMappe); // sonst fragt der Heim-PC vor einem Wechsel
     }),
     // A1339: Nur die Kennung der gezeigten Frage macht aus einem Klick eine Antwort. Kommt keine
     // Antwort zurück, bleibt die Frage stehen; der Heim-PC nimmt jede Kennung nur einmal an.
@@ -584,42 +582,41 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
       }
       if (!antwort.ok) return { stand: 'fehler', datei: frage.datei, satz: await fehlerSatz(antwort) };
       const begonnen = ((await antwort.json()) as LadeSicht).laden;
-      if (begonnen) return verfolge(begonnen, melde);
+      if (begonnen) return verfolge(begonnen, melde, wahl !== 'neue_fassung');
       // «Nichts ändern»: zurück zum Modell der Mappe, auch wenn sie erst nach der Wahl fertig geladen war.
       return offeneAntwort ? zustandAusMappe(offeneAntwort) : null;
-    }),
-    // A1423: Der Heim-PC öffnet die bisherige Mappe wieder, dann wie nach jedem Mappenwechsel.
-    zurueck: (kennung) => mitSatzUnten(async (): Promise<ModellLadeZustand> => {
-      await sichereJetzt(); // gesichert wird sonst erst eine Sekunde nach der Änderung
-      const antwort = await fetch(`./modell-laden?zurueck=${encodeURIComponent(kennung)}`, { method: 'POST' });
-      if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
-      if (location.search) history.replaceState(null, '', location.pathname);
-      // Am Heim-PC ist jetzt die bisherige offen. Lässt sie sich nicht lesen, darf hier nicht weiter die
-      // andere stehen.
-      offeneMappe = null;
-      offeneAntwort = null;
-      const gelesen = await ladeMappe().then(() => offeneMappeAntwort(), () => null);
-      if (!gelesen) {
-        return { stand: 'fehler', datei: '', satz: 'Die bisherige Mappe ist wieder offen, liess sich hier aber nicht laden. Lade die Seite neu.' };
-      }
-      if (beiAndererMappe) await beiAndererMappe();
-      return zustandAusMappe(gelesen);
     }),
   };
 }
 
-/** Fragt nach, bis das Laden nicht mehr läuft, und lädt dann die (neue) Mappe. */
+const SATZ_VORHER_UNGELESEN =
+  'Der Graph der bisherigen Mappe liess sich hier nicht lesen. Er ist unverändert; was du seither gemacht hast, ist nicht gesichert.';
+
+/** A1494: Beim Wechsel in eine andere Mappe geht verloren, was in der letzten Sekunde davor getippt wurde. */
+export const SATZ_NICHTS_EINTIPPEN = 'Bitte jetzt nichts eintippen, die Ansicht wechselt gleich.';
+
+/**
+ * Fragt nach, bis das Laden nicht mehr läuft, und lädt dann die (neue) Mappe. `wechselt: false` heisst,
+ * das Modell kommt sicher in die offene Mappe (A1494).
+ */
 export async function verfolge(
   stand: LadeStand,
   melde: (z: ModellLadeZustand) => void,
+  wechselt = true,
 ): Promise<ModellLadeZustand> {
-  return mitSatzUnten(async () => {
+  return mitSatzUnten(async (zeige) => {
+    // Im Knoten liest es in der kleinen Ansicht niemand, darum steht es auch unten.
+    const warne = (l: LadeStand): void => {
+      melde({ stand: 'laeuft', datei: l.datei, satz: `${SATZ_NICHTS_EINTIPPEN} ${l.stand === 'laeuft' ? laeuftSatz(l) : 'Das Modell wird geholt.'}` });
+      zeige(`«${l.datei}» wird geladen. ${SATZ_NICHTS_EINTIPPEN}`, 'info');
+    };
     const ende = Date.now() + NACHFRAGE_HOECHSTENS_MS;
     let jetzt: LadeStand = stand;
     let rueckfrage: LadeSicht['rueckfrage'] = null;
     let fehlversuche = 0;
     while (jetzt.stand === 'laeuft') {
-      melde({ stand: 'laeuft', datei: jetzt.datei, satz: laeuftSatz(jetzt) });
+      if (wechselt && !jetzt.am_mac) warne(jetzt);
+      else melde({ stand: 'laeuft', datei: jetzt.datei, satz: laeuftSatz(jetzt) });
       if (Date.now() > ende) {
         return { stand: 'fehler', datei: jetzt.datei, satz: 'Der Heim-PC meldet seit einer halben Stunde nichts Neues. Die Visbox-Seite zeigt, ob die Mappe angekommen ist.' };
       }
@@ -671,6 +668,8 @@ export async function verfolge(
     // Adresse zeigte weiter auf die alte — er faellt weg, dann laedt `ladeMappe` die neue.
     if (location.search) history.replaceState(null, '', location.pathname);
     const vorher = offeneMappe;
+    const ungelesen = !amMac && Boolean(jetzt.vorher) && graphUngelesen();
+    if (!amMac && (jetzt.vorher || !vorher)) warne(jetzt);
     await ladeMappe();
     // Generalprobe 327 (S2): eine ANDERE Mappe bringt ihren Graph mit (oder den fertigen Anfang) —
     // eine neue Fassung in derselben Mappe behält den Graph, an dem gerade gearbeitet wird.
@@ -684,8 +683,8 @@ export async function verfolge(
       herkunft: jetzt.herkunft ?? 'glb',
       mappe: jetzt.mappe ?? '',
       ...(jetzt.fassung ? { fassung: jetzt.fassung } : {}),
-      satz: jetzt.satz,
-      ...(jetzt.vorher ? { zurueck: { kennung: jetzt.kennung, mappe: jetzt.vorher } } : {}),
+      satz: ungelesen ? `${jetzt.satz} ${SATZ_VORHER_UNGELESEN}` : jetzt.satz,
+      ...(jetzt.vorher ? { vorher: jetzt.vorher } : {}),
     };
   });
 }
