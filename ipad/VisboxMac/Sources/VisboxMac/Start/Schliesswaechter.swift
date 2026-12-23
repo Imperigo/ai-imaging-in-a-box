@@ -42,10 +42,10 @@ final class Schliesswaechter {
             MainActor.assumeIsolated { entscheide(.unklar) }
         }
         RunLoop.main.add(frist, forMode: .common)
-        seite.evaluateJavaScript(Schliessfrage.skript) { antwort, _ in
+        seite.callAsyncJavaScript(Schliessfrage.skript, arguments: [:], in: nil, in: .page) { ergebnis in
             MainActor.assumeIsolated {
                 frist.invalidate()
-                entscheide(Schliessfrage.auskunft(antwort))
+                entscheide(Schliessfrage.auskunft(try? ergebnis.get()))
             }
         }
     }
