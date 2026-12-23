@@ -102,6 +102,72 @@ final class LotStandTests: XCTestCase {
         XCTAssertEqual(g.beitraege.last?.zeile, "Nichts geändert · Vorschlag verworfen")
     }
 
+    private func karte(_ kennung: String) -> Kikarte {
+        Kikarte(kennung: kennung, werkzeug: "vis_nodeSchieben", art: .aendern, urheber: .assistent,
+                zusammenfassung: "Kamera tiefer")
+    }
+
+    /// Beim Beenden gehen auch laengst entschiedene Karten noch einmal durch `entferne`.
+    func testEinGemeldeterEntscheidBleibt() throws {
+        var karten = Kileistenstand()
+        karten.nimm(.karte(karte("A-1")))
+        karten.nimm(.entschieden(kennung: "A-1", angewendet: true, ergebnis: Mcpergebnis(text: "ANGEWENDET")))
+        karten.entferne("A-1")
+        var g = try gespraech(try json(#"{"satz":"Vorschlag liegt bereit","fest":"","karten":["A-1"]}"#))
+        g.fuehreNach(karten)
+        XCTAssertEqual(g.beitraege.last?.zeile, "Angewendet: Kamera tiefer")
+    }
+
+    func testNachEinemMappenwechselLiegtHierNichtsBereit() throws {
+        let haus = Kartenmappe(schluessel: "haus", name: "Haus"), hof = Kartenmappe(schluessel: "hof", name: "Hof")
+        var karten = Kileistenstand()
+        var ablage = Kartenablage()
+        func offen(_ m: Kartenmappe) {
+            karten.mappeOffen(hier: ablage.eintraege.filter { $0.mappe == m }.map(\.karte.kennung))
+        }
+        karten.nimm(.karte(karte("A-1")))
+        ablage.lege(karte("A-1"), mappe: haus)
+        var g = try gespraech(try json(#"{"satz":"Vorschlag liegt bereit","fest":"","karten":["A-1"]}"#))
+        offen(haus)
+        g.fuehreNach(karten)
+        XCTAssertEqual(g.beitraege.last?.zeile, "Vorschlag liegt bereit", "neu geladen, dieselbe Mappe")
+        offen(hof)
+        g.fuehreNach(karten)
+        XCTAssertEqual(g.beitraege.last?.zeile, "Nichts geändert · Vorschlag verworfen")
+        XCTAssertEqual(karten.karten.map(\.kennung), ["A-1"], "die Karte selbst bleibt")
+        // Eine Karte der neuen Mappe liegt bereit.
+        karten.nimm(.karte(karte("A-2")))
+        ablage.lege(karte("A-2"), mappe: hof)
+        XCTAssertNil(karten.ausgang("A-2"))
+        // Zurueck in ihrer Mappe liegt die erste wieder bereit.
+        offen(haus)
+        g.fuehreNach(karten)
+        XCTAssertEqual(g.beitraege.last?.zeile, "Vorschlag liegt bereit")
+        XCTAssertEqual(karten.ausgang("A-2"), .verworfen)
+        // Dort abgelehnt bleibt abgelehnt.
+        karten.nimm(.entschieden(kennung: "A-1", angewendet: false, ergebnis: Kartenablage.abgelehnt))
+        offen(hof)
+        g.fuehreNach(karten)
+        XCTAssertEqual(g.beitraege.last?.zeile, "Nichts geändert · Vorschlag abgelehnt")
+        // Legt die offene Mappe eine Karte mit einer schon bekannten Kennung, liegt sie bereit.
+        karten.nimm(.karte(karte("A-1")))
+        karten.mappeOffen(hier: [])
+        XCTAssertEqual(karten.ausgang("A-1"), .verworfen)
+        karten.nimm(.karte(karte("A-1")))
+        XCTAssertNil(karten.ausgang("A-1"))
+    }
+
+    /// Was der Heim-PC an diesen Saetzen erkennt (`tests/test_a1635_werkzeuge_am_mac.py`).
+    func testDieSaetzeVonLaufAbbrechen() throws {
+        func satz(_ stand: String) -> String {
+            Macwerkzeuge.abbrechenErgebnis(status: 200, daten: Data(#"{"status":"\#(stand)"}"#.utf8), jobId: "j-1").text
+        }
+        XCTAssertTrue(satz("cancelled").hasPrefix("Lauf j-1 abgebrochen "))
+        XCTAssertTrue(satz("done").hasPrefix("Lauf j-1 war schon beendet (done)"))
+        XCTAssertTrue(Macwerkzeuge.ohneHeim.text.hasSuffix("Nichts wurde ausgeführt."))
+        XCTAssertTrue(Macwerkzeuge.ungueltig("jobId").text.hasSuffix("nichts wurde ausgeführt."))
+    }
+
     func testDieZeileGehtNichtAnDasModell() throws {
         var g = try gespraech(try json(#"{"satz":"Nichts geändert","fest":"","karten":[]}"#))
         let bitte = try XCTUnwrap(g.sende("Und jetzt?"))
@@ -120,5 +186,6 @@ final class LotStandTests: XCTestCase {
         let zentrale = try String(contentsOf: datei.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Claude/Kizentrale.swift"), encoding: .utf8)
         XCTAssertTrue(zentrale.contains("stand.nimm(.entschieden(kennung: kennung, angewendet: false, ergebnis: antwort))"))
+        XCTAssertTrue(zentrale.contains("stand.mappeOffen(hier: ablage.eintraege.filter { $0.mappe == mappe }"))
     }
 }

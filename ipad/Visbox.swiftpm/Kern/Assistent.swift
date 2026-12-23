@@ -89,7 +89,7 @@ public struct Antwortstand: Codable, Equatable, Sendable {
     public static let nichts = "Nichts geändert"
     /// Womit der Satz des Heim-PC beginnt. Einen anderen kennt diese App nicht: Dann steht **keine**
     /// Zeile statt einer Vermutung.
-    static let bekannt = [nichts, "Angewendet: ", "Vorschlag liegt bereit", "Stand unklar, "]
+    static let bekannt = [nichts, "Angewendet: ", "Vorschlag liegt bereit", "Lauf abgebrochen", "Stand unklar, "]
 
     public let satz: String
     /// Was unabhaengig von den Karten feststeht («Angewendet: …»), sonst leer.
@@ -115,9 +115,9 @@ public struct Antwortstand: Codable, Equatable, Sendable {
 
     /// Die Zeile jetzt: der Satz des Heim-PC, solange alle Karten liegen, danach, was aus ihnen wurde.
     func zeile(karten lage: Kileistenstand) -> String {
-        func mit(_ e: Kartenausgang) -> [String] { karten.filter { lage.entscheide[$0] == e } }
+        func mit(_ e: Kartenausgang) -> [String] { karten.filter { lage.ausgang($0) == e } }
         func wort(_ n: Int, _ einer: String, _ mehrere: String) -> String { n == 1 ? einer : "\(n) \(mehrere)" }
-        let offen = karten.filter { lage.entscheide[$0] == nil }.count
+        let offen = karten.filter { lage.ausgang($0) == nil }.count
         guard offen < karten.count else { return satz }
         var teile = fest.isEmpty ? [] : [fest]
         let angewendet = mit(.angewendet)

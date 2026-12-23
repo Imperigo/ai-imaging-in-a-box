@@ -41,6 +41,8 @@ const FAELLE: [string, string, Tat[]][] = [
   ['eine von zweien', '', ['ja', 'offen']],
   ['von allem', 'Angewendet: Kamera gesetzt', ['ja', 'nein', 'verworfen', 'überholt']],
   ['eine abgelehnt, zwei liegen', '', ['nein', 'offen', 'offen']],
+  ['Lauf abgebrochen', 'Lauf abgebrochen', []],
+  ['Lauf abgebrochen und angewendet', 'Lauf abgebrochen', ['ja']],
   ['unklar und abgelehnt', 'Stand unklar, bitte im Graphen nachsehen', ['nein']],
 ];
 const DATEI = resolve(__dirname, 'fixtures/a1635-stand.json');
@@ -157,8 +159,8 @@ describe('A1635: die Zeile unter der Antwort in der Mac-App', () => {
 
   it('kennt jeden Satz, den der Heim-PC bilden kann', () => {
     const kern = readFileSync(resolve(__dirname, '../../../../src/aiimaging/assistent.py'), 'utf-8');
-    const saetze = [...kern.matchAll(/^STAND_(NICHTS|KARTE|ANGEWENDET|UNKLAR) = "(.+)"$/gm)].map((m) => m[2]!);
-    expect(saetze).toHaveLength(4);
+    const saetze = [...kern.matchAll(/^STAND_(NICHTS|KARTE|ANGEWENDET|ABGEBROCHEN|UNKLAR) = "(.+)"$/gm)].map((m) => m[2]!);
+    expect(saetze).toHaveLength(5);
     zeichne();
     for (const satz of [...saetze, '12 Vorschläge liegen bereit']) {
       act(() => wirt().lage(lage({ von: 'assistent', text: 'Erledigt.', stand: satz })));

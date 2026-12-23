@@ -176,7 +176,7 @@ const ARBEITEN: readonly Rechenarbeit[] = ['blenderRender', 'bildmodell', 'bedie
 const ORTE: readonly Rechnerort[] = ['heimPC', 'diesesGeraet'];
 
 /** Womit eine Zeile unter der Antwort beginnt (A1635): `STAND_…` in `assistent.py`, nachgeführt vom Kern der App. */
-const STANDZEILE = /^(?:Nichts geändert|Angewendet: |Vorschlag liegt bereit|\d+ Vorschläge liegen bereit|Stand unklar, )/;
+const STANDZEILE = /^(?:Nichts geändert|Angewendet: |Vorschlag liegt bereit|\d+ Vorschläge liegen bereit|Lauf abgebrochen|Stand unklar, )/;
 /** Die Zeile der App in der Form, die `statuszeileVon` liest; eine unbekannte steht nicht da. */
 const liesZeile = (x: unknown): object =>
   typeof x === 'string' && STANDZEILE.test(x) ? { stand: { satz: x, fest: '', karten: [] } } : {};

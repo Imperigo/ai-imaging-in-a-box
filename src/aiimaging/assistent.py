@@ -2741,6 +2741,11 @@ STAND_ANGEWENDET = "Angewendet: "
 STAND_TEILWEISE = "ein Teil eines Schritts, dann brach er ab"
 #: Ein Ergebnis, das dieser Kern nicht kennt, ist kein Beleg für «nichts».
 STAND_UNKLAR = "Stand unklar, bitte im Graphen nachsehen"
+STAND_ABGEBROCHEN = "Lauf abgebrochen"
+#: Die Werkzeuge, die nur die Mac-App hat (``Macwerkzeuge.alle`` in ``Kibedienung.swift``). Kommt dort eines
+#: dazu, gehört es in eine der beiden Listen, sonst steht unter jeder Antwort damit «Stand unklar».
+STAND_LESEN_AM_MAC = frozenset({"mappe_lesen", "skizzen_lesen", "bild_ansehen"})
+STAND_ANHALTEN_AM_MAC = frozenset({"lauf_abbrechen"})
 #: So viele angewendete Schritte nennt die Zeile, so lang darf jeder sein.
 STAND_SCHRITTE, STAND_ZEICHEN = 3, 120
 #: Die Ergebnisse der Knotenansicht (``ki-werkzeuge.ts``, ``schrittErgebnis``), nur an ihrem Anfang gelesen.
@@ -2748,6 +2753,9 @@ _STAND_KARTE = re.compile(r"\s*VORSCHLAG\s+([A-Za-z]+-\d+) liegt als Karte")
 _STAND_GETAN = re.compile(r"\s*ANGEWENDET\b[^:]*:\s*(.*?)(?:\s+—\s+(?:NEUE |betroffene Kennungen).*)?\s*", re.S)
 _STAND_TEIL = re.compile(r"\s*FEHLGESCHLAGEN\b.*\bteilweise angewendet\b", re.S)
 _STAND_NICHTS = re.compile(r"\s*(?:FEHLER|FEHLGESCHLAGEN|VERWEIGERT|OHNE ÄNDERUNG|ABGELEHNT|VERWORFEN)\b")
+#: ``Macwerkzeuge.abbrechenErgebnis``: nur der erste Satz sagt, dass der Lauf wirklich abgebrochen ist.
+_STAND_ABGEBROCHEN = re.compile(r"\s*Lauf \S+ abgebrochen\b")
+_STAND_NICHT_ABGEBROCHEN = re.compile(r"\s*Lauf \S+ war schon beendet\b|.*\bnichts wurde ausgeführt\.\s*$", re.S | re.I)
 
 
 def stand_der_antwort(schritte) -> dict:
@@ -2761,10 +2769,16 @@ def stand_der_antwort(schritte) -> dict:
     """
     karten: list[str] = []
     getan: list[str] = []
-    unklar = False
+    abgebrochen = unklar = False
     for sch in schritte:
         ergebnis = sch["ergebnis"]
-        if sch["werkzeug"] in _NUR_LESEN or _STAND_NICHTS.match(ergebnis) and not _STAND_TEIL.match(ergebnis):
+        if sch["werkzeug"] in STAND_ANHALTEN_AM_MAC:
+            if _STAND_ABGEBROCHEN.match(ergebnis):
+                abgebrochen = True
+            elif not _STAND_NICHT_ABGEBROCHEN.match(ergebnis):
+                unklar = True
+            continue
+        if sch["werkzeug"] in _NUR_LESEN | STAND_LESEN_AM_MAC or _STAND_NICHTS.match(ergebnis) and not _STAND_TEIL.match(ergebnis):
             continue
         if karte := _STAND_KARTE.match(ergebnis):
             karten.append(karte.group(1))
@@ -2781,6 +2795,8 @@ def stand_der_antwort(schritte) -> dict:
         mehr = len(getan) - STAND_SCHRITTE
         fest.append(STAND_ANGEWENDET + " · ".join(getan[:STAND_SCHRITTE])
                     + (f" · und {mehr} weitere" if mehr > 0 else ""))
+    if abgebrochen:
+        fest.append(STAND_ABGEBROCHEN)
     if unklar:
         fest.append(STAND_UNKLAR)
     liegt = [] if not karten else [STAND_KARTE if len(karten) == 1 else f"{len(karten)} Vorschläge liegen bereit"]
