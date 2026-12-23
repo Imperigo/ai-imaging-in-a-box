@@ -210,16 +210,42 @@ DATEIEN = (
     Datei('material', 'Wood090A_2K-JPG.zip', 'https://ambientcg.com/get?file=Wood090A_2K-JPG.zip', '4e12abb55ef36843ace29ae0211f2c90b49625cdbf6e2f43210b226bde2dc205', 'dreischichtplatte', 16878767),
 )
 
+#: Je Paket zuerst die Wheels für Linux x86_64, danach die für macOS arm64, beide nach Python-Fassung (3.11, 3.12, …); welches
+#: wozu gehört, steht in ``tests/test_a1582_python_fassungen.py``. shapely gibt es schon für 3.15, die übrigen nicht (A1582).
 IFC_ANFORDERUNGEN = """\
 ifcopenshell==0.8.5 \
     --hash=sha256:612e955ab0975bbc4134fe26c4c36d71a12525fd5c4b391573e6df3cd81713ec \
-    --hash=sha256:dd154b121815e25bc4890f030bf2bdd8d99b059448e0d1205ac81388a3d321f4
+    --hash=sha256:dd154b121815e25bc4890f030bf2bdd8d99b059448e0d1205ac81388a3d321f4 \
+    --hash=sha256:c03c47abbfd0afddcbc91b510d984d7c017a222877460da5e0a6496d89f185e4 \
+    --hash=sha256:15b488347efce0d7f5ab5b6d5561cf30428353b6ee8c7c8a53724f4b10ad4ac6 \
+    --hash=sha256:7dba9a0348600bd59ceb9222333e493b9b1c49fc69251a73bc707e77a445007d \
+    --hash=sha256:89e60dbe8ea7014174ab332b6caad25465c446c118a896435f594ab24602a10a \
+    --hash=sha256:9444ed9b924eaa76037653c56261098846bffa2f4732eefa8b83687163addecd \
+    --hash=sha256:8cf1f7fd49367aeba75eb56682f1454b2f353a979c6111a165bc05bc62148600
 shapely==2.2.0 \
     --hash=sha256:5d61088e2ef71dafad0dd4fae8a521cc1f20da4a89d3096bab5b3260b39b3052 \
-    --hash=sha256:650a5f4d8a8e3c96982079d8c99b6ddbe6602bbd1e34c75c2b95dbc0d28ac997
+    --hash=sha256:650a5f4d8a8e3c96982079d8c99b6ddbe6602bbd1e34c75c2b95dbc0d28ac997 \
+    --hash=sha256:f340e7f99aaee3df5acd6b247cddf723051a7c93d1e1ef09025b80d84e4c0ded \
+    --hash=sha256:74f4313af38d6e49ea83532d6cedfb4fe5e6c5485d7c40202bd61b19d6ff09bf \
+    --hash=sha256:fdb599ec540cea5b635ac47bf24fca4cdfd1c39730ffc0b6cf0d2666b0dd9a33 \
+    --hash=sha256:7c0b262116bb75b86751440b42e19673911bc0a8f0d5ce723ce294c3d6e4d5c0 \
+    --hash=sha256:c36ccbff5c3374c349c370bfdac22c7676b268b4a707c98e9031f498965aa02d \
+    --hash=sha256:d75957716368f919c63016dae1977a0d007e15f06861cd178701edb91b08d2b0 \
+    --hash=sha256:0a63e6b68ec785ef3aae3935c4aa9fb8edccced94e23c79d5d85276442c60859 \
+    --hash=sha256:556f20346a7d96fefbb71b74640d84ca14041703d60f0d2ff47b29d9b3e0093d
 numpy==2.4.6 \
     --hash=sha256:89cd468399cfd2504718f0ba50e410dca55a170b61a02ad92bb18c8a65186e93 \
-    --hash=sha256:90f9849678c75fe7afa2d348ac842c168b0a4d3d61919687216dfc547976d853
+    --hash=sha256:90f9849678c75fe7afa2d348ac842c168b0a4d3d61919687216dfc547976d853 \
+    --hash=sha256:a7830bab239b79cda9c08c2da014761cafb48da6150e1da17ac06283f43b6089 \
+    --hash=sha256:a2c306dea656c12c68f51f4cea133cbe78ca7435eb28c735eac1d3ebe73be6e8 \
+    --hash=sha256:110f8b71aacb688ec69062bb7f6938a0f8acb01b7c1c4beb453c65b6d234584d \
+    --hash=sha256:4cfe66903cc32a9921a6733d96b19bb6abf310397581bbad89c228f5abaf0ee8 \
+    --hash=sha256:ebfb099f8dcf083deef3ac1ca4c1503f387cf76296fcb3816b66f5ecb5f54fdb \
+    --hash=sha256:3213d622a0283a39a93d188f3cf72b26862df52fbb4ca3697f51705016523d41 \
+    --hash=sha256:bf162abab1c1a736333192707cef898e735a5ca00f38f27eeedf44b39d9e85eb \
+    --hash=sha256:043191bfa8eab18c776647b62723ac9dddece59743b13f49b2016094129c2b3f \
+    --hash=sha256:38efbc8de75c7a0fc1ac190162d892787f3f47b57cc291231aafee36b80982b7 \
+    --hash=sha256:d581b735e177fdcdce6fed8e7e8880a3fb6ee4e3653a3ac6af01c6f4c03effc5
 isodate==0.7.2 \
     --hash=sha256:28009937d8031054830160fce6d409ed342816b543597cece116d966c6d99e15
 python-dateutil==4.0.0 \
@@ -246,6 +272,14 @@ rhino3dm==9.2.0 \
 #: Ausgang 0, wenn eines der zwei Wheels zu diesem Python passt; das zweite passt nicht zur Bauart ohne GIL.
 RHINO_PYTHON = ("import sys, sysconfig; sys.exit(not (sys.implementation.name == 'cpython' and sys.version_info >= (3, 11) "
                 "and not sysconfig.get_config_var('Py_GIL_DISABLED')))")
+
+
+#: Die Python-Fassungen, für die es jedes Paket aus ``IFC_ANFORDERUNGEN`` als fertiges Wheel gibt (A1582).
+IFC_FASSUNGEN = ("3.11", "3.12", "3.13", "3.14")
+#: Gibt nichts aus, wenn die Wheels zu diesem Python passen, sonst seinen Namen («Python 3.15», «Python 3.14 ohne GIL»).
+IFC_PYTHON = ("import sys, sysconfig; n = sys.implementation.name; f = '%d.%d' % sys.version_info[:2]; "
+              "o = bool(sysconfig.get_config_var('Py_GIL_DISABLED')); print('' if n == 'cpython' and not o and f in "
+              f"{IFC_FASSUNGEN} else {{'cpython': 'Python', 'pypy': 'PyPy'}}.get(n, n) + ' ' + f + ' ohne GIL' * o)")
 
 
 class Fehler(Exception):
@@ -1097,7 +1131,7 @@ IFC_EIGENES = (("ifc-venv", re.compile(r"bin|include|lib|lib64|share|pyvenv\.cfg
 def _ifc_eigen(roh: Path, eben: bool = False) -> str | None:
     """Das Kennzeichen von Visbox in ``roh``; ``None``, wenn dort etwas liegt, das nicht nachweislich von ihr stammt (A1518).
 
-    Geprüft wird wie beim Rhino-Leser (:func:`_bau_eigen`, A1465), dazu ``bin``, ``include`` und ``share``. Leer ist das
+    Geprüft wird wie beim Rhino-Leser (A1465), dazu ``bin``, ``include`` und ``share``. Leer ist das
     Kennzeichen nur, wenn der Lauf genau beim Schreiben endete; dann liegt sonst nichts da. ``eben``: Dieser Lauf hat
     die Umgebung selbst angelegt, darin ist nichts zu prüfen, nur daneben."""
     def lies(p: Path) -> str:
@@ -1176,6 +1210,38 @@ def ifc_aufraeumen(ordner: Path) -> str:
     return f"{satz} Der Ordner ist {ordner}."
 
 
+def _python_urteil(lauf: Lauf, python: str, vor: str = "") -> str | None:
+    """Was ``IFC_PYTHON`` zu ``python`` sagt; ``None``, wenn es nicht läuft."""
+    try:
+        r = lauf.ausfuehren([python, "-I", "-c", vor + IFC_PYTHON], capture_output=True, text=True, env=_sauber_env(),
+                            timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def ifc_python_fehlt(lauf: Lauf) -> tuple[str, str]:
+    """Passt kein fertiges Wheel zu dem Python, mit dem Visbox läuft: der Grund und der nächste Schritt, sonst zweimal
+    nichts (A1582). Ohne Netz. Läuft das Python gar nicht, sagt das erst das Anlegen der Umgebung."""
+    hier = _python_urteil(lauf, lauf.python)
+    if not hier:
+        return "", ""
+    # Zuerst die Fassungen, die auch ``install-linux.sh`` nimmt; ``ensurepip`` fehlt, wo das Paket python3.x-venv fehlt.
+    skript = ("3.12", "3.11")
+    pfad = f"/usr/local/bin:/usr/bin:/bin:{Path.home() / '.local' / 'bin'}"
+    bereit = next((f for f in (*skript, *(x for x in reversed(IFC_FASSUNGEN) if x not in skript))
+                   if (p := shutil.which(f"python{f}", path=pfad)) and _python_urteil(lauf, p, "import ensurepip, venv; ") == ""), "")
+    if bereit in skript:
+        schritt = f"Python {bereit} ist auf diesem Rechner schon da; Visbox damit neu einrichten («./install-linux.sh --python python{bereit}»)"
+    elif bereit:
+        schritt = f"Python {bereit} ist auf diesem Rechner schon da; Visbox in einer neuen Umgebung mit «python{bereit}» einrichten"
+    else:
+        schritt = "Python 3.12 installieren und Visbox damit neu einrichten («./install-linux.sh --python <Pfad>»)"
+    bauart = "" if hier.startswith("Python ") and "GIL" not in hier else " in der üblichen Bauart (CPython mit GIL)"
+    return (f"sie braucht Python {IFC_FASSUNGEN[0]} bis {IFC_FASSUNGEN[-1]}{bauart}, und Visbox läuft hier mit {hier}", f"Nächster Schritt: {schritt}, danach «visbox --nur-bausteine». Bis dahin lädt Visbox keine "
+                                "IFC-Dateien, alles andere geht.")
+
+
 def hole_ifc(lauf: Lauf) -> None:
     """Die IFC-Umgebung ``ifc-venv``. Hierher führt nur, was ``da`` als unbrauchbar kennt; sie entsteht darum immer
     neu (A1406), denn pip hielte ein Paket mit gelöschten Dateien für eingerichtet. Sie entsteht nebenan und kommt
@@ -1194,6 +1260,8 @@ def hole_ifc(lauf: Lauf) -> None:
         sperre = halt.enter_context(_ifc_sperre(lauf.ordner))
         if sperre and da(lauf, "ifc"):   # ein anderer Lauf war eben fertig
             return
+        if (python := ifc_python_fehlt(lauf))[0]:
+            raise Fehler(*python)
         roh = Path(tempfile.mkdtemp(prefix=".entpackt-", dir=lauf.ordner))
         neu = roh / "ifc-venv"
         py = neu / "bin" / "python"
@@ -1794,10 +1862,13 @@ def hole_rhino(lauf: Lauf) -> None:
 
 
 def fehlt(lauf: Lauf) -> dict[str, tuple[int, int]]:
-    """Was ein Lauf jetzt holt (A1341): ``{baustein: (dateien, bytes)}``, nur für unvollständige Bausteine."""
+    """Was ein Lauf jetzt holt (A1341): ``{baustein: (dateien, bytes)}``, nur für unvollständige Bausteine. Eine
+    IFC-Umgebung, zu der das Python nicht passt, holt er nicht (A1582)."""
     offen: dict[str, tuple[int, int]] = {}
     for k in GEHOLT:
         if da(lauf, k):
+            continue
+        if k == "ifc" and ifc_python_fehlt(lauf)[0]:
             continue
         if k in ("ifc", "rhino"):
             offen[k] = (0, IFC_GROESSE if k == "ifc" else RHINO_GROESSE)
@@ -1872,6 +1943,8 @@ def zeigen(lauf: Lauf) -> int:
             bericht(k, "vorhanden", f"{b.name} {b.fassung}")
         elif k == "rhino" and (wechsel := leser_wechsel(lauf)):
             bericht(k, "verlangt", f"{wechsel} Das geschieht erst mit «visbox --nur-bausteine».")
+        elif k == "ifc" and (python := ifc_python_fehlt(lauf))[0]:
+            bericht(k, "verlangt", f"{b.name} fehlt: {python[0]}. {python[1]}")
         elif b.zustand == "geholt":
             bericht(k, "verlangt", f"{b.name} fehlt noch. Mit «visbox --nur-bausteine» holt Visbox "
                                    f"es von {b.bezug} ({b.fassung}, {b.lizenz}).")
@@ -2023,6 +2096,9 @@ def holen(lauf: Lauf, *, fragen: bool = False) -> int:
         if satz := aufraeumen(lauf.ordner):
             print(satz, flush=True)
     offen = fehlt(lauf)
+    python = ("", "") if "ifc" not in GEHOLT or "ifc" in offen or da(lauf, "ifc") else ifc_python_fehlt(lauf)
+    if python[0]:   # vor dem ersten Abruf und vor der Frage (A1582)
+        print(f"Die IFC-Umgebung lässt sich hier nicht einrichten, denn {python[0]}. Dafür wird nichts geladen. {python[1]}", flush=True)
     if "blender" in offen and shutil.disk_usage(d).free < MIN_FREI:   # wer nur Kleines holt, braucht keine 2 GB
         raise Abgewiesen(f"in {lauf.ordner} ist weniger als 2 GB frei; Blender und die übrigen Bausteine "
                          "brauchen zusammen rund 2 GB. Nächster Schritt: Platz schaffen und "
@@ -2049,7 +2125,8 @@ def holen(lauf: Lauf, *, fragen: bool = False) -> int:
         if not fragen:
             print(angaben(lauf, offen), flush=True)
     else:
-        print("Alle Bausteine sind da, es wird nichts geholt.", flush=True)
+        print("Alle anderen Bausteine sind da, es wird nichts geholt." if python[0] else
+              "Alle Bausteine sind da, es wird nichts geholt.", flush=True)
     status: dict[str, tuple[str, str]] = {}
     fehler = 0
     for k in GEHOLT:
@@ -2057,6 +2134,10 @@ def holen(lauf: Lauf, *, fragen: bool = False) -> int:
         b = lauf.b(k)
         if da(lauf, k):
             status[k] = ("vorhanden", f"{b.name} {b.fassung}")
+            continue
+        if k == "ifc" and python[0]:   # der ganze Satz steht oben
+            fehler += 1
+            status[k] = ("abgebrochen", f"{b.name}: {python[0]}")
             continue
         print(f"{b.name} ...", flush=True)
         try:
