@@ -95,17 +95,20 @@ Blender durch (siehe ``AUSFUEHRER``).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import tempfile
 import time
 from collections.abc import Callable, Sequence
+from functools import lru_cache
 from pathlib import Path
+from xml.parsers import expat
 
 from aiimaging import (
-    backbone, bildlesen, bildschreiben, contracts, geometrie_qa, glbbox, kontext,
-    kontext_netz, maske, realityscan,
+    backbone, bildlesen, bildschreiben, contracts, einlass, geometrie_qa, glbbox, kontext,
+    kontext_netz, maske, projekt, realityscan,
     raumkamera, render, seams, tiefenschaetzer, torwaechter,
 )
 from aiimaging.graph import (
@@ -1255,6 +1258,140 @@ def _bbox_aus_glb(glb_path, up_axis: str):
         return glbbox.szenenbox(glb_path, up_axis=up_axis)
     except (glbbox.GlbError, OSError, KeyError):
         return None
+
+
+#: Was zu tun ist, wenn eine ältere Mappe ein solches Modell trägt. Die Mappe bleibt, wie sie ist.
+NEU_LADEN = ("Das Modell in dieser Mappe wurde nicht mit dieser Visbox geladen. Nächster Schritt: am Modell-Knoten "
+             "«Andere Datei …» wählen und es neu laden. Bilder und Skizzen bleiben.")
+#: Was hier niemand ohne Blender prüfen kann; bei den anderen Formaten mit Verweisen fehlt die Quelle.
+NICHT_GEPRUEFT = ("Dieses Modell kam mit einer älteren Visbox oder auf einem anderen Gerät in die Mappe. Ob es dabei "
+                  "Bilder oder Teile von ausserhalb seines Ordners mitnahm, lässt sich nicht prüfen. Gerechnet wird "
+                  "trotzdem. Wer sicher gehen will, wählt am Modell-Knoten «Andere Datei …» und lädt es neu.")
+#: Die Formate, die Blender liest und die auf andere Dateien verweisen; die ersten zwei prüft ``einlass``.
+_MIT_VERWEISEN = (".obj", ".dae", ".fbx", ".x3d", ".usd", ".usda", ".usdc", ".usdz")
+
+
+#: Derselbe Satz wie beim Laden; dort sagt ihn der Runner, der dieses Modul nicht kennt.
+OHNE_FARBEN = ("Die Farben kommen nicht mit. Die Materialdatei (.mtl) liegt ausserhalb des "
+               "Ordners der Datei oder nennt zu viele Bilder. OBJ und MTL in denselben Ordner legen oder als .glb ausgeben.")
+
+
+def _satz_zu_fremdem(datei: str) -> str | None:
+    """Dieselbe Prüfung wie beim Laden. ``None``: nichts Fremdes.
+
+    Ohne Gedächtnis: Das Urteil hängt auch an der Materialdatei und den Bildern daneben.
+
+    Raises:
+        ValueError: Es sind zu viele Bilder, um sie zu prüfen.
+    """
+    satz = einlass.satz_fremde_verweise(datei)
+    if satz:
+        return satz
+    if datei.lower().endswith(".obj") and einlass.obj_material_draussen(datei):
+        return OHNE_FARBEN
+    with tempfile.TemporaryDirectory() as buehne:
+        bereit = einlass.bereite_vor(datei, buehne)
+    if bereit["ohne_material"]:
+        raise ValueError("zu viele Bilder")
+    return einlass.satz_bilder(bereit["weg"], 0)[0].removeprefix("ACHTUNG: ") if bereit["weg"] else None
+
+
+@lru_cache(maxsize=64)
+def _abdruck_einmal(datei: str, *_stand) -> dict:
+    return projekt.fingerabdruck(datei)
+
+
+def _abdruck(datei: Path) -> dict:
+    stand = datei.stat()
+    return _abdruck_einmal(str(datei), stand.st_mtime_ns, stand.st_ctime_ns, stand.st_size, stand.st_ino)
+
+
+def _vermerk(glb: Path, abdruck: dict) -> Path | None:
+    """Wo auf diesem Gerät steht, dass genau diese ``glb`` geprüft entstand, aus der Quelle mit ``abdruck``.
+
+    Nicht in der Mappe: Eine fremde brächte den Vermerk sonst einfach mit. Der Name ist die Summe über
+    die **ganze** glb und den Abdruck der Quelle beim Laden, wie ihn die Mappe nennt. Wie die Quelle
+    heute aussieht, zählt nicht: Gerechnet wird mit der glb, und die ist geprüft.
+    """
+    if not abdruck.get("summe"):
+        return None
+    stand = glb.stat()
+    ganz = projekt._ganzer_abdruck(str(glb), stand.st_size, stand.st_mtime_ns, stand.st_ctime_ns, stand.st_ino)
+    summe = hashlib.sha256(json.dumps([abdruck.get("groesse_byte"), abdruck["summe"], ganz]).encode("ascii"))
+    return render.anwendungsdaten_wurzel().parent / "geprueft-geladen" / summe.hexdigest()
+
+
+def merke_geprueft(quelle, glb) -> None:
+    """Nach dem Laden (A1524): Die Prüfung stand davor. Geht das Merken nicht, sagt es die Mappe."""
+    try:
+        quelle = Path(quelle)
+        ort = _vermerk(Path(glb), _abdruck(quelle)) if quelle.suffix.lower() in _MIT_VERWEISEN else None
+        if ort:
+            ort.parent.mkdir(parents=True, exist_ok=True)
+            ort.touch()
+    except OSError:
+        pass
+
+
+def _entstanden(eintrag: dict, glb: Path) -> int:
+    """Wann die glb entstand; beim Kopieren einer Mappe bleibt die Zeit im Eintrag die frühere."""
+    vermerkt = (eintrag.get("glb_abdruck") or {}).get("geaendert_ns")
+    return min(glb.stat().st_mtime_ns, vermerkt if isinstance(vermerkt, int) else glb.stat().st_mtime_ns)
+
+
+def _ungepruefte_quelle(glb: Path) -> tuple[Path | None, bool]:
+    """``(Quelle, offen)`` zur umgewandelten ``glb`` einer Mappe, die niemand beim Laden geprüft hat.
+
+    In der glb steckt schon, was Blender damals holte; ansehen kann man es ihr nicht mehr. ``offen``:
+    Auch an der Quelle lässt es sich hier nicht feststellen, etwa weil sie fehlt, sich nicht lesen
+    lässt oder seit dem Laden eine andere ist, sie selbst, ihre Materialdatei oder ein Teil. Eine andere
+    sagt nichts über die glb.
+    """
+    try:
+        mappe = json.loads((glb.parent / projekt.PROJEKTDATEI).read_text(encoding="utf-8"))
+        eintrag, modell = mappe["import"], str(mappe["modell"]["pfad"] or "")
+        endung = Path(modell).suffix.lower()
+        if endung not in _MIT_VERWEISEN or Path(str(eintrag["glb"])).name != glb.name:
+            return None, False
+        damals = mappe["modell"].get("abdruck")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None, False                                   # keine Mappe: dann gilt nur die glb selbst
+    try:
+        vermerk = _vermerk(glb, damals)
+        if vermerk and vermerk.is_file():
+            return None, False
+        quelle = Path(projekt.loese_pfad(modell, glb.parent))
+        if endung in (".obj", ".dae") and vermerk and _abdruck(quelle)["summe"] == damals["summe"]:
+            # Neuer als die glb: Sie entstand noch aus dem früheren Stand, und den sieht niemand mehr.
+            daneben = einlass.nebendateien(quelle)
+            if daneben is not None and all(d.stat().st_mtime_ns <= _entstanden(eintrag, glb) for d in daneben
+                                           if d.name != quelle.name):
+                return quelle, False
+    except (OSError, ValueError, TypeError, AttributeError, expat.ExpatError):
+        pass
+    return None, True
+
+
+def satz_nicht_geprueft(glb) -> str | None:
+    """:data:`NICHT_GEPRUEFT`, wenn das für das Modell dieser Mappe gilt, sonst ``None`` (A1519)."""
+    return NICHT_GEPRUEFT if glb and _ungepruefte_quelle(Path(str(glb)))[1] else None
+
+
+def _fremdes_im_modell(knoten: Knoten) -> tuple[str | None, str | None]:
+    """``(Satz, Hinweis)``: Auch ein Modell, das vor A1492 in die Mappe kam, liest nur sich (A1519)."""
+    glb = knoten.params.get("glb_path") if knoten.art == ART_GEOMETRIE else None
+    if not glb:
+        return None, None
+    quelle, offen = _ungepruefte_quelle(Path(str(glb)))
+    for datei in (Path(str(glb)), quelle):
+        try:
+            satz = _satz_zu_fremdem(str(datei)) if datei and datei.is_file() else None
+        except (OSError, ValueError, expat.ExpatError):
+            offen = offen or datei == quelle                 # die glb meldet, wer sie öffnen muss
+            continue
+        if satz:
+            return f"{satz} {NEU_LADEN}", None
+    return None, NICHT_GEPRUEFT if offen else None
 
 
 def _fuehre_geometrie(*, knoten: Knoten, eingaben: list[dict], out_dir: Path) -> dict:
@@ -2905,6 +3042,7 @@ def fuehre_aus(
     hashes: dict[str, str] = {}
     uebersprungen: dict[str, str] = {}      # Knoten-ID → Grund
     gescheitert: list[str] = []
+    modell_hinweis: str | None = None
     abgebrochen: list[str] = []
     abbruchfrage_fehler: str | None = None
     beginn_gesamt = time.perf_counter()
@@ -2978,6 +3116,18 @@ def fuehre_aus(
                 gescheitert.append(kid)
                 for nachfolger in graph.nachfolger_transitiv([kid]):
                     uebersprungen.setdefault(nachfolger, f"Vorgänger {kid!r} ist gescheitert.")
+                continue
+
+            # VOR DEM ZWISCHENSPEICHER (A1519): Sonst käme das Fremde von damals daraus.
+            fremdes, hinweis = _fremdes_im_modell(knoten)
+            modell_hinweis = modell_hinweis or hinweis
+            if fremdes:
+                knoten_ergebnisse[kid] = _knoteneintrag(
+                    knoten.art, STATUS_ABGELEHNT, aus_cache=False,
+                    dauer_s=time.perf_counter() - beginn, error=fremdes)
+                gescheitert.append(kid)
+                for nachfolger in graph.nachfolger_transitiv([kid]):
+                    uebersprungen.setdefault(nachfolger, fremdes)
                 continue
 
             hashes[kid] = schluessel
@@ -3118,6 +3268,7 @@ def fuehre_aus(
             f"{kid}: {knoten_ergebnisse[kid]['error']}" for kid in gescheitert),
         "abgebrochen": list(abgebrochen),
         "abbruchfrage_fehler": abbruchfrage_fehler,
+        "modell_hinweis": modell_hinweis,
     }
 
 
@@ -3139,6 +3290,6 @@ __all__ = [
     "KettenError",
     "baue_kette", "bildeingang_lage", "fuehre_aus", "haenge_nachrender_an",
     "mit_raeumen", "nachrender_ausfuehrer", "pruefe_kette", "qa_ausfuehrer",
-    "render_ausfuehrer",
+    "render_ausfuehrer", "satz_nicht_geprueft",
     "schicht_von", "schichtbefund", "standard_out_dir",
 ]

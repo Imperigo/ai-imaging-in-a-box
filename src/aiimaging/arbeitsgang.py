@@ -184,6 +184,8 @@ def _importeintrag(modell, bericht: dict, wurzel: Path, *, melder=None, _starte=
             hochachse = bericht.get("hochachse")
     steht_fest = bool(hochachse) and bericht["weg"] != importeur.WEG_DURCHGEREICHT
 
+    if bericht.get("status") == "ok" and bericht.get("weg") == importeur.WEG_BLENDER:
+        kette.merke_geprueft(modell, bericht["glb_path"])      # A1519: Die Prüfung stand davor
     if bericht.get("status") == "ok" and bericht.get("weg") == importeur.WEG_IFC:
         _melde_sicher(melder, {"schritt": "raeume"})
     return {
