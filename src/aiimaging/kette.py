@@ -325,7 +325,12 @@ FASSUNGEN: dict[str, int] = {
     # alter Treffer im Speicher der Mappe lieferte sonst das alte Bild aus Text und Tiefe weiter.
     # Ansage an den Heim-PC: alte Render-/Nachrender-Eintraege (und die QA dahinter) rechnen neu.
     ART_RENDER: FASSUNG_ANFANG + 1,
-    ART_QA: FASSUNG_ANFANG,
+    # A1591, 23.12.2026: hochgezaehlt, weil die Pruefung bei GLEICHEN Eingaengen anders urteilt:
+    # Der gemalte Boden vor dem Haus zaehlt nicht mehr als Haus. Ein alter Treffer zeigte sonst
+    # weiter «durchgefallen» an einem richtigen Bild. Hinter der Pruefung steht kein Knoten,
+    # darum rechnet nur sie neu, kein Bild und kein Blender.
+    # Ansage an den Heim-PC: jede Mappe prueft ihre Bilder beim naechsten Lauf einmal neu.
+    ART_QA: FASSUNG_ANFANG + 1,
     ART_BILDQUELLE: FASSUNG_ANFANG,
     ART_NACHRENDER: FASSUNG_ANFANG + 1,
 }
@@ -2049,6 +2054,29 @@ def bildeingang_lage(backbone_name: str) -> dict:
     }
 
 
+#: Der Satz am Bild, das nur mit der Trennhilfe besteht (A1591). Er behauptet nicht, dass das Haus
+#: stimmt, und auch nicht, dass es falsch ist.
+SATZ_NUR_MIT_TRENNHILFE = (
+    "Vor oder unter dem Haus zeigt das Bild etwas, das im Modell fehlt, meist gemalten Boden. "
+    "Darum kann die Prüfung nicht sicher entscheiden. Vergleiche das Bild selbst mit dem Modell.")
+
+
+def _messboden_vermerk(urteil: dict, strategie: str) -> dict | None:
+    """Warum die Trennhilfe an diesem Urteil nicht gebraucht wird, oder ``None``: zweite Messung."""
+    if urteil["status"] != STATUS_OK:
+        grund = "Es wurde nichts gemessen."
+    elif strategie == tiefenschaetzer.HG_KEINE:
+        # Das ganze Bild ist hier die Silhouette, und nur darum gilt `geom_iou_obergrenze`.
+        grund = "Die Prüfung ist so eingestellt, dass sie Haus und Hintergrund nicht trennt."
+    elif urteil["bestanden"] is True:
+        grund = "Das Bild besteht ohne Trennhilfe."
+    elif urteil["bestanden"] is None:
+        grund = "Auch mit Trennhilfe gäbe es hier kein Urteil."
+    else:
+        return None
+    return {"angewandt": False, "grund": grund}
+
+
 def qa_ausfuehrer(*, modell=None, _lader=None) -> Callable[..., dict]:
     """Baut die QA-Stufe — Soll aus dem Multipass, Ist aus dem erzeugten Bild.
 
@@ -2133,7 +2161,7 @@ def qa_ausfuehrer(*, modell=None, _lader=None) -> Callable[..., dict]:
         # Prüfung, und ein Lauf mit einem Non-Commercial-Schätzer soll an der Lizenz
         # scheitern und nicht zufällig erst an einer fehlenden Datei. Dieselbe Reihenfolge
         # wie in ``render.pruefe_auftrag``.
-        tiefenschaetzer.fordere_zulaessigen(p["schaetzer"])
+        eintrag = tiefenschaetzer.fordere_zulaessigen(p["schaetzer"])
 
         soll, breite, hoehe = bildlesen.tiefen_aus_report(multipass)
         # DIE MASKE AUS DEMSELBEN MULTIPASS — bis zum 26.08.2026 reichte dieser Knoten
@@ -2154,19 +2182,63 @@ def qa_ausfuehrer(*, modell=None, _lader=None) -> Callable[..., dict]:
         # oben auf dem Schirm ein Score steht. Die Maske selbst bleibt draussen: Sie ist
         # eine lange Folge von Wahrheitswerten und gehoert nicht in ein Knotenergebnis.
         ohne_maske = {k: v for k, v in maskenbefund.items() if k != "maske"}
-        urteil = tiefenschaetzer.qa_gegen_soll(
-            bild_png, soll,
-            schaetzer=p["schaetzer"], modell=modell, _lader=_lader,
-            schwelle=p["schwelle"], hintergrund=p.get("hintergrund"),
-            hintergrund_strategie=p["hintergrund_strategie"],
-            hintergrund_anteil=p.get("hintergrund_anteil"),
-            breite=breite, hoehe=hoehe,
-            maske=maskenbefund.get("maske"),
-        )
+        geschaetzt = []
+
+        def einmal(parameter):
+            """Das Tiefenmodell, hoechstens einmal gefragt: Beide Messungen lesen dieselbe Karte."""
+            if not geschaetzt:
+                rechne = modell if modell is not None else (
+                    _lader or tiefenschaetzer.lade_modell)(eintrag.name, None)
+                geschaetzt.append(rechne(parameter))
+            return geschaetzt[0]
+
+        def messe(**hilfe):
+            return tiefenschaetzer.qa_gegen_soll(
+                bild_png, soll,
+                schaetzer=p["schaetzer"], modell=einmal,
+                schwelle=p["schwelle"], hintergrund=p.get("hintergrund"),
+                hintergrund_strategie=p["hintergrund_strategie"],
+                hintergrund_anteil=p.get("hintergrund_anteil"),
+                breite=breite, hoehe=hoehe,
+                maske=maskenbefund.get("maske"), **hilfe,
+            )
+
+        urteil = messe()
+        # BODEN IST NICHT HAUS (A1591). «Die naechsten Punkte» nehmen einen gemalten Boden vor
+        # dem Haus als Bauwerk; selbst die eigene Vorgabe fiel so durch. Faellt ein Bild durch,
+        # wird darum ein zweites Mal gemessen, mit derselben Trennhilfe wie im Abholer
+        # (Owner-Entscheid 78).
+        #
+        # BESTEHT ES NUR MIT IHR, IST DAS KEIN «BESTANDEN». Die Trennhilfe streicht alles unter
+        # dem Horizont ausserhalb des Umrisses, und dort sieht die Messung nichts mehr: Auch ein
+        # nach unten verlaengertes Haus und manches leere Grundstueck bestehen mit ihr. Ein
+        # falsches «bestanden» ist schlimmer als kein Urteil, also die dritte Antwort.
+        messboden = _messboden_vermerk(urteil, p["hintergrund_strategie"])
+        if messboden is None:
+            # Oertlich eingebunden, weil der Abholer dieses Modul am Kopf einbindet.
+            from aiimaging import abholer  # noqa: PLC0415
+            _, trennhilfe, befund = abholer._mit_messboden(
+                soll, breite, hoehe, multipass, maskenbefund)
+            messboden = dict(befund or {
+                "angewandt": False,
+                "grund": "Ohne gemessene Bauwerksmaske wird kein Boden abgezogen."})
+            if trennhilfe is None:
+                messboden.setdefault("grund", "Unter dem Horizont ist kein Hintergrund.")
+            else:
+                mit = messe(trennhilfe=trennhilfe)
+                messboden["mit_trennhilfe"] = {
+                    k: mit[k] for k in ("score", "spearman", "geom_iou", "n_gemeinsam",
+                                        "n_soll", "n_ist", "n_trennhilfe")}
+                if mit["bestanden"] is True:
+                    # `gesamtwert_anwendbar` False ist das Zeichen, an dem Mappe, Seite und App
+                    # «nicht beurteilbar» von «nicht gemessen» trennen (Entscheid 70).
+                    urteil = dict(urteil, bestanden=None, gesamtwert_anwendbar=False,
+                                  begruendung=SATZ_NUR_MIT_TRENNHILFE)
+        messboden["score_ohne_trennhilfe"] = urteil["score"]
         # `bestanden` aus `urteil` ist und bleibt das EIGENE Urteil dieses Bildes.
         # Daneben steht die Basis — bei einem Layer-1-Bild üblicherweise `None`, denn es
         # IST die Basis und hat keine unter sich.
-        return dict(urteil, maskenbefund=ohne_maske,
+        return dict(urteil, maskenbefund=ohne_maske, messboden=messboden,
                     beurteilte_schicht=SCHICHT_GEOMETRIE,
                     **{FELD_BASIS: render_ergebnis.get(FELD_BASIS)})
 
