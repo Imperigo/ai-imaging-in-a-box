@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Welche Probendateien fährt Teil ``<teil>`` von ``<von>``? Eine Datei je Zeile.
 
-    python tools/proben_teil.py 2 10
+    python tools/proben_teil.py 2 14
 
 Die Prüfstrecke (``.github/workflows/pruefung.yml``) fährt die Sammlung in gleichzeitigen Teilen;
 wie viele, sagt allein ihre Matrix. Es gibt keine Liste der Probendateien: Gesammelt wird, was
@@ -26,12 +26,19 @@ WURZEL = Path(__file__).resolve().parents[1]
 #: 51018951737 (84dbb7fd: 410, 634, 361, 413 s, abzüglich AUFTAKT) und demselben Stand in der
 #: Cloud (344, 389, 289, 525 s). Die drei Dateien der Kette Teil 2 (a1444, a1432, a1470) stammen aus
 #: der Gegenlesung (175, 30, 17 s in der Cloud, mal 1,51),
-#: die fünf der Kette Teil 3 (a1465, a1406, a1423, a1494, a1483) aus der von Runde 2, ebenso umgerechnet. Ein veralteter Eintrag verschiebt die Last, lässt aber nichts aus.
+#: die fünf der Kette Teil 3 (a1465, a1406, a1423, a1494, a1483) aus der von Runde 2, ebenso umgerechnet.
+#: Die Dateien der Kette Teil 4 und 5 ab 15 s sind in einem vollen Lauf an ihrem Ende gemessen, mal 1,19: So
+#: verhalten sich die übrigen Einträge zu demselben Lauf. Ein veralteter Eintrag verschiebt die Last, lässt aber nichts aus.
 GEWICHTE: dict[str, float] = {
+    "tests/test_a1490_lauf_oben.py": 358.4,
     "tests/test_fenster_vorsichtig_a0291.py": 297.4,
     "tests/test_a1390_leser_restfaelle.py": 284.2,
     "tests/test_a1444_lauf_in_jedem_fenster.py": 264.2,
+    "tests/test_a1507_unterordner.py": 240.1,
+    "tests/test_a1511_wechsel_sichert.py": 218.6,
+    "tests/test_a1524_verweise_zuerst.py": 211.8,
     "tests/test_a1465_kennzeichen.py": 203.0,
+    "tests/test_a1564_landeskoordinaten.py": 184.8,
     "tests/test_a1239_abbruch_fest.py": 169.9,
     "tests/test_a1249_abbruch_sofort.py": 156.3,
     "tests/test_fenster_bauteile_runde2_a0291.py": 143.8,
@@ -39,7 +46,9 @@ GEWICHTE: dict[str, float] = {
     "tests/test_a1406_wahrer_grund.py": 128.0,
     "tests/test_a1423_wohin.py": 124.0,
     "tests/test_a1494_ohne_rueckweg.py": 122.0,
+    "tests/test_a1578_geraet_sichert.py": 120.1,
     "tests/test_a1383_grosse_ifc.py": 114.2,
+    "tests/test_a1523_striche_bleiben.py": 103.6,
     "tests/test_a1419_wartet.py": 98.8,
     "tests/test_freie_sicht.py": 96.7,
     "tests/test_a1365_rhino_leser.py": 96.1,
@@ -48,21 +57,29 @@ GEWICHTE: dict[str, float] = {
     "tests/test_a1229_shell_adresse.py": 80.7,
     "tests/test_a1291_varianten.py": 77.5,
     "tests/test_a1288_herkunft.py": 73.8,
+    "tests/test_a1487_leitung.py": 73.2,
     "tests/test_a1285_bericht_knopf.py": 69.7,
     "tests/test_a1380_beilage.py": 69.3,
     "tests/test_a1341_geholt.py": 67.5,
+    "tests/test_a1526_lage_bleibt.py": 65.3,
     "tests/test_a1364_texturen_2k.py": 64.2,
     "tests/test_a1392_zwei_fenster_standpunkt.py": 62.9,
+    "tests/test_a1473_weggeschnitten.py": 58.5,
+    "tests/test_a1566_ort_nirgends.py": 55.6,
     "tests/test_a1180_beenden.py": 54.3,
     "tests/test_a1393_nur_eigenes.py": 53.9,
     "tests/test_a1362_abbruch_zaehlt.py": 53.3,
     "tests/test_a1212_kette.py": 52.5,
     "tests/test_a1354_klartext.py": 50.9,
+    "tests/test_a1431_halbe_bauteile.py": 50.0,
     "tests/test_a1231_jede_messung.py": 49.7,
     "tests/test_a1386_frueh_beenden.py": 48.9,
     "tests/test_a1432_knopf_platz.py": 45.3,
+    "tests/test_a1560_satz_steht.py": 44.6,
     "tests/test_a1284_lot_browser.py": 44.5,
+    "tests/test_a1484_bildname.py": 41.8,
     "tests/test_a1353_getipptes.py": 41.3,
+    "tests/test_a1509_beschlag_platzhalter.py": 40.6,
     "tests/test_a1206_bausteine.py": 39.0,
     "tests/test_a1198_hochachse_vorschlag.py": 37.8,
     "tests/test_readme.py": 36.7,
@@ -82,9 +99,11 @@ GEWICHTE: dict[str, float] = {
     "tests/test_fenster_g1_g2_a0291.py": 24.4,
     "tests/test_a1374_leeres_bild.py": 24.3,
     "tests/test_a1387_achse_wie_gezeigt.py": 23.8,
+    "tests/test_a1492_glb_verweis.py": 22.0,
     "tests/test_a1203_selbsttest.py": 21.4,
     "tests/test_a1369_urteil_zum_bild.py": 21.3,
     "tests/test_skizze_format_368.py": 20.4,
+    "tests/test_a1544_neuladen.py": 20.3,
     "tests/test_a1356_mac_vorab.py": 20.1,
     "tests/test_schalterprobe.py": 18.6,
     "tests/test_a1202_abruf_fortsetzen.py": 18.1,
