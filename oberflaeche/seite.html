@@ -3406,8 +3406,9 @@ modellfrageHolen();
 
 // ---------------------------------------------------------------- ein Geraet koppeln (A1529)
 // Der Schluessel steht nur in dieser Variablen und im Bild. Beides geht, sobald er gebraucht oder
-// abgelaufen ist oder das Fenster zugeht.
-let koppeln = null;
+// abgelaufen ist oder das Fenster zugeht. Schliesst man vorher, macht der Dienst ihn ungueltig (A1668).
+let koppeln = null, koppelNr = 0;
+let koppelRestlauf = null;         // ein weggelegter Link, dessen Ende der Dienst noch nicht bestaetigt hat
 
 /** Das Bild wegnehmen und sagen, warum. */
 function koppelEnde(satz) {
@@ -3435,14 +3436,60 @@ function koppelZeichnung(zeilen) {
   return bild;
 }
 
-async function koppelFrage(wunsch) {
+async function koppelFrage(wunsch, dazu = {}) {
   const antwort = await fetch("/api/kopplung", {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(wunsch)});
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(wunsch), ...dazu});
   return antwort.json();
 }
 
+function koppelRest(lauf) {
+  const rest = Math.max(0, Math.ceil((lauf.ende - performance.now()) / 1000));
+  return `${Math.floor(rest / 60)}:${String(rest % 60).padStart(2, "0")}`;
+}
+
+/** Das Bild wegnehmen und einen Link, der noch gilt, am Dienst ungueltig machen. */
+function koppelAus(satz) {
+  const lauf = koppeln;
+  koppelNr += 1;                                  // eine Antwort, die noch unterwegs ist, zeigt nichts mehr
+  koppelEnde(satz);
+  if (lauf) koppelZurueck(lauf, koppelNr);
+}
+
+/** Fragt, bis der Dienst es bestaetigt oder der Link abgelaufen ist. Solange er vielleicht noch gilt,
+ *  steht das da, mit der Zeit; war das Fenster schon zu, geht es dafuer wieder auf. Schliesst man es dann,
+ *  bleibt es zu. */
+async function koppelZurueck(lauf, nr) {
+  let gesagt = false;
+  koppelRestlauf = lauf;
+  const erledigt = () => { if (koppelRestlauf === lauf) koppelRestlauf = null; };
+  const sage = (satz) => {
+    if (nr !== koppelNr || koppeln) return;       // inzwischen geht es um etwas anderes
+    if (!$("koppelbild").open) $("koppelbild").showModal();
+    gesagt = true;
+    $("koppelneu").hidden = false;
+    $("koppelsatz").textContent = satz;
+  };
+  for (;;) {
+    let stand;
+    try {
+      // KEEPALIVE: Die Bitte kommt auch an, wenn die Seite gerade verlassen wird.
+      ({stand} = await koppelFrage({stand: lauf.schluessel, zurueck: true},
+                                   {keepalive: true, signal: AbortSignal.timeout(3000)}));
+    } catch (fehler) {
+      // Keine Bestaetigung: Der Satz unten sagt es.
+    }
+    if (stand === "verbraucht") { erledigt(); sage("Der Link war schon verbraucht: Ein Gerät hat sich damit verbunden."); return; }
+    if (stand === "abgelaufen") { erledigt(); if (gesagt) sage("Der Link gilt nicht mehr."); return; }
+    if (performance.now() >= lauf.ende) { erledigt(); if (gesagt) sage("Der Link ist abgelaufen."); return; }
+    sage(`Der Heim-PC hat nicht bestätigt, dass der Link ungültig ist. Er gilt noch höchstens ${koppelRest(lauf)}. ` +
+         "Ein neues Bild macht ihn sofort ungültig.");
+    await new Promise((weiter) => setTimeout(weiter, 1000));
+  }
+}
+
 async function koppelHolen() {
-  koppelEnde("Der Link wird geholt …");
+  koppelAus("Der Link wird geholt …");
+  const nr = koppelNr;
   $("koppelneu").hidden = true;
   let d;
   try {
@@ -3450,21 +3497,27 @@ async function koppelHolen() {
   } catch (fehler) {
     d = {fehler: "Der Heim-PC antwortet nicht."};
   }
-  if (!$("koppelbild").open) return;
+  const lauf = {link: d.link, schluessel: d.schluessel, ende: performance.now() + 1000 * d.gilt_noch_s, fragt: false};
+  if (nr !== koppelNr) {                          // geschlossen, bevor es ihn gab: Niemand hat ihn gesehen
+    if (d.schluessel) koppelZurueck(lauf, nr);
+    return;
+  }
   $("koppelneu").hidden = false;
-  if (!d.link) { koppelEnde(d.fehler || d.ohne_bild || "Der Heim-PC gab keinen Link heraus."); return; }
+  if (!d.link) {
+    koppelEnde((d.fehler || d.ohne_bild || "Der Heim-PC gab keinen Link heraus.") +
+               (d.fehler && koppelRestlauf ? ` Der vorige Link gilt noch höchstens ${koppelRest(koppelRestlauf)}.` : ""));
+    return;
+  }
   koppelEnde("Halt das neue Gerät vor dieses Bild. Für die Mac-App: Link kopieren oder das Bild " +
              "aufnehmen und dort unter «Koppeln» einfügen.");
   $("koppelcode").append(koppelZeichnung(d.bild));
   // MIT DENSELBEN WORTEN WIE AM MAC: Dort steht das vor dem Klick, hier zum Vergleichen.
   $("koppelort").textContent = `Heim-PC: ${d.rechner}` + (d.zeichen ? `, Zeichen ${d.zeichen}` : "");
   $("koppelcode").hidden = $("koppelkopie").hidden = false;
-  const lauf = koppeln = {link: d.link, ende: performance.now() + 1000 * d.gilt_noch_s, fragt: false};
+  koppeln = lauf;
   const schlag = async () => {
-    const rest = Math.ceil((lauf.ende - performance.now()) / 1000);
-    if (rest <= 0) { koppelEnde("Der Link ist abgelaufen."); return; }
-    $("koppelfrist").textContent = `Gilt noch ${Math.floor(rest / 60)}:${String(rest % 60).padStart(2, "0")}, ` +
-                                   "für ein Gerät.";
+    if (performance.now() >= lauf.ende) { koppelEnde("Der Link ist abgelaufen."); return; }
+    $("koppelfrist").textContent = `Gilt noch ${koppelRest(lauf)}, für ein Gerät.`;
     if (lauf.fragt) return;
     lauf.fragt = true;
     try {
@@ -3485,7 +3538,9 @@ async function koppelHolen() {
 $("koppeln").addEventListener("click", () => { $("koppelbild").showModal(); koppelHolen(); });
 $("koppelneu").addEventListener("click", koppelHolen);
 $("koppelzu").addEventListener("click", () => $("koppelbild").close());
-$("koppelbild").addEventListener("close", () => koppelEnde(""));
+$("koppelbild").addEventListener("close", () => koppelAus(""));
+// NEU LADEN, WEGGEHEN, REITER ZU. Holt «Zurück» die Seite aus dem Speicher, steht das da.
+globalThis.addEventListener?.("pagehide", () => koppelAus("Du hast die Seite verlassen. Das Bild ist darum weg."));
 $("koppelkopie").addEventListener("click", async () => {
   if (!koppeln) return;
   try {

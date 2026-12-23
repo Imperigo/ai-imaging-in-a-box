@@ -959,11 +959,14 @@ def _heim_pc(antwort: dict) -> str:
     return f"Heim-PC: {antwort['rechner']}" + (f", Zeichen {antwort['zeichen']}" if antwort["zeichen"] else "")
 
 
-def _zeige_koppelbild(antwort: dict, frage_stand, schirm) -> str:
+def _zeige_koppelbild(antwort: dict, frage_stand, schirm, nimm_zurueck=lambda: None) -> str:
     """Bild und Link zeigen, bis der Link gebraucht oder abgelaufen ist, und beides wieder wegnehmen.
 
     Gezeichnet wird auf dem zweiten Blatt des Fensters: Danach ist davon auch beim Zurückblättern nichts
     mehr da. Ist das Fenster zu klein, bittet es um das nötige Mass und zeichnet, sobald es passt.
+
+    Endet es vorzeitig, läuft zuerst ``nimm_zurueck``, erst dann geht das Bild (A1668): Ist die Ausgabe mit
+    Strg+S angehalten, wartet das Wegnehmen auf Strg+Q. Der Link gilt dann schon nicht mehr.
     """
     link, ende = antwort["link"], time.monotonic() + antwort["gilt_noch_s"]
     bild = _bild_aus_zeichen(antwort["bild"])
@@ -1000,6 +1003,9 @@ def _zeige_koppelbild(antwort: dict, frage_stand, schirm) -> str:
             if stand != kopplung.STAND_OFFEN:
                 return "Der Link gilt nicht mehr. Für einen neuen ruf den Befehl noch einmal auf."
             time.sleep(1)
+    except BaseException:
+        nimm_zurueck()
+        raise
     finally:
         try:
             _nimm_blatt_weg(schirm)
@@ -1042,21 +1048,29 @@ def _nimm_link_zurueck(datei, anschluss: int, antwort: dict) -> str:
 
 
 def _koppeln_am_heim_pc(datei, anschluss: int, ende: _Ende | None) -> int:
-    """``--koppel-link``: den Link zeigen. Endet das vorzeitig, gleich wie, gilt er nicht mehr (A1638)."""
-    antwort = {}
+    """``--koppel-link``: den Link zeigen. Bei Strg+C, SIGTERM und einem geschlossenen Fenster gilt er danach
+    nicht mehr (A1638).
+
+    **Strg+\\ und SIGKILL beenden hart:** Niemand räumt auf, das Bild bleibt stehen, und der Link gilt bis zu
+    seiner Frist. **Strg+S** hält nur die Ausgabe an, siehe :func:`_zeige_koppelbild`.
+    """
+    antwort, zurueck = {}, []
+
+    def nimm_zurueck() -> None:
+        zurueck.append(_nimm_link_zurueck(datei, anschluss, antwort))
+
     try:
         if ende is not None:
             ende.bereit()                              # ab hier wirkt Strg+C sofort (A1386)
         antwort = hole_koppel_link(datei, anschluss)
-        print(_zeige_koppel_link(datei, anschluss, antwort), flush=True)
+        print(_zeige_koppel_link(datei, anschluss, antwort, nimm_zurueck), flush=True)
     except FlaechenError as fehler:
         print(str(fehler))
         return 2
     except BaseException as grund:
-        if antwort:
-            satz = _nimm_link_zurueck(datei, anschluss, antwort)
-        else:
-            satz = "Abgebrochen."                      # noch hat niemand einen Link gesehen
+        if antwort and not zurueck:
+            nimm_zurueck()
+        satz = zurueck[-1] if zurueck else "Abgebrochen."      # ohne Antwort hat niemand einen Link gesehen
         try:
             print(satz, flush=True)
         except OSError:                                # das Fenster ist zu
@@ -1066,7 +1080,7 @@ def _koppeln_am_heim_pc(datei, anschluss: int, ende: _Ende | None) -> int:
     return 0
 
 
-def _zeige_koppel_link(datei, anschluss: int, antwort: dict) -> str:
+def _zeige_koppel_link(datei, anschluss: int, antwort: dict, nimm_zurueck) -> str:
     """Der Link als Bild, bis er gebraucht oder abgelaufen ist, oder zum Abschreiben. Zurück kommt der Schluss."""
     dauer = _dauer(kopplung.FRIST_SCHLUESSEL_S)
     if not antwort.get("link"):
@@ -1080,7 +1094,7 @@ def _zeige_koppel_link(datei, anschluss: int, antwort: dict) -> str:
         return (f"Kopier diesen Link auf das neue Gerät:\n    {antwort['link']}\n{_heim_pc(antwort)}\n"
                 f"Er gilt {dauer} und für ein Gerät.")
     return _zeige_koppelbild(antwort, lambda: _frage_kopplung(
-        datei, anschluss, {"stand": antwort["schluessel"]})[1].get("stand"), sys.stdout)
+        datei, anschluss, {"stand": antwort["schluessel"]})[1].get("stand"), sys.stdout, nimm_zurueck)
 
 
 def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
