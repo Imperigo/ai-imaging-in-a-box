@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Welche Probendateien fährt Teil ``<teil>`` von ``<von>``? Eine Datei je Zeile.
 
-    python tools/proben_teil.py 2 8
+    python tools/proben_teil.py 2 10
 
 Die Prüfstrecke (``.github/workflows/pruefung.yml``) fährt die Sammlung in gleichzeitigen Teilen;
 wie viele, sagt allein ihre Matrix. Es gibt keine Liste der Probendateien: Gesammelt wird, was
@@ -14,6 +14,7 @@ import ast
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -23,10 +24,12 @@ WURZEL = Path(__file__).resolve().parents[1]
 #: Lauf an der Kette 0.4.1 Teil 1 (Cloud, 4 Kerne, Python 3.11) und mit 1,51 auf GitHub
 #: umgerechnet: Das ist der grösste Faktor je Teil zwischen den Jobzeiten des GitHub-Laufs
 #: 51018951737 (84dbb7fd: 410, 634, 361, 413 s, abzüglich AUFTAKT) und demselben Stand in der
-#: Cloud (344, 389, 289, 525 s). Ein veralteter Eintrag verschiebt die Last, lässt aber nichts aus.
+#: Cloud (344, 389, 289, 525 s). Die drei Dateien der Kette Teil 2 (a1444, a1432, a1470) stammen aus
+#: der Gegenlesung (175, 30, 17 s in der Cloud, mal 1,51). Ein veralteter Eintrag verschiebt die Last, lässt aber nichts aus.
 GEWICHTE: dict[str, float] = {
     "tests/test_fenster_vorsichtig_a0291.py": 297.4,
     "tests/test_a1390_leser_restfaelle.py": 284.2,
+    "tests/test_a1444_lauf_in_jedem_fenster.py": 264.2,
     "tests/test_a1239_abbruch_fest.py": 169.9,
     "tests/test_a1249_abbruch_sofort.py": 156.3,
     "tests/test_fenster_bauteile_runde2_a0291.py": 143.8,
@@ -51,6 +54,7 @@ GEWICHTE: dict[str, float] = {
     "tests/test_a1354_klartext.py": 50.9,
     "tests/test_a1231_jede_messung.py": 49.7,
     "tests/test_a1386_frueh_beenden.py": 48.9,
+    "tests/test_a1432_knopf_platz.py": 45.3,
     "tests/test_a1284_lot_browser.py": 44.5,
     "tests/test_a1353_getipptes.py": 41.3,
     "tests/test_a1206_bausteine.py": 39.0,
@@ -68,6 +72,7 @@ GEWICHTE: dict[str, float] = {
     "tests/test_a1195_gescheitert.py": 29.0,
     "tests/test_a1379_zwilling.py": 29.0,
     "tests/test_a1231_glbbox_waechter.py": 26.0,
+    "tests/test_a1470_halbe_anfrage.py": 25.7,
     "tests/test_fenster_g1_g2_a0291.py": 24.4,
     "tests/test_a1374_leeres_bild.py": 24.3,
     "tests/test_a1387_achse_wie_gezeigt.py": 23.8,
@@ -513,6 +518,9 @@ JE_FALL = 0.313
 #: GESETZT, nicht gemessen: Sekunden eines Jobs vor der ersten Probe (Stand, Python, pip).
 AUFTAKT = 45
 
+#: Ab dieser Dauer eines Teils meldet der Schritt einen Hinweis.
+HINWEIS_AB = 600
+
 
 def _mal(funktion: ast.AST) -> int:
     """Wie oft ``parametrize`` eine Probe fährt, soweit die Werte als Liste dastehen."""
@@ -595,7 +603,34 @@ def wache(von: int, wurzel: Path = WURZEL) -> int:
     return 1
 
 
+def hinweis(xml: str, sekunden: int) -> int:
+    """Eine Zeile für GitHub, wenn der Teil samt Auftakt länger als zehn Minuten dauerte.
+
+    Sie nennt die langsamsten Dateien ohne Messwert: die, die GEWICHTE nachtragen muss.
+    Nie rot; die Zeit allein ist kein Fehler.
+    """
+    dauer = AUFTAKT + sekunden
+    if dauer <= HINWEIS_AB:
+        return 0
+    zeiten: dict[str, float] = {}
+    try:
+        for fall in ET.parse(xml).iter("testcase"):
+            datei = fall.get("file")
+            if datei and datei not in GEWICHTE:
+                zeiten[datei] = zeiten.get(datei, 0.0) + float(fall.get("time") or 0)
+    except (OSError, ValueError, ET.ParseError):
+        namen = "Zeiten je Datei nicht lesbar"
+    else:
+        langsam = sorted(zeiten.items(), key=lambda z: (-z[1], z[0]))[:5]
+        namen = ", ".join(f"{d} {s:.0f} s" for d, s in langsam) or "keine"
+    print(f"::warning::Dieser Teil dauerte rund {dauer} s, mehr als {HINWEIS_AB} s. "
+          f"Langsamste Dateien ohne Messwert: {namen}")
+    return 0
+
+
 def main(argumente: list[str]) -> int:
+    if len(argumente) == 3 and argumente[0] == "hinweis" and argumente[2].isdigit():
+        return hinweis(argumente[1], int(argumente[2]))
     if len(argumente) == 2 and argumente[0] == "wache" and argumente[1].isdigit():
         return wache(int(argumente[1]))
     try:

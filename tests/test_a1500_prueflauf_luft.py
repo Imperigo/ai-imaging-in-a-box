@@ -7,6 +7,7 @@ Zahl ihrer Fälle. Gefahren wird der echte Weg: die Befehle aus ``pruefung.yml``
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -117,10 +118,10 @@ def test_ein_teil_ausserhalb_der_zahl_bricht_ab(teil, von):
 
 
 @pytest.mark.parametrize("matrix, gruen", [
-    ("[1, 2, 3, 4, 5, 6, 7, 8]", True),
-    ("[1, 1, 3, 4, 5, 6, 7, 8]", False),  # Teil 1 doppelt, Teil 2 fiele weg
-    ("[1, 2, 3, 4, 5, 6, 7]", False),
-    ("[1, 2, 3, 4, 5, 6, 7, 9]", False),
+    ("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]", True),
+    ("[1, 1, 3, 4, 5, 6, 7, 8, 9, 10]", False),  # Teil 1 doppelt, Teil 2 fiele weg
+    ("[1, 2, 3, 4, 5, 6, 7, 8, 9]", False),
+    ("[1, 2, 3, 4, 5, 6, 7, 8, 9, 11]", False),
 ])
 def test_jeder_teil_prueft_selbst_dass_die_matrix_lueckenlos_ist(tmp_path, matrix, gruen):
     """Die Proben, die das sonst prüfen, liegen selbst in einem Teil: fiele er weg, schwiege alles."""
@@ -128,12 +129,12 @@ def test_jeder_teil_prueft_selbst_dass_die_matrix_lueckenlos_ist(tmp_path, matri
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
     shutil.copy(WERKZEUG, tmp_path / "tools" / "proben_teil.py")
     text = ABLAUF.read_text(encoding="utf-8")
-    echt = "teil: [1, 2, 3, 4, 5, 6, 7, 8]"
+    echt = "teil: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]"
     assert echt in text
     (tmp_path / ".github" / "workflows" / "pruefung.yml").write_text(
         text.replace(echt, f"teil: {matrix}"), encoding="utf-8")
     lauf = subprocess.run(
-        [sys.executable, str(tmp_path / "tools" / "proben_teil.py"), "wache", "8"],
+        [sys.executable, str(tmp_path / "tools" / "proben_teil.py"), "wache", "10"],
         capture_output=True, text=True, timeout=60)
     assert (lauf.returncode == 0) is gruen, lauf.stderr
     assert lauf.stdout == ""
@@ -144,3 +145,81 @@ def test_die_wache_steht_im_probenschritt_jedes_teils():
     lauf = next(s for s in jobs["proben"]["steps"] if s.get("name") == "Die Proben")["run"]
     wache = "python tools/proben_teil.py wache ${{ strategy.job-total }}"
     assert wache in lauf and lauf.index(wache) < lauf.index("python -m pytest")
+
+
+# --------------------------------------------------------------------------------------
+# Runde 2: die langsamen Dateien der Kette Teil 2, und was eine neue langsame Datei verrät
+# --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("datei, cloud", [
+    ("tests/test_a1444_lauf_in_jedem_fenster.py", 175),
+    ("tests/test_a1432_knopf_platz.py", 30),
+    ("tests/test_a1470_halbe_anfrage.py", 17),
+])
+def test_die_langsamen_dateien_der_kette_teil_2_zaehlen_mit_ihrem_messwert(datei, cloud):
+    assert (WURZEL / datei).is_file()
+    assert _werkzeug().gewicht(datei) == pytest.approx(cloud * 1.51, rel=0.02)
+
+
+def _junit(pfad: Path, zeiten: dict[str, float]) -> None:
+    faelle = "".join(
+        f'<testcase file="{d}" classname="x" name="t{i}" time="{s / 2}"/>'
+        f'<testcase file="{d}" classname="x" name="u{i}" time="{s / 2}"/>'
+        for i, (d, s) in enumerate(zeiten.items()))
+    pfad.write_text(f"<testsuites><testsuite>{faelle}</testsuite></testsuites>", encoding="utf-8")
+
+
+def _hinweis(xml: Path, sekunden: int) -> str:
+    lauf = subprocess.run([sys.executable, str(WERKZEUG), "hinweis", str(xml), str(sekunden)],
+                          capture_output=True, text=True, timeout=60)
+    assert lauf.returncode == 0, lauf.stderr
+    return lauf.stdout
+
+
+def test_ueber_zehn_minuten_nennt_der_hinweis_die_langsamsten_dateien_ohne_messwert(tmp_path):
+    bekannt = max(_werkzeug().GEWICHTE, key=_werkzeug().GEWICHTE.get)
+    zeiten = {bekannt: 900.0, "tests/test_neu_langsam.py": 300.0}
+    zeiten.update({f"tests/test_neu_{i}.py": float(i) for i in range(1, 9)})
+    _junit(tmp_path / "p.xml", zeiten)
+    text = _hinweis(tmp_path / "p.xml", 700)
+    assert text.startswith("::warning::") and len(text.splitlines()) == 1
+    assert "745 s" in text
+    assert "tests/test_neu_langsam.py 300 s, tests/test_neu_8.py 8 s" in text
+    assert bekannt not in text
+    assert "tests/test_neu_1.py" not in text, "nur die fünf langsamsten"
+
+
+def test_bis_zehn_minuten_schweigt_der_hinweis(tmp_path):
+    _junit(tmp_path / "p.xml", {"tests/test_neu.py": 500.0})
+    werkzeug = _werkzeug()
+    assert _hinweis(tmp_path / "p.xml", HOECHSTENS - werkzeug.AUFTAKT) == ""
+    assert _hinweis(tmp_path / "p.xml", HOECHSTENS - werkzeug.AUFTAKT + 1) != ""
+
+
+def test_ohne_lesbare_zeiten_bleibt_der_hinweis_auf_die_dauer(tmp_path):
+    (tmp_path / "kaputt.xml").write_text("<testsuites>", encoding="utf-8")
+    for xml in ("kaputt.xml", "fehlt.xml"):
+        assert _hinweis(tmp_path / xml, 800).startswith("::warning::")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="ohne bash")
+@pytest.mark.parametrize("pytest_ausgang", [0, 1])
+def test_der_probenschritt_fragt_den_hinweis_auch_bei_einem_roten_teil(tmp_path, pytest_ausgang):
+    jobs = yaml.safe_load(ABLAUF.read_text(encoding="utf-8"))["jobs"]
+    text = next(s for s in jobs["proben"]["steps"] if s.get("name") == "Die Proben")["run"]
+    text = text.replace("${{ matrix.teil }}", "2").replace("${{ strategy.job-total }}", "10")
+    attrappe = tmp_path / "bin" / "python"
+    attrappe.parent.mkdir()
+    attrappe.write_text(
+        "#!/bin/bash\n"
+        'echo "$*" >> aufrufe.txt\n'
+        'if [ "$1" = "tools/proben_teil.py" ]; then echo tests/test_a.py; exit 0; fi\n'
+        f"exit {pytest_ausgang}\n", encoding="utf-8")
+    attrappe.chmod(0o755)
+    umgebung = dict(os.environ, PATH=f"{attrappe.parent}{os.pathsep}{os.environ['PATH']}")
+    lauf = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", text],
+                          cwd=tmp_path, env=umgebung, capture_output=True, text=True, timeout=60)
+    aufrufe = (tmp_path / "aufrufe.txt").read_text(encoding="utf-8").splitlines()
+    assert lauf.returncode == pytest_ausgang
+    assert "--junitxml=proben.xml" in aufrufe[2] and "junit_family=xunit1" in aufrufe[2]
+    assert aufrufe[3].startswith("tools/proben_teil.py hinweis proben.xml ")
