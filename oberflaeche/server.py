@@ -2568,6 +2568,9 @@ class Flaeche(BaseHTTPRequestHandler):
     zuletzt_geoeffnet = None
     #: Jede Mappe, die seit dem Start am Rechner selbst geöffnet wurde (A1471).
     am_rechner_geoeffnet = frozenset()
+    #: Die offene Mappe, wenn sie am Rechner selbst geöffnet wurde. Nur von ihr und von der Mappe beim
+    #: Start zählen auch die Nachbarn als bekannt: Was ein Gerät öffnet, gibt nichts daneben frei (A1530).
+    zuletzt_am_rechner = None
     #: Das Laden einer Datei am Modell-Knoten (Entscheid 90): der Stand des letzten oder
     #: laufenden, oder ``None``. Auf der Klasse wie ``zuletzt_geoeffnet`` — und nur EINES zur
     #: Zeit: Zwei Umwandlungen, die beide eine Mappe anlegen oder ersetzen, gäben zwei Stände.
@@ -2775,11 +2778,24 @@ class Flaeche(BaseHTTPRequestHandler):
         return (gegenueber[0].startswith("127.")
                 or gegenueber[0] == self.connection.getsockname()[0])
 
+    @classmethod
+    def _offene_mappen(cls) -> dict:
+        """Wovon Liste, Paket und Freigabe ausgehen (:func:`aiimaging.mappenpaket.mappen_am_heim`)."""
+        return {"start": cls.ordner, "zuletzt": cls.zuletzt_am_rechner, "offen": cls.zuletzt_geoeffnet}
+
+    @classmethod
+    def _merke_offene(cls, mappe, am_rechner: bool) -> None:
+        """Diese Mappe ist jetzt die zuletzt geöffnete, am Rechner auf Dauer auch für die Geräte bekannt (A1471)."""
+        cls.zuletzt_geoeffnet = str(mappe)
+        cls.zuletzt_am_rechner = str(mappe) if am_rechner else None
+        if am_rechner:
+            cls.am_rechner_geoeffnet |= {str(Path(mappe).resolve())}
+
     def _bekannte_mappen(self) -> list[Path]:
         """Die Mappen, die auch «An den Mac holen» zeigt, und jede, die seit dem Start des Servers
         am Rechner selbst geöffnet wurde."""
         klasse = type(self)
-        return (mappenpaket._orte(self.ordner, klasse.zuletzt_geoeffnet, mappenpaket._rueckfall())
+        return (mappenpaket._orte(rueckfall=mappenpaket._rueckfall(), **klasse._offene_mappen())
                 + [Path(m) for m in sorted(klasse.am_rechner_geoeffnet)])
 
     def _in_bekannter_mappe(self, datei, *weitere) -> bool:
@@ -3113,11 +3129,13 @@ class Flaeche(BaseHTTPRequestHandler):
         # DIE ZULETZT GEOEFFNETE MAPPE (Entscheid 85 B, 14.10.2026): Die Mac-App oeffnet die
         # Knoten ohne `?ordner=`; sie sollen die Mappe zeigen, die zuletzt auf der Seite offen
         # war. Gemerkt nur, was sich oeffnen liess — eine Fehleingabe verschiebt nichts.
-        type(self).zuletzt_geoeffnet = str(ordner)
-        # WAS AM RECHNER OFFEN WAR, BLEIBT FUER DIE GERAETE BEKANNT (A1471), auch wenn danach
-        # jemand eine andere Mappe oeffnet.
-        if self._am_rechner():
-            type(self).am_rechner_geoeffnet |= {str(Path(ordner).resolve())}
+        #
+        # DIE SEITE AM RECHNER FOLGT DEM GERAET (A1530): Ohne Angabe zeigt sie, was ein Geraet zuletzt
+        # oeffnete, und fragt es danach mit Ort ab. Gewaehlt hat es dort niemand, also gibt es nichts frei.
+        klasse = type(self)
+        folgt = klasse.zuletzt_geoeffnet and Path(ordner).resolve() == Path(klasse.zuletzt_geoeffnet).resolve()
+        if not folgt:
+            klasse._merke_offene(ordner, self._am_rechner())
 
     def _warteschlange(self, weg) -> None:
         """``GET /api/warteschlange?ordner=`` — das Nachsehen der Seite (A0834).
@@ -3180,7 +3198,7 @@ class Flaeche(BaseHTTPRequestHandler):
     def _mappe_beim_namen(self, kennung) -> Path:
         """Die Mappe mit dieser Kennung (:func:`aiimaging.mappenpaket.finde`)."""
         try:
-            mappe = mappenpaket.finde(kennung, self.ordner, type(self).zuletzt_geoeffnet)
+            mappe = mappenpaket.finde(kennung, **type(self)._offene_mappen())
         except mappenpaket.MappenpaketError as fehler:
             raise knotenweg.KnotenwegError(str(fehler), fehler.code) from fehler
         return mappe if self._am_rechner() else self._ohne_verweis_hinaus(mappe)
@@ -3188,7 +3206,7 @@ class Flaeche(BaseHTTPRequestHandler):
     def _mappenpaket_lesen(self, pfad: str, frage: dict) -> None:
         """Die drei Wege von «An den Mac holen» (Schritt 3) — lesen nur."""
         if pfad == WEG_KNOTEN_MAPPEN:
-            self._sende(mappenpaket.mappen_am_heim(self.ordner, type(self).zuletzt_geoeffnet))
+            self._sende(mappenpaket.mappen_am_heim(**type(self)._offene_mappen()))
             return
         kennung = (frage.get("mappe") or [None])[0]
         ordner = self._mappe_beim_namen(kennung)
@@ -3484,8 +3502,7 @@ class Flaeche(BaseHTTPRequestHandler):
             if heim:
                 try:
                     ersetzbar.add(Path(mappenpaket.finde(
-                        urllib.parse.unquote(heim), self.ordner,
-                        klasse.zuletzt_geoeffnet)).resolve())
+                        urllib.parse.unquote(heim), **klasse._offene_mappen())).resolve())
                 except mappenpaket.MappenpaketError:
                     pass
             # GEFRAGT WIRD TROTZDEM (A1379): Auch ein Zwilling, der gleich wegfällt, ist der, den der
@@ -3516,7 +3533,8 @@ class Flaeche(BaseHTTPRequestHandler):
         # Eine Abschrift: ``/knoten/mappe`` trägt ausserhalb der Reihe neue ein.
         for ordner, ort in list(type(self).orte.items()):
             if ort == feld("ort"):
-                return ordner
+                # Bei einem Gerät nur, solange die Mappe für Geräte offen ist (A1530).
+                return ordner if self._am_rechner() else str(self._bekannte_mappe(ordner))
         if feld("ort"):
             raise knotenweg.KnotenwegError(
                 f"Die {NAME} ist neu gestartet und kennt die offene Mappe dieser Ansicht nicht mehr. "
@@ -3525,8 +3543,8 @@ class Flaeche(BaseHTTPRequestHandler):
         hier, name = self._knoten_ordner(None), feld("mappe")
         if not name or (hier and Path(hier).name == name):
             return hier
-        passend = [o for o in mappenpaket._orte(self.ordner, type(self).zuletzt_geoeffnet,
-                                                modellladen.mappen_ordner()) if o.name == name]
+        passend = [o for o in mappenpaket._orte(rueckfall=modellladen.mappen_ordner(),
+                                                **type(self)._offene_mappen()) if o.name == name]
         if len(passend) > 1:
             raise knotenweg.KnotenwegError(
                 f"Es gibt mehrere Mappen namens «{name}». Nichts ist geändert. Öffne die richtige auf "
@@ -3580,6 +3598,8 @@ class Flaeche(BaseHTTPRequestHandler):
             return
         # DIE MAPPE, DER DIE ANTWORT GILT (A1423): die offene, oder die, die schon so heisst.
         gemeint = vorhanden if antwort == "vorhandene" else frage
+        if not self._am_rechner():
+            self._bekannte_mappe(gemeint["mappe"])       # sie kann seit der Frage zugegangen sein (A1530)
         if (klasse.modell_laden or {}).get("stand") == "laeuft":
             self._fehler("Es wird gerade eine andere Datei geladen. Warte, bis sie da ist.", 409)
             return
@@ -3647,7 +3667,8 @@ class Flaeche(BaseHTTPRequestHandler):
         klasse.modell_laden = stand
         faden = threading.Thread(target=_lade_modell_im_hintergrund, name="modell-laden",
                                  args=(klasse, start, dateiname, inhalt, stand["kennung"]),
-                                 kwargs={"ersetzbar": ersetzbar, **wahl}, daemon=True)
+                                 kwargs={"ersetzbar": ersetzbar, "am_rechner": self._am_rechner(), **wahl},
+                                 daemon=True)
         klasse.modell_faden = faden
         faden.start()
         self._sende(modell_laden_sicht(stand), 202)
@@ -3701,7 +3722,7 @@ class Flaeche(BaseHTTPRequestHandler):
                     if heim:
                         try:
                             aus_mappe = str(mappenpaket.finde(
-                                heim, self.ordner, type(self).zuletzt_geoeffnet))
+                                heim, **type(self)._offene_mappen()))
                         except mappenpaket.MappenpaketError:
                             aus_mappe = None
                 # ENTSCHEID 96 (15.10.2026): eine Skizze wird in IHRER Mappe gerechnet — der
@@ -4976,7 +4997,7 @@ def _lade_oder_frage(klasse, start, dateiname: str, inhalt: bytes, *, ersetzbar,
 
 
 def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inhalt: bytes,
-                                kennung: str, *, ersetzbar=None, **wahl) -> None:
+                                kennung: str, *, ersetzbar=None, am_rechner=False, **wahl) -> None:
     """Der Faden hinter ``POST /knoten/modell-laden``: ruft :func:`modellladen.lade` und
     schreibt den Stand zurück. Gelingt es, ist die Mappe danach die **zuletzt geöffnete**
     (Entscheid 85 B) — Knoten und Seite zeigen sie beide.
@@ -5029,7 +5050,7 @@ def _lade_modell_im_hintergrund(klasse, start: Path | None, dateiname: str, inha
     with Flaeche.reihe:
         if gilt():
             if ergebnis["stand"] == "geladen" and mappe and ersetzbar is None:
-                klasse.zuletzt_geoeffnet = str(mappe)
+                klasse._merke_offene(mappe, am_rechner)
             klasse.modell_laden = ende
 
 
@@ -5129,6 +5150,7 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
                    # JE SERVER, nicht in der Grundklasse (Entscheid 85 B).
                    "zuletzt_geoeffnet": None,
                    "am_rechner_geoeffnet": frozenset(),
+                   "zuletzt_am_rechner": None,
                    # DAS LADEN AM MODELL-KNOTEN je Server (Entscheid 90), wie oben.
                    "modell_laden": None,
                    "modell_faden": None,
