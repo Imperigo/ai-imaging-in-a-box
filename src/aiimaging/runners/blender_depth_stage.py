@@ -1319,8 +1319,8 @@ def _boden_der_szene(gelaende_namen, haus) -> dict | None:
     kameras = _kameras_modul()
     if kameras is None or haus[0] is None:
         return None
-    dreiecke = kameras.gelaende_dreiecke(
-        f for obj in _gelaende_objekte(gelaende_namen) for f in _weltflaechen(obj))
+    dreiecke = kameras.Gelaendenetz(kameras.gelaende_dreiecke(
+        f for obj in _gelaende_objekte(gelaende_namen) for f in _weltflaechen(obj)))
     return {"dreiecke": dreiecke, "haus": haus,
             "namen": {obj.name for obj in _gelaende_objekte(gelaende_namen)}} if dreiecke else None
 
@@ -1389,29 +1389,77 @@ class StandpunktFehler(RuntimeError):
     """Kein Bild von diesem Standpunkt. Der Satz nennt das Teil beim Namen, den es im Modell hat."""
 
 
-def _koerper_um(auge, gelaende_namen=()) -> str | None:
-    """Der Name des Teils, in dessen Masse das Auge steckt, oder ``None`` (A1604).
+def _zeigt_anderes(koerper, breite: int, hoehe: int) -> bool:
+    """Sieht die gestellte Kamera irgendwo zuerst etwas anderes als diesen Körper (A1604)?
 
-    Gelände, Umgebung, Ausgeblendetes und die Luft einer IFC-Datei zählen nicht. Gemessen wird in der
-    Welt und nicht am Objekt: Dort stört eine Skalierung von 0,001 nicht.
+    Geschossen werden 40 mal 40 Strahlen über das ganze Bild. Was bis auf einen Millimeter auf der
+    Innenseite des Körpers liegt, zählt nicht: Eine Wand steht auf ihrem Boden.
+    """
+    import mathutils
+
+    bpy.context.view_layer.update()
+    szene, kam = bpy.context.scene, bpy.context.scene.camera
+    tiefe = bpy.context.evaluated_depsgraph_get()
+    auge, drehung = kam.matrix_world.translation, kam.matrix_world.to_3x3()
+    faktor = kam.data.sensor_width / kam.data.lens
+    zurueck = koerper.matrix_world.inverted_safe()
+    for i in range(40):
+        for k in range(40):
+            strahl = (drehung @ mathutils.Vector((
+                ((i + 0.5) / 40 - 0.5 + kam.data.shift_x) * faktor,
+                (((k + 0.5) / 40 - 0.5) * hoehe / breite + kam.data.shift_y) * faktor, -1.0))).normalized()
+            von = auge + strahl * 1e-4
+            for _ in range(20):
+                treffer, ort, _n, _i, obj, _m = szene.ray_cast(tiefe, von, strahl)
+                if not treffer or obj.name == koerper.name:
+                    break
+                if not getattr(obj, "hide_render", False):
+                    da, nah, _n, _i = koerper.closest_point_on_mesh(zurueck @ ort)
+                    if da and (koerper.matrix_world @ nah - ort).length <= 0.001:
+                        break
+                    return True
+                von = ort + strahl * 1e-4
+    return False
+
+
+def _koerper_um(auge, gelaende_namen, bild) -> tuple:
+    """In welchem Teil das Auge steckt: ``(name, warnung)``, je ein Name oder ``None`` (A1604).
+
+    ``name``: Das Bild zeigte nur die Innenseite dieses Teils. ``warnung``: Das Auge steckt darin, sieht
+    aber noch anderes, und das Bild wird gerechnet. Gelände, Umgebung, Ausgeblendetes, Räume und Hüllen
+    um das übrige Modell zählen nie. Gemessen wird in der Welt und nicht am Objekt: Dort stört eine
+    Skalierung von 0,001 nicht. ``bild`` ist ``(breite, hoehe)``.
     """
     import mathutils
 
     kameras = _kameras_modul()
     if kameras is None:
-        return None
+        return None, None
     gelaende = {obj.name for obj in _gelaende_objekte(gelaende_namen)}
+    teile = []
     for obj in bpy.data.objects:
-        name = _ifc_name(obj) if getattr(obj, "type", None) == "MESH" else ""
-        if (not name or obj.name in gelaende or _ist_kontext(obj) or getattr(obj, "hide_render", False)
-                or name.startswith(("IfcSpace", "IfcOpeningElement"))):
+        if (getattr(obj, "type", None) != "MESH" or not obj.data.vertices or obj.name in gelaende
+                or _ist_kontext(obj) or getattr(obj, "hide_render", False)
+                or _ifc_name(obj).startswith("IfcOpeningElement")):
             continue
-        # Zuerst die Hüllbox: Ein grosses Modell hat Tausende Teile, und fast keines ist hier.
         ecken = [obj.matrix_world @ mathutils.Vector(e) for e in obj.bound_box]
-        if (all(min(e[i] for e in ecken) <= auge[i] <= max(e[i] for e in ecken) for i in range(3))
-                and kameras.in_geschlossenem_koerper(kameras.gelaende_dreiecke(_weltflaechen(obj)), auge)):
-            return name
-    return None
+        teile.append((obj, [[f(e[i] for e in ecken) for i in range(3)] for f in (min, max)]))
+    warnung = None
+    for obj, (lo, hi) in teile:
+        name = _ifc_name(obj)
+        # Zuerst die Hüllbox: Ein grosses Modell hat Tausende Teile, und fast keines ist hier.
+        if kameras.ist_raumname(name) or not all(lo[i] <= auge[i] <= hi[i] for i in range(3)):
+            continue
+        dreiecke = kameras.gelaende_dreiecke(_weltflaechen(obj))
+        if not kameras.in_geschlossenem_koerper(dreiecke, auge):
+            continue
+        if kameras.ist_huelle(dreiecke, [(k, lambda o=o: [o.matrix_world @ v.co for v in o.data.vertices])
+                                         for o, k in teile if o is not obj]):
+            continue
+        if not _zeigt_anderes(obj, *bild):
+            return name, None
+        warnung = warnung or name
+    return None, warnung
 
 
 def _gelaende_am_standpunkt(auge, gelaende_namen=()) -> dict:
@@ -5118,9 +5166,14 @@ def main() -> int:
     kamera_herkunft.update(_gelaende_am_standpunkt(kamera_herkunft.get("auge"),
                                                    bau_form.get("gelaende_namen") or ()))
     kamera_herkunft.update(_standpunkt_pruefen(a, kamera_herkunft, boden))
-    if (teil := _koerper_um(kamera_herkunft["auge"], bau_form.get("gelaende_namen") or ())) is not None:
-        # Ein Name kann ein Pfad sein, und in dem steht oft ein Benutzername.
-        raise StandpunktFehler(_kameras_modul().satz_im_koerper(teil if _ohne_dateien(teil) == teil else "ein Bauteil"))
+    # Ein Name kann ein Pfad sein, und in dem steht oft ein Benutzername.
+    teil, warnung = (n if n is None or _ohne_dateien(n) == n else "ein Bauteil" for n in _koerper_um(
+        kamera_herkunft["auge"], bau_form.get("gelaende_namen") or (), (a.aufloesung, a.hoehe or a.aufloesung)))
+    if teil is not None:
+        raise StandpunktFehler(_kameras_modul().satz_im_koerper(teil))
+    if warnung is not None:
+        kamera_herkunft["im_koerper"] = _kameras_modul().warnung_im_koerper(warnung)
+        kamera_herkunft["warnungen"] = [*(kamera_herkunft.get("warnungen") or ()), kamera_herkunft["im_koerper"]]
     # DER KONTEXT KOMMT ERST JETZT — nach Hüllbox, Bauwerksbox und Kamera. Alles, was
     # gemessen und gerahmt wird, ist damit schon gerechnet, und zwar an der Szene ohne
     # Splat. Siehe `_kontext_laden`.
