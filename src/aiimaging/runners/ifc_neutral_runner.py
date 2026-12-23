@@ -527,6 +527,12 @@ class _Entferner:
                 self.betroffen.add(i.id())
         except Exception:                             # noqa: BLE001
             pass
+        # Die Platzierung VOR der API lösen: Deren Aufräumen nimmt eine Richtung mit, die sich das
+        # Teil mit der Wand darunter teilt, und die Wand steht in der Kopie dann verdreht (A1509).
+        ort = getattr(produkt, "ObjectPlacement", None)
+        if ort is not None:
+            produkt.ObjectPlacement = None
+            self._unbenutztes(ort)
         try:
             import ifcopenshell.api.root  # noqa: PLC0415
             ifcopenshell.api.root.remove_product(self.modell, product=produkt)
@@ -538,6 +544,15 @@ class _Entferner:
             ifcopenshell.api.run("root.remove_product", self.modell, product=produkt)
         except Exception:                             # noqa: BLE001
             self.entfernen(produkt)
+
+    def _unbenutztes(self, e) -> None:
+        """Eine Zeile und was nur sie brauchte entfernen; was noch jemand nennt, bleibt."""
+        if self.modell.get_total_inverses(e):
+            return
+        teile = [t for t in e if hasattr(t, "is_a") and t.id()]
+        self.modell.remove(e)
+        for t in {t.id(): t for t in teile}.values():
+            self._unbenutztes(t)
 
     def _leer(self, e) -> bool:
         """Ist eine Entität durch das Entfernen sinnlos geworden?"""
