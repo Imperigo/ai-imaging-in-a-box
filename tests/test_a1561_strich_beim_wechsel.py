@@ -311,6 +311,37 @@ def test_kommt_die_knotenansicht_nicht_ist_die_tafel_wieder_frei(unterwegs, serv
     assert tab.werte(PUNKTE) > 900                # der alte Strich und der neue
 
 
+@pytest.mark.parametrize("angehalten", [False, True], ids=["haengt", "im-browser-angehalten"])
+def test_ein_strich_bricht_das_ablegen_nicht_ab(offen, server_modul, monkeypatch, angehalten):  # noqa: F811
+    """Die Knotenansicht kommt nicht. Man legt doch in die Mappe und zeichnet dabei weiter."""
+    tab, mappe = offen
+    hole, lege, weiter = server_modul.Flaeche.do_GET, server_modul.Flaeche._skizze, threading.Event()
+    monkeypatch.setattr(server_modul.Flaeche, "do_GET", lambda a: (a.path.startswith("/knoten/") and weiter.wait(30), hole(a)))
+
+    def langsam(*a):
+        antwort = lege(*a)
+        time.sleep(1.5)
+        return antwort
+    monkeypatch.setattr(server_modul.Flaeche, "_skizze", langsam)
+    _zeichne(tab)
+    tab.werte("(verlassenFrist = 500, document.getElementById('tafel').scrollIntoView({block: 'center'}), 1)")
+    strich = _strich(tab)
+    # Der Ablauf steckt in der Seite: Solange sie geht, antwortet sie von aussen nicht.
+    tab.werte(f"""(() => {{ const um = (ms, f) => setTimeout(f, ms), klick = (s) => document.querySelector(s).click();
+        window.saetze = []; setInterval(() => saetze.push(document.getElementById('stand').textContent), 50);
+        um(5, () => klick('#knoten')); um(400, () => klick('{VERWERFEN}'));
+        if ({json.dumps(angehalten)}) um(700, () => window.stop());
+        um(1600, () => klick('#skizzeAblegen')); return 1; }})()""")
+    time.sleep(2)
+    for art, (x, y) in strich:
+        _sende(tab, "Input.dispatchMouseEvent", type=art, x=x, y=y, button="left", buttons=1, clickCount=1)
+    time.sleep(2.5)
+    weiter.set()
+    saetze = tab.werte("[...new Set(saetze)]")
+    assert any("Knotenansicht" in s for s in saetze) and not [s for s in saetze if "nicht ablegen" in s], saetze
+    assert len(_skizzen(mappe)) == 1 and tab.werte(PUNKTE) > 0      # der neue Strich steht noch da
+
+
 def test_faellt_das_bild_weg_endet_der_strich(offen):
     """Der Stift ist aufgesetzt und noch nicht gezogen, da nimmt das Neuladen das Bild aus der Mappe."""
     tab, mappe = offen

@@ -2345,7 +2345,7 @@ const tafel = {
   /** Ob gerade gewechselt wird und dafuer schon gefragt wurde: Bis es fertig ist, kein neuer
    *  Strich, er ginge ungefragt verloren (A1483). */
   wechselt: false,
-  /** Ob die Seite gerade verlassen wird, und ob der naechste Strich das anhaelt (A1561, `seiteVerlassen`). */
+  /** Ob die Seite gerade verlassen wird, und ob der naechste Griff das anhaelt (A1561, `seiteVerlassen`). */
   verlaesst: false,
   haeltAn: false,
   /** Ob der Architekt die Seite trotz seiner Striche verlassen will; dann fragt der Browser
@@ -2424,8 +2424,6 @@ function aufTafel(e) {
 
 function zeichenStart(e) {
   if (!$("tafel").width || tafel.wechselt || tafel.verlaesst) return;
-  // WER JETZT ZEICHNET, BLEIBT (A1561): Die naechste Seite kaeme sonst doch noch und naehme den Strich mit.
-  if (tafel.haeltAn) { tafel.haeltAn = false; window.stop(); }
   // JEDER NEUE STRICH IST EINE NEUE ZEICHNUNG — und bekommt beim Ablegen einen neuen
   // Schluessel (Befund der Durchsicht D-SERVER, 22.09.2026). Bis dahin galt der Schluessel
   // bis zum Leeren der Tafel: Kam die erste Sendung an und die Antwort nicht, und wurde
@@ -3129,11 +3127,20 @@ function seiteVerlassen(gefragt = false) {
   // Die erste Uhr laeuft erst nach der Frage des Browsers ab, so lange steht hier alles still.
   tafel.frei = setTimeout(() => {
     tafel.frei = setTimeout(() => {
-      if (tafel.geht) $("stand").textContent = "Die Knotenansicht lässt auf sich warten. Zeichnest du weiter, bleibst du hier.";
+      if (tafel.geht) $("stand").textContent = "Die Knotenansicht lässt auf sich warten. Sobald du hier klickst oder tippst, bleibst du auf dieser Seite.";
       tafelFrei();
       tafel.haeltAn = !gefragt;
+      for (const griff of ["pointerdown", "keydown", "click"]) addEventListener(griff, bleibeHier, true);
     }, gefragt ? 2000 : verlassenFrist);
   });
+}
+
+/** WER JETZT ETWAS TUT, BLEIBT (A1561): Die naechste Seite kaeme sonst doch noch und naehme den Strich mit.
+ *  Beim ersten Griff und nicht erst beim Strich, denn `stop` bricht auch ab, was er inzwischen selbst
+ *  angestossen hat, etwa «In die Mappe legen». */
+function bleibeHier() {
+  if (tafel.haeltAn) window.stop();
+  tafel.haeltAn = false;
 }
 
 function tafelFrei() {
