@@ -6,7 +6,8 @@ import { BildAblageZeile } from './BildAblageZeile';
 import { BridgeBild } from './BridgeBild';
 import { FreiesBildMarke } from './FreiesBildMarke';
 import { useVisRuntime } from './vis-runtime';
-import { useVariantenBestellung, variantenZellen, exportZusatzDerZelle, zellenTitel, type VariantenZelle } from './varianten';
+import { StandMarke, standWort } from './VariantenDaumen';
+import { useBildStand, useVariantenBestellung, variantenZellen, exportZusatzDerZelle, zellenTitel, type VariantenZelle } from './varianten';
 import type { QaUrteil } from './varianten-diff';
 
 /**
@@ -35,6 +36,7 @@ const URTEIL_TEXT: Record<QaUrteil, string> = {
 export function VariantenRaster({ variantenId }: { variantenId: string }) {
   const bestellung = useVariantenBestellung((s) => s.bestellungen[variantenId]);
   const laeufe = useVisRuntime((s) => s.laeufe);
+  useBildStand();
   const [reiter, setReiter] = useState<string | null>(null);
   const [gross, setGross] = useState<VariantenZelle | null>(null);
 
@@ -53,6 +55,8 @@ export function VariantenRaster({ variantenId }: { variantenId: string }) {
   // Generalprobe 373 (S12): ein freies Bild (Visbox-Entscheid 149) traegt seine Marke auch im Bildvergleich — einmal
   // ueber dem Raster (die Zellen sind dafuer zu schmal) und ganz in der grossen Ansicht. Vorher fehlte sie hier.
   const freies = zellen.some((z) => z.zustand === 'fertig' && z.freiesBild === true);
+  // Die grosse Ansicht hält ihre Zelle fest; ihr Stand ist der von jetzt.
+  const grossJetzt = gross ? zellen.find((z) => z.jobId === gross.jobId && z.bild === gross.bild) : undefined;
   const mehrereEntwuerfe = bestellung.entwuerfe.length > 1;
 
   return (
@@ -100,8 +104,9 @@ export function VariantenRaster({ variantenId }: { variantenId: string }) {
               data-testid="varianten-raster-gross"
             >
               {/* S12: die Marke VOR dem Bild — unter einem hohen Bild lag sie sonst hinter der Fusszeile. */}
+              <StandMarke zelle={grossJetzt ?? gross} testid="varianten-raster-gross-stand" form="zeile" />
               <FreiesBildMarke lauf={gross} testid="varianten-raster-gross-freies-bild" form="zeile" />
-              <BridgeBild jobId={gross.jobId} imageName={gross.bild} alt={gross.standpunkt} className="vis-img-full" />
+              <BridgeBild jobId={gross.jobId} imageName={gross.bild} alt={`${gross.standpunkt}${standWort(grossJetzt ?? gross)}`} className="vis-img-full" />
               {gross.urteil && <p className="vis-raster-gross-urteil">{URTEIL_TEXT[gross.urteil]}</p>}
               {/* Visbox-Gegenprobe 328 (S9): C121 verspricht «Exportieren» in der grossen Ansicht JEDES Laufs — die
                   Varianten hatten keines. Dieselbe Fusszeile wie im Verlauf des Render-Knotens. */}
@@ -162,9 +167,10 @@ function Zeile({
         if (!z) return <span key={m} className="vis-raster-zelle" data-testid={testid} />;
         if (z.zustand === 'fertig' && z.jobId && z.bild) {
           return (
-            <KTooltip key={m} text={`${standpunkt} · ${VIS_STIMMUNGEN[m]?.label ?? m}: ${z.urteil ? URTEIL_TEXT[z.urteil] : 'fertig'} — Klick vergrössert`} lage="unten">
+            <KTooltip key={m} text={`${standpunkt} · ${VIS_STIMMUNGEN[m]?.label ?? m}: ${z.urteil ? URTEIL_TEXT[z.urteil] : 'fertig'}${standWort(z)} — Klick vergrössert`} lage="unten">
               <button type="button" className="vis-raster-zelle vis-raster-zelle--bild" data-testid={testid} data-zustand="fertig" onClick={() => onGross(z)}>
-                <BridgeBild jobId={z.jobId} imageName={z.bild} alt={`${standpunkt}, ${m}`} className="vis-raster-bild" />
+                <BridgeBild jobId={z.jobId} imageName={z.bild} alt={`${standpunkt}, ${m}${standWort(z)}`} className="vis-raster-bild" />
+                <StandMarke zelle={z} testid={`${testid}-stand`} form="streifen" />
                 {z.urteil && <span className={`vis-raster-punkt ${PUNKT_KLASSE[z.urteil]}`} data-testid={`${testid}-urteil`} data-urteil={z.urteil} />}
               </button>
             </KTooltip>

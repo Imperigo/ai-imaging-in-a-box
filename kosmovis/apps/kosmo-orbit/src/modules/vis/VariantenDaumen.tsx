@@ -17,6 +17,7 @@ import {
   variantenZellen,
   zellenSchluessel,
   zellenTitel,
+  VARIANTE_STAND_SATZ,
   type VariantenZelle,
 } from './varianten';
 import { GROSS_BREITE } from './grossansicht';
@@ -82,7 +83,7 @@ export function VariantenDaumen({ graph, node }: { graph: VisGraph; node: VisNod
     <div className="vis-vdaumen" data-testid="varianten-daumen" data-zustand={z.zustand} data-index={i}>
       <Daumen zelle={z} titel={titel} gewaehlt={istGewaehlt(z)} onGross={() => setGross(i)} />
       <div className="vis-vdaumen-seite">
-        <KTooltip text={`${titel} — ${z.satz}`} lage="unten">
+        <KTooltip text={`${titel} — ${z.satz}${standWort(z)}`} lage="unten">
           <span tabIndex={0} className="vis-vdaumen-titel" data-testid="varianten-daumen-titel">
             {titel}
           </span>
@@ -158,6 +159,7 @@ export function VariantenDaumen({ graph, node }: { graph: VisGraph; node: VisNod
               {/* Generalprobe 373 (S12): die Marken VOR dem Bild. Unter dem Bild (das bis an die Fensterhoehe reicht) lag
                   «freies Bild» halb hinter der Fusszeile des Dialogs. */}
               <div className="vis-gross-marken-oben">
+                <StandMarke zelle={grossZelle} testid="varianten-daumen-gross-stand" form="zeile" />
                 <GueteMarke lauf={grossZelle} testid="varianten-daumen-gross-guete" form="zeile" />
                 <ModusMarke lauf={grossZelle} testid="varianten-daumen-gross-modus" form="zeile" />
                 <LizenzOffenMarke lizenz={grossZelle.lizenz} testid="varianten-daumen-gross-lizenz-offen" />
@@ -168,7 +170,7 @@ export function VariantenDaumen({ graph, node }: { graph: VisGraph; node: VisNod
                 <BridgeBild
                   jobId={grossZelle.jobId}
                   imageName={grossZelle.bild}
-                  alt={`${zellenTitel(grossZelle, bestellung)}${gueteZusatz(grossZelle)}${modusZusatz(modusAus(grossZelle))}`}
+                  alt={`${zellenTitel(grossZelle, bestellung)}${standWort(grossZelle)}${gueteZusatz(grossZelle)}${modusZusatz(modusAus(grossZelle))}`}
                   className="vis-img-full"
                 />
               </span>
@@ -180,6 +182,26 @@ export function VariantenDaumen({ graph, node }: { graph: VisGraph; node: VisNod
           document.body,
         )}
     </div>
+  );
+}
+
+/** «, veraltet» oder «, Stand unbekannt» für Kurzhilfe und Alternativtext; nichts, wenn das Bild gilt. */
+export function standWort(z: Pick<VariantenZelle, 'stand'>): string {
+  return z.stand === 'veraltet' ? ', veraltet' : z.stand === 'unbekannt' ? ', Stand unbekannt' : '';
+}
+
+/** A1639: der Stand am Bild. `streifen` liegt über die ganze Breite im Bild, `zeile` steht als ganzer Satz in der grossen Ansicht. */
+export function StandMarke({ zelle, testid, form }: { zelle: Pick<VariantenZelle, 'stand'>; testid: string; form: 'streifen' | 'zeile' }) {
+  if (!zelle.stand || zelle.stand === 'gilt') return null;
+  const wort = zelle.stand === 'veraltet' ? 'veraltet' : 'Stand unbekannt';
+  return (
+    <span className={`vis-variante-stand vis-variante-stand--${form}`} data-testid={testid} data-stand={zelle.stand}>
+      {form === 'zeile' ? (
+        VARIANTE_STAND_SATZ[zelle.stand]
+      ) : (
+        <span className={`vis-variante-stand-wort${zelle.stand === 'unbekannt' ? ' vis-variante-stand-wort--lang' : ''}`}>{wort}</span>
+      )}
+    </span>
   );
 }
 
@@ -200,7 +222,7 @@ function halteTaste(e: ReactKeyboardEvent, schliessen: () => void): void {
 function Daumen({ zelle, titel, gewaehlt, onGross }: { zelle: VariantenZelle; titel: string; gewaehlt: boolean; onGross: () => void }) {
   if (zelle.zustand === 'fertig' && zelle.jobId && zelle.bild) {
     return (
-      <KTooltip text={`${titel}${gueteZusatz(zelle)}${freiesBildZusatz(zelle)}${modusZusatz(modusAus(zelle))} — Klick zeigt das Bild gross`} lage="oben">
+      <KTooltip text={`${titel}${standWort(zelle)}${gueteZusatz(zelle)}${freiesBildZusatz(zelle)}${modusZusatz(modusAus(zelle))} — Klick zeigt das Bild gross`} lage="oben">
         <button
           type="button"
           className={`vis-vdaumen-bild vis-vdaumen-bild--fertig${gewaehlt ? ' vis-vdaumen-bild--gewaehlt' : ''}`}
@@ -208,12 +230,13 @@ function Daumen({ zelle, titel, gewaehlt, onGross }: { zelle: VariantenZelle; ti
           data-gewaehlt={gewaehlt ? 'ja' : 'nein'}
           onClick={onGross}
         >
-          <BridgeBild jobId={zelle.jobId} imageName={zelle.bild} alt={`${titel}${gueteZusatz(zelle)}${freiesBildZusatz(zelle)}${modusZusatz(modusAus(zelle))}`} className="vis-vdaumen-img" />
+          <BridgeBild jobId={zelle.jobId} imageName={zelle.bild} alt={`${titel}${standWort(zelle)}${gueteZusatz(zelle)}${freiesBildZusatz(zelle)}${modusZusatz(modusAus(zelle))}`} className="vis-vdaumen-img" />
           <div className="vis-marken-leiste">
             <GueteMarke lauf={zelle} testid="varianten-daumen-guete" />
             <ModusMarke lauf={zelle} testid="varianten-daumen-modus" form="symbol" />
             <FreiesBildMarke lauf={zelle} testid="varianten-daumen-freies-bild" />
           </div>
+          <StandMarke zelle={zelle} testid="varianten-daumen-stand" form="streifen" />
           {gewaehlt && (
             <span className="vis-vdaumen-haken" data-testid="varianten-daumen-haken" aria-hidden="true">
               ✓

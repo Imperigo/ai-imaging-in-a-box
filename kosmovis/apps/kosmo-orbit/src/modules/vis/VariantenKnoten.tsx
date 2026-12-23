@@ -22,6 +22,8 @@ import {
   useVariantenBestellung,
   variantenAuswahl,
   variantenBestellenKlick,
+  standZusatz,
+  useBildStand,
   variantenZellen,
   wartendeLaeufe,
 } from './varianten';
@@ -48,6 +50,7 @@ export function VariantenKoerper({ graph, node }: { graph: VisGraph; node: VisNo
   const doc = useProject.getState().doc;
   const bestellung = useVariantenBestellung((s) => s.bestellungen[node.id]);
   const laeufe = useVisRuntime((s) => s.laeufe);
+  useBildStand();
   // A0270: bei einer am Mac nachgezogenen Mappe sagt der Knoten den Weg zu Standpunkten.
   useSyncExternalStore(abonniereHeimStandpunkte, heimStandpunkteFassung, heimStandpunkteFassung);
   const nachgezogen = standpunkteNachgezogen();
@@ -99,7 +102,7 @@ export function VariantenKoerper({ graph, node }: { graph: VisGraph; node: VisNo
   const standSatz = !a.render
     ? 'Mit dem Bild eines Render-Knotens verbinden.'
     : bestellung
-    ? `Bestellung ${bestellung.nr}: ${fertig} von ${zellen.length} fertig${fehl ? `, ${fehl} fehlgeschlagen` : ''}${warten ? `, ${warten} ${warten === 1 ? 'Auftrag wartet' : 'Aufträge warten'} auf Freigabe` : ''}${fehlGrund ? ` — ${fehlGrund}` : ''}`
+    ? `Bestellung ${bestellung.nr}: ${fertig} von ${zellen.length} fertig${standZusatz(zellen)}${fehl ? `, ${fehl} fehlgeschlagen` : ''}${warten ? `, ${warten} ${warten === 1 ? 'Auftrag wartet' : 'Aufträge warten'} auf Freigabe` : ''}${fehlGrund ? ` — ${fehlGrund}` : ''}`
     : '';
 
   const warnt = variantenWarnt(a.anzahl);
@@ -207,7 +210,7 @@ export function VariantenKoerper({ graph, node }: { graph: VisGraph; node: VisNo
         </span>
       )}
       <KTooltip text={standSatz || 'Noch nichts bestellt.'} lage="unten">
-        <span tabIndex={0} className={`vis-varianten-zeile vis-varianten-stand${fehlGrund ? ' vis-varianten-stand--fehl' : ''}`} data-testid="varianten-stand">
+        <span tabIndex={0} className={`vis-varianten-zeile vis-varianten-stand${fehlGrund ? ' vis-varianten-stand--fehl' : standZusatz(zellen) ? ' vis-varianten-stand--alt' : ''}`} data-testid="varianten-stand">
           {standSatz || 'Noch nichts bestellt.'}
         </span>
       </KTooltip>

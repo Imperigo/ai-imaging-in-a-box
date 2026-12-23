@@ -156,3 +156,64 @@
    rechte stand 9,7 px über dem Körper. Schmalere Knöpfe, derselbe Pfeil. Gemessen: 0 Überstand. */
 .vis-vdaumen-blaettern { gap: var(--k-s1); }
 .vis-vdaumen-blaettern .k-btn { min-width: 0; padding-inline: var(--k-s2); }
+
+/* A1639: der Stand am Bild («veraltet», «Stand unbekannt»). Am Daumen ein Streifen unten, denn oben steht der Haken.
+   Im Raster oben: Dort ragt das Bild unten aus seiner Zelle, ein Streifen läge auf dem Bild darunter. Heller Grund und
+   dunkle Schrift in beiden Themen. */
+.vis-variante-stand--streifen {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 1px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: center;
+  font-family: var(--k-font-ui);
+  font-size: var(--k-t-micro);
+  line-height: var(--k-lh-knapp);
+  background: var(--k-warning-wash);
+  color: var(--k-warning-ink);
+  border-block: 1px solid var(--k-warning-line);
+  pointer-events: none;
+  container-type: inline-size;
+}
+.vis-raster-zelle .vis-variante-stand--streifen {
+  top: 0;
+  bottom: auto;
+  font-size: var(--k-t-xxs);
+}
+/* Mit vielen Stimmungen ist die Zelle schmaler als das Wort: Dann bleibt der Streifen, das Wort steht in der Kurzhilfe
+   und in der grossen Ansicht, statt mittendrin abzubrechen. */
+@container (max-width: 44px) {
+  .vis-variante-stand-wort {
+    display: block;
+    height: 4px;
+    visibility: hidden;
+  }
+}
+@container (max-width: 80px) {
+  .vis-variante-stand-wort--lang {
+    display: block;
+    height: 4px;
+    visibility: hidden;
+  }
+}
+/* Der Satz des Knotens bricht um, statt gerade den Stand abzuschneiden; ganz steht er in der Kurzhilfe. */
+.vis-varianten-stand--alt {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.vis-vdaumen-bild:has(.vis-variante-stand--streifen) .vis-marken-leiste {
+  bottom: 18px;
+}
+.vis-variante-stand--zeile {
+  padding-inline: var(--k-s3);
+  border-radius: var(--k-radius);
+  font-size: var(--k-t-xs);
+  line-height: var(--k-lh-knapp);
+  background: var(--k-warning-wash);
+  color: var(--k-warning-ink);
+}
