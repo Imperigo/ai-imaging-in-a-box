@@ -1538,7 +1538,7 @@ def satz_fehlende_bauteile(fehlend, ohne_oeffnungen=None, ungeprueft: bool = Fal
 
 
 def satz_weggeschnitten(zahlen) -> str:
-    """Bauteile, die ganz aus ihrer Öffnung bestehen, ohne Tür oder Fenster darin (A1473).
+    """Bauteile, die ganz aus ihren Öffnungen bestehen, und nicht jede hat Tür oder Fenster (A1473).
 
     Kein «ACHTUNG»: Die Datei ist so gezeichnet, und gebildet ist sie richtig. ``""``, wenn es
     keine gibt.
@@ -1546,8 +1546,8 @@ def satz_weggeschnitten(zahlen) -> str:
     liste, summe, ihre = _bauteile_gezaehlt(zahlen)
     if not liste:
         return ""
-    return (f"GANZ OFFEN: {liste} {'besteht' if summe == 1 else 'bestehen'} ganz aus {ihre}r Öffnung, und darin "
-            f"steht weder Tür noch Fenster. Im Bild ist die Stelle offen. Ist das nicht gewollt: im "
+    return (f"GANZ OFFEN: {liste} {'besteht' if summe == 1 else 'bestehen'} ganz aus {ihre}r Öffnung, und nicht "
+            f"überall darin steht eine Tür oder ein Fenster. Im Bild ist die Stelle offen. Ist das nicht gewollt: im "
             f"Autorenprogramm Fenster und Türen mit ausgeben.")
 
 
