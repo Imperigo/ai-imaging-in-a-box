@@ -86,6 +86,7 @@ let anfrageNummer = 0;
 /** Nur für Proben. */
 export function setzeGraphMappe(kennung: string | null, stand: string | null = null): void {
   anfrageNummer += 1;
+  platzDesGraphen = null;
   mappeDesGraphen = kennung;
   standDesGraphen = stand;
 }
@@ -94,7 +95,15 @@ function text(x: unknown): string | null {
   return typeof x === 'string' && x.trim() !== '' ? x : null;
 }
 
-function merkeMappe(sicht: { mappe?: unknown; stand?: unknown }): void {
+/**
+ * A1511: **der Platz der gelesenen Mappe** (ein Kennzeichen des Heim-PC, kein Pfad). Gesichert wird mit
+ * `&platz=`, damit auch eine Mappe in einem anderen Ordner und die richtige von zwei gleichnamigen
+ * gefunden wird, nachdem am Heim-PC schon eine andere offen ist. `null`: keiner genannt.
+ */
+let platzDesGraphen: string | null = null;
+
+function merkeMappe(sicht: { mappe?: unknown; stand?: unknown; platz?: unknown }): void {
+  platzDesGraphen = text(sicht.platz);
   mappeDesGraphen = text(sicht.mappe);
   standDesGraphen = text(sicht.stand);
 }
@@ -132,6 +141,9 @@ function kennungAusOrdner(ordner: string | null): string | null {
  * Adresse beides, gilt die Kennung, wie am Heim-PC (`_knoten_ordner`).
  */
 export function leseWeg(suche?: string): string {
+  // A1511: blieb die Ansicht bei ihrer Mappe, nennt die Adresse deren `?ort=`.
+  const ort = text(new URLSearchParams(suche ?? (typeof location !== 'undefined' ? location.search : '')).get('ort'));
+  if (ort) return `./graph?ort=${encodeURIComponent(ort)}`;
   const mappe = mappeAusAdresse(suche);
   if (mappe) return `./graph?mappe=${encodeURIComponent(mappe)}`;
   const ordner = ordnerAusAdresse(suche);
@@ -143,6 +155,7 @@ export function sicherWeg(): string {
   const frage = new URLSearchParams();
   if (mappeDesGraphen) frage.set('mappe', mappeDesGraphen);
   if (standDesGraphen) frage.set('stand', standDesGraphen);
+  if (platzDesGraphen) frage.set('platz', platzDesGraphen);
   const t = frage.toString();
   return t ? `./graph?${t}` : './graph';
 }
@@ -184,6 +197,7 @@ export async function leseGesichertenGraph(holen: typeof fetch = fetch, suche?: 
   anfrageNummer += 1;
   mappeDesGraphen = mappeAusAdresse(suche) ?? kennungAusOrdner(ordnerAusAdresse(suche));
   standDesGraphen = null;
+  platzDesGraphen = null;
   let antwort: Response;
   try {
     antwort = await holen(leseWeg(suche));
@@ -225,6 +239,7 @@ let oeffnenImWirt: Omit<GraphOeffnen, 'holen' | 'suche'> | null = null;
 /** Der Wirt (`main.tsx`) meldet an, wie er öffnet: Anfang nur bei bestätigt leerer Mappe, Sichern erst nach dem Lesen. */
 export function registriereGraphOeffnen(wege: Omit<GraphOeffnen, 'holen' | 'suche'> | null): void {
   oeffnenImWirt = wege;
+  jetztSichern = null;
   ungelesen = false;
   lesungGelungen = null;
 }
@@ -364,6 +379,51 @@ export async function oeffneGesichertenGraph(wege: GraphOeffnen = {}): Promise<G
   return versuche();
 }
 
+/** So lange wartet der Wechsel höchstens auf eine Antwort des Heim-PC (A1511, Satz spätestens nach 25 s). */
+export const WECHSEL_HOECHSTENS_MS = 20000;
+
+/** Der Graph der neuen Mappe, geholt und noch nirgends gelegt. */
+export interface NeuerGraph {
+  sicht: { mappe?: unknown; stand?: unknown; platz?: unknown };
+  graphen: VisGraph[];
+  /** Antwort ok, Liste, kein `satz` bei leerer Liste (A0832 Runde 2). */
+  gelesen: boolean;
+  /** Der Heim-PC hat abgewiesen oder sagt, dass er den Graph nicht lesen kann. */
+  gestoert?: boolean;
+}
+
+/** Für den nächsten Tausch: der schon geholte Graph (`neu`) und ob der hiesige mitkommt. */
+let vorgemerkt: { neu: NeuerGraph | undefined; mitnehmen: boolean } | undefined;
+
+export function merkeNeuenGraph(neu: NeuerGraph | undefined, mitnehmen = false): void {
+  vorgemerkt = { neu, mitnehmen };
+}
+
+async function auswerten(antwort: Response): Promise<NeuerGraph> {
+  if (!antwort.ok) return { sicht: {}, graphen: [], gelesen: false, gestoert: true };
+  const sicht = ((await antwort.json()) as (NeuerGraph['sicht'] & { graphen?: unknown; satz?: unknown }) | null) ?? {};
+  const liste = Array.isArray(sicht.graphen) ? (sicht.graphen as VisGraph[]) : [];
+  const gestoert = liste.length === 0 && Boolean(text(sicht.satz));
+  return { sicht, graphen: liste, gelesen: Array.isArray(sicht.graphen) && !gestoert, gestoert };
+}
+
+/**
+ * A1511: **zuerst holen, dann tauschen.** Holt den Graph der neuen Mappe, bevor sich in der Ansicht
+ * etwas ändert, und wirft mit dem Grund, wenn er nicht kommt oder sich nicht legen lässt (H2: ein
+ * kaputter Knoten darf den Graph der bisherigen nicht mitnehmen).
+ */
+export async function holeNeuenGraph(holen: typeof fetch = fetch, ort?: string, signal?: AbortSignal): Promise<NeuerGraph> {
+  const weg = ort ? `./graph?ort=${encodeURIComponent(ort)}` : './graph';
+  const neu = await auswerten(await (signal ? holen(weg, { signal }) : holen(weg)));
+  if (neu.gestoert) throw new Error('Der Graph der neuen Mappe lässt sich nicht lesen.');
+  try {
+    neu.graphen.forEach((g) => entzerreGraph(g));
+  } catch {
+    throw new Error('Der Graph der neuen Mappe lässt sich nicht lesen.');
+  }
+  return neu;
+}
+
 /**
  * Generalprobe 327 (S2, 22.10.2026): **eine andere Mappe, ihr Graph.** Nach «Datei laden …» ist die
  * neue Mappe am Heim-PC die zuletzt geöffnete — der Graph der vorigen blieb aber im Dokument stehen,
@@ -372,42 +432,81 @@ export async function oeffneGesichertenGraph(wege: GraphOeffnen = {}): Promise<G
  * herausnehmen und die neuen legen — hat die neue Mappe keinen, den fertigen Anfang (Entscheid 91),
  * wie beim Öffnen. Ohne Rückgängig-Schritt für das Herausnehmen: Es ist der Stand beim Öffnen.
  * Gibt die Zahl der gelegten Graphen zurück (der Anfang zählt als einer).
+ *
+ * A1511: Ist der Graph vorgemerkt (`merkeNeuenGraph`), wird ohne Warten getauscht. `mitnehmen` (vorher
+ * gab es keine lesbare Mappe): Hat die neue keinen Graph, bleibt der hier stehende und wird in sie gesichert.
  */
 export async function graphDerNeuenMappe(holen: typeof fetch = fetch): Promise<number> {
-  let neu: VisGraph[] = [];
-  anfrageNummer += 1;
-  // Die alte Mappe gilt nicht mehr — ohne lesbare Antwort sichert die Seite wie bisher (die neue
-  // ist am Heim-PC die zuletzt geöffnete), nie in die alte.
-  mappeDesGraphen = null;
-  standDesGraphen = null;
-  // A0832 Runde 2: nur ein bestätigtes Lesen (Antwort ok, Liste, kein `satz` bei leerer Liste) beendet den Fehlerzustand.
-  let gelesen = false;
-  try {
-    const antwort = await holen('./graph');
-    if (antwort.ok) {
-      const sicht = (await antwort.json()) as { graphen?: VisGraph[]; mappe?: unknown; stand?: unknown };
-      // Die neue Mappe ist jetzt die des Graphen — gesichert wird ab hier in sie.
-      merkeMappe(sicht);
-      neu = Array.isArray(sicht.graphen) ? sicht.graphen : [];
-      gelesen = Array.isArray(sicht.graphen) && !(neu.length === 0 && text((sicht as { satz?: unknown }).satz));
+  const mitnehmen = vorgemerkt?.mitnehmen ?? false;
+  let neu = vorgemerkt?.neu;
+  vorgemerkt = undefined;
+  if (!neu) {
+    // Die alte Mappe gilt nicht mehr — ohne lesbare Antwort sichert die Seite wie bisher (die neue
+    // ist am Heim-PC die zuletzt geöffnete), nie in die alte.
+    anfrageNummer += 1;
+    mappeDesGraphen = null;
+    standDesGraphen = null;
+    platzDesGraphen = null;
+    try {
+      neu = await auswerten(await holen('./graph'));
+    } catch {
+      neu = { sicht: {}, graphen: [], gelesen: false }; // Ohne Antwort: der fertige Anfang.
     }
-  } catch {
-    neu = []; // Ohne Antwort: der fertige Anfang, wie beim Öffnen ohne Heim-PC.
   }
+  anfrageNummer += 1;
+  merkeMappe(neu.sicht); // Die neue Mappe ist jetzt die des Graphen, gesichert wird ab hier in sie.
+  const { graphen, gelesen } = neu;
   const { doc } = useProject.getState();
   const alt = renderGraphen();
+  if (mitnehmen && graphen.length === 0 && alt.length > 0) {
+    // A1511, Satz 3: der schon getippte Prompt kommt in die neue Mappe mit.
+    if (gelesen) lesungGelungen?.();
+    void jetztSichern?.(true).catch(() => {}); // der Speichern-Kreis sagt es selbst
+    return alt.length;
+  }
   if (alt.length > 0) doc.apply(alt.map((g) => ({ id: g.id, before: g, after: null })));
-  if (neu.length > 0) {
-    legeGraphen(neu);
-    useVisRuntime.getState().setAktiverGraphId(neu[0]!.id);
+  if (graphen.length > 0) {
+    legeGraphen(graphen);
+    useVisRuntime.getState().setAktiverGraphId(graphen[0]!.id);
     // Gelegt, dann erst sichern lassen: der gelesene Stand ist schon gesichert (kein Sichern ohne Änderung).
     if (gelesen) lesungGelungen?.();
-    return neu.length;
+    return graphen.length;
   }
   // Bestätigt leer: das Sichern läuft vor dem Anfang an, damit der Anfang gesichert wird (Entscheid 91).
   if (gelesen) lesungGelungen?.();
   useProject.setState((s) => ({ revision: s.revision + 1 }));
   return startGraphAnlegen() ? 1 : 0;
+}
+
+/** Das sofortige Sichern der laufenden Sicherung (`null`: keine läuft). */
+let jetztSichern: ((erzwingen?: boolean) => Promise<void>) | null = null;
+
+/** Ein Feld übernimmt seinen Text erst beim Verlassen; wer noch darin tippt, hat ihn noch nicht im Graph. */
+function verlasseFeld(): void {
+  if (typeof document === 'undefined') return;
+  const feld = document.activeElement;
+  if (feld instanceof HTMLElement && feld.matches('input, textarea, [contenteditable]')) feld.blur();
+}
+
+/**
+ * A1511: Sichert eine ausstehende Änderung sofort und wartet, bis der Heim-PC sie hat. Vor dem Wechsel
+ * in eine andere Mappe, denn danach ist dieser Graph nicht mehr in der Ansicht. Wirft mit dem Grund,
+ * wenn es nicht geht.
+ */
+export async function sichereVorDemWechsel(): Promise<void> {
+  if (ungelesen && renderGraphen().length > 0) {
+    throw new Error('Ihr Graph liess sich nicht lesen, darum ist nicht gesichert, was du seither gemacht hast.');
+  }
+  if (!jetztSichern) return;
+  let uhr: ReturnType<typeof setTimeout> | undefined;
+  const zuLang = new Promise<never>((_, wirf) => {
+    uhr = setTimeout(() => wirf(new Error('Der Heim-PC antwortet nicht, deine letzte Änderung ist nicht gesichert.')), WECHSEL_HOECHSTENS_MS);
+  });
+  try {
+    await Promise.race([jetztSichern(), zuLang]);
+  } finally {
+    clearTimeout(uhr);
+  }
 }
 
 /**
@@ -424,7 +523,11 @@ export async function graphDerNeuenMappe(holen: typeof fetch = fetch): Promise<n
  */
 export function sichereBeiAenderung(
   senden: (rumpf: string) => Promise<unknown> = (rumpf) =>
-    fetch(sicherWeg(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: rumpf }),
+    fetch(sicherWeg(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: rumpf,
+    }),
   nachMs: number = SICHERN_NACH_MS,
   melde: (lage: AutosaveLage) => void = () => {},
 ): () => void {
@@ -435,6 +538,9 @@ export function sichereBeiAenderung(
   let offenFuer: number | null = null;
   let wartet = false;
   let abgemeldet = false;
+  // Der offene Aufruf bis zum Ende seiner Antwort, und warum der letzte scheiterte (`sichereVorDemWechsel`).
+  let laufend: Promise<void> | null = null;
+  let woran = '';
   const sichern = (): void => {
     const rumpf = JSON.stringify({ graphen: renderGraphen() });
     if (rumpf === zuletzt) return;
@@ -450,7 +556,7 @@ export function sichereBeiAenderung(
       if (offenFuer === nummer) offenFuer = null;
     };
     melde({ stand: 'sichert', iso: gesichertUm });
-    void senden(rumpf)
+    laufend = senden(rumpf)
       .then(async (antwort) => {
         if (nummer !== anfrageNummer) return frei(); // späte Antwort einer früheren Mappe
         const grund = await abgewiesen(antwort);
@@ -469,9 +575,33 @@ export function sichereBeiAenderung(
         if (nummer !== anfrageNummer) return;
         wartet = false;
         zuletzt = ''; // beim nächsten Mal noch einmal versuchen
-        melde({ stand: 'fehler', iso: gesichertUm, grund: fehler instanceof Error ? fehler.message : String(fehler) });
+        const grund = fehler instanceof Error ? fehler.message : String(fehler);
+        // Für den Satz beim Wechsel: keine rohe Meldung des Browsers («Failed to fetch»).
+        woran = fehler instanceof TypeError || !grund ? 'Der Heim-PC antwortet nicht.' : grund;
+        melde({ stand: 'fehler', iso: gesichertUm, grund });
       });
   };
+  const sofort = async (erzwingen = false): Promise<void> => {
+    if (uhr) clearTimeout(uhr);
+    uhr = null;
+    if (erzwingen) zuletzt = '';
+    woran = '';
+    const offenIst = (): boolean => {
+      verlasseFeld();
+      return JSON.stringify({ graphen: renderGraphen() }) !== zuletzt;
+    };
+    // Was während des Wartens dazukommt, geht gleich hinterher. Schluss ist erst, wenn etwas scheitert
+    // oder kein Aufruf und keine Änderung mehr offen ist.
+    verlasseFeld();
+    let gewartet: Promise<void> | null;
+    do {
+      sichern();
+      gewartet = offenFuer === anfrageNummer ? laufend : null;
+      await gewartet;
+    } while (!woran && ((offenFuer === anfrageNummer && gewartet !== laufend) || offenIst()));
+    if (offenIst()) throw new Error(`Deine letzte Änderung ist nicht gesichert. ${woran}`.trim());
+  };
+  jetztSichern = sofort;
   const abmelden = useProject.subscribe((s, vorher) => {
     if (s.revision === vorher.revision) return;
     if (uhr) clearTimeout(uhr);
@@ -482,6 +612,7 @@ export function sichereBeiAenderung(
   });
   return () => {
     abgemeldet = true;
+    if (jetztSichern === sofort) jetztSichern = null;
     if (uhr) clearTimeout(uhr);
     abmelden();
   };
