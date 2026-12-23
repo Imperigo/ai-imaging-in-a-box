@@ -1733,9 +1733,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     warnungen = warnungen_aus_bestand(bestand, len(modell.by_type("IfcSurfaceStyle")),
                                       list(stile_gesehen.values()), n_mehrere, n_unlesbar)
     if unlesbar:
-        warnungen.append(f"Nicht lesbar: {sum(unlesbar.values())} Bauteil(e) "
-                         f"({', '.join(f'{n} × {t}' for t, n in sorted(unlesbar.items()))}). Die Darstellung "
-                         "zeigt in der IFC auf ein Objekt falscher Art.")
+        warnungen.append(f"Nicht lesbar: {sum(unlesbar.values())} Bauteil(e). Ihre Darstellung zeigt in der "
+                         "Datei auf ein Objekt falscher Art; öffne die Datei im CAD und schreibe sie neu.")
 
     return {
         "status": "ok",
