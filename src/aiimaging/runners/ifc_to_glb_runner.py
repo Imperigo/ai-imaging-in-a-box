@@ -770,6 +770,48 @@ def _hat_koerper(produkt) -> bool:
                for d in produkt.Representation.Representations or ())
 
 
+#: Der Platzhalter, den KosmoOrbit für jeden zugewiesenen Beschlag in die Mitte der Öffnung setzt (A1509):
+#: Kante der quadratischen Grundfläche und Höhe, in Metern.
+PLATZHALTER_KANTE_M, PLATZHALTER_HOEHE_M = 0.04, 0.02
+
+
+def beschlag_platzhalter(modell) -> list:
+    """Die Beschläge, die nur als Angabe in der Datei stehen: der Würfel aus KosmoOrbit, sonst nichts.
+
+    Alle Zeichen müssen zusammenkommen: Die Datei stammt aus KosmoOrbit, das Teil ist ein
+    ``IfcDiscreteAccessory`` ohne Material und Farbe, und sein einziger Körper ist genau dieser Würfel.
+    Im Zweifel bleibt das Teil im Bild: Aus einem anderen Programm kann dieselbe Klasse ein
+    Türdrücker oder ein Stahlwinkel sein.
+    """
+    if not str(modell.header.file_name.originating_system or "").startswith("KosmoOrbit"):
+        return []
+    import ifcopenshell.util.unit  # noqa: PLC0415 — nur in diesem Prozess
+    skala = ifcopenshell.util.unit.calculate_unit_scale(modell)
+    halb = PLATZHALTER_KANTE_M / 2
+
+    def ist_wuerfel(produkt) -> bool:
+        try:
+            return genau_dieser(produkt)
+        except Exception:                             # noqa: BLE001 — ein kaputter Verweis: es bleibt
+            return False
+
+    def genau_dieser(produkt) -> bool:
+        darstellungen = produkt.Representation.Representations if produkt.Representation else ()
+        koerper = [k for d in darstellungen for k in d.Items]
+        if len(koerper) != 1 or not koerper[0].is_a("IfcExtrudedAreaSolid") or koerper[0].StyledByItem:
+            return False
+        flaeche = koerper[0].SweptArea
+        if flaeche.is_a() != "IfcArbitraryClosedProfileDef" or not flaeche.OuterCurve.is_a("IfcPolyline"):
+            return False
+        ecken = [p.Coordinates for p in flaeche.OuterCurve.Points]
+        return (len(ecken) == 5 and abs(koerper[0].Depth * skala - PLATZHALTER_HOEHE_M) < 1e-6
+                and {tuple(round(c * skala, 6) for c in e) for e in ecken}
+                == {(-halb, -halb), (halb, -halb), (halb, halb), (-halb, halb)})
+
+    return [b for b in modell.by_type("IfcDiscreteAccessory")
+            if not any(v.is_a("IfcRelAssociatesMaterial") for v in b.HasAssociations) and ist_wuerfel(b)]
+
+
 def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     """Konvertiert IFC (IFC4 oder IFC2X3) → glb (Y-up) und liefert einen Report.
 
@@ -815,8 +857,13 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     merkmale_je_knoten: dict[str, dict] = {}
     durchlass_je_material: dict[str, float] = {}
     zu_bauen = []
+    # VOR dem Zählen weg: Der Platzhalter ist weder ein Teil des Modells noch ein verlorenes (A1509).
+    platzhalter = {b.id() for b in beschlag_platzhalter(modell)}
     for produkt in modell.by_type("IfcProduct"):
         if not getattr(produkt, "Representation", None):
+            continue
+        if produkt.id() in platzhalter:
+            uebersprungen[produkt.is_a()] = uebersprungen.get(produkt.is_a(), 0) + 1
             continue
         # `is_a(name)` und nicht `is_a() in ...`: Es kennt die Vererbung, und ein
         # Untertyp von IfcSpace ist genauso wenig gebaute Substanz wie IfcSpace selbst.
@@ -980,6 +1027,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
         # auch wenn er richtig ist.
         "n_uebersprungen": sum(uebersprungen.values()),
         "uebersprungen": dict(sorted(uebersprungen.items())),
+        # Davon Beschläge aus KosmoOrbit, die nur als Angabe in der Datei stehen (A1509).
+        "n_beschlag_platzhalter": len(platzhalter),
         "uebersprungen_grund": (
             "Kein Bauteil, sondern Luft, Ausschnitt oder Zeichnungshilfe — siehe "
             "NICHT_GEBAUTE_SUBSTANZ. Ein IfcSpace als Mesh ist ein massiver Quader; "
