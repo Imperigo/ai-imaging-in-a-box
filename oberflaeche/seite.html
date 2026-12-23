@@ -776,7 +776,7 @@ function zeigeModell(d) {
     // gilt, was darin steht: Eine Angabe geht der Umwandlung vor.
     ["Hochachse", !d.oben && d["import"].hochachse_steht_fest
        ? d["import"].hochachse + " oben"
-       : (d.oben && d.oben.achse ? d.oben.achse + " oben (angegeben)" : "noch nicht gewählt")],
+       : (d.oben && d.oben.achse ? d.oben.achse + (d.oben.aus_der_datei ? " oben" : " oben (angegeben)") : "noch nicht gewählt")],
   ]));
   if (d.oben) ziel.append(zeigeOben(d.oben));
 

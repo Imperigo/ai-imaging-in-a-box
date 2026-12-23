@@ -10,6 +10,8 @@ import {
   modellLadeStand,
   szeneZeile,
   szeneZeileGlb,
+  waehleHochachse,
+  type HochachseFrage,
   type ModellAntwort,
   type ModellFrage,
   type ModellLadeZustand,
@@ -178,6 +180,71 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
 }
 
 /**
+ * Was ist oben? (A1481, Visbox): derselbe Satz und dieselben Knöpfe wie auf der Web-Seite. Ist etwas
+ * zu entscheiden, geht der Dialog von selbst auf; sonst sagt der Knopf im Knoten, womit gerechnet wird.
+ */
+function HochachseHinweis({ oben, waehlbar }: { oben: HochachseFrage; waehlbar: boolean }) {
+  const entscheiden = !oben.achse || oben.frage === true;
+  const [offen, setOffen] = useState(entscheiden);
+  const [laeuft, setLaeuft] = useState(false);
+  const [fehler, setFehler] = useState<string | null>(null);
+  const waehle = async (achse: string) => {
+    setLaeuft(true);
+    const satz = await waehleHochachse(achse);
+    setLaeuft(false);
+    setFehler(satz);
+    if (!satz) setOffen(false);
+  };
+  return (
+    <>
+      <KButton
+        size="sm"
+        tone={entscheiden ? 'accent' : 'quiet'}
+        data-testid="modell-oben-oeffnen"
+        title={oben.satz}
+        onClick={() => setOffen(true)}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="vis-modell-knopf"
+      >
+        {entscheiden ? 'Was ist oben? …' : `Angegeben: ${oben.achse} oben …`}
+      </KButton>
+      {offen && typeof document !== 'undefined'
+        ? createPortal(
+            <KDialog titel="Was ist oben?" onClose={() => setOffen(false)} data-testid="modell-oben">
+              <p style={{ margin: 0, overflowWrap: 'anywhere' }} data-testid="modell-oben-satz">{oben.satz}</p>
+              {waehlbar ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '16px 0' }}>
+                  {oben.knoepfe.map((k) => (
+                    <KButton
+                      key={k.achse}
+                      data-testid={`modell-oben-${k.achse}`}
+                      disabled={laeuft}
+                      onClick={() => void waehle(k.achse)}
+                      style={{ height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                    >
+                      {k.text}
+                    </KButton>
+                  ))}
+                </div>
+              ) : (
+                <p style={{ margin: '16px 0' }}>Wählen kannst du auf der Web-Seite der Visbox, unter «Modell».</p>
+              )}
+              {fehler ? (
+                <p role="alert" style={{ margin: '0 0 16px', overflowWrap: 'anywhere', color: 'var(--k-danger)' }} data-testid="modell-oben-fehler">{fehler}</p>
+              ) : null}
+              <p style={{ margin: 0, overflowWrap: 'anywhere', color: 'var(--k-ink-soft)' }}>
+                Die Wahl gilt für Bilder, die du auf der Web-Seite rechnest, und für Bilder aus Skizzen. Andere Aufträge der
+                Knotenansicht rechnen immer mit Y oben.
+              </p>
+            </KDialog>,
+            document.body,
+          )
+        : null}
+    </>
+  );
+}
+
+/**
  * Der Körper des Modell-Knotens (Owner-Entscheid 90 der Visbox, Blatt 21).
  *
  * **Ohne Wirt** (KosmoOrbit: das Gebäude kommt aus dem Entwurf) bleibt es die eine Zeile
@@ -290,8 +357,19 @@ export function ModellKnotenKoerper({
               Mac) schob ihn sonst unten hinaus und nahm den Rückweg. Der Satz ist begrenzt, der
               volle Text steht im Hinweis. */}
           {knopf('Andere Datei …')}
+          {zustand.oben ? (
+            <HochachseHinweis key={zustand.oben.satz} oben={zustand.oben} waehlbar={wirt.achseWaehlen !== undefined} />
+          ) : null}
           {zustand.satz ? (
-            <div className="vis-modell-satz" data-testid="modell-satz" title={zustand.satz}>{zustand.satz}</div>
+            <div
+              className="vis-modell-satz"
+              data-testid="modell-satz"
+              title={zustand.satz}
+              // A1481: Neben dem Knopf zur Hochachse ist im festen Körper Platz für zwei Zeilen.
+              style={zustand.oben ? { WebkitLineClamp: 2 } : undefined}
+            >
+              {zustand.satz}
+            </div>
           ) : null}
         </>
       )}

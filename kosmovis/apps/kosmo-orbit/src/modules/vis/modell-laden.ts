@@ -42,6 +42,8 @@ export type ModellLadeZustand =
       satz?: string;
       /** A1423 (Visbox): Das Laden hat eine andere Mappe geöffnet, diese war es vorher. */
       vorher?: string;
+      /** A1481 (Visbox): Das ersetzte Modell und die Angabe zur Hochachse passen nicht zusammen. */
+      oben?: HochachseFrage;
     }
   /** (4) Nicht lesbar — mit dem Satz, warum, und was stattdessen zu tun ist. `noch`: das
    *  Modell, das davor geladen war und weiter gilt (KV-STARTGRAPH, Visbox-Plan «Modell laden
@@ -75,6 +77,18 @@ export interface ModellFrage {
   vorhanden?: { mappe: string; fassung: number };
 }
 
+/** A1481: Satz und Knöpfe zur Hochachse, wörtlich vom Wirt (dieselben wie auf seiner Web-Seite). */
+export interface HochachseFrage {
+  /** Womit gerechnet wird; `null`: Es ist noch nichts gewählt. */
+  achse: string | null;
+  satz: string;
+  knoepfe: { achse: string; text: string }[];
+  /** Der Wirt will eine Antwort: Die neue Datei hat die Angabe abgelöst, oder die Messung widerspricht ihr. */
+  frage?: boolean;
+  /** Was der Wirt gespeichert hatte, als er fragte; geht mit der Wahl zurück. */
+  angabe: string | null;
+}
+
 export type ModellAntwort = 'neue_fassung' | 'neue_mappe' | 'vorhandene' | 'nichts';
 
 /** Was von einem geladenen Modell genannt wird, wenn danach eine Datei nicht lesbar war. */
@@ -103,6 +117,8 @@ export interface ModellLadeWirt {
     antwort: ModellAntwort,
     melde: (zustand: ModellLadeZustand) => void,
   ): Promise<ModellLadeZustand | null>;
+  /** Speichert die gewählte Hochachse (A1481) und gibt den neuen Zustand. Wirft mit einem Satz. */
+  achseWaehlen?(frage: HochachseFrage, achse: string): Promise<ModellLadeZustand>;
 }
 
 interface Stand {
@@ -172,6 +188,20 @@ export async function beantworteModellFrage(antwort: ModellAntwort): Promise<Mod
   return fuehreAus({ name: frage.datei }, async () =>
     (await antworten(frage, antwort, (zwischen) => setze({ zustand: zwischen })))
       ?? (noch ? { stand: 'geladen', ...noch } : { stand: 'leer' }));
+}
+
+/** Die Wahl der Hochachse im Modell-Knoten (A1481). Gibt den Satz zurück, wenn sie nicht gespeichert ist. */
+export async function waehleHochachse(achse: string): Promise<string | null> {
+  const { wirt, zustand } = stand;
+  if (!wirt?.achseWaehlen || zustand.stand !== 'geladen' || !zustand.oben) return null;
+  try {
+    const neu = await wirt.achseWaehlen(zustand.oben, achse);
+    // Inzwischen kann eine andere Datei laden oder geladen sein: Dann gilt deren Zustand.
+    if (stand.zustand === zustand) setze({ zustand: neu });
+    return null;
+  } catch (fehler) {
+    return fehler instanceof Error ? fehler.message : String(fehler);
+  }
 }
 
 async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZustand>): Promise<ModellLadeZustand> {

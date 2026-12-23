@@ -51,6 +51,7 @@ import {
   geltendesModell,
   modellLadeStand,
   setzeModellLadeZustand,
+  type HochachseFrage,
   type ModellLadeWirt,
   type ModellLadeZustand,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
@@ -116,6 +117,8 @@ export interface MappeAntwort {
   /** A0270: Die Auskunft (Bauteile, Hüllbox) ist am Mac aus der liegenden Datei nachgezogen; der Heim-PC
    *  rechnet für diese Mappe keine Standpunkte, bis die Datei über «Andere Datei …» geladen ist. */
   auskunft_nachgezogen?: boolean;
+  /** A1481: Nach dem Ersetzen passen Datei und Angabe zur Hochachse nicht zusammen, sonst `null`. */
+  oben?: HochachseFrage | null;
 }
 
 /** Ein Standpunkt eines Bildes der Mappe, wie `knotenweg.blicke_der_mappe` ihn nennt. */
@@ -410,6 +413,7 @@ export function zustandAusMappe(mappe: MappeAntwort): ModellLadeZustand {
     mappe: mappe.mappe ?? mappe.name ?? '',
     ...(mappe.fassung ? { fassung: mappe.fassung } : {}),
     ...(mappe.glb_stand?.satz ? { satz: mappe.glb_stand.satz } : {}),
+    ...(mappe.oben ? { oben: mappe.oben } : {}),
   };
 }
 
@@ -798,7 +802,35 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
       // «Nichts ändern»: zurück zum Modell der Mappe, auch wenn sie erst nach der Wahl fertig geladen war.
       return offeneAntwort ? zustandAusMappe(offeneAntwort) : null;
     }),
+    // A1481: Die Mac-App reicht nur `/knoten` und `/bruecke` weiter, dort bleibt es beim Satz. Eine Mappe
+    // am Mac bringt ihn nicht mit (`mappenpaket.paket`).
+    ...(imEigenenSchema() ? {} : { achseWaehlen: waehleAchse }),
   };
+}
+
+/** A1481: Die Wahl geht an dieselbe Stelle wie auf der Web-Seite, danach gilt, was die Mappe sagt. */
+async function waehleAchse(frage: HochachseFrage, achse: string): Promise<ModellLadeZustand> {
+  const ort = offeneAntwort?.ort ?? '';
+  const rufe = async (weg: string, wie?: RequestInit): Promise<Response> => {
+    let antwort: Response;
+    try {
+      antwort = await fetch(weg, wie);
+    } catch {
+      throw new Error('Der Heim-PC antwortet nicht.');
+    }
+    // Hat inzwischen ein anderes Fenster gewählt, steht hier noch die Frage von vorher.
+    if (antwort.status === 409) throw new Error(`${await fehlerSatz(antwort)} Lade die Knotenansicht neu.`);
+    if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
+    return antwort;
+  };
+  await rufe('../api/einstellungen', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ort, einstellungen: { up_axis: achse }, gesehen: { up_axis: frage.angabe } }),
+  });
+  const mappe = (await (await rufe(`./mappe?ort=${encodeURIComponent(ort)}`)).json()) as MappeAntwort;
+  if (offeneAntwort?.ort === ort) offeneAntwort = mappe;
+  return zustandAusMappe(mappe);
 }
 
 const SATZ_VORHER_UNGELESEN =
@@ -935,6 +967,7 @@ export async function verfolge(
       ...(jetzt.fassung ? { fassung: jetzt.fassung } : {}),
       satz: ungelesen ? `${jetzt.satz} ${SATZ_VORHER_UNGELESEN}` : jetzt.satz,
       ...(jetzt.vorher ? { vorher: jetzt.vorher } : {}),
+      ...(offeneAntwort?.oben ? { oben: offeneAntwort.oben } : {}),
     };
   });
 }
