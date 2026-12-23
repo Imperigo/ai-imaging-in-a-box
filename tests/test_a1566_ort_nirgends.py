@@ -60,6 +60,14 @@ def _satz(*eigenschaften: str, art: str = "IFCPROPERTYSET") -> str:
     return "\n".join([*zeilen, f"#70={art}('{8:022d}',$,'Masse',{kopf});", f"#71=IFCRELDEFINESBYPROPERTIES('{9:022d}',$,$,$,(#25),#70);"])
 
 
+def _zweiter_satz(*eigenschaften: str) -> str:
+    """Ein weiterer Satz an derselben Wand."""
+    text = _satz(*eigenschaften)
+    for alt, neu in (("#8", "#18"), ("#70", "#170"), ("#71", "#171"), (f"{8:022d}", f"{18:022d}"), (f"{9:022d}", f"{19:022d}")):
+        text = text.replace(alt, neu)
+    return text
+
+
 def _wert(name: str, wert: str) -> str:
     return f"IFCPROPERTYSINGLEVALUE('{name}',$,{wert},$)"
 
@@ -129,6 +137,13 @@ EIGENSCHAFTEN = {
     "ganz": (_wert("a", "IFCINTEGER(2600012)"), _wert("b", "IFCINTEGER(1200034)")),
     "grad": (_wert("a", "IFCREAL(46.951082)"), _wert("b", "IFCREAL(7.438632)")),
     "winkel": (_wert("a", "IFCCOMPOUNDPLANEANGLEMEASURE((46,57,3))"),),
+    "nur ost": (_wert("a", "IFCREAL(2600012.)"),),
+    "nur nord": (_wert("a", f"IFCLENGTHMEASURE({NORD})"),),
+    "mit kennung": (_wert("a", "IFCINTEGER(2600012)"), _wert("b", "IFCINTEGER(1200034)"), _wert("c", "IFCINTEGER(4711815)")),
+    "alt rund": (_wert("a", "IFCREAL(600012.)"), _wert("b", "IFCREAL(200034.)")),
+    "alt ganz": (_wert("a", "IFCINTEGER(600012)"), _wert("b", "IFCINTEGER(200034)")),
+    "utm rund": (_wert("a", "IFCLENGTHMEASURE(465123.)"), _wert("b", "IFCLENGTHMEASURE(5247456.)")),
+    "grad grob": (_wert("a", "IFCREAL(46.951)"), _wert("b", "IFCREAL(7.438)")),
 }
 
 
@@ -141,8 +156,35 @@ def test_eigenschaften_nennen_den_ort_in_keiner_kopie(tmp_path, was, ort):
     assert _pruefer(ein).returncode == 3
     seams.ifc_neutralisieren(ein, aus)
     text = aus.read_text(encoding="ascii")
-    assert not re.search(r"26000|12000|600012|200034|46\.95|7\.438|\(46,57", text) and "IFCREAL(0.31" in text
+    assert not re.search(r"26000|12000|600012|200034|465123|5247456|46\.95|7\.438|\(46,57", text) and "IFCREAL(0.31" in text
     assert _pruefer(aus).returncode == 0
+
+
+@mit_ifc
+@pytest.mark.parametrize("was", ["real", "ganz", "alt", "alt ganz", "utm rund", "grad"])
+def test_auf_zwei_saetze_verteilt_bleibt_der_ort_auch_nicht(tmp_path, was):
+    eins, zwei = EIGENSCHAFTEN[was]
+    ein, aus = _ein(tmp_path, _haus(_satz(eins, _wert("d", "IFCREAL(0.31)")), _zweiter_satz(zwei)))
+    assert _pruefer(ein).returncode == 3
+    seams.ifc_neutralisieren(ein, aus)
+    text = aus.read_text(encoding="ascii")
+    assert not re.search(r"26000|12000|600012|200034|465123|5247456|46\.95|7\.438", text) and "IFCREAL(0.31" in text
+
+
+@mit_ifc
+def test_meter_in_einer_millimeterdatei_nennen_den_ort_auch(tmp_path):
+    """Manche Programme schreiben die Lage in Meter, obwohl die Datei in Millimeter steht."""
+    ein, aus = _ein(tmp_path, _haus(_satz(*EIGENSCHAFTEN["laenge"]), mm=True))
+    seams.ifc_neutralisieren(ein, aus)
+    assert "26000" not in aus.read_text(encoding="ascii")
+
+
+@mit_ifc
+def test_kennungen_wie_ein_ort_weisen_die_datei_nicht_ab(tmp_path):
+    """Zwei ganze Zahlen wie Ost und Nord sind von Landeskoordinaten nicht zu unterscheiden: Sie dürfen fehlen, der Rest nicht."""
+    ein, aus = _ein(tmp_path, _haus(_satz(_wert("a", "IFCINTEGER(2600012)"), _wert("b", "IFCINTEGER(1200034)"), _wert("d", "IFCINTEGER(76123456)"))))
+    seams.ifc_neutralisieren(ein, aus)
+    assert "IFCINTEGER(76123456)" in aus.read_text(encoding="ascii")
 
 
 @mit_ifc
@@ -228,12 +270,12 @@ def test_ein_verirrtes_teil_heisst_nicht_landeskoordinaten(tmp_path, km, wo):
 GEWOEHNLICH = {
     "hoehe": dict(mehr=(_satz(_wert("h", "IFCLENGTHMEASURE(1560.5)"), _wert("k", "IFCREAL(2061.75)")),)),
     "achse in mm": dict(mm=True, gelaende="#60=IFCINDEXEDPOLYCURVE(#61,$,.F.);\n#61=IFCCARTESIANPOINTLIST3D(((0.,0.,0.),(185000.,0.,0.)));"),
-    "kennung": dict(mehr=(_satz(_wert("a", "IFCINTEGER(2600012)"), _wert("b", "IFCINTEGER(1200034)"), _wert("c", "IFCINTEGER(4711815)"),
+    "kennung": dict(mehr=(_satz(_wert("a", "IFCINTEGER(1234567)"), _wert("b", "IFCINTEGER(998877)"), _wert("c", "IFCINTEGER(4711815)"),
                                 _wert("d", "IFCINTEGER(76123456)")),)),
     "einzelne kennung": dict(mehr=(_satz(_wert("a", "IFCINTEGER(2600012)"), _wert("b", "IFCREAL(0.31)")),)),
     "menge": dict(mehr=(_satz(f"IFCQUANTITYAREA('a',$,$,{OST},$)", f"IFCQUANTITYVOLUME('v',$,$,{NORD},$)", art="IFCELEMENTQUANTITY"),)),
     "flaeche in mm2": dict(mm=True, mehr=(_satz(_wert("a", "IFCAREAMEASURE(2600012.25)"), _wert("b", "IFCAREAMEASURE(1200034.5)")),)),
-    "masse in mm": dict(mm=True, mehr=(_satz(_wert("a", "IFCLENGTHMEASURE(600000.)"), _wert("b", "IFCLENGTHMEASURE(200000.)")),)),
+    "masse in mm": dict(mm=True, mehr=(_satz(_wert("a", "IFCLENGTHMEASURE(683000.)"), _wert("b", "IFCLENGTHMEASURE(247000.)")),)),
     "zeitstempel": dict(mehr=(_satz(_wert("a", "IFCTIMESTAMP(1766470000)"), _wert("b", "IFCINTEGER(1766470000)")),)),
     "festigkeit": dict(mehr=(_satz(_wert("a", "IFCPRESSUREMEASURE(2600012.25)"), _wert("b", "IFCMODULUSOFELASTICITYMEASURE(1200034.5)")),)),
     "verhaeltnis": dict(mehr=(_satz(_wert("a", "IFCREAL(46.95)"), _wert("b", "IFCREAL(7.44)")),)),
