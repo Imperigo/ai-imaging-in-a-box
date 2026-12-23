@@ -178,6 +178,8 @@ export const DECKUNG_SCHWELLE_HERKUNFT =
 export const SATZ_FORM_WEICHT_AB = 'FORM WEICHT VOM GRUNDBILD AB';
 
 export type DeckungUrteil = 'deckungsgleich' | 'weicht-ab' | 'ungemessen';
+/** Was vom Lauf für die Deckung zählt. */
+type DeckungsLauf = Pick<NodeLauf, 'qaJeKamera' | 'bild' | 'bildStaende' | 'urteilZumBild'>;
 
 /** Gehoert das gezeigte Bild zu dieser Kamera? (`<kamera>.png`, `<kamera>.…`, `<kamera>__…`) */
 function bildDerKamera(bild: string, kamera: string): boolean {
@@ -187,13 +189,20 @@ function bildDerKamera(bild: string, kamera: string): boolean {
 /**
  * Die Kanten-IoU des gezeigten Bildes (`qa_je_kamera[].deckung`): der Eintrag der Kamera, deren Name das Bild traegt,
  * sonst der einzige gemessene. `undefined`, wenn nichts gemessen ist.
+ *
+ * A1521: Ist die Datei des gezeigten Bildes eine andere, ist sie ungemessen; die Zahl einer anderen Kamera springt
+ * nicht ein. Welcher Eintrag gemeint ist, entscheidet darum das Verzeichnis von vor dem Tausch (`urteilZumBild`).
  */
-export function deckungDesLaufs(l: Pick<NodeLauf, 'qaJeKamera' | 'bild'>): number | undefined {
-  const mit = (l.qaJeKamera ?? []).filter((k) => typeof k.deckung === 'number');
-  if (mit.length === 0) return undefined;
+export function deckungDesLaufs(l: DeckungsLauf): number | undefined {
   const bild = l.bild ?? '';
+  if (l.bildStaende?.[bild] === 'geaendert') return undefined;
+  const vorher = l.urteilZumBild?.qaJeKamera ?? l.qaJeKamera ?? [];
+  const mit = vorher.filter((k) => typeof k.deckung === 'number');
+  if (mit.length === 0) return undefined;
   const passend = mit.find((k) => bildDerKamera(bild, k.kamera));
-  return (passend ?? (mit.length === 1 ? mit[0] : undefined))?.deckung;
+  const eintrag = passend ?? (mit.length === 1 ? mit[0] : undefined);
+  // Wurde das Bild dieses Eintrags getauscht, trägt er heute keine Zahl mehr.
+  return eintrag && l.qaJeKamera?.[vorher.indexOf(eintrag)]?.deckung;
 }
 
 /** Urteil aus der Zahl allein, mit `DECKUNG_SCHWELLE` — fuer Laeufe, deren Ergebnis kein eigenes Urteil traegt. */
@@ -222,13 +231,13 @@ export function formWeichtAbLautErgebnis(l: Pick<NodeLauf, 'qa' | 'qaJeKamera' |
  * Das Urteil, das die Oberflaeche zeigt: zuerst das des Ergebnisses (Satz `SATZ_FORM_WEICHT_AB`), sonst aus der Zahl
  * mit derselben Schwelle wie der Kern. So kann die Anzeige nie «deckungsgleich» sagen, wo das Ergebnis «weicht ab» sagt.
  */
-export function deckungUrteilDesLaufs(l: Pick<NodeLauf, 'qa' | 'qaJeKamera' | 'bild'>): DeckungUrteil {
+export function deckungUrteilDesLaufs(l: DeckungsLauf & Pick<NodeLauf, 'qa'>): DeckungUrteil {
   if (formWeichtAbLautErgebnis(l)) return 'weicht-ab';
   return deckungUrteil(deckungDesLaufs(l));
 }
 
 /** Die Marke ueber der Reihe: weicht eine Variante ab, sagt sie das; sind alle gemessen und gleich, «deckungsgleich». */
-export function deckungDerReihe(laeufe: readonly Pick<NodeLauf, 'qa' | 'qaJeKamera' | 'bild' | 'stufe'>[]): {
+export function deckungDerReihe(laeufe: readonly (DeckungsLauf & Pick<NodeLauf, 'qa' | 'stufe'>)[]): {
   urteil: DeckungUrteil;
   satz: string;
 } {

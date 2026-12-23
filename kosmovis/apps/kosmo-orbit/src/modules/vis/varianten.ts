@@ -757,7 +757,8 @@ export function variantenZellen(b: VariantenBestellung, laeufe: Record<string, N
           continue;
         }
         const qa = qaZeilen.find((z) => z.kamera === standpunkt || heim?.find((h) => h.kuerzel === z.kamera)?.name === standpunkt);
-        const urteil: QaUrteil = lauf.bildStaende?.[bild] === 'geaendert' ? 'bild-geaendert' : qa?.bestanden !== undefined ? (qa.bestanden ? 'bestanden' : 'durchgefallen') : qaUrteil(lauf.qa);
+        // `lauf.qa` gehört zum Hauptbild. Ist nur dieses getauscht, gilt für die anderen das Urteil von vorher.
+        const urteil: QaUrteil = lauf.bildStaende?.[bild] === 'geaendert' ? 'bild-geaendert' : qa?.bestanden !== undefined ? (qa.bestanden ? 'bestanden' : 'durchgefallen') : qaUrteil((lauf.urteilZumBild ?? lauf).qa);
         zellen.push({
           ...basis,
           ...mitJob,
