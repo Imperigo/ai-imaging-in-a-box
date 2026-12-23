@@ -2750,7 +2750,11 @@ STAND_ANHALTEN_AM_MAC = frozenset({"lauf_abbrechen"})
 STAND_SCHRITTE, STAND_ZEICHEN = 3, 120
 #: Die Ergebnisse der Knotenansicht (``ki-werkzeuge.ts``, ``schrittErgebnis``), nur an ihrem Anfang gelesen.
 _STAND_KARTE = re.compile(r"\s*VORSCHLAG\s+([A-Za-z]+-\d+) liegt als Karte")
-_STAND_GETAN = re.compile(r"\s*ANGEWENDET\b[^:]*:\s*(.*?)(?:\s+—\s+(?:NEUE |betroffene Kennungen).*)?\s*", re.S)
+_STAND_GETAN = re.compile(r"\s*ANGEWENDET\b[^:]*:\s*")
+#: Ab hier folgen Kennungen fürs Modell. Vor dem Strich steht nur **ein** Leerraum im Muster: Mit ``\s+``
+#: wuchs die Zeit im Quadrat, 40000 Leerzeichen kosteten 6 s (A1647).
+_STAND_KENNUNGEN = re.compile(r"\s—\s+(?:NEUE |betroffene Kennungen)")
+_LANGER_LEERRAUM = re.compile(r"(\s\s)\s+")
 _STAND_TEIL = re.compile(r"\s*FEHLGESCHLAGEN\b.*\bteilweise angewendet\b", re.S)
 _STAND_NICHTS = re.compile(r"\s*(?:FEHLER|FEHLGESCHLAGEN|VERWEIGERT|OHNE ÄNDERUNG|ABGELEHNT|VERWORFEN)\b")
 #: ``Macwerkzeuge.abbrechenErgebnis``: nur der erste Satz sagt, dass der Lauf wirklich abgebrochen ist.
@@ -2784,8 +2788,11 @@ def stand_der_antwort(schritte) -> dict:
             karten.append(karte.group(1))
         elif _STAND_TEIL.match(ergebnis):
             getan.append(STAND_TEILWEISE)
-        elif angewendet := _STAND_GETAN.fullmatch(ergebnis):
-            was = " ".join(fuer_den_architekten(angewendet.group(1)).split()) or "ein Schritt"
+        elif angewendet := _STAND_GETAN.match(ergebnis):
+            was = _STAND_KENNUNGEN.split(ergebnis[angewendet.end():], maxsplit=1)[0]
+            # Langer Leerraum schrumpft vor den Wortregeln, sie liefen sonst über jedes Zeichen davon. Zwei
+            # bleiben stehen: «. Der Architektin» liest die Regel anders als mit mehr Abstand.
+            was = " ".join(fuer_den_architekten(_LANGER_LEERRAUM.sub(r"\1", was)).split()) or "ein Schritt"
             getan.append(was if len(was) <= STAND_ZEICHEN else f"{was[:STAND_ZEICHEN - 1].rstrip()}…")
         else:
             unklar = True
