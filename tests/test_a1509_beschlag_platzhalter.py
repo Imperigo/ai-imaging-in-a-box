@@ -366,7 +366,7 @@ def test_auch_die_anonyme_kopie_hat_keinen_platzhalter(tmp_path):
     """Die Kopie nennt KosmoOrbit nicht mehr; der Würfel wäre dort nicht mehr zu erkennen."""
     ein, aus = tmp_path / "haus.ifc", tmp_path / "neutral.ifc"
     ein.write_text(KOSMOORBIT, encoding="ascii")
-    bericht = seams.ifc_neutralisieren(ein, aus)
+    bericht = seams.ifc_neutralisieren(ein, aus, ueberschreiben=True)
     text = aus.read_text(encoding="ascii")
     assert "IFCDISCRETEACCESSORY" not in text and "KosmoOrbit" not in text
     assert text.count("IFCWINDOW(") == text.count("IFCDOOR(") == 1
@@ -374,6 +374,88 @@ def test_auch_die_anonyme_kopie_hat_keinen_platzhalter(tmp_path):
         "Sie sind darum nicht im Bild.", "Sie sind in der Kopie weggelassen.")]
     ein.write_text(_ohne_beschlaege(KOSMOORBIT), encoding="ascii")
     assert _saetze(seams.ifc_neutralisieren(ein, tmp_path / "zwei.ifc")) == []
+
+
+#: Wie Fensterwand und Griff in KosmoOrbit stehen: Beide teilen sich die Zeile mit der Richtung.
+QUER = KOSMOORBIT.replace("#24=IFCDIRECTION((1.,0.,0.));", "#24=IFCDIRECTION((0.,1.,0.));")
+
+
+@mit_ifc
+@pytest.mark.parametrize("teil", ["Beschlag", "Schild aus einem anderen Programm"])
+def test_in_der_anonymen_kopie_bleibt_die_wand_wo_sie_ist(tmp_path, teil):
+    """Was weggelassen wird, nimmt nichts mit, das die Wand noch braucht (Gegenlesung R1, M1)."""
+    datei = QUER
+    if teil != "Beschlag":
+        datei = re.sub(r"(=IFCDISCRETEACCESSORY\('[^']*',\$,)'[^']*'", r"\1'Schild'", QUER.replace("KosmoOrbit", "Anderes"))
+        assert datei.count(",$,'Schild',") == 3
+    ein, aus = tmp_path / "ein.ifc", tmp_path / "aus.ifc"
+    glb, zeilen = {}, {}
+    for name, inhalt in (("mit", datei), ("ohne", _ohne_beschlaege(datei))):
+        ein.write_text(inhalt, encoding="ascii")
+        seams.ifc_neutralisieren(ein, aus, ueberschreiben=True)
+        kopie = aus.read_text(encoding="ascii")
+        zeilen[name] = [kopie.count(f"={k}(") for k in ("IFCWALL", "IFCDIRECTION", "IFCDISCRETEACCESSORY")]
+        glb[name] = _wandle(tmp_path, kopie, name)[1]
+    assert zeilen["mit"] == zeilen["ohne"]
+    # Die Kennung am Ende des Namens vergibt die Kopie jedesmal neu.
+    netze = {name: sorted((re.match(r".*?_\d+(?=_)", n[0])[0], *n[1:]) for n in _netze(g)) for name, g in glb.items()}
+    assert netze["mit"] == netze["ohne"]
+    wand = json.loads(next(n for n in netze["mit"] if "Wall" in n[0])[2])
+    masse = [max(st[3][i] for st in wand) - min(st[2][i] for st in wand) for i in range(3)]
+    assert masse[1] > 5 > 1 > masse[0], "Die Wand muss quer zur x-Richtung stehen."
+
+
+LAGE = """
+import json, sys, ifcopenshell, ifcopenshell.util.placement as p
+print(json.dumps([[w.id(), p.get_local_placement(w.ObjectPlacement).round(6).tolist()]
+                  for w in ifcopenshell.open(sys.argv[1]).by_type("IfcWall")]))
+"""
+
+
+def _waende(datei) -> list:
+    """Lage und Richtung jeder Wand, wie sie in der Datei stehen."""
+    return json.loads(subprocess.run([str(_ifc_python()), "-c", LAGE, str(datei)], check=True,
+                                     capture_output=True, text=True).stdout)
+
+
+@mit_ifc
+@pytest.mark.parametrize("mit_beschlag", [True, False])
+def test_lage_und_richtung_aller_waende_sind_vor_und_nach_dem_anonymisieren_gleich(tmp_path, mit_beschlag):
+    """Vier Wände in vier Richtungen, jede mit einem Beschlag, der sich die Richtung mit ihr teilt."""
+    neu, teile = [], []
+    for i, richtung in enumerate(("0.8,-0.6,0.", "-1.,0.,0.", "0.6,0.8,0."), start=1):
+        n = 900 + 10 * i
+        neu += [f"#{n}=IFCDIRECTION(({richtung}));", f"#{n + 1}=IFCCARTESIANPOINT(({7000 * i}.,{500 * i}.,0.));",
+                f"#{n + 2}=IFCAXIS2PLACEMENT3D(#{n + 1},#2,#{n});", f"#{n + 3}=IFCLOCALPLACEMENT(#20,#{n + 2});",
+                f"#{n + 4}=IFCWALL('2CmWMHdsVVgcmF50$jqn{i}J',$,'Wand',$,$,#{n + 3},#41,$,.SOLIDWALL.);",
+                f"#{n + 5}=IFCAXIS2PLACEMENT3D(#62,#2,#{n});", f"#{n + 6}=IFCLOCALPLACEMENT(#{n + 3},#{n + 5});",
+                f"#{n + 7}=IFCDISCRETEACCESSORY('1apQlHYLeqbOpFhrwIHc{i}d',$,'Fenstergriff (Olive)',$,$,#{n + 6},#75,$,$);"]
+        teile += [f"#{n + 4}", f"#{n + 7}"]
+    datei = QUER.replace("(#42,#76,", "(#42," + ",".join(teile) + ",#76,").replace(
+        "ENDSEC;\nEND-ISO", "\n".join(neu) + "\nENDSEC;\nEND-ISO")
+    ein, aus = tmp_path / "ein.ifc", tmp_path / "aus.ifc"
+    ein.write_text(datei if mit_beschlag else _ohne_beschlaege(datei), encoding="ascii")
+    bericht = seams.ifc_neutralisieren(ein, aus)
+    assert "IFCDISCRETEACCESSORY" not in aus.read_text(encoding="ascii")
+    assert bool(_saetze(bericht)) == mit_beschlag
+    vorher = _waende(ein)
+    assert len({str([zeile[:3] for zeile in lage]) for _, lage in vorher}) == 4
+    assert _waende(aus) == vorher
+
+
+@mit_ifc
+def test_die_anonyme_kopie_laesst_vom_beschlag_keine_platzierung_zurueck(tmp_path):
+    ein, aus = tmp_path / "ein.ifc", tmp_path / "aus.ifc"
+    arten = "IFCLOCALPLACEMENT", "IFCAXIS2PLACEMENT3D", "IFCCARTESIANPOINT", "IFCDIRECTION"
+    eigene = {*range(62, 76), *range(91, 105), *range(106, 120)}    # Lage und Form der drei Beschläge
+    zahl = []
+    for inhalt in (QUER, "\n".join(z for z in _ohne_beschlaege(QUER).split("\n")
+                                   if not (m := re.match(r"#(\d+)=", z)) or int(m[1]) not in eigene)):
+        ein.write_text(inhalt, encoding="ascii")
+        seams.ifc_neutralisieren(ein, aus, ueberschreiben=True)
+        kopie = aus.read_text(encoding="ascii")
+        zahl.append([kopie.count(f"={k}(") for k in arten])
+    assert zahl[0] == zahl[1]
 
 
 # ============================================================ vom Laden bis zur Seite
