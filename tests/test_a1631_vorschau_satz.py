@@ -12,16 +12,19 @@ from pathlib import Path
 
 import pytest
 
-from aiimaging import knotenweg
+from aiimaging import knotenweg, kosmo_szene
 from test_a0851_klick_zum_bild import browser, server_modul  # noqa: F401 (Vorrichtungen)
 from test_a1284_lot_browser import _Knoten, _Ollama
+from test_ebenen_e124 import _lauf, _szene
 
 WURZEL = Path(__file__).resolve().parents[1]
 DIST = WURZEL / "kosmovis" / "apps" / "visbox-knoten" / "dist"
 VIS_TS = WURZEL / "kosmovis" / "packages" / "kosmo-kernel" / "src" / "commands" / "vis.ts"
 
-#: Auftragsnummern (A0051b, auf-20261021-298, ROADMAP 1632), Entscheide mit Nummer oder Datum, das Wort «Owner».
+#: Auftragsnummern (A0051b, auf-20261021-298, ROADMAP 1632), Entscheide mit Nummer oder Datum (O-20261222-04),
+#: Tiefenarbeiten (T07), das Wort «Owner».
 INTERN = re.compile(r"\bA\d{4}[a-z]?\b|\bauf-(?:orbit-)?\d{8}|\bROADMAP\b|\bEntscheid\w* +E?\d+|\(E\d{2,3}\)|Owner"
+                    r"|\bO-\d{8}|\bT\d{2}\b"
                     r"|\b\d{1,2}\.\d{1,2}\.20\d\d\b")
 
 #: Was im Bau steht, aber nicht auf dem Schirm, oder bewusst bleibt. Der Text muss unmittelbar um den Fund stehen.
@@ -63,7 +66,8 @@ def test_im_ausgelieferten_bau_steht_keine_interne_notiz_in_einem_satz():
 
 @pytest.mark.parametrize("satz", [
     "Keine Vorschau: gesperrt bis Messung. Seit A0051b startet die Vorschau", "(Owner-Entscheid «Immer vom Render»",
-    "gemessen 17.09.2026", "ist gemessen (auf-20261021-298)", "bleibt beim Architekten (E158)."])
+    "gemessen 17.09.2026", "ist gemessen (auf-20261021-298)", "bleibt beim Architekten (E158).",
+    "ein weiterer Versuch (O-20261222-04)", "gefunden in der Tiefenarbeit T07"])
 def test_die_suche_findet_die_alten_saetze(satz):
     assert _funde(f'x="{satz}"')
 
@@ -85,6 +89,52 @@ def test_der_satz_sagt_warum_und_was_stattdessen_geht():
 def test_kein_preset_mit_default_und_samples_mehr():
     for name, text in _bau().items():
         assert "Default 128" not in text and "kein Preset" not in text, name
+
+
+# ------------------------------------------- Runde 2: die Sätze zu den Bildwünschen sagen, was der Code heute tut
+
+def _wuensche() -> dict[str, tuple[str, str]]:
+    """Zeile → (Wunsch, Grund), aus der Quelle; jeder Satz muss auch im ausgelieferten Bau stehen."""
+    quelle = (WURZEL / "kosmovis/apps/kosmo-orbit/src/modules/vis/vis-jobs.ts").read_text(encoding="utf-8")
+    liste = quelle.split("export const BILDWEG_OFFEN", 1)[1].split("\n];", 1)[0]
+    funde = re.findall(r"zeile: '(\w+)',\s*was: '([^']+)',\s*warum:\s*'([^']+)'", liste)
+    assert all(any(satz in bau for bau in _bau().values()) for _, was, warum in funde for satz in (was, warum))
+    return {zeile: (was, warum) for zeile, was, warum in funde}
+
+
+def test_die_ebenen_sind_bestellbar_und_stehen_darum_nicht_unter_den_offenen_wuenschen(tmp_path):
+    """Die Bestellung mit ``render.passes`` «alle» wird angenommen, und jede Ebene kommt je Kamera als Datei zurück.
+    Dass «Grundlage rendern» genau das bestellt, prüft ``a1631-bildwuensche.test.ts``."""
+    gelesen = kosmo_szene.lies_szene(_szene("alle"))
+    assert not gelesen["maengel"] and set(gelesen["ebenen"]) == {"schoenbild", "tiefe", "material-id"}
+    ordner, ergebnis = _lauf(tmp_path, "alle")
+    da = {(e["kamera"], e["art"]) for e in ergebnis["ebenen"] if (ordner / e["datei"]).is_file()}
+    assert da == {(k, a) for k in ("Eingang", "Uebersicht") for a in kosmo_szene.EBENEN_ARTEN}
+    assert list(_wuensche()) == ["53", "57", "58", "59"]
+    assert not any("Ebene" in was for was, _ in _wuensche().values())
+
+
+def test_jeder_offene_bildwunsch_ist_wirklich_offen():
+    wuensche = _wuensche()
+    # 53: Referenzbilder weist die Bildseite ab.
+    szene = _szene()
+    szene["style"]["refs"] = ["stil.png"]
+    assert any("style.refs" in m and "abgewiesen" in m for m in kosmo_szene.lies_szene(szene)["maengel"])
+    assert "weist Referenzbilder ab" in wuensche["53"][1]
+    # 57, 58: Für eine Stelle oder einen Bereich kennt die Bestellung kein Feld, ein fremdes wird abgewiesen.
+    for feld in ("maske", "bereich", "inpaint"):
+        szene = _szene()
+        szene["vis"] = {feld: "x.png"}
+        assert any(feld in m for m in kosmo_szene.lies_szene(szene)["maengel"]), feld
+    # 58: Von sich aus hält sie die Umgebung des Hauses fest, bei Varianten und an diesem einen Modell.
+    assert kosmo_szene.VARIANTEN_VORGABE["umriss_halten"] == "im_lauf"
+    assert kosmo_szene.UMRISS_IM_LAUF_GEMESSEN == ("z-image-turbo",)
+    assert "bei Varianten mit Z-Image Turbo nur die Umgebung" in wuensche["58"][1]
+    # 57, 58, 59: «hier noch kein Werkzeug». Käme eines dazu, muss der Satz mit.
+    vis = WURZEL / "kosmovis"
+    werkzeuge = [p.name for muster in ("bereich.ts", "bauteilmaske.ts") for p in vis.glob(f"*/*/src/**/{muster}")]
+    assert not werkzeuge
+    assert all("hier" in wuensche[z][1] and "noch kein Werkzeug" in wuensche[z][1] for z in ("57", "58", "59"))
 
 
 # --------------------------------------------------------------------------- an der echten Seite, im Browser

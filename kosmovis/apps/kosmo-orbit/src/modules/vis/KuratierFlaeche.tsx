@@ -337,8 +337,7 @@ export function KuratierFlaeche({
             Drei der 109 Zurufe vom 10.09. fallen genau an DIESER Stelle: eine
             Person ins fertige Bild setzen (Zeile 57), dem Bildwerkzeug einen
             Bereich vorgeben (58), im Bild die Fläche eines Bauteils finden
-            (59) — dazu Ebenen ausgeben (50b) und einen Stil aus Referenzbildern
-            übernehmen (53). Keine davon ist heute bestellbar, und zwar nicht,
+            (59) — dazu einen Stil aus Referenzbildern übernehmen (53). Keine davon ist heute bestellbar, und zwar nicht,
             weil hier ein Knopf fehlt, sondern weil die Bildseite die Bestellung
             nicht entgegennimmt (gemessen 17.09.2026, Belege in `vis-jobs.ts`
             `BILDWEG_OFFEN`). Einen Knopf mit dem Wort «Maske» daneben zu setzen
@@ -353,7 +352,7 @@ export function KuratierFlaeche({
         >
           {' · '}
           {BILDWEG_OFFEN.length} Bildwünsche heute nicht bestellbar (Maske, Einsetzen, Flächensuche,
-          Ebenen, Stilvorlage) — die Bildseite nimmt sie nicht entgegen
+          Stilvorlage) — die Bildseite nimmt sie nicht entgegen
         </span>
       </div>
     </div>

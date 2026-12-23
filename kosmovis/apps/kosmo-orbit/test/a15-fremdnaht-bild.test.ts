@@ -163,8 +163,8 @@ describe('A15 · Fremdnaht Bild — kein Bedienelement ohne Messung', () => {
     expect([...fremdnahtNichtGesendet()].sort()).toEqual([...erwartet].sort());
   });
 
-  it('5 · die fuenf offenen Bildzeilen stehen vollstaendig und ohne Bedienelement da', () => {
-    expect(BILDWEG_OFFEN.map((o) => o.zeile)).toEqual(['50b', '53', '57', '58', '59']);
+  it('5 · die vier offenen Bildzeilen stehen vollstaendig und ohne Bedienelement da', () => {
+    expect(BILDWEG_OFFEN.map((o) => o.zeile)).toEqual(['53', '57', '58', '59']);
     for (const offen of BILDWEG_OFFEN) {
       expect(offen.warum.length, `Zeile ${offen.zeile}: kein Grund genannt`).toBeGreaterThan(80);
     }
