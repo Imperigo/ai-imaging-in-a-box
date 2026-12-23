@@ -161,7 +161,7 @@ def test_eine_darstellung_falscher_art_kostet_kein_modell(tmp_path, muster, ersa
     b = _lade(tmp_path, "darstellung falsch", ersetze=(muster, ersatz.replace("#2", richtung)))
     assert b["status"] == "ok" and b["n_elements"] == 4
     assert b["fehlende_bauteile"] == {"IfcWall": 1}
-    assert any(w.startswith("Nicht lesbar: 1 Bauteil(e) (1 × IfcWall)") for w in b["warnungen"])
+    assert any(w.startswith("Nicht lesbar: 1 Bauteil(e).") and "Ifc" not in w for w in b["warnungen"])
 
 
 @mit_ifc
