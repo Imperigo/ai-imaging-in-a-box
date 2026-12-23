@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BridgeBild } from '../../kosmo-orbit/src/modules/vis/BridgeBild';
 import { NACHFRAGEN_MS } from '../../kosmo-orbit/src/modules/vis/bild-stand';
 import { BILD_GEAENDERT_SATZ, urteilNachStand } from '../../kosmo-orbit/src/modules/vis/bild-urteil';
+import { deckungDerReihe, deckungUrteilDesLaufs } from '../../kosmo-orbit/src/modules/vis/grossansicht';
 import { variantenZellen, type VariantenBestellung } from '../../kosmo-orbit/src/modules/vis/varianten';
 import { qaUrteil, sterneAusQa } from '../../kosmo-orbit/src/modules/vis/varianten-diff';
 import { useVisRuntime, type NodeLauf } from '../../kosmo-orbit/src/modules/vis/vis-runtime';
@@ -143,4 +144,52 @@ describe('Urteil nach dem Stand', () => {
     expect(l.qa).toBe(GUT);
     expect(l.bildStaende).toEqual({ 'a.png': 'unbekannt' });
   });
+
+  const FORM = 'FORM WEICHT VOM GRUNDBILD AB, Kamera \'a\': 15 %';
+  const form = (deckung: (number | undefined)[], hinweise: string[] = []) =>
+    ({
+      ...LAUF,
+      stufe: 'variante',
+      bilder: ['a.png', 'b.png', 'c.png'].slice(0, deckung.length),
+      qa: { verdict: { ...GUT.verdict, hinweise } },
+      qaJeKamera: deckung.map((d, i) => ({ kamera: 'abc'[i], bilder_ist: 1, ...(d === undefined ? {} : { deckung: d }) })),
+    }) as unknown as NodeLauf;
+
+  it.each([
+    ['die Zahl', form([0.15, 0.4])],
+    ['der Satz des Ergebnisses', form([undefined, 0.4], [FORM])],
+  ])('sagt nach dem Tausch nie «deckungsgleich» aus der Zahl der anderen Kamera (%s)', (_n, lauf) => {
+    expect(deckungUrteilDesLaufs(lauf)).toBe('weicht-ab');
+    const l = urteilNachStand(lauf, 'a.png', 'geaendert');
+    expect([deckungUrteilDesLaufs(l), deckungDerReihe([l]).urteil]).toEqual(['ungemessen', 'ungemessen']);
+    expect(deckungUrteilDesLaufs(urteilNachStand(l, 'a.png', 'gleich'))).toBe('weicht-ab');
+  });
+
+  it('lässt die Form des Hauptbilds stehen, wenn ein anderes getauscht wird', () => {
+    expect(deckungUrteilDesLaufs(urteilNachStand(form([0.4, 0.15]), 'b.png', 'geaendert'))).toBe('deckungsgleich');
+    // Drei Kameras, das Hauptbild ungemessen: Bleibt nach dem Tausch eine einzige Zahl übrig, gilt sie nicht für es.
+    expect(deckungUrteilDesLaufs(urteilNachStand(form([undefined, 0.4, 0.4]), 'b.png', 'geaendert'))).toBe('ungemessen');
+    // Zwei Kameras: Die einzige Zahl gehört dem getauschten Bild.
+    expect(deckungUrteilDesLaufs(urteilNachStand(form([undefined, 0.4]), 'b.png', 'geaendert'))).toBe('ungemessen');
+  });
+
+  it('nimmt die Messung auch, wenn der Lieferstatus keine Zahl nennt', () => {
+    const lauf = { ...LAUF, bilder: ['a.png'], qaJeKamera: [{ kamera: 'a', lieferstatus: null, bilder_ist: null, deckung: 0.4, geometry: { passed: true } }] } as unknown as NodeLauf;
+    const l = urteilNachStand(lauf, 'a.png', 'geaendert');
+    expect(deckungUrteilDesLaufs(l)).toBe('ungemessen');
+    expect(l.qaJeKamera![0]!.geometry).toBeUndefined();
+  });
+
+  it.each([['ohne Angaben je Kamera', undefined], ['mit Kameras ohne Urteil', [{ kamera: 'Süd', bilder_ist: 1 }, { kamera: 'West', bilder_ist: 1 }]]])(
+    'steht «Bild geändert» nur am getauschten Bild der Varianten (%s)',
+    (_n, qaJeKamera) => {
+      const bestellung = { zeilen: ['Süd', 'West'], gruppen: [{ laufId: 'r', standpunkte: ['Süd', 'West'], stimmung: '', entwurf: 1 }] } as unknown as VariantenBestellung;
+      const urteile = (l: NodeLauf) => variantenZellen(bestellung, { r: l }).map((z) => z.urteil);
+      const lauf = { ...LAUF, qaJeKamera } as unknown as NodeLauf;
+      expect(urteile(lauf)).toEqual(['bestanden', 'bestanden']);
+      expect(urteile(urteilNachStand(lauf, 'a.png', 'geaendert'))).toEqual(['bild-geaendert', 'bestanden']);
+      expect(urteile(urteilNachStand(lauf, 'b.png', 'geaendert'))).toEqual(['bestanden', 'bild-geaendert']);
+      expect(urteile(urteilNachStand(urteilNachStand(lauf, 'a.png', 'geaendert'), 'b.png', 'geaendert'))).toEqual(['bild-geaendert', 'bild-geaendert']);
+    },
+  );
 });

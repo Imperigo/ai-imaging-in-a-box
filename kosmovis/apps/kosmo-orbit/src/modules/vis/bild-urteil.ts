@@ -31,7 +31,8 @@ function jeKamera(liste: JobQaJeKamera[], bilder: readonly string[], anders: (bi
   return liste.map((k) => {
     // Welche Bilder zu welcher Kamera gehoeren: gezaehlt wie in `bilderJeStandpunkt` (varianten.ts).
     const n = typeof k.bilder_ist === 'number' ? k.bilder_ist : k.lieferstatus === 'geliefert' || k.lieferstatus === undefined ? 1 : 0;
-    const eigene = bilder.slice(i, i + n);
+    // Gibt es nur eine Kamera, gehören ihr alle Bilder, auch wenn der Lieferstatus keine Zahl nennt.
+    const eigene = liste.length === 1 ? bilder : bilder.slice(i, i + n);
     i += n;
     if (!eigene.some(anders)) return k;
     const { geometry: _g, style: _s, deckung: _d, ...rest } = k;

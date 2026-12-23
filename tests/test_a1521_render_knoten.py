@@ -26,6 +26,7 @@ from test_a1361_ohne_bild import _namen, tab  # noqa: F401
 from test_a1369_urteil_zum_bild import mappe  # noqa: F401
 from test_a1485_neues_bild import _lege, _Offen
 from test_a1549_schlange_mappe import SCHLANGE, _oeffne, _skizze, andere  # noqa: F401
+from test_knotenweg import _glb
 
 ALT, NEU, ANDERS = 640, 300, 420
 JOB, ALTER_JOB = "vis-1790000000-abc123", "vis-1780000000-abc123"
@@ -61,13 +62,13 @@ def _fertig(mappe, bild=None, job=JOB, breite=ALT):  # noqa: F811
     return ordner
 
 
-def _knoten(mappe, *jobs):  # noqa: F811
+def _knoten(mappe, *jobs, dazu=(), kanten=()):  # noqa: F811
     """Ein Plan mit Prompt und je Lauf einem Render-Knoten, der ihn als letzten kennt."""
     knotenweg.schreibe_graph(mappe, [{
         "id": "visgraph_1", "kind": "visgraph", "name": "Bilder",
         "edges": [{"id": f"e{i}", "from": "p", "fromPort": "prompt", "to": f"r{i}", "toPort": "prompt"}
-                  for i, _ in enumerate(jobs)],
-        "nodes": [{"id": "p", "typ": "prompt", "x": -300, "y": 40, "params": {"text": "Abendlicht"}}] + [
+                  for i, _ in enumerate(jobs)] + [*kanten],
+        "nodes": [*dazu, {"id": "p", "typ": "prompt", "x": -300, "y": 40, "params": {"text": "Abendlicht"}}] + [
             {"id": f"r{i}", "typ": "render", "x": 60 + 400 * i, "y": 0,
              "params": {"letzterLauf": json.dumps({"jobId": j, "memoKey": SCHLUESSEL})}}
             for i, j in enumerate(jobs)]}])
@@ -199,6 +200,84 @@ def test_unveraendert_wird_nichts_uebertragen(mappe, tab, plan):  # noqa: F811
         time.sleep(0.4)
     assert tab.werte("antworten") == [304, 304]
     assert tab.werte("document.querySelector('img[data-testid=\"render-bild\"]').src") == bild
+
+
+# ------------------------------------------------------------------ Zwei Bilder in einem Lauf (Lesung zu A1602)
+
+def _zwei_kameras(ordner, namen, *, deckung=(None, None), **mehr):
+    """Ein Ergebnis mit zwei Bildern, wie der Abholer es schreibt."""
+    bilder = []
+    for name in namen:
+        bilder.append(ordner / "out" / name / f"{name}.png")
+        bilder[-1].parent.mkdir(parents=True)
+        _lege(bilder[-1], ALT)
+    bruecke.schreibe_ergebnis(ordner, bilder, geometrie_urteil=URTEIL, **mehr, je_kamera=[
+        {"kamera": n, "lieferstatus": "geliefert", "bilder_soll": 1, "bilder_ist": 1, **({} if d is None else {"deckung": d})}
+        for n, d in zip(namen, deckung)])
+
+
+def test_im_bildvergleich_ist_nur_das_getauschte_bild_geaendert(mappe, tab, server_modul):  # noqa: F811
+    """M2: Das unberührte zweite Bild behält sein Urteil."""
+    ablage = mappe / "knotenweg"
+    knotenweg.lege_an(ablage, dict(SZENE), b"glTF", "model.glb", kennung=JOB)
+    _zwei_kameras(ablage / JOB, ["nSW", "nSE"])
+    bestellung = {"nr": 1, "zeilen": ["nSW", "nSE"], "stimmungen": ["abend"], "anzahl": 2,
+                  "entwuerfe": [{"id": "e", "name": "Entwurf"}],
+                  "gruppen": [{"laufId": "v#abend#e", "stimmung": "abend", "entwurf": "e",
+                               "standpunkte": ["nSW", "nSE"], "jobId": JOB}]}
+    knotenweg.schreibe_graph(mappe, [{
+        "id": "visgraph_1", "kind": "visgraph", "name": "Bilder",
+        "edges": [{"id": "e1", "from": "v", "fromPort": "bilder", "to": "b", "toPort": "bild1"}],
+        "nodes": [{"id": "v", "typ": "varianten", "x": 0, "y": 0, "params": {"letzteBestellung": json.dumps(bestellung)}},
+                  {"id": "b", "typ": "vergleich", "x": 420, "y": 0, "params": {}}]}])
+    urteile = ("[...document.querySelectorAll('[data-testid^=\"varianten-zelle-\"][data-testid$=\"-urteil\"]')]"
+               ".map((e) => e.dataset.urteil).join()")
+    with _Offen(server_modul, tab, mappe) as seite:
+        tab.gehe(seite.adresse + "knoten/")
+        tab.warte_auf(urteile + " === 'bestanden,bestanden'", frist=30)
+        _lege(ablage / JOB / "nSW.png", NEU)
+        _nach_vorne(tab)
+        tab.warte_auf(urteile + ".includes('bild-geaendert')", frist=4)
+        assert tab.werte(urteile) == "bild-geaendert,bestanden"
+
+
+def test_die_form_gilt_nach_dem_tausch_als_ungeprueft(mappe, tab, plan, tmp_path):  # noqa: F811
+    """M1: Das Hauptbild wich ab, das der zweiten Kamera nicht. Nach dem Tausch hiess die Reihe «deckungsgleich»,
+    mit der Zahl der zweiten Kamera. Bestellt wird mit den Knöpfen, das Ergebnis schreibt der Weg des Abholers."""
+    _fertig(mappe)
+    _knoten(mappe, JOB, dazu=[{"id": "m", "typ": "modell", "x": -300, "y": 300, "params": {}}],
+            kanten=[{"id": "em", "from": "m", "fromPort": "szene", "to": "r0", "toPort": "szene"}])
+    haus = knotenweg.glb_der_mappe(mappe)       # ohne Umriss sind die Knöpfe gesperrt
+    haus.write_bytes(_glb(tmp_path).read_bytes())
+    plan()
+    ablage = mappe / "knotenweg"
+    grundlage = {"id": "gl-0123456789abcdef", "wiederverwendet": False}
+
+    def bestelle(knopf):
+        vorher = {o.name for o in ablage.iterdir()}
+        k = f"document.querySelector('[data-testid=\"{knopf}\"]')"
+        tab.warte_auf(f"{k} && !{k}.disabled", frist=10)
+        tab.werte(k + ".click()")
+        ende = time.monotonic() + 10
+        while not (neu := [o for o in ablage.iterdir() if o.name not in vorher and (o / "job.json").is_file()]):
+            assert time.monotonic() < ende, tab.werte("document.body.innerText.slice(-600)")
+            time.sleep(0.1)
+        return neu[0]
+
+    _zwei_kameras(bestelle("render-grundlage"), ["nSW", "nSE"], grundlage=grundlage)
+    lauf = bestelle("render-ausfuehren")
+    _zwei_kameras(lauf, ["nSW", "nSE"], deckung=(0.15, 0.4), grundlage=grundlage)
+    tab.warte_auf("document.querySelectorAll('[data-testid=\"render-status\"]')[0].textContent.startsWith('fertig')", frist=15)
+    tab.werte(KNOTEN + ".click()")
+    reihe = "(document.querySelector('[data-testid=\"render-verlauf-gross-deckung\"]') || {dataset: {}})"
+    tab.warte_auf("!!document.querySelector('[data-testid=\"render-verlauf-gross-modus\"]')")
+    tab.werte("document.querySelector('[data-testid=\"render-verlauf-gross-nebeneinander\"]').click()")
+    tab.warte_auf(reihe + ".dataset.deckung === 'weicht-ab'")
+    _lege(lauf / "nSW.png", NEU)
+    _nach_vorne(tab)
+    tab.warte_auf("!!document.querySelector('[data-testid=\"render-verlauf-gross-reihe-bild-stand\"]')", frist=4)
+    assert tab.werte(reihe + ".textContent") == "gleiche Grundlage · Form ungeprüft"
+    assert tab.werte("document.querySelectorAll('[data-testid=\"render-verlauf-gross-reihe-deckung\"]').length") == 0
 
 
 # ------------------------------------------------------------------ Satz 2: Ergebnisse von früher
