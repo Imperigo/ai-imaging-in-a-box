@@ -3735,9 +3735,28 @@ class Flaeche(BaseHTTPRequestHandler):
                 "--auftragsablage starten.", 503)
         return Path(ablage)
 
-    def _sende_datei(self, roh: bytes, typ: str, name: str | None = None) -> None:
+    def _artefakt(self, job_id: str, name: str) -> None:
+        """Ein Bild eines Laufs, mit seinem Stand gegenüber dem Urteil (A1521).
+
+        Fragt die Knotenansicht mit der Marke, die sie schon hat, und ist nichts anders, gibt es 304
+        ohne Inhalt: Sie fragt alle paar Sekunden.
+        """
+        roh, stand, marke = knotenweg.bild_mit_stand(self._ablage(), job_id, name)
+        koepfe = {"X-Bild-Stand": stand, "ETag": marke} if stand else {}
+        if stand and self.headers.get("If-None-Match") == marke:
+            self.send_response(304)
+            for kopf, wert in koepfe.items():
+                self.send_header(kopf, wert)
+            self.end_headers()
+            return
+        self._sende_datei(roh, BILDTYPEN.get(Path(name).suffix.lower(), "application/octet-stream"),
+                          koepfe=koepfe)
+
+    def _sende_datei(self, roh: bytes, typ: str, name: str | None = None, *, koepfe=None) -> None:
         """Bytes ausliefern; mit ``name`` als Datei zum Herunterladen."""
         self.send_response(200)
+        for kopf, wert in (koepfe or {}).items():
+            self.send_header(kopf, wert)
         self.send_header("Content-Type", typ)
         if name is not None:
             self.send_header("Content-Disposition", _als_datei(name))
@@ -3776,10 +3795,7 @@ class Flaeche(BaseHTTPRequestHandler):
                 elif len(teile) == 2 and teile[0] == "jobs":
                     self._sende(knotenweg.lies(self._ablage(), teile[1]))
                 elif len(teile) == 4 and teile[0] == "jobs" and teile[2] == "artifacts":
-                    ziel = knotenweg.artefakt(self._ablage(), teile[1],
-                                              urllib.parse.unquote(teile[3]))
-                    self._sende_datei(ziel.read_bytes(), BILDTYPEN.get(
-                        ziel.suffix.lower(), "application/octet-stream"))
+                    self._artefakt(teile[1], urllib.parse.unquote(teile[3]))
                 else:
                     self._fehler(f"Diesen Weg der Brücke gibt es in {NAME} nicht: {rest}", 404)
             elif pfad == WEG_KNOTEN_MAPPE:

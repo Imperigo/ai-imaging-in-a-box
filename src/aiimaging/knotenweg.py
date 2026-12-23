@@ -43,6 +43,7 @@ import re
 import secrets
 import struct
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -78,6 +79,14 @@ ENDZUSTAENDE = (bruecke.STATUS_DONE, bruecke.STATUS_ERROR, bruecke.STATUS_CANCEL
 #: Anfang ist die Sperre: :func:`artefakt` liefert keinen Namen aus, der mit einem Punkt
 #: beginnt — die Datei bleibt auf dem Heim-PC.
 DATEI_MAPPE = ".mappe.json"
+
+#: Zu jedem Bild eines Ergebnisses die Prüfsumme und sein Ort in der Mappe (A1521). Neben dem Ergebnis
+#: und nicht darin: Der Vertrag mit KosmoOrbit kennt das Feld nicht, und der Punkt am Anfang hält die
+#: Datei im Haus (:func:`artefakt`).
+DATEI_BILDSTAENDE = ".bildstaende.json"
+
+#: Was der Server zu einem Bild sagt: dasselbe wie beim Urteil, ein anderes, oder nicht festzustellen.
+STAND_GLEICH, STAND_GEAENDERT, STAND_UNBEKANNT = "gleich", "geaendert", "unbekannt"
 
 
 class KnotenwegError(ValueError):
@@ -1146,6 +1155,105 @@ def artefakt(ablage, job_id: str, name: str) -> Path:
     if not ziel.is_file():
         raise KnotenwegError(f"Im Auftrag {job_id} liegt keine Datei {name!r}.", 404)
     return ziel
+
+
+def merke_bildstaende(ordner, bilder) -> None:
+    """Zu jedem Bild eines fertigen Laufs die Prüfsumme festhalten (A1521).
+
+    Liegt das Bild in der Mappe des Auftrags (ein Bild aus einer Skizze), steht auch sein Ort dort
+    dabei: Beim Auftrag liegt nur eine Kopie, die Seite zeigt das Bild der Mappe. Ein Fehler hier hält
+    kein Ergebnis auf; der Stand heisst dann unbekannt.
+    """
+    try:
+        wurzel = mappe_des_auftrags(ordner)
+        wurzel = wurzel and wurzel.resolve()
+        eintraege = _bilder_der_mappe(wurzel) if wurzel else {}
+        merk = {}
+        for bild in bilder or []:
+            pfad = Path(bild)
+            abdruck = projekt.bild_abdruck(pfad if pfad.is_absolute() else Path(ordner) / pfad)
+            if not abdruck:
+                continue
+            merk[pfad.name] = satz = {"summe": abdruck["summe"]}
+            if wurzel and pfad.resolve().is_relative_to(wurzel):
+                weg = pfad.resolve().relative_to(wurzel).as_posix()
+                if weg in eintraege:
+                    satz.update(in_der_mappe=weg, vermerkt=eintraege[weg].get("zuletzt_vermerkt"),
+                                summe=projekt.bild_summe(eintraege[weg]) or satz["summe"])
+        _schreibe(Path(ordner) / DATEI_BILDSTAENDE, merk)
+    except (OSError, ValueError, RuntimeError) as fehler:
+        print(f"Bildstand nicht vermerkt: {type(fehler).__name__}", file=sys.stderr)
+
+
+def _bilder_der_mappe(wurzel) -> dict:
+    """``{Name: Eintrag}`` aus der Projektdatei, ohne sie zu prüfen oder zu ändern."""
+    p = json.loads((Path(wurzel) / projekt.PROJEKTDATEI).read_text(encoding="utf-8"))
+    return {b["bild"]: b for b in (p.get("bilder") or [] if isinstance(p, dict) else [])
+            if isinstance(b, dict) and isinstance(b.get("bild"), str)}
+
+
+def _bild_in_der_mappe(ordner, satz: dict) -> Path | None:
+    """Das Bild der Mappe, solange es noch zu diesem Lauf gehört, sonst ``None``.
+
+    Hat ein späterer Lauf unter demselben Namen geschrieben, gehört es zu ihm: Dann gilt die Kopie.
+    """
+    weg = satz.get("in_der_mappe")
+    wurzel = mappe_des_auftrags(ordner) if weg else None
+    if wurzel is None:
+        return None
+    try:
+        wurzel = wurzel.resolve()
+        ziel = (wurzel / weg).resolve()
+        eintrag = _bilder_der_mappe(wurzel).get(weg) or {}
+        summe = projekt.bild_summe(eintrag)
+        # Ohne Prüfsumme an der Mappe (nicht beurteilt) sagt es der Zeitpunkt des Vermerks.
+        gehoert = summe == satz["summe"] if summe else (
+            bool(eintrag) and eintrag.get("zuletzt_vermerkt") == satz.get("vermerkt"))
+        return ziel if gehoert and ziel.is_relative_to(wurzel) and ziel.is_file() else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def bild_mit_stand(ablage, job_id: str, name: str) -> tuple[bytes, str | None, str]:
+    """Ein Artefakt, sein Stand und seine Marke, alles aus denselben Bytes (A1521).
+
+    Returns:
+        ``(Bytes, Stand, Marke)``. Der Stand ist ``None`` bei allem, was kein Bild des Ergebnisses
+        ist, etwa einem Zwischenbild. Die Marke ändert sich mit dem Inhalt.
+    """
+    kopie = artefakt(ablage, job_id, name)
+    ordner = kopie.parent
+    try:
+        satz = json.loads((ordner / DATEI_BILDSTAENDE).read_text(encoding="utf-8")).get(name)
+    except (OSError, ValueError, AttributeError):
+        satz = None
+    if not isinstance(satz, dict) or not isinstance(satz.get("summe"), str):
+        satz = None
+    roh = None
+    ziel = satz and _bild_in_der_mappe(ordner, satz)
+    if ziel:
+        try:
+            roh = ziel.read_bytes()
+        except OSError:
+            pass                                    # eben weg: Dann gilt die Kopie
+    if roh is None:
+        roh = kopie.read_bytes()
+    summe = hashlib.sha256(roh)
+    summe.update(str(len(roh)).encode("ascii"))     # wie `projekt.fingerabdruck`
+    summe = summe.hexdigest()
+    if satz:
+        stand = STAND_GLEICH if summe == satz["summe"] else STAND_GEAENDERT
+    else:
+        stand = STAND_UNBEKANNT if name in _bilder_des_ergebnisses(ordner) else None
+    return roh, stand, f'"{summe[:32]}"'
+
+
+def _bilder_des_ergebnisses(ordner) -> list:
+    try:
+        bilder = json.loads((ordner / bruecke.DATEI_ERGEBNIS).read_text(encoding="utf-8")).get("images")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return bilder if isinstance(bilder, list) else []
 
 
 #: Wie alt der letzte Puls sein darf, bevor der Abholer als «steht» gilt (Sekunden).

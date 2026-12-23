@@ -77,6 +77,7 @@ import {
   wartetAbholerLabel,
   wartetNochImTakt,
 } from './vis-runtime';
+import { BildStandMarke } from './BildStandMarke';
 import { BridgeBild } from './BridgeBild';
 import { RenderVorschauBild } from './render-vorschau-bild';
 import { KameraAus3dKoerper } from './KameraAus3dKnoten';
@@ -1139,7 +1140,8 @@ export function BildKachel({
   // Dieselbe Funktion wie der Verlauf (`qaUrteil`), damit beide nie wieder
   // Verschiedenes sagen.
   const urteil = qaUrteil(qa);
-  const nichtBeurteilbar = urteil === 'nicht-beurteilbar';
+  const bildGeaendert = urteil === 'bild-geaendert';
+  const nichtBeurteilbar = urteil === 'nicht-beurteilbar' || bildGeaendert;
   // Geraeteprobe R56: QA da, aber der Absender sagt, `passed: false` sei KEIN Durchfallen (nur Grundlage,
   // abbestellt, ungeprueft) — neutral statt ✗, wie im Verlauf.
   const ohneMessung = urteil === 'ohne-qa';
@@ -1163,7 +1165,7 @@ export function BildKachel({
         <span
           className={`vis-bild-kachel-qa ${urteil === 'bestanden' ? 'vis-bild-kachel-qa--ok' : nichtBeurteilbar || ohneMessung ? 'vis-bild-kachel-qa--neutral' : 'vis-bild-kachel-qa--fehl'}${vorbehalt ? ' vis-bild-kachel-qa--vorbehalt' : ''}`}
         >
-          QA {urteil === 'bestanden' ? 'ok' : nichtBeurteilbar ? 'nicht beurteilbar' : ohneMessung ? 'nicht gemessen' : '✗'}
+          QA {urteil === 'bestanden' ? 'ok' : bildGeaendert ? 'gilt nicht' : nichtBeurteilbar ? 'nicht beurteilbar' : ohneMessung ? 'nicht gemessen' : '✗'}
           {vorbehalt ? ' ⚠' : ''}
         </span>
       )}
@@ -4456,6 +4458,7 @@ function NodeKoerper({
                   {bildPaar?.ansicht !== 'nur-grundbild' && (
                     <div className="vis-marken-leiste">
                       <GueteMarke lauf={lauf} testid="render-guete-marke" />
+                      <BildStandMarke lauf={lauf} bild={lauf.bild} testid="render-bild-stand" />
                       <ModusMarke lauf={lauf} testid="render-modus-marke" />
                       <FreiesBildMarke lauf={lauf} testid="render-freies-bild-marke" />
                       {versuch && (

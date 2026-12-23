@@ -7,6 +7,7 @@ import {
   type VisNode,
   type VisRenderAuftrag,
 } from '@kosmo/kernel';
+import { istBildGeaendert } from './bild-urteil';
 import type { RenderJob } from '@kosmo/contracts';
 import { formularFeldText, type JobLieferstatus, type JobQa } from './vis-jobs';
 import type { KurationEintrag, NodeLauf } from './vis-runtime';
@@ -638,7 +639,8 @@ export const NICHT_BEURTEILBAR_MARKE = 'NICHT BEURTEILBAR';
 export function nichtBeurteilbarLautGrund(
   qa: { verdict: { passed: boolean; reason?: string | undefined } } | undefined,
 ): boolean {
-  return qa?.verdict.passed === false && (qa.verdict.reason ?? '').includes(NICHT_BEURTEILBAR_MARKE);
+  // A1521: Zu einem ausgetauschten Bild gibt es kein Urteil, also auch keine Sterne.
+  return qa?.verdict.passed === false && (istBildGeaendert(qa) || (qa.verdict.reason ?? '').includes(NICHT_BEURTEILBAR_MARKE));
 }
 
 /**
@@ -655,7 +657,7 @@ export function nichtBeurteilbarLautGrund(
  * beurteilbar (E189); keine QA → ohne QA. Kachel und Verlauf rufen beide
  * DIESE Funktion; `test/kv-urteil-echt.test.tsx` haelt sie gegeneinander.
  */
-export type QaUrteil = 'bestanden' | 'durchgefallen' | 'nicht-beurteilbar' | 'ohne-qa';
+export type QaUrteil = 'bestanden' | 'durchgefallen' | 'nicht-beurteilbar' | 'ohne-qa' | 'bild-geaendert';
 
 /**
  * Geraeteprobe R56 (HomeStation, 23.10.2026): ein reiner Grundlage-Lauf trug in der grossen Ansicht
@@ -678,6 +680,7 @@ export function keinDurchfallenLautGrund(
 
 export function qaUrteil(qa: { verdict: { passed: boolean; reason?: string | undefined } } | undefined): QaUrteil {
   if (!qa) return 'ohne-qa';
+  if (istBildGeaendert(qa)) return 'bild-geaendert';
   if (qa.verdict.passed) return 'bestanden';
   if (nichtBeurteilbarLautGrund(qa)) return 'nicht-beurteilbar';
   return keinDurchfallenLautGrund(qa) ? 'ohne-qa' : 'durchgefallen';

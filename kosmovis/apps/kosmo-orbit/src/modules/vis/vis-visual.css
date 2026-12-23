@@ -2078,6 +2078,7 @@
 .vis-verlauf-punkt--durchgefallen {
   background: var(--k-danger);
 }
+.vis-verlauf-punkt--bild-geaendert,
 .vis-verlauf-punkt--nicht-beurteilbar {
   background: var(--vis-node-flaeche, var(--k-raised));
   border: 2px solid var(--vis-node-tinte, var(--k-ink-soft));
@@ -2209,6 +2210,7 @@
 .vis-verlauf-urteil--durchgefallen {
   color: var(--k-danger);
 }
+.vis-verlauf-urteil--bild-geaendert,
 .vis-verlauf-urteil--nicht-beurteilbar,
 .vis-verlauf-urteil--ohne-qa {
   color: var(--k-ink-soft);
@@ -2360,6 +2362,7 @@
   width: 6px;
   height: 6px;
 }
+.vis-hauptbild-urteil.vis-verlauf-urteil--bild-geaendert,
 .vis-hauptbild-urteil.vis-verlauf-urteil--nicht-beurteilbar,
 .vis-hauptbild-urteil.vis-verlauf-urteil--ohne-qa {
   color: var(--vis-node-tinte);

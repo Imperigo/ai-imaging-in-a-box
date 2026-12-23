@@ -24,12 +24,14 @@ const PUNKT_KLASSE: Record<QaUrteil, string> = {
   durchgefallen: 'vis-raster-punkt--fehl',
   'nicht-beurteilbar': 'vis-raster-punkt--neutral',
   'ohne-qa': 'vis-raster-punkt--leer',
+  'bild-geaendert': 'vis-raster-punkt--neutral',
 };
 const URTEIL_TEXT: Record<QaUrteil, string> = {
   bestanden: 'Prüfung bestanden',
   durchgefallen: 'Prüfung durchgefallen',
   'nicht-beurteilbar': 'nicht beurteilbar',
   'ohne-qa': 'ohne Prüfurteil',
+  'bild-geaendert': 'Bild geändert, Urteil gilt nicht',
 };
 
 export function VariantenRaster({ variantenId }: { variantenId: string }) {

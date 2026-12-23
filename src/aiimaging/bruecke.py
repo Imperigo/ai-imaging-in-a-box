@@ -779,10 +779,18 @@ def schreibe_ergebnis(verzeichnis, bilder, *, job_id: str | None = None,
         angewandt=angewandt,
         ebenen=ebenen_bereitstellen(ordner, ebenen))
 
+    # WAS BEURTEILT WURDE (A1521), vor dem Ergebnis: Danach kann jemand die Datei austauschen.
+    from . import knotenweg     # spaet: `knotenweg` braucht dieses Modul
+    knotenweg.merke_bildstaende(ordner, [*(bilder or []), *_ebenen_dateien(ergebnis)])
+
     # ZUERST das Ergebnis, DANN der Laufzettel — siehe Docstring.
     _schreibe_atomar(ordner / DATEI_ERGEBNIS, kosmo_szene.nur_vertragsfelder(ergebnis))
     setze_status(ordner, status)
     return ergebnis
+
+
+def _ebenen_dateien(ergebnis: dict) -> list[str]:
+    return [e["datei"] for e in ergebnis.get("ebenen") or () if isinstance(e, dict) and e.get("datei")]
 
 
 def ebenen_bereitstellen(ordner, ebenen) -> list[dict] | None:

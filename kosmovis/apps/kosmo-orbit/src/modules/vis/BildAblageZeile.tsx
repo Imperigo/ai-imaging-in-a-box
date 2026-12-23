@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import { BILD_GEAENDERT_SATZ, STAND_UNBEKANNT_SATZ, standDesBilds } from './bild-urteil';
+import { useVisRuntime } from './vis-runtime';
 import { KButton, melde } from '@kosmo/ui';
 import { useProject } from '../../state/project-store';
 import { ablageSatz, ablageSchluessel, ablegenDa, istBlattDa, masseVon, projektBild, useBildAblage } from './bild-ablage-kern';
@@ -55,13 +57,19 @@ export function BildAblageZeile({
     if (!stand && !imProjekt) void sichereLauf(lauf.jobId, lauf.bild, lauf.guete);
   }, [grund, blattDa, stand, imProjekt, lauf.jobId, lauf.bild, lauf.guete]);
 
+  // A1521: Unter einem ausgetauschten Bild waere «so, wie es gerechnet ist» falsch.
+  const bildStand = useVisRuntime((s) => standDesBilds(s, lauf.jobId, lauf.bild));
   const satz = grund
     ? grund
     : imProjekt
       ? ablageSatz(stand?.zustand === 'gesichert' ? stand : { zustand: 'gesichert', assetId: imProjekt.id, masse: masseVon(imProjekt) })
       : blattDa
         ? ablageSatz(stand)
-        : 'Im Original vom Heim-PC — so, wie es gerechnet ist.';
+        : bildStand === 'geaendert'
+          ? BILD_GEAENDERT_SATZ
+          : bildStand === 'unbekannt'
+            ? STAND_UNBEKANNT_SATZ
+            : 'Im Original vom Heim-PC — so, wie es gerechnet ist.';
 
   const aufsBlatt = () => {
     const zusatz = lizenzAblageZusatz(lauf);
