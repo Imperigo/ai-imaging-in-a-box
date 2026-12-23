@@ -31,7 +31,9 @@ Die drei Regeln
    unserer IFC-Umwandlung: Es behält seine Kennung je Objekt (die Geländeregel liest dort
    Knotennamen), und der Runner hängt sie dafür an das Objekt statt an das Mesh.
 3. **Jede Kennfarbe einmal.** Eine Farbe, die in 8 Bit schon vergeben ist, wird
-   übersprungen. Die ersten Farben bleiben damit genau die bisherigen.
+   übersprungen. Die ersten Farben bleiben damit genau die bisherigen. Ist der Farbkreis
+   leer (nach 1301 Einträgen), geht es mit :func:`weitere_kennfarbe` weiter (A1587): Eine
+   IFC aus dem Büro hat mehrere Tausend Bauteile, und jedes trägt seine eigene Kennung.
 
 Reine Standardbibliothek. Kein ``bpy``, kein Oberflächen-Import (Regeln 2 und 4).
 """
@@ -40,9 +42,28 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 #: Wie oft die Farbfolge höchstens weitergedreht wird, um eine freie 8-Bit-Farbe zu finden.
-#: Bei fester Sättigung und Helligkeit gibt es rund 1300 verschiedene Farben; mehr Einträge
-#: lassen sich nicht eindeutig färben, und das wird laut gemeldet statt still verdoppelt.
+#: Bei fester Sättigung und Helligkeit gibt es rund 1300 verschiedene Farben; danach gilt die
+#: zweite Farbfolge. Ohne sie wird laut gemeldet statt still verdoppelt.
 FARBSUCHE_HOECHSTENS = 64
+
+#: Die zweite Farbfolge (A1587): ein Gitter im Farbwürfel, je Kanal 48, 52, … 244.
+#:
+#: **Der Abstand ist Absicht.** Alle Rückleser vergleichen Byte für Byte (``maske``,
+#: ``varianten``, ``fenster_bauteile``, ``formkandidaten``). Trotzdem liegen zwei Gitterfarben
+#: in mindestens einem Kanal 4 Stufen auseinander, und zum Farbkreis (immer ein Kanal auf 255)
+#: sind es mindestens 11: Eine Rundung um eine Stufe macht aus keinem Bauteil ein anderes.
+#: Schwarz (Hintergrund) und Weiss liegen ausserhalb.
+GITTER_VON = 48
+GITTER_SCHRITT = 4
+GITTER_STUFEN = 50
+
+#: So viele Farben hat das Gitter.
+WEITERE_KENNFARBEN = GITTER_STUFEN ** 3
+
+#: Schrittweite durch das Gitter, teilerfremd zu :data:`WEITERE_KENNFARBEN` (2 und 5 sind die
+#: einzigen Primteiler): Jede Farbe kommt genau einmal, und Nachbarn in der Liste sehen
+#: verschieden aus.
+_GITTER_SPRUNG = 77_251
 
 #: Der Name einer Kennung — eine Stelle, damit Runner und Plan nie auseinanderlaufen.
 def kennungsname(index: int, name: str) -> str:
@@ -58,7 +79,24 @@ def _acht_bit(farbe) -> tuple[int, int, int]:
     return tuple(int(round(float(k) * 255.0)) for k in farbe[:3])
 
 
+def weitere_kennfarbe(index: int) -> tuple[float, float, float]:
+    """Die ``index``-te Farbe der zweiten Farbfolge, sRGB 0..1; jede genau einmal.
+
+    Raises:
+        MaterialIdError: ``index`` liegt ausserhalb von ``0..WEITERE_KENNFARBEN - 1``.
+    """
+    if not 0 <= index < WEITERE_KENNFARBEN:
+        raise MaterialIdError(
+            f"Keine freie Kennfarbe mehr: Auch die zweite Farbfolge ist nach "
+            f"{WEITERE_KENNFARBEN} Farben aufgebraucht.")
+    stelle = (index * _GITTER_SPRUNG) % WEITERE_KENNFARBEN
+    rest, blau = divmod(stelle, GITTER_STUFEN)
+    rot, gruen = divmod(rest, GITTER_STUFEN)
+    return tuple((GITTER_VON + GITTER_SCHRITT * k) / 255.0 for k in (rot, gruen, blau))
+
+
 def plane_material_ids(objekte: Sequence[dict], farbe_fuer: Callable[[int], Sequence[float]],
+                       weitere_farbe_fuer: Callable[[int], Sequence[float]] | None = None,
                        ) -> dict:
     """Kennungen planen, bevor ein Material angefasst wird.
 
@@ -71,6 +109,10 @@ def plane_material_ids(objekte: Sequence[dict], farbe_fuer: Callable[[int], Sequ
             Indizes und damit dieselben Farben vergeben.
         farbe_fuer: die Palette des Runners, Folgeindex → sRGB 0..1. Der Plan dreht sie
             weiter, wenn eine Farbe in 8 Bit schon vergeben ist.
+        weitere_farbe_fuer: die zweite Farbfolge (im Runner :func:`weitere_kennfarbe`). Sie
+            beginnt erst, wenn ``farbe_fuer`` :data:`FARBSUCHE_HOECHSTENS`-mal hintereinander
+            nur Vergebenes lieferte. Bis dahin sind Tabelle und Farben dieselben wie ohne sie.
+            ``None``: Dann scheitert der Plan an dieser Stelle.
 
     Returns:
         ``{"tabelle": [...], "zuweisung": {objektname: {...}}}``. Ein Tabelleneintrag trägt
@@ -85,20 +127,28 @@ def plane_material_ids(objekte: Sequence[dict], farbe_fuer: Callable[[int], Sequ
     """
     tabelle: list[dict] = []
     belegt: set[tuple[int, int, int]] = set()
-    folge = [0]                     # nächster Index in der Palette des Runners
+    folge = [0]                     # nächster Index in der laufenden Farbfolge
+    palette = [farbe_fuer]          # erst die des Runners, danach die weitere
+
+    def freie_farbe():
+        for _ in range(FARBSUCHE_HOECHSTENS):
+            farbe = tuple(float(k) for k in palette[0](folge[0]))[:3]
+            folge[0] += 1
+            if _acht_bit(farbe) not in belegt:
+                return farbe
+        return None
 
     def eintragen(name: str, quelle: str) -> int:
-        for _ in range(FARBSUCHE_HOECHSTENS):
-            farbe = tuple(float(k) for k in farbe_fuer(folge[0]))[:3]
-            folge[0] += 1
-            acht = _acht_bit(farbe)
-            if acht not in belegt:
-                break
-        else:
+        farbe = freie_farbe()
+        if farbe is None and weitere_farbe_fuer is not None and palette[0] is farbe_fuer:
+            palette[0], folge[0] = weitere_farbe_fuer, 0
+            farbe = freie_farbe()
+        if farbe is None:
             raise MaterialIdError(
                 f"Keine freie Kennfarbe mehr für '{name}' (Eintrag {len(tabelle)}): Die Palette "
                 f"wiederholt sich in 8 Bit. So viele Kennungen lassen sich nicht eindeutig "
                 f"färben — teilen sich die Objekte kein Material?")
+        acht = _acht_bit(farbe)
         belegt.add(acht)
         index = len(tabelle)
         tabelle.append({
@@ -153,4 +203,5 @@ def plane_material_ids(objekte: Sequence[dict], farbe_fuer: Callable[[int], Sequ
     return {"tabelle": tabelle, "zuweisung": zuweisung}
 
 
-__all__ = ["FARBSUCHE_HOECHSTENS", "MaterialIdError", "kennungsname", "plane_material_ids"]
+__all__ = ["FARBSUCHE_HOECHSTENS", "WEITERE_KENNFARBEN", "MaterialIdError", "kennungsname",
+           "plane_material_ids", "weitere_kennfarbe"]

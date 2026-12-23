@@ -4259,7 +4259,8 @@ def _material_id_zuweisen(kontext=None) -> tuple[list[dict], int]:
         # Kennung hier bleibt, was sie vor F6 war.
         beschreibung.append({"name": obj.name, "mesh": obj.data.name, "slots": slots,
                              "ifc": _ist_ifc_knoten(obj.name)})
-    plan = plan_modul.plane_material_ids(beschreibung, _id_farbe_srgb)
+    plan = plan_modul.plane_material_ids(beschreibung, _id_farbe_srgb,
+                                         plan_modul.weitere_kennfarbe)
     tabelle: list[dict] = plan["tabelle"]
     kennung: dict[int, "bpy.types.Material"] = {
         e["index"]: _emissions_material(plan_modul.kennungsname(e["index"], e["name"]),
@@ -4288,13 +4289,15 @@ def _material_id_zuweisen(kontext=None) -> tuple[list[dict], int]:
         # NUR NOCH FUER DEN KONTEXT, als letzter Eintrag — mit der naechsten freien Farbe.
         index = len(tabelle)
         belegt = {tuple(e["farbe_srgb_8bit"]) for e in tabelle}
-        folge = index
-        while True:
-            farbe = _id_farbe_srgb(folge)
-            acht = tuple(int(round(k * 255.0)) for k in farbe)
-            if acht not in belegt or folge > index + plan_modul.FARBSUCHE_HOECHSTENS:
+        # Reicht der Farbkreis nicht mehr (A1587), die zweite Farbfolge: Bis dahin bekam der
+        # Splat neben einem grossen Modell still die Farbe eines Bauteils.
+        kreis = plan_modul.FARBSUCHE_HOECHSTENS + 2
+        for k in range(kreis + plan_modul.WEITERE_KENNFARBEN):
+            farbe = (_id_farbe_srgb(index + k) if k < kreis
+                     else plan_modul.weitere_kennfarbe(k - kreis))
+            acht = tuple(int(round(kanal * 255.0)) for kanal in farbe)
+            if acht not in belegt:
                 break
-            folge += 1
         tabelle.append({
             "index": index,
             "name": name,
