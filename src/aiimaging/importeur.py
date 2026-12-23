@@ -67,7 +67,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from aiimaging import einlass, konversionstreue, seams
+from aiimaging import einlass, herkunft, konversionstreue, seams
 
 __all__ = [
     "FASSUNGSABHAENGIG", "FORMATE_BLENDER", "ImporteurError", "NEU_AUSGEBEN", "WEGE", "WEG_BLENDER", "WEG_DURCHGEREICHT",
@@ -1404,6 +1404,9 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
         # Farben — der Runner sagt es in Sätzen, und sie gehören zu den Hinweisen wie die
         # Warnungen des Blender-Wegs. Sonst sieht man es erst im Bild.
         hinweise += list(bericht.get("warnungen") or [])
+        # A1542: Die Einheit sagt jetzt ein Satz mit der Grösse, die erst hier feststeht.
+        hinweise = herkunft.einheit_in_klartext(hinweise, (befund or {}).get("kopf"), bericht,
+                                                 pfad=quelle)
     elif weg == WEG_3DM:
         bericht = _rhino_import(
             quelle, ziel, timeout=GESAMTFRIST_BLENDER_S if timeout is None else timeout,

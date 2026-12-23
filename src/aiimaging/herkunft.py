@@ -71,6 +71,7 @@ hat, trägt den gemessenen Wert ein und ändert `beleg` — dafür ist das Feld 
 from __future__ import annotations
 
 import json
+import math
 import re
 import struct
 from dataclasses import dataclass
@@ -294,7 +295,7 @@ def lies_ifc_kopf(pfad) -> dict:
 
     if not vollstaendig:
         warnungen.append(
-            f"Nur die ersten {LESEFENSTER_BYTE // 1024} kB wurden gelesen "
+            f"{_NUR_ANFANG} {LESEFENSTER_BYTE // 1024} kB wurden gelesen "
             f"(Datei: {pfad.stat().st_size // 1024} kB). Kopf und Einheitenzuweisung "
             f"stehen normalerweise darin; wurde nichts gefunden, heisst das 'im "
             f"gelesenen Anfang nicht gefunden' und nicht 'nicht vorhanden'."
@@ -456,6 +457,113 @@ def _erkenne_aus_file_name(text: str) -> "Herkunft | None":
             or _erkenne(_feld(FILE_NAME_ERZEUGERFELDER[1])))
 
 
+#: Womit die beiden Warnungen beginnen, die :func:`einheit_in_klartext` ersetzt.
+_OHNE_EINHEIT = "Keine Längeneinheit gefunden."
+_FREMDE_EINHEIT = "Längeneinheit ist eine Umrechnungseinheit"
+#: Die Warnung zum Lesefenster. Fehlt die Einheit, ist danach die ganze Datei durchsucht oder
+#: der Satz zur Einheit gesagt; daneben widerspräche sie ihm.
+_NUR_ANFANG = "Nur die ersten"
+
+
+def einheit_in_klartext(saetze, kopf: dict | None, bericht: dict | None,
+                        pfad=None) -> list[str]:
+    """Die Warnung zur Einheit für den Menschen, **nach** dem Umwandeln (A1542).
+
+    Die Warnungen aus :func:`lies_ifc_kopf` sprechen zu dem, der am Programm baut. In die
+    Mappe gehört ein Satz, der sagt, was gerechnet wurde, wie gross das Gebäude damit ist
+    und was zu tun ist. Die Grösse steht erst nach dem Umwandeln fest, darum hier.
+
+    Args:
+        saetze: die Hinweise bisher; alle ausser der Warnung zur Einheit bleiben, wie sie sind.
+        kopf: Rückgabe von :func:`lies_ifc_kopf`, sonst ``None``.
+        bericht: der Bericht des Umwandlers (``bbox_bauwerk``, ``bbox``, in Metern).
+        pfad: die Datei. Las der Kopf-Leser nur ihren Anfang, wird hier der Rest durchsucht.
+
+    Returns:
+        Die Hinweise, mit höchstens **einem** Satz zur Einheit. Er beginnt mit «ACHTUNG»
+        (und steht damit vorne), wenn die Grösse kein Gebäude sein kann.
+    """
+    saetze = list(saetze)
+    warnungen = (kopf or {}).get("warnungen") or ()
+    ersetzt = [w for w in warnungen if w.startswith((_OHNE_EINHEIT, _FREMDE_EINHEIT))]
+    if not ersetzt:
+        return saetze
+    saetze = [s for s in saetze if not s.startswith(_NUR_ANFANG)]
+
+    fehlt = ersetzt[0].startswith(_OHNE_EINHEIT)
+    if fehlt and (kopf or {}).get("vollstaendig_gelesen") is False and _einheit_irgendwo(pfad):
+        # Die Einheit steht weiter hinten und der Umwandler hat sie angewendet.
+        return [s for s in saetze if s not in ersetzt]
+
+    masse = _masse(bericht)
+    fremd = ersetzt[0].startswith(_FREMDE_EINHEIT)
+    anfang = (f"Die Datei misst in der Einheit «{(kopf or {}).get('laengeneinheit')}»"
+              if fremd else "Die Datei nennt keine Masseinheit")
+    if masse:
+        breite, tiefe, hoehe = masse
+        groesse = (f"das Gebäude misst damit {_meter(breite)} × {_meter(tiefe)} m und ist "
+                   f"{_meter(hoehe)} m hoch")
+    else:
+        groesse = "die Grösse des Gebäudes liess sich nicht messen"
+    gelesen = ("Visbox hat sie beim Umwandeln in Meter gelesen" if fremd
+               else "Visbox liest ihre Zahlen darum als Meter")
+    satz = (f"{anfang}, {gelesen}, {groesse}; stimmt das nicht, im Zeichenprogramm beim "
+            f"Export die Einheit {'auf Meter stellen' if fremd else 'mitgeben'} und die "
+            f"Datei neu laden.")
+
+    # Dieselben Schranken wie in `torwaechter`, damit es nur eine Meinung über 'plausibel' gibt.
+    from aiimaging import torwaechter as tw
+    if masse and not tw.MIN_GEBAEUDE_M <= max(masse) <= tw.MAX_GEBAEUDE_M:
+        satz = f"ACHTUNG, die Grösse kann nicht stimmen: {satz}"
+
+    ergebnis, gesagt = [], False
+    for alt in saetze:
+        if alt not in ersetzt:
+            ergebnis.append(alt)
+        elif not gesagt:
+            ergebnis.append(satz)
+            gesagt = True
+    return ergebnis
+
+
+def _einheit_irgendwo(pfad) -> bool:
+    """Ob die Datei **irgendwo** eine Längeneinheit nennt, stückweise gelesen."""
+    if pfad is None:
+        return False
+    try:
+        with open(pfad, "rb") as datei:
+            rest = ""
+            while stueck := datei.read(LESEFENSTER_BYTE):
+                text = rest + stueck.decode("utf-8", errors="replace")
+                if _RE_SIUNIT.search(text) or _RE_CONVUNIT.search(text):
+                    return True
+                rest = text[-1000:]          # eine Zeile über der Stückgrenze
+    except OSError:
+        return False
+    return False
+
+
+def _masse(bericht: dict | None) -> tuple[float, float, float] | None:
+    """Breite, Tiefe und Höhe in Metern aus dem Bericht, das Bauwerk vor der ganzen Szene."""
+    for feld in ("bbox_bauwerk", "bbox"):
+        try:
+            unten, oben = (bericht or {})[feld]
+            masse = tuple(float(oben[i]) - float(unten[i]) for i in range(3))
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+        if all(math.isfinite(m) and m >= 0 for m in masse):
+            return masse
+    return None
+
+
+def _meter(wert: float) -> str:
+    """Eine Länge zum Lesen: ganze Meter ab zehn, darunter eine Stelle, sehr Kleines genauer."""
+    if wert >= 10:
+        return f"{wert:.0f}"
+    text = f"{wert:.1f}" if wert >= 1 else f"{wert:.2g}"
+    return text.removesuffix(".0")
+
+
 def _laengeneinheit(text: str, warnungen: list[str]) -> tuple[str | None, str | None, float | None]:
     """Die Längeneinheit aus dem IFC-Text → ``(Einheit, Vorsatz, Meter je Einheit)``."""
     treffer = _RE_SIUNIT.search(text)
@@ -479,7 +587,7 @@ def _laengeneinheit(text: str, warnungen: list[str]) -> tuple[str | None, str | 
         # Zoll, Fuss und Ähnliches. Der Faktor steht in einem eigenen Objekt, auf das
         # verwiesen wird — das aufzulösen hiesse, einen STEP-Parser zu bauen.
         warnungen.append(
-            f"Längeneinheit ist eine Umrechnungseinheit ('{umrechnung.group(1)}', also "
+            f"{_FREMDE_EINHEIT} ('{umrechnung.group(1)}', also "
             f"z. B. Zoll oder Fuss). Ihr Faktor steht in einem verwiesenen Objekt und "
             f"wird hier NICHT aufgelöst — dafür bräuchte es einen STEP-Parser. Der "
             f"Umrechnungsfaktor bleibt offen, damit niemand 1.0 dafür hält."
@@ -487,8 +595,8 @@ def _laengeneinheit(text: str, warnungen: list[str]) -> tuple[str | None, str | 
         return umrechnung.group(1), None, None
 
     warnungen.append(
-        "Keine Längeneinheit gefunden. Der Faktor bleibt offen — ihn auf 1.0 zu setzen "
-        "wäre genau der mm-als-m-Fehler, den der torwaechter danach abfangen müsste."
+        f"{_OHNE_EINHEIT} Der Faktor bleibt offen — ihn auf 1.0 zu setzen wäre ein "
+        "Raten, und bei Millimeterzahlen ein falsches."
     )
     return None, None, None
 
