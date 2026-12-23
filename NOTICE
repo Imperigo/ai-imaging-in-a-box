@@ -267,6 +267,17 @@ gefuehrt (Owner-Entscheid vom 17.12.2026). Zum proprietaeren Anteil siehe den
 Block "Bildmodell-Stufe" oben.
 
 --------------------------------------------------------------------------------
+Tapir (Archicad Add-On) - nicht ausgeliefert, vom Nutzer installiert
+
+ENZYME-APD/tapir-archicad-automation              MIT
+  https://github.com/ENZYME-APD/tapir-archicad-automation
+
+integrations/archicad/an_visbox_senden.py laeuft in der Palette von Tapir und
+ruft dessen JSON-Befehle ueber HTTP auf dem eigenen Rechner auf. Code von Tapir
+liegt nicht im Repo. Archicad selbst (Graphisoft, proprietaer) installiert der
+Nutzer mit eigener Lizenz. Ohne beides nimmt die Visbox eine IFC als Datei an.
+
+--------------------------------------------------------------------------------
 Bildmodelle der Vorgabe - Gewichte am Heim-PC, NICHT ausgeliefert
 
 Tongyi-MAI/Z-Image-Turbo                          Apache-2.0
