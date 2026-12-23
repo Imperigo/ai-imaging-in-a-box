@@ -94,56 +94,86 @@ def _kodiere(text) -> bytes:
     return sauber.encode("cp1252", errors="replace")
 
 
-def _breite(roh: bytes, groesse: float) -> float:
-    """Obere Schätzung der Breite in Punkt, Helvetica und Helvetica-Bold.
+def _geviert(b: int) -> float:
+    """Obere Schätzung der Breite eines Zeichens in Geviert, Helvetica und Helvetica-Bold.
 
     Klassen statt Tabelle: Die echten Breiten sind höchstens so gross wie hier angenommen
     (Grossbuchstaben bis 0,78 Geviert, «M» und «W» bis 0,95, Kleinbuchstaben ohne «m» und «w»
     bis 0,61, Ziffern 0,56, schmale Zeichen 0,33, Leerzeichen 0,28).
     """
-    summe = 0.0
+    z = chr(b)
+    if z == " ":
+        return 0.28
+    if z in "MWmw@%":
+        return 0.95
+    if z in "il.,:;'!|()[]jtf/-":
+        return 0.40
+    if "0" <= z <= "9":
+        return 0.56
+    if "a" <= z <= "z":
+        return 0.61
+    if "A" <= z <= "Z" or b >= 0xC0:
+        return 0.78
+    return 1.0
+
+
+_GEVIERT = tuple(_geviert(b) for b in range(256))
+
+
+def _summe(roh: bytes, summe: float = 0.0) -> float:
+    """``summe`` um die Breiten von ``roh`` weitergezählt, in Geviert.
+
+    Zeichen für Zeichen und nicht mit ``sum``: Das rundet ab Python 3.12 anders, und eine Zeile
+    an der Grenze bräche je nach Fassung woanders um.
+    """
     for b in roh:
-        z = chr(b)
-        if z == " ":
-            summe += 0.28
-        elif z in "MWmw@%":
-            summe += 0.95
-        elif z in "il.,:;'!|()[]jtf/-":
-            summe += 0.40
-        elif "0" <= z <= "9":
-            summe += 0.56
-        elif "a" <= z <= "z":
-            summe += 0.61
-        elif "A" <= z <= "Z" or b >= 0xC0:
-            summe += 0.78
-        else:
-            summe += 1.0
-    return summe * groesse
+        summe += _GEVIERT[b]
+    return summe
+
+
+def _breite(roh: bytes, groesse: float) -> float:
+    """Obere Schätzung der Breite in Punkt, siehe :func:`_geviert`."""
+    return _summe(roh) * groesse
+
+
+def _passt_bis(wort: bytes, ab: int, groesse: float, breite: float) -> int:
+    """Bis wohin ``wort[ab:]`` in eine Zeile passt, mindestens ein Zeichen."""
+    summe = 0.0
+    for i in range(ab, len(wort)):
+        summe += _GEVIERT[wort[i]]
+        if summe * groesse > breite:
+            return max(i, ab + 1)
+    return len(wort)
 
 
 def _umbrechen(text, groesse: float, breite: float = _SATZBREITE) -> list[bytes]:
     """Ein Absatz in Zeilen, die in ``breite`` passen. Ein Wort, das allein zu lang ist, wird
-    hart geteilt, statt über den Rand zu laufen."""
+    hart geteilt, statt über den Rand zu laufen.
+
+    Jedes Zeichen wird höchstens dreimal gemessen (A1517): Früher wurde ein langes Wort für jedes
+    abgeschnittene Zeichen von vorn gemessen, und ein Bildname mit 6000 Zeichen hielt alle
+    Berichte 47 Sekunden auf.
+    """
     zeilen: list[bytes] = []
-    aktuell = b""
+    aktuell, summe = b"", 0.0                 # die offene Zeile und ihre Breite in Geviert
     for wort in _kodiere(text).split(b" "):
         if not wort:
             continue
-        while _breite(wort, groesse) > breite:
-            teil = wort
-            while len(teil) > 1 and _breite(teil, groesse) > breite:
-                teil = teil[:-1]
+        ab, bis = 0, _passt_bis(wort, 0, groesse, breite)
+        while bis < len(wort):
             if aktuell:
                 zeilen.append(aktuell)
                 aktuell = b""
-            zeilen.append(teil)
-            wort = wort[len(teil):]
-        probe = aktuell + b" " + wort if aktuell else wort
-        if _breite(probe, groesse) <= breite:
-            aktuell = probe
-        else:
+            zeilen.append(wort[ab:bis])
+            ab, bis = bis, _passt_bis(wort, bis, groesse, breite)
+        rest = wort[ab:]
+        if aktuell:
+            weiter = _summe(rest, summe + _GEVIERT[0x20])
+            if weiter * groesse <= breite:
+                aktuell, summe = aktuell + b" " + rest, weiter
+                continue
             zeilen.append(aktuell)
-            aktuell = wort
+        aktuell, summe = rest, _summe(rest)
     if aktuell or not zeilen:
         zeilen.append(aktuell)
     return zeilen
