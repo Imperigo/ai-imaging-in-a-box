@@ -16,7 +16,7 @@ import time
 import pytest
 
 from test_a1285_bericht_knopf import _Flaeche, _mappe, _Offen, browser, server_modul  # noqa: F401
-from test_a1483_striche import PUNKTE, RUHT, _klicke, _oeffne, _zeichne
+from test_a1483_striche import PUNKTE, RUHT, _klicke, _oeffne, _skizzen, _zeichne
 from test_a1523_striche_bleiben import ANGEBOTE, WEG, _gespeichert
 from test_a1536_mac_fragt import ATTRAPPE, KERN, MAC, _code, _frage, _neu_geladen, dienst  # noqa: F401
 
@@ -138,6 +138,61 @@ def test_beim_wechsel_zaehlen_auch_andere_mappen(browser, server_modul, tmp_path
         assert tab.werte(_wechsel()) == {"tafel": False, "mappen": [erste.name, zweite.name]}
 
 
+def _legt_ab(tab, server_modul, monkeypatch, dauer: float) -> None:  # noqa: F811
+    """Ein Strich, «In die Mappe legen», und der Heim-PC braucht ``dauer`` Sekunden dafuer."""
+    echt = server_modul.Flaeche._skizze
+    monkeypatch.setattr(server_modul.Flaeche, "_skizze", lambda s, w: (time.sleep(dauer), echt(s, w))[1])
+    _zeichne(tab)
+    _gespeichert(tab)
+    tab.werte("(document.getElementById('skizzeAblegen').click(), 1)")
+
+
+@pytest.mark.parametrize("dauer", [0.1, 0.5, 1.0])
+def test_wechsel_waehrend_des_ablegens_wartet_darauf(  # noqa: F811
+        browser, server_modul, tmp_path, monkeypatch, dauer):
+    """Sonst boete die Seite dieselben Striche nachher noch einmal an, und die App fragte danach."""
+    mappe = _mappe(tmp_path)
+    with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse, 1024, 640) as tab:
+        hier = tab.werte("location.href")
+        _legt_ab(tab, server_modul, monkeypatch, dauer)
+        assert tab.werte(_wechsel()) == NICHTS
+        _gehe(tab, "about:blank")
+        _gehe(tab, hier)
+        tab.warte_auf(RUHT, frist=20)
+        assert tab.werte(_frage()) == NICHTS and tab.werte(ANGEBOTE) == 0
+        assert len(_skizzen(mappe)) == 1
+
+
+def test_dauert_das_ablegen_zu_lange_bleiben_die_striche_aufbewahrt(  # noqa: F811
+        browser, server_modul, tmp_path, monkeypatch):
+    """Die Antwort kommt vor der Frist der App, und die Striche liegen dann im Speicher."""
+    with _Flaeche(server_modul, _mappe(tmp_path)) as adresse, _Offen(browser, adresse, 1024, 640) as tab:
+        name = tab.werte(NAME)
+        _legt_ab(tab, server_modul, monkeypatch, 4)
+        dauer = tab.werte("(async () => { const t = performance.now(), a = await " + _wechsel()
+                          + "; return [a, (performance.now() - t) / 1000]; })()")
+        assert dauer[0] == {"tafel": False, "mappen": [name]}
+        assert dauer[1] < 2, "danach fragt die App, ohne es zu wissen"
+
+
+def test_ohne_ablegen_wartet_der_wechsel_nicht(browser, dienst):  # noqa: F811
+    with _Offen(browser, dienst, 1024, 640) as tab:
+        _zeichne(tab)
+        _gespeichert(tab)
+        tab.werte("(document.getElementById('stand').textContent = 'Atelier, 3 Bilder', 1)")
+        assert tab.werte("(async () => { const t = performance.now(); await " + _wechsel()
+                         + "; return (performance.now() - t) / 1000; })()") < 0.8
+
+
+def test_der_wechsel_wartet_auf_ein_laufendes_sichern(browser, dienst):  # noqa: F811
+    with _Offen(browser, dienst, 1024, 640) as tab:
+        name = tab.werte(NAME)
+        _zeichne(tab)
+        _gespeichert(tab)
+        tab.werte("(zwischen.schreibt = true, setTimeout(() => { zwischen.schreibt = false; }, 300), 1)")
+        assert tab.werte(_wechsel()) == {"tafel": False, "mappen": [name]}
+
+
 def test_was_sich_nicht_aufbewahren_laesst_meldet_der_wechsel(browser, dienst):  # noqa: F811
     with _Offen(browser, dienst, 1024, 640) as tab:
         tab.werte("IDBObjectStore.prototype.put = () => { throw new Error('voll'); }; 0")
@@ -235,6 +290,12 @@ w.vergiss(WKWebView())
 pruefe(!w.frei, "eine fremde Ansicht aendert nichts")
 w.vergiss(seite)
 pruefe(w.frei, "die Ansicht ist weg, und mit ihr der Speicher")
+
+// Bei den Knoten kommt die Frage erst nach dem Rueckweg: Fenster und App warten dann schon.
+aufSeite(); seite.wechsel = sagt(false, ["Turm"]); kopf.zurueckZuDenKnoten(); laufe()
+startAusDenKnoten()
+pruefe(fragen() == 10 && bei == "Knoten", "noch keine Frage, solange der Aufruf laeuft"); laufe()
+pruefe(fragen() == 11 && bei == "Start", "danach kommt sie")
 """
 
 

@@ -40,7 +40,11 @@ public enum Schliessfrage {
 
     /// Dieselbe Frage vor dem Wechsel zu den Knoten (A1585): Der Speicher bleibt dabei, die Tafel nicht.
     /// Darum legt die Seite sie zuerst dorthin. `tafel` heisst hier: Das ist nicht gelungen.
-    public static let wechselskript = "const a = await (async () => { " + skript + " })(); "
+    /// Legt die Seite gerade ab, wartet sie zuerst darauf, hoechstens 1,2 Sekunden: Sonst boete sie
+    /// spaeter Striche an, die schon in der Mappe liegen. Woran sie es zeigt, ist der Satz im Kopf.
+    public static let wechselskript = "const satz = document.getElementById('stand'), ende = Date.now() + 1200; "
+        + "while (satz && /^legt ab/.test(satz.textContent) && Date.now() < ende) await new Promise((f) => setTimeout(f, 20)); "
+        + "const a = await (async () => { " + skript + " })(); "
         + "if (!a || !a.tafel) return a; "
         + "while (zwischen.schreibt) await new Promise((f) => setTimeout(f, 20)); "
         + "if (!(await zwischenstandSichern())) return a; "
