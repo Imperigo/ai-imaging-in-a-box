@@ -102,6 +102,12 @@ describe('A1494 · Bitte jetzt nichts eintippen', () => {
     expect(unten()).toEqual([]);
   });
 
+  it('entsteht zur Datei vom Mac die neue Mappe nur am Heim-PC, steht es nicht', async () => {
+    staende = [laden({ stand: 'laeuft', nur_am_heim_pc: true }), laden({ nur_am_heim_pc: true })];
+    await fahre(ladeWirt().antworten!(frage, 'neue_mappe', melde), () => expect(unten()).toEqual([]));
+    expect(saetze.every((s) => !s.includes(SATZ_NICHTS_EINTIPPEN))).toBe(true);
+  });
+
   it('aus der Mappe am Mac steht es nicht, dort wechselt nichts', async () => {
     staende = [laden({ stand: 'laeuft', am_mac: true }), laden({ stand: 'fehler', am_mac: true, satz: 'Nicht lesbar.' })];
     await fahre(verfolge(staende[0]!, melde), () => expect(unten()).toEqual([]));

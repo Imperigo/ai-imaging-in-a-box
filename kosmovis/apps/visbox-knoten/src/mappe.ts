@@ -615,7 +615,7 @@ export async function verfolge(
     let rueckfrage: LadeSicht['rueckfrage'] = null;
     let fehlversuche = 0;
     while (jetzt.stand === 'laeuft') {
-      if (wechselt && !jetzt.am_mac) warne(jetzt);
+      if (wechselt && !jetzt.am_mac && !jetzt.nur_am_heim_pc) warne(jetzt);
       else melde({ stand: 'laeuft', datei: jetzt.datei, satz: laeuftSatz(jetzt) });
       if (Date.now() > ende) {
         return { stand: 'fehler', datei: jetzt.datei, satz: 'Der Heim-PC meldet seit einer halben Stunde nichts Neues. Die Visbox-Seite zeigt, ob die Mappe angekommen ist.' };

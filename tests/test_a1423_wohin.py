@@ -27,7 +27,7 @@ DATEI = "haus.glb"
 EINSTELLUNGEN = {"prompt": "Seehaus", "auge": [1.0, 2.0, 1.6], "blick_auf": [5.0, 5.0, 4.0],
                  "up_axis": "Y"}
 BLEIBT = ("bilder", "skizzen", "laeufe", "einstellungen", "name")
-OEFFNEN = "Wieder öffnen: auf der Visbox-Seite oben im Feld den Ordner von «Umbau» eintragen und «Öffnen» klicken."
+OEFFNEN = "Wieder öffnen: auf der Visbox-Seite oben im Feld den Ordner von «Umbau» eintragen und «Öffnen» klicken, danach die Knotenansicht neu laden."
 GEBLIEBEN = "Bilder und Skizzen bleiben in der Mappe «Umbau». " + OEFFNEN
 
 

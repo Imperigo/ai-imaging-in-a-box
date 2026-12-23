@@ -13,7 +13,7 @@ import pytest
 
 from test_a0851_klick_zum_bild import _Offen, server_modul  # noqa: F401
 from test_a1339_gleicher_name import FENSTER, _knotenansicht, _lade, _ruf, _waehle_datei, browser, haeuser  # noqa: F401
-from test_a1423_wohin import DATEI, _abzug, _laden, _mappen, lage  # noqa: F401
+from test_a1423_wohin import DATEI, _abzug, _laden, _mappen, _oeffne, lage  # noqa: F401
 
 #: ``window.brich`` lässt Anfragen ausfallen, ``window.bremse`` verzögert ihre Antwort um 2,5 Sekunden.
 NETZ = """(() => { const alt = window.fetch; window.brich = window.brich || (() => false); window.bremse = () => false;
@@ -64,7 +64,17 @@ def test_waehrend_des_wechsels_bittet_die_ansicht_nichts_einzutippen(browser, la
         tab.warte_auf(f"{ZEILE}.includes('«haus»')", 30)
         tab.warte_auf("!" + karte, 10)
         tab.warte_auf(f"!!{FELD} && {FELD}.value !== 'Merksatz'", 10)
-    assert _hat(umbau, "Merksatz") and not _hat(ort / "haus", "Merksatz")
+        assert _hat(umbau, "Merksatz") and not _hat(ort / "haus", "Merksatz")
+        # Wer danach tut, was der Satz sagt, arbeitet wieder in der bisherigen Mappe.
+        satz = tab.werte("document.querySelector('[data-testid=meldung-info]').innerText")
+        assert "«Öffnen» klicken, danach die Knotenansicht neu laden" in satz
+        _oeffne(adresse, umbau)
+        tab.gehe(tab.werte("location.href"))
+        tab.warte_auf(f"{ZEILE}.includes('«Umbau»') && !!{FELD} && {FELD}.value === 'Merksatz'", 30)
+        time.sleep(2)
+        _tippe(tab, "Zweitsatz")
+        time.sleep(3)
+    assert _hat(umbau, "Zweitsatz") and not _hat(ort / "haus", "Zweitsatz")
 
 
 def test_liess_sich_der_graph_nie_lesen_steht_das_beim_wechsel_da(browser, lage, haeuser):
