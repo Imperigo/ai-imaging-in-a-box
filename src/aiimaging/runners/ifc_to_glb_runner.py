@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -821,33 +822,126 @@ def _steht(bauteil, gebaut: set) -> bool:
     return any(b.id() in gebaut for b in _alle(bauteil, _teile))
 
 
-def _ist_gefuellt(bauteil, gebaut: set) -> bool:
-    """Steht in einer der Öffnungen eine Tür oder ein Fenster, sichtbar in der glb?"""
-    return any(_steht(r.RelatedBuildingElement, gebaut)
-               for o in _oeffnungen(bauteil) for r in getattr(o, "HasFillings", None) or ())
+def _ist_gefuellt(oeffnung, gebaut: set) -> bool:
+    """Gehört in diese Öffnung eine Tür oder ein Fenster, sichtbar in der glb oder schon als fehlend gemeldet?"""
+    dinge = [r.RelatedBuildingElement for r in getattr(oeffnung, "HasFillings", None) or ()]
+    return any(_steht(d, gebaut) or getattr(d, "Representation", None) and _hat_koerper(d) for d in dinge)
 
 
 #: So weit darf das Bauteil über seine Öffnungen hinausstehen und gilt noch als weggeschnitten, in Metern.
 WEGGESCHNITTEN_SPIEL = 0.01
 
 
-def _ist_weggeschnitten(produkt, bilde, ohne_abzug) -> bool:
-    """Ist das Bauteil leer, weil seine Öffnungen es ganz wegnehmen (A1473)? Dann fehlt es nicht.
+def _deckt(kaesten: list, koerper) -> bool:
+    """Reichen die Kästen zusammen in jeder Richtung mindestens so weit wie der Körper?
 
-    ``bilde(ding)`` und ``ohne_abzug(ding)`` geben die Ecken einer Form oder ``None``. Es genügt
-    nicht, dass ohne Abzug ein Körper entsteht: Leer kommt ein Bauteil auch heraus, wenn mittendrin
-    der Speicher ausging, und das Protokoll nennt es nicht immer (gemessen in A1421). Darum müssen
-    die Öffnungen zusammen mindestens so weit reichen wie das Bauteil.
+    Verglichen werden Ausdehnungen, keine Körper: Zwei Löcher an den Enden einer Wand «decken» auch
+    das Stück dazwischen. Gefragt wird darum nur bei Bauteilen, die schon leer herauskamen.
+    """
+    return bool(kaesten) and all(
+        min(k[0][i] for k in kaesten) <= koerper[0][i] + WEGGESCHNITTEN_SPIEL
+        and max(k[1][i] for k in kaesten) >= koerper[1][i] - WEGGESCHNITTEN_SPIEL
+        for i in range(3))
+
+
+def _weggeschnitten(produkt, kasten, ohne_abzug, gebaut: set) -> tuple[bool, bool]:
+    """Ist das Bauteil leer, weil seine Öffnungen es ganz wegnehmen (A1473)? Dann fehlt es nicht.
+    Und bleibt dabei etwas offen, weil nicht jede nötige Öffnung eine Tür oder ein Fenster hat?
+
+    ``kasten(öffnung)`` und ``ohne_abzug(bauteil)`` geben die kleinste und die grösste Ecke oder
+    ``None``. Es genügt nicht, dass ohne Abzug ein Körper entsteht: Leer kommt ein Bauteil auch
+    heraus, wenn mittendrin der Speicher ausging, und das Protokoll nennt es nicht immer (gemessen
+    in A1421). Darum müssen die Öffnungen zusammen mindestens so weit reichen wie das Bauteil.
     """
     oeffnungen = [o for o in _oeffnungen(produkt) if getattr(o, "Representation", None)]
     koerper = ohne_abzug(produkt) if oeffnungen else None
     if koerper is None:
-        return False
-    loecher = [e for e in map(bilde, oeffnungen) if e is not None]
-    return bool(loecher) and all(
-        min(e[:, k].min() for e in loecher) <= koerper[:, k].min() + WEGGESCHNITTEN_SPIEL
-        and max(e[:, k].max() for e in loecher) >= koerper[:, k].max() - WEGGESCHNITTEN_SPIEL
-        for k in range(3))
+        return False, False
+    loecher = [(o, k) for o in oeffnungen if (k := kasten(o)) is not None]
+    if not _deckt([k for _, k in loecher], koerper):
+        return False, False
+    return True, not _deckt([k for o, k in loecher if _ist_gefuellt(o, gebaut)], koerper)
+
+
+def _lage(achsen):
+    """Eine Lage der IFC als Matrix 4 x 4, die Achsen rechtwinklig wie im Kern von ifcopenshell.
+
+    ``ifcopenshell.util.placement`` lässt eine schief angegebene x-Achse schief (gemessen, 0.8.5).
+    """
+    import numpy as np                                # noqa: PLC0415
+
+    art, x = achsen.is_a(), achsen.RefDirection
+    if art == "IfcAxis2Placement3D":
+        z = achsen.Axis
+        z = np.array(z.DirectionRatios if z else (0.0, 0.0, 1.0), dtype="float64")
+        z /= math.hypot(*z)
+        x = np.array(x.DirectionRatios if x else (1.0, 0.0, 0.0), dtype="float64")
+        x -= (x @ z) * z
+    elif art == "IfcAxis2Placement2D":
+        z, x = np.array((0.0, 0.0, 1.0)), np.array((*(x.DirectionRatios if x else (1.0, 0.0)), 0.0))
+    else:
+        raise ValueError(art)
+    x /= math.hypot(*x)
+    ort = achsen.Location.Coordinates
+    m = np.zeros((4, 4))
+    m[:3, 0], m[:3, 2] = x, z
+    m[:3, 1] = z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]
+    m[:len(ort), 3], m[3, 3] = ort, 1.0
+    return m
+
+
+def _klotz(ding, masseinheit: float):
+    """Kleinste und grösste Ecke eines gerade gezogenen Rechtecks oder Vielecks, in Metern; sonst ``None``.
+
+    So sehen fast alle Öffnungen aus. Die Bibliothek braucht für jede rund eine Millisekunde, weil
+    sie Dreiecke bildet, die hier niemand braucht. Alles andere bleibt ihr überlassen.
+    """
+    import numpy as np                                # noqa: PLC0415
+
+    formen = [(f.RepresentationIdentifier, f.Items) for f in ding.Representation.Representations]
+    teile = [f for f in formen if f[0] != "Axis"]     # die Achse einer Wand hat keine Flächen
+    if len(teile) != 1 or teile[0][0] != "Body" or len(teile[0][1]) != 1:
+        return None
+    zug = teile[0][1][0]
+    if zug.is_a() != "IfcExtrudedAreaSolid" or not zug.Depth > 0:
+        return None
+    profil, tiefe, lage = zug.SweptArea, zug.Depth, None
+    if profil.is_a() == "IfcRectangleProfileDef":
+        x, y, lage = profil.XDim / 2, profil.YDim / 2, profil.Position
+        if not (x > 0 and y > 0):
+            return None
+        flach = [(-x, -y), (x, -y), (x, y), (-x, y)]
+    elif profil.is_a() == "IfcArbitraryClosedProfileDef" and (rand := profil.OuterCurve).is_a() == "IfcPolyline":
+        flach = [p.Coordinates[:2] for p in rand.Points]
+    else:
+        return None
+    unten = np.array([(*p, 0.0, 1.0) for p in flach], dtype="float64").T
+    if lage:
+        unten = _lage(lage) @ unten
+    richtung = zug.ExtrudedDirection.DirectionRatios
+    oben = unten.copy()
+    oben[:3] += np.array(richtung)[:, None] * (tiefe / math.hypot(*richtung))
+    ecken = np.hstack((unten, oben))
+    if zug.Position:
+        ecken = _lage(zug.Position) @ ecken
+    ort = ding.ObjectPlacement
+    for _ in range(100):                              # endet auch bei einem Kreis
+        if ort is None:
+            break
+        if ort.is_a() != "IfcLocalPlacement":
+            return None
+        ecken = _lage(ort.RelativePlacement) @ ecken
+        ort = ort.PlacementRelTo
+    else:
+        return None
+    ecken = ecken[:3] * masseinheit
+    kleinste, groesste = ecken.min(axis=1), ecken.max(axis=1)
+    return (kleinste, groesste) if np.isfinite(ecken).all() else None
+
+
+def _oberstes(bauteil):
+    """Das Ganze, zu dem das Bauteil gehört, soweit es Öffnungen trägt; sonst es selbst."""
+    return ([b for b in _alle(bauteil, _ganzes) if getattr(b, "HasOpenings", None)] or [bauteil])[-1]
 
 
 def _tragende(form) -> list:
@@ -874,8 +968,8 @@ def ohne_oeffnungen(modell, gebaut: set, protokoll: str) -> tuple[dict[str, int]
     geprueft = True
 
     def vermerke(bauteil) -> None:
-        oberstes = [b for b in _alle(bauteil, _ganzes) if getattr(b, "HasOpenings", None)] or [bauteil]
-        betroffen[oberstes[-1].id()] = oberstes[-1].is_a()
+        oberstes = _oberstes(bauteil)
+        betroffen[oberstes.id()] = oberstes.is_a()
 
     try:
         formen = {int(n) for n in FORM_GESCHEITERT.findall(protokoll)}
@@ -1050,30 +1144,74 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
 
     if zu_bauen:
         melde("bauteile", len(zu_bauen), len(zu_bauen))
+    # DAS PROTOKOLL LEERT SICH BEIM LESEN: hier geholt und behalten, was danach dazukommt, angehängt.
+    protokoll = ifcopenshell.get_log()
     # LEER IST NICHT IMMER FEHLEND (A1473): Füllt eine Tür die ganze Wand, bleibt von ihr nichts übrig.
     weggeschnitten: dict[str, int] = {}
-    weggeschnitten_ohne_fuellung: dict[str, int] = {}
+    offen: dict[int, str] = {}
     ohne_abzug = ifcopenshell.geom.settings()
     ohne_abzug.set("use-world-coords", True)
     ohne_abzug.set("disable-opening-subtractions", True)
 
-    def ecken_von(ding, wie):
+    nur_form = ifcopenshell.geom.settings()           # ohne Dreiecke: genügt, um zu wissen, ob etwas entsteht
+    nur_form.set("disable-opening-subtractions", True)
+    nur_form.set("iterator-output", ifcopenshell.ifcopenshell_wrapper.NATIVE)
+    masseinheit = None
+
+    def bilde(wie, ding):
         try:
-            form = ifcopenshell.geom.create_shape(wie, ding).geometry
+            return ifcopenshell.geom.create_shape(wie, ding)
         except MemoryError:
             raise
         except Exception as fehler:
             if "bad_alloc" in str(fehler):
                 raise MemoryError("bad_alloc") from fehler
             return None
-        return np.asarray(form.verts, dtype="float64").reshape(-1, 3) if len(form.faces) else None
 
-    gescheitert = {int(n) for n in ABZUG_GESCHEITERT.findall(ifcopenshell.get_log())} if leer else ()
-    for produkt in leer:
+    def gerechnet(ding):
+        nonlocal masseinheit
         try:
-            weg = (produkt.id() not in gescheitert and _hat_koerper(produkt) and _ist_weggeschnitten(
-                produkt, lambda d: ecken_von(d, einst), lambda d: ecken_von(d, ohne_abzug)))
-            leere_oeffnung = weg and not _ist_gefuellt(produkt, gebaut)
+            if masseinheit is None:
+                from ifcopenshell.util.unit import calculate_unit_scale  # noqa: PLC0415
+                masseinheit = calculate_unit_scale(modell)
+            return _klotz(ding, masseinheit)
+        except Exception:                             # noqa: BLE001 — dann bildet ihn die Bibliothek
+            return None
+
+    def ausdehnung(ding):
+        form = bilde(ohne_abzug, ding)
+        # `form` BLEIBT GEHALTEN, solange die Ecken gelesen werden: Mit ihr verschwindet der Speicher
+        # darunter, und die ersten Zahlen sind dann Unsinn (gemessen mit ifcopenshell 0.8.5).
+        if form is None or not len(form.geometry.faces):
+            return None
+        ecken = np.array(form.geometry.verts, dtype="float64").reshape(-1, 3)
+        return ecken.min(axis=0), ecken.max(axis=0)
+
+    def koerper_ohne_abzug(bauteil):
+        k = gerechnet(bauteil)
+        if k is None:
+            return ausdehnung(bauteil)
+        form = bilde(nur_form, bauteil)               # gerechnet ist nicht gebildet
+        return k if form is not None and form.geometry.size() else None
+
+    kaesten: dict = {}                                # jede Öffnung einmal, auch wenn viele Schichten sie teilen
+
+    def kasten(oeffnung):
+        if oeffnung.id() not in kaesten:
+            k = gerechnet(oeffnung)
+            kaesten[oeffnung.id()] = ausdehnung(oeffnung) if k is None else k
+        return kaesten[oeffnung.id()]
+
+    gescheitert = {int(n) for n in ABZUG_GESCHEITERT.findall(protokoll)} if leer else ()
+    for nummer, produkt in enumerate(leer, 1):
+        weg = leere_oeffnung = False
+        try:
+            if produkt.id() not in gescheitert and _hat_koerper(produkt):
+                weg, leere_oeffnung = _weggeschnitten(produkt, kasten, koerper_ohne_abzug, gebaut)
+            if leere_oeffnung:                        # eine Wand aus Schichten ist eine Wand, wie in A1431
+                oberstes = _oberstes(produkt)
+                if not _steht(oberstes, gebaut):
+                    offen[oberstes.id()] = oberstes.is_a()
         except MemoryError:
             raise
         except Exception:                             # noqa: BLE001 — ein kaputter Verweis: lieber gemeldet
@@ -1082,15 +1220,17 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
             typ = produkt.is_a()
             ohne_geometrie[typ] = ohne_geometrie.get(typ, 0) + 1
             weggeschnitten[typ] = weggeschnitten.get(typ, 0) + 1
-            if leere_oeffnung:
-                weggeschnitten_ohne_fuellung[typ] = weggeschnitten_ohne_fuellung.get(typ, 0) + 1
         else:
             fehlt(produkt, ohne_geometrie)
+        melde("bauteile", len(zu_bauen) + nummer, len(zu_bauen) + len(leer))
+    weggeschnitten_ohne_fuellung: dict[str, int] = {}
+    for typ in offen.values():
+        weggeschnitten_ohne_fuellung[typ] = weggeschnitten_ohne_fuellung.get(typ, 0) + 1
 
     # VERSCHLUCKT: Geht mitten in einem Bauteil der Speicher aus, liefert ifcopenshell es trotzdem,
     # zum Beispiel eine Wand ohne ihre Öffnungen. Das steht nur in seinem Protokoll (gemessen am
     # 22.12.2026 mit ifcopenshell 0.8.5).
-    protokoll = ifcopenshell.get_log()
+    protokoll += ifcopenshell.get_log()
     if "bad_alloc" in protokoll:
         raise MemoryError("bad_alloc")
 
