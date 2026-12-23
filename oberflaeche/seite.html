@@ -2290,6 +2290,9 @@ const tafel = {
   /** Ob gerade gewechselt wird und dafuer schon gefragt wurde: Bis es fertig ist, kein neuer
    *  Strich, er ginge ungefragt verloren (A1483). */
   wechselt: false,
+  /** Ob die Seite gerade verlassen wird, und ob der naechste Strich das anhaelt (A1561, `seiteVerlassen`). */
+  verlaesst: false,
+  haeltAn: false,
   /** Ob der Architekt die Seite trotz seiner Striche verlassen will; dann fragt der Browser
    *  nicht ein zweites Mal. */
   geht: false,
@@ -2349,7 +2352,9 @@ function aufTafel(e) {
 }
 
 function zeichenStart(e) {
-  if (!$("tafel").width || tafel.wechselt) return;
+  if (!$("tafel").width || tafel.wechselt || tafel.verlaesst) return;
+  // WER JETZT ZEICHNET, BLEIBT (A1561): Die naechste Seite kaeme sonst doch noch und naehme den Strich mit.
+  if (tafel.haeltAn) { tafel.haeltAn = false; window.stop(); }
   // JEDER NEUE STRICH IST EINE NEUE ZEICHNUNG — und bekommt beim Ablegen einen neuen
   // Schluessel (Befund der Durchsicht D-SERVER, 22.09.2026). Bis dahin galt der Schluessel
   // bis zum Leeren der Tafel: Kam die erste Sendung an und die Antwort nicht, und wurde
@@ -2487,6 +2492,7 @@ function stricheFragen() {
   const sperre = (an) => { $("frageAblegen").disabled = $("frageVerwerfen").disabled = an; };
   grund.hidden = true;
   sperre(false);
+  const diese = tafel.frage = {};
   return new Promise((fertig) => {
     // `close` kommt verzoegert: Das der VORIGEN Frage kann erst eintreffen, wenn diese schon
     // offen ist, und beantwortet sie nicht.
@@ -2499,7 +2505,9 @@ function stricheFragen() {
     $("frageAblegen").onclick = async () => {
       sperre(true);
       const fehler = await skizzeAblegen();
-      if (!frage.open) return;                     // inzwischen «Hier bleiben» gewaehlt
+      // INZWISCHEN «HIER BLEIBEN» GEWAEHLT (A1561, Runde 2): Offen kann auch schon die naechste Frage
+      // sein, und die alte antwortete dann mit Ja.
+      if (!frage.open || tafel.frage !== diese) return;
       // GESCHEITERT: Die Tafel bleibt, die Frage auch, und der Grund steht dabei.
       if (fehler) {
         grund.textContent = "Nicht abgelegt, deine Striche stehen noch da. " + fehler;
@@ -2779,8 +2787,6 @@ async function unterlageGewaehlt() {
     if (!await stricheFragen()) return;
     wahl.value = neu;
   }
-  // DER STRICH, DER NOCH LAEUFT, ENDET AUF DEM ALTEN BILD (A1561), wie beim Wechsel der Mappe.
-  if (neu !== alt) tafel.stift = tafel.strich = null;
   unterlageWechseln();
 }
 
@@ -2797,6 +2803,8 @@ function unterlageWechseln() {
   // Datei noch nicht geschrieben), blieb unter diesem Namen fuer immer leer, weil jedes
   // weitere `laden` hier umkehrte. Jetzt versucht es das naechste `laden` neu.
   if (weg === tafel.unterlagenWeg && !tafel.unterlageFehlt) return;
+  // DER STRICH, DER NOCH LAEUFT, ENDET AUF DEM ALTEN BILD (A1561), auch wenn das Neuladen es wechselt.
+  if (weg !== tafel.unterlagenWeg) tafel.stift = tafel.strich = null;
   // EINE ANDERE UNTERLAGE, EINE LEERE TAFEL: Eine Zeichnung gehoert zu dem Bild, auf das
   // sie gezeichnet wurde. Bis dahin leerte das der Groessenwechsel nebenbei — bei einem
   // Bild derselben Groesse haette die Zeichnung sonst die Unterlage gewechselt. Der neue
@@ -2872,8 +2880,38 @@ async function skizzeAblegen() {
 }
 
 // SCHLIESSEN UND NEULADEN kann nur der Browser aufhalten, mit seinem eigenen Satz.
-globalThis.onbeforeunload = (e) => { if (!tafel.geht && stricheOffen()) e.preventDefault(); };
-globalThis.onpageshow = () => { tafel.geht = false; };
+globalThis.onbeforeunload = (e) => {
+  const fragt = !tafel.geht && stricheOffen();
+  if (fragt) e.preventDefault();
+  if (e.isTrusted) seiteVerlassen(fragt);        // nur wenn der Browser wirklich geht
+};
+globalThis.onpageshow = tafelFrei;
+
+/** So viele ms bleibt die Tafel zu, wenn die naechste Seite nicht kommt. GESETZT, nicht gemessen. */
+let verlassenFrist = 10000;
+
+/** BIS DIE NAECHSTE SEITE DA IST, KEIN STRICH (A1561, Runde 2): Er waere mit dieser hier ohne Frage weg.
+ *
+ *  `gefragt`: Der Browser hat gefragt und sagt nicht, was die Antwort war. Wer bleibt, soll gleich
+ *  weiterzeichnen: Dann sind es zwei Sekunden, gezaehlt ab der Antwort. */
+function seiteVerlassen(gefragt = false) {
+  tafel.verlaesst = true;
+  tafel.stift = tafel.strich = null;
+  clearTimeout(tafel.frei);
+  // Die erste Uhr laeuft erst nach der Frage des Browsers ab, so lange steht hier alles still.
+  tafel.frei = setTimeout(() => {
+    tafel.frei = setTimeout(() => {
+      if (tafel.geht) $("stand").textContent = "Die Knotenansicht lässt auf sich warten. Zeichnest du weiter, bleibst du hier.";
+      tafelFrei();
+      tafel.haeltAn = !gefragt;
+    }, gefragt ? 2000 : verlassenFrist);
+  });
+}
+
+function tafelFrei() {
+  clearTimeout(tafel.frei);
+  tafel.geht = tafel.verlaesst = tafel.haeltAn = false;
+}
 // DAS ENTER, DAS DIE FRAGE AUSLOESTE, BEANTWORTET SIE NICHT: Der Browser liefert denselben
 // Tastendruck noch an den Knopf, der inzwischen den Fokus hat. Es zaehlt erst ein Druck, der in
 // der Frage beginnt; eine gehaltene Taste auch nicht.
@@ -2932,6 +2970,7 @@ $("knoten").addEventListener("click", async (e) => {
   if (offen) {
     if (!await stricheFragen()) return;
     tafel.geht = true;
+    seiteVerlassen();
   }
   if (ordner || offen) {
     location.href = "/knoten/" + (ordner ? "?ordner=" + encodeURIComponent(ordner) : "");
