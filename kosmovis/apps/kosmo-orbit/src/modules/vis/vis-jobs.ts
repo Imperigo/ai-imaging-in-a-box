@@ -60,6 +60,8 @@ import { kuerzel } from '../../shell/tastennamen';
 // Nur der Typ: `varianten-diff.ts` holt Werte aus dieser Datei, ein
 // Wert-Import zurueck waere ein Kreis.
 import type { LizenzAngabe } from './varianten-diff';
+// A0853 (Nachzug A1515): der belegte Lizenzsatz zu SDXL. Das Blatt-Modul holt von hier nur einen Typ, kein Kreis.
+import { LIZENZ_DER_GEWICHTE } from './lizenz-angabe';
 import {
   SKIZZE_NUR_IN_VISBOX_SATZ,
   anweisungDerBestellung,
@@ -836,7 +838,8 @@ export const BILDWERKZEUG_TEXTE: Record<Bildwerkzeug, { readonly name: string; r
     name: 'Z-Image Turbo',
     hinweis: 'Vorgabe · Apache-2.0 · Tiefenkonditionierung am Gerät belegt',
   },
-  sdxl: { name: 'SDXL / Juggernaut', hinweis: 'CreativeML Open RAIL++-M' },
+  // A0853: der Hinweis ist der belegte Lizenzsatz (A0609), kein eigener Text.
+  sdxl: { name: 'SDXL / Juggernaut', hinweis: LIZENZ_DER_GEWICHTE.sdxl ?? 'Lizenz offen' },
   'flux2-klein': { name: 'FLUX.2 [klein]', hinweis: 'Apache-2.0' },
   qwen: {
     name: 'Qwen-Image-Edit',
