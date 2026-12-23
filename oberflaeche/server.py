@@ -2816,9 +2816,11 @@ class Flaeche(BaseHTTPRequestHandler):
         einen Ordner nimmt, ist damit schon geprüft.
         """
         frage = urllib.parse.parse_qs(weg.query)
-        if "ordner" not in frage or self._am_rechner():
+        felder = [f for f in ("ordner", "weiter") if f in frage]      # «weiter»: noch einmal laden (A1406)
+        if not felder or self._am_rechner():
             return weg
-        frage["ordner"] = [str(self._bekannte_mappe(o)) for o in frage["ordner"]]
+        for feld in felder:
+            frage[feld] = [str(self._bekannte_mappe(o)) for o in frage[feld]]
         return weg._replace(query=urllib.parse.urlencode(frage, doseq=True))
 
     def _nur_mappen_schreiben(self, wunsch, weg: str):
