@@ -1652,6 +1652,83 @@ SATZ_BILD_GEAENDERT = ("Bild geändert, Urteil gilt nicht: Die Datei ist nicht m
                        "beim Urteil. Liegt die ursprüngliche wieder an ihrem Ort, gilt es wieder.")
 
 
+#: Für ein Bild, das während der Antwort ausgetauscht wurde: Zu diesem Stand gibt es keine Datei.
+STAND_WECHSELT = "wechselt"
+
+
+def _stand_der_bytes(roh: bytes) -> str:
+    """Der Stand eines Bildes aus seinem Inhalt; gleich gerechnet wie in :func:`bildstaende`."""
+    summe = hashlib.sha256(roh)
+    summe.update(str(len(roh)).encode("ascii"))
+    return summe.hexdigest()[:16]
+
+
+def bildstaende(p: dict, ordner) -> dict:
+    """``{Name: Stand}`` für jedes Bild und jede Skizze der Mappe (A1485).
+
+    Der Stand kommt aus dem Inhalt der Datei. Er steht in der Adresse des Bildes, darum zeigt die
+    offene Seite nach einem Austausch nicht mehr das alte. ``None``: Es gibt keine lesbare Datei.
+    Eine unveränderte Datei wird nicht noch einmal gelesen (``bericht_pdf._bild_stand``).
+    """
+    soll = {}
+    for b in p.get("bilder") or []:
+        if isinstance(b, dict):
+            soll[b.get("bild")] = projekt.bild_summe(b)
+            soll.setdefault((b.get("herkunft") or {}).get("skizze"))
+    for s in p.get("skizzen") or []:
+        if isinstance(s, dict):
+            soll.setdefault(s.get("skizze"))
+    staende = {}
+    for name, summe in soll.items():
+        if not isinstance(name, str) or not name:
+            continue
+        try:
+            # MIT DER SUMME DES URTEILS: Sonst zweifelte der erste Blick ein beurteiltes JPEG an.
+            stand = bericht_pdf._bild_stand(bildpfad(ordner, name), summe)[1]
+        except FlaechenError:
+            stand = None
+        staende[name] = stand and stand[:16]
+    return staende
+
+
+def _urteil_ohne_seine_datei(p: dict, bilder: list, staende: dict) -> set:
+    """Die Bilder, deren Satz nicht zu ihrem Stand passt: Die Datei wechselte hin und zurück,
+    während ihr Urteil gelesen wurde (A1485)."""
+    eintraege, schief = p.get("bilder") or [], set()
+    soll = {b.get("bild"): projekt.bild_summe(b) for b in reversed(eintraege)}   # bei zweien gilt der erste
+    for eintrag, b in zip(eintraege, bilder):
+        basis = b["basis"] if isinstance(b["basis"], dict) else {}
+        for e, summe, urteil in ((b, projekt.bild_summe(eintrag), b["zeichen"] in ("bestanden", "durchgefallen")),
+                                 (basis, soll.get(basis.get("bild")), basis.get("geometrie_bestanden") is not None)):
+            stand, geaendert = staende.get(e.get("bild")), e.get("geaendert") is True
+            if summe and stand and (urteil or geaendert) and (stand == summe[:16]) is geaendert:
+                schief.add(e["bild"])
+    return schief
+
+
+def _bilder_mit_stand(p: dict, ordner) -> dict:
+    """Die Bilder mit ihrem Urteil und der Stand, zu dem es gehört (A1485).
+
+    Wird eine Datei dazwischen ausgetauscht, wird noch einmal gelesen. Bleibt es unruhig, trägt das
+    Bild :data:`STAND_WECHSELT`: ``/bild`` gibt dazu nichts her, und die Seite fragt neu.
+    """
+    vorher = bildstaende(p, ordner)
+    for _ in range(4):
+        # DIE FASSUNG AN JEDEM BILD (A1339): Ein Urteil gilt für das Modell, gegen das geprüft
+        # wurde. `zeichen` bleibt, wie es ist; ob es zum heutigen Modell gehört, steht daneben.
+        bilder = [{**_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or []),
+                   **_fassung_fuer_die_flaeche(p, i)}
+                  for i, b in enumerate(p.get("bilder") or [])]
+        nachher = bildstaende(p, ordner)
+        unruhig = {n for n in nachher if nachher[n] != vorher.get(n)} | _urteil_ohne_seine_datei(p, bilder, nachher)
+        if not unruhig:
+            break
+        vorher = nachher
+    else:
+        nachher = {n: STAND_WECHSELT if n in unruhig else s for n, s in nachher.items()}
+    return {"bilder": bilder, "bildstaende": nachher}
+
+
 def _basis_ohne_datei(basis, ordner, bilder_der_mappe=None):
     """Die Unterlage, und ohne ihr geerbtes Urteil, wenn ihre Datei fehlt, kaputt oder nicht
     mehr die beurteilte ist. Die Pruefsumme steht am eigenen Eintrag der Unterlage."""
@@ -2130,11 +2207,7 @@ def sicht(ordner) -> dict:
         "knotenbaum_fehler": baum_fehler,
         "bedienfelder": [{**f, "achse": achse, "fest": _achse_der_mappe(einfuhr, {})} if f["name"] == "up_axis" else f
                          for f in bedienfelder(p.get("einstellungen") or {}, graph, glb=glb)],
-        # DIE FASSUNG AN JEDEM BILD (A1339): Ein Urteil gilt für das Modell, gegen das geprüft
-        # wurde. `zeichen` bleibt, wie es ist; ob es zum heutigen Modell gehört, steht daneben.
-        "bilder": [{**_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or []),
-                    **_fassung_fuer_die_flaeche(p, i)}
-                   for i, b in enumerate(p.get("bilder") or [])],
+        **_bilder_mit_stand(p, ordner),
         # DIE SKIZZEN, unveraendert aus der Mappe. Kein Urteil, keine Umrechnung — die
         # Flaeche reicht durch, was die Bibliothek fuehrt.
         "skizzen": p.get("skizzen") or [],
@@ -2151,7 +2224,7 @@ def sicht(ordner) -> dict:
     }
 
 
-def warteschlange(ordner) -> dict:
+def warteschlange(ordner, *, alle_bilder: bool = False) -> dict:
     """Was ``nachsehen()`` der Seite braucht — **und nichts, was Rechnen kostet** (A0834).
 
     Die Seite sieht alle zehn Sekunden nach, ob vom iPad eine Skizze kam. Über
@@ -2164,6 +2237,10 @@ def warteschlange(ordner) -> dict:
     ihren Stand (``skizzenStand``) mit dem vom Öffnen; anders geliefert, zeichnete sie die
     Schlange bei jedem Nachsehen neu. Von den Bildern nur die, die eine Skizze als Ergebnis
     nennt, und nur die Felder, die die Schlange liest.
+
+    Dazu der Stand jedes Bildes (:func:`bildstaende`, A1485). Weicht einer von dem ab, was die Seite
+    zeigt, oder die Nummer der Mappe, fragt sie mit ``alle_bilder`` noch einmal und bekommt die Bilder
+    wie in :func:`sicht`, samt der heutigen Fassung des Modells.
 
     Raises:
         projekt.ProjektError: Kein Projekt an diesem Ort oder eine unlesbare Projektdatei —
@@ -2197,8 +2274,9 @@ def warteschlange(ordner) -> dict:
     return {
         "ordner": str(ordner),
         "stand_nr": p.get("stand_nr") if isinstance(p.get("stand_nr"), int) else None,
+        **({**_bilder_mit_stand(p, ordner), "fassung": projekt.modellfassung(p)} if alle_bilder else
+           {"bilder": bilder, "bildstaende": bildstaende(p, ordner)}),
         "skizzen": skizzen,
-        "bilder": bilder,
     }
 
 
@@ -2290,6 +2368,8 @@ def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
       (``projekt.speichere``: daneben, dann umbenannt). Sie laufen ganz draussen.
     * ``GET /api/bericht`` (A1285) liest ebenfalls nur, rechnet aber je Bild bis zu
       einigen Sekunden. Unter der Reihe stünde der Server so lange.
+    * ``GET /api/warteschlange`` (A1485) liest nur. Sind viele Bilder neu oder der Server frisch
+      gestartet, liest es jedes einmal ganz, und Fortschritt und Abbrechen warten nicht darauf.
 
     Die Tür läuft für diese Wege ebenfalls draussen: Sie vergleicht für sie nur Kopf und
     Kennwort, und das Gerätebuch hat eine eigene Sperre (siehe :meth:`Flaeche._bediene`).
@@ -2300,7 +2380,7 @@ def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
         return False
     if pfad in (WEG_KNOTEN_MODELL, WEG_KNOTEN_MAPPE, WEG_KNOTEN_SKIZZE, WEG_BILD,
                 WEG_KNOTEN_STANDPUNKTE, WEG_KNOTEN_MAPPEN, WEG_KNOTEN_MAPPE_PAKET,
-                WEG_KNOTEN_MAPPE_DATEI, WEG_BERICHT):
+                WEG_KNOTEN_MAPPE_DATEI, WEG_BERICHT, WEG_WARTESCHLANGE):
         return True
     teile = _brueckenteile(pfad)
     return len(teile) == 4 and teile[0] == "jobs" and teile[2] == "artifacts"
@@ -3142,7 +3222,7 @@ class Flaeche(BaseHTTPRequestHandler):
             klasse._merke_offene(ordner, self._am_rechner())
 
     def _warteschlange(self, weg) -> None:
-        """``GET /api/warteschlange?ordner=`` — das Nachsehen der Seite (A0834).
+        """``GET /api/warteschlange?ordner=[&bilder=1]`` — das Nachsehen der Seite (A0834, A1485).
 
         **Verschiebt nichts:** ``zuletzt_geoeffnet`` merkt sich nur, was jemand öffnet
         (Entscheide 85 B und 90). Ein Fenster, das nachsieht, stellte sonst die Mappe eines
@@ -3155,7 +3235,7 @@ class Flaeche(BaseHTTPRequestHandler):
             self._fehler("Kein Projektordner angegeben.", 404)
             return
         try:
-            self._sende(warteschlange(Path(ordner)))
+            self._sende(warteschlange(Path(ordner), alle_bilder="bilder" in frage))
         except projekt.ProjektError as fehler:
             self._fehler(str(fehler), 404)
 
@@ -3233,15 +3313,20 @@ class Flaeche(BaseHTTPRequestHandler):
     def _bild_anfrage(self, weg) -> None:
         self._bild(urllib.parse.parse_qs(weg.query))
 
-    def _bild(self, frage: dict) -> None:
+    def _bild(self, frage: dict, *, auch_neuer: bool = False) -> None:
         """Ein Bild aus dem Projektordner ausliefern — und sonst nichts von der Platte.
 
         Die ganze Entscheidung steht in :func:`bildpfad`; hier wird sie nur befolgt. Eine
         zweite Prüfung an dieser Stelle wäre dieselbe Regel zum zweiten Mal, und die
         zweite veraltet.
+
+        **Mit ``?stand=`` nur dieser Stand** (A1485, :func:`bildstaende`): Neben dem Bild steht sein
+        Urteil, und das gilt für genau diese Datei. Liegt inzwischen eine andere da, gibt es 409, und
+        die Seite fragt neu. ``auch_neuer`` gibt sie trotzdem, für Bilder ohne Urteil daneben.
         """
         ordner = (frage.get("ordner") or [None])[0] or self.ordner
         name = (frage.get("name") or [None])[0]
+        stand = (frage.get("stand") or [None])[0]
         if not ordner or not name:
             self._fehler("Es fehlt der Projektordner oder der Bildname.", 404)
             return
@@ -3255,14 +3340,22 @@ class Flaeche(BaseHTTPRequestHandler):
             _protokoll(f"{type(fehler).__name__}: {fehler}")
             self._fehler("Das Bild liess sich nicht lesen. Liegt es noch im Ordner der Mappe?", 404)
             return
+        genau = stand is not None and stand == _stand_der_bytes(roh)
+        if stand is not None and not genau and not auch_neuer:
+            self._fehler("Das Bild wurde inzwischen ausgetauscht.", 409)
+            return
 
         self.send_response(200)
         self.send_header("Content-Type", BILDTYPEN[ziel.suffix.lower()])
         self.send_header("Content-Length", str(len(roh)))
-        # NICHT ZWISCHENSPEICHERN. Ein neuer Lauf schreibt unter denselben Namen, und ein
+        if stand is not None and not genau:
+            self.send_header("X-Bild-Neuer", "1")      # gilt nicht für diese Adresse
+        # NICHT ZWISCHENSPEICHERN, ausser die Adresse nennt den Inhalt (A1485): Dann ist sie nach
+        # einem Austausch eine andere. Ein neuer Lauf schreibt unter denselben Namen, und ein
         # Browser, der das alte Bild behaelt, zeigt ein Ergebnis, das es nicht mehr gibt —
         # neben einem Urteil, das zum neuen gehoert. Das ist schlimmer als langsam.
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", ("private, max-age=31536000, immutable"
+                                           if genau else "no-store"))
         self.end_headers()
         self.wfile.write(roh)
 
@@ -3335,6 +3428,12 @@ class Flaeche(BaseHTTPRequestHandler):
                 # DER PFAD BLEIBT HIER: Die Seite braucht nur, OB es ein Modell gibt. Ein
                 # Plattenpfad im Browser traegt den Rechnernamen nach aussen (Regel 3).
                 antwort["glb"] = bool(antwort["glb"])
+                # DER STAND JEDER SKIZZE (A1485): Er steht in der Adresse ihres Bildes, damit der
+                # Knoten eine ausgetauschte Skizze beim nächsten Nachfragen neu holt.
+                staende = bildstaende({"skizzen": [{"skizze": z["name"]} for z in antwort["skizzen"]]},
+                                      ordner)
+                antwort["skizzen"] = [{**z, "bildstand": staende.get(z["name"])}
+                                      for z in antwort["skizzen"]]
                 # WAS DEM MODELL FEHLT (A1421), steht am Knoten auch nach dem Neuladen. Wurde die
                 # glb inzwischen ersetzt, gilt der Satz dazu und nicht mehr der vom Laden.
                 if antwort["glb"] and not antwort["glb_stand"]["satz"]:
@@ -3372,7 +3471,8 @@ class Flaeche(BaseHTTPRequestHandler):
                 # Namen prueft `bildpfad` (in `_bild`), wie bei jedem Bild.
                 ordner = self._knoten_ordner(frage)
                 name = ((frage or {}).get("name") or [None])[0]
-                self._bild({"ordner": [ordner] if ordner else [], "name": [name] if name else []})
+                self._bild({"ordner": [ordner] if ordner else [], "name": [name] if name else [],
+                            "stand": (frage or {}).get("stand") or []}, auch_neuer=True)
             elif pfad == WEG_KNOTEN_MODELL:
                 ordner = self._knoten_ordner(frage)
                 if not ordner:

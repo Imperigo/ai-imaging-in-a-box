@@ -69,7 +69,8 @@
                  clip-path: inset(50%); white-space: nowrap; }
   .satz { color: var(--leise); font-size: 13px; margin-top: 4px; }
   /* DIE LEISTE UEBER DER TAFEL BRICHT UM (A1483): In einer Zeile machte sie die Seite am Telefon
-     so breit, dass Tafel und Knoepfe nur mit waagrechtem Rollen zu erreichen waren. */
+     so breit, dass Tafel und Knoepfe nur mit waagrechtem Rollen zu erreichen waren. Und sonst ruckte
+     alles, sobald ein Bild fehlt und mit seinem langen Namen aus der Auswahl faellt (A1485). */
   #skizzenblock .knopfzeile { flex-wrap: wrap; }
   #unterlage { max-width: calc(100vw - 76px); }
   /* DIE FRAGE VOR DEM VERLUST (A1483). Drei grosse Knoepfe untereinander: mit dem Finger zu
@@ -1007,11 +1008,29 @@ async function einstellungenSchicken(werte, nachKonflikt) {
   }
 }
 
+/** Welchen Stand jedes Bild hat, das hier steht (A1485): Name zu Kennung aus dem Inhalt der Datei,
+ *  oder `null`, wenn es keine gibt. Kommt mit den Urteilen in derselben Antwort. */
+let bildstaende = {};
+/** Zaehlt, wie oft die Mappe gezeichnet wurde: Was davor geholt wurde, gilt danach nicht mehr. */
+let bilderGezeichnet = 0;
+/** Breite und Hoehe eines ausgetauschten Bildes: Sein Platz steht, bevor es gezeichnet ist. */
+const bildmasse = {};
+/** Die Antwort des Servers, aus der die Seite gezeichnet ist, mit den Bildern von heute. */
+let gezeigteMappe = null;
+/** Die Bilder, die zuletzt nicht zu laden waren, obwohl die Mappe sie nennt. */
+const ohneBild = new Set();
+
 /** Der Weg, unter dem der Server ein Bild dieses Projekts ausliefert.
  *  Beide Teile werden kodiert: Ein Dateiname darf ein `&` enthalten, und ohne Kodierung
- *  waere ab dort ein zweiter Parameter daraus geworden. */
-function bildweg(ordner, name) {
-  return "/bild?ordner=" + encodeURIComponent(ordner) + "&name=" + encodeURIComponent(name);
+ *  waere ab dort ein zweiter Parameter daraus geworden.
+ *
+ *  MIT DEM STAND DER DATEI (A1485): Ein ausgetauschtes Bild hat so eine andere Adresse, sonst gaebe
+ *  der Browser das alte noch einmal her. Und der Server gibt nur diesen Stand heraus, damit nie ein
+ *  Urteil neben einem anderen Bild steht. Fehlte die Datei beim letzten Nachsehen, gilt auch das:
+ *  Was seither dort liegt, hat noch kein Urteil auf dieser Seite. */
+function bildweg(ordner, name, stand = bildstaende[name]) {
+  return "/bild?ordner=" + encodeURIComponent(ordner) + (stand === undefined ? "" : "&stand=" + (stand || "fehlt")) +
+    "&name=" + encodeURIComponent(name);
 }
 
 /** Ein Bild mit seinem Abzeichen AUF dem Bild — oder die Luecke, wenn die Datei weg ist.
@@ -1036,9 +1055,12 @@ function bildrahmen(ordner, b) {
     bild.src = bildweg(ordner, b.bild);
     bild.alt = b.bild;
     bild.loading = "lazy";
+    const masse = bildmasse[bildstaende[b.bild]];
+    if (masse) [bild.width, bild.height] = masse;
     // UND WENN DAS LADEN SCHEITERT, bleibt kein leerer Rahmen stehen. Ein leerer Rahmen
     // mit gruenem Abzeichen waere genau die Beruhigung, gegen die dieses Feld gebaut ist.
     bild.onerror = () => {
+      bildKamNicht(b.bild);
       bild.remove();
       rahmen.prepend(feld("div", "fehlt", "Das Bild liess sich nicht laden."));
       // OHNE BILD KEIN URTEIL (A1361), auch wenn die Datei erst nach dem Laden der Seite ging.
@@ -1100,7 +1122,10 @@ function skizzenrahmen(ordner, name) {
   const bild = feld("img");
   bild.src = bildweg(ordner, name);
   bild.alt = name;
-  bild.onerror = () => { bild.replaceWith(feld("div", "fehlt", "Die Skizze liess sich nicht laden.")); };
+  bild.onerror = () => {
+    bildKamNicht(name);
+    bild.replaceWith(feld("div", "fehlt", "Die Skizze liess sich nicht laden."));
+  };
   rahmen.append(bild, feld("div", "auflage", "SKIZZE · kein Urteil — eine Zeichnung wird nicht geprüft"));
   return rahmen;
 }
@@ -1114,7 +1139,7 @@ function skizzenrahmen(ordner, name) {
  *  skizziert wurde — das Feld `vorher` des Servers (nur ein Bild dieser Mappe, sonst
  *  `null`). Die Skizze allein bleibt das Vorher, wenn es kein solches Bild gibt (ohne
  *  Unterlage gezeichnet, oder ein aelteres Bild). */
-function nebeneinander(ordner, b, alleBilder) {
+function nebeneinander(ordner, b, alleBilder, schnitt = null) {
   const unterlage = b.basis && b.basis.bild
     ? alleBilder.find((x) => x.bild === b.basis.bild) : null;
   // DAS BILD, UEBER DAS SKIZZIERT WURDE — nur, wenn der Server es nennt UND es in der
@@ -1164,14 +1189,16 @@ function nebeneinander(ordner, b, alleBilder) {
     const oben = feld("img");
     oben.src = vorherWeg;
     oben.alt = vorherTitel;
+    oben.onerror = () => bildKamNicht(vorherBild ? vorherBild.bild : skizze);
     const strich = feld("div", "schnitt");
     deck.append(oben, strich);
     rahmen.insertBefore(deck, rahmen.querySelector(".auflage"));
     const regler = feld("input", "wischregler");
-    regler.type = "range"; regler.min = "0"; regler.max = "100"; regler.value = "50";
+    regler.type = "range"; regler.min = "0"; regler.max = "100"; regler.value = schnitt ?? "50";
     const satz = feld("div", "satz");
     const setze = () => {
       const v = Number(regler.value);
+      block.dataset.schnitt = v;
       oben.style.clipPath = "inset(0 0 0 " + v + "%)";
       strich.style.left = "calc(" + v + "% - 1px)";
       satz.textContent = "Links dieses Bild, rechts " + vorherWort +
@@ -1185,12 +1212,15 @@ function nebeneinander(ordner, b, alleBilder) {
 
   function zeige(art) {
     ziel.replaceChildren(art === "wisch" ? wisch() : paar());
+    if (art !== "wisch") delete block.dataset.schnitt;
     knopfPaar.classList.toggle("an", art !== "wisch");
     knopfWisch.classList.toggle("an", art === "wisch");
   }
   knopfPaar.addEventListener("click", () => zeige("paar"));
   knopfWisch.addEventListener("click", () => zeige("wisch"));
-  zeige("paar");
+  // Der Vergleich bleibt, wie er eingestellt ist, wenn das Bild ausgetauscht wurde (A1485).
+  zeige(schnitt === null ? "paar" : "wisch");
+  schnitt = "50";
   return block;
 }
 
@@ -1242,8 +1272,9 @@ function benennFeld(d, art, eintrag) {
   return zeile;
 }
 
-/** Die Variantenreihen, nebeneinander (Entscheid 18) — je Gruppe eine Zeile. */
-function zeigeReihen(d, ziel) {
+/** Die Variantenreihen, nebeneinander (Entscheid 18) — je Gruppe eine Zeile.
+ *  `nurTitel`: nur die Saetze darueber, denn sie zaehlen die Bilder, die da sind (A1485). */
+function zeigeReihen(d, ziel, nurTitel = false) {
   const gruppen = new Map();
   for (const b of d.bilder) {
     const g = b.variantengruppe;
@@ -1254,13 +1285,21 @@ function zeigeReihen(d, ziel) {
   for (const [id, liste] of gruppen) {
     liste.sort((a, b) => (a.variantengruppe.nummer || 0) - (b.variantengruppe.nummer || 0));
     const erste = liste[0].variantengruppe;
-    ziel.append(feld("div", "satz",
+    const titel = feld("div", "satz",
       "Variantenreihe (" + (erste.art === "ebenen" ? "Ebenen" : "Startwerte") + ") · " +
-      liste.filter(bildDa).length + " von " + (erste.von || "?") + " Bildern da"));
+      liste.filter(bildDa).length + " von " + (erste.von || "?") + " Bildern da");
+    titel.dataset.reihe = id;
+    if (nurTitel) {
+      const alt = ziel.querySelector('[data-reihe="' + CSS.escape(id) + '"]');
+      if (alt) alt.replaceWith(titel);
+      continue;
+    }
+    ziel.append(titel);
     const reihe = feld("div", "reihe");
     for (const b of liste) {
       const g = b.variantengruppe;
       const spalte = feld("div");
+      spalte.dataset.reihenbild = b.bild;
       spalte.append(feld("div", "titel",
         "Variante " + g.nummer + " von " + g.von +
         (g.seed !== undefined && g.seed !== null ? " · Startwert " + g.seed : "") +
@@ -1313,85 +1352,88 @@ function zeigeBilder(d) {
   zeigeReihen(d, ziel);
 
   const juengstes = juengstesBild(d.bilder);
-  for (const b of d.bilder) {
-    const karte = feld("div", "bild");
-    karte.dataset.bild = b.bild;
-    const kopf = feld("div", "kopf");
-    kopf.append(zeichenFuer(b));
-    // DER EIGENE NAME VORN, DER DATEINAME DANEBEN — er bleibt die Spur zur Datei.
-    if (b.titel) kopf.append(feld("span", "name-titel", b.titel));
-    kopf.append(feld("span", "name", b.bild));
-    kopf.append(feld("span", "leise", b.schicht));
-    if (b.variantengruppe) {
-      kopf.append(feld("span", "leise",
-        "Variante " + b.variantengruppe.nummer + " von " + b.variantengruppe.von));
-    }
-    karte.append(kopf);
-    // DER SATZ STEHT IMMER DA, auch beim bestandenen Bild. Eine Zahl ohne ihre Bedingung
-    // ist keine Auskunft — und ein Abzeichen ohne Satz ist eine Zahl ohne Bedingung.
-    if (b.modell_fassung) karte.append(feld("div", "satz fassung", fassungssatz(b)));
-    karte.append(feld("div", "satz", urteilssatz(b)));
-    const zahl = zahlText(b.score, b.schwelle);
-    if (zahl) {
-      karte.append(feld("div", "satz zahl",
-        "Wie gut das Bild zur Geometrie passt: " + zahl.score +
-        (zahl.schwelle ? " — Schwelle " + zahl.schwelle : " — Schwelle nicht gemeldet")));
-    }
-
-    // SKIZZE NICHT ANGEKOMMEN — als Meldung, nicht als Fussnote. Der ganze Satz kommt
-    // aus der Bibliothek; hier wird nur erkannt, DASS er da ist (der Server sagt es).
-    if (b.skizze_nicht_angekommen === true) {
-      karte.append(feld("div", "meldung fehler",
-        b.skizze_hinweis || "Die Skizze ist beim Bildmodell nicht angekommen."));
-    }
-
-    // UND JETZT DAS BILD SELBST. Bis zum 21.09.2026 nannte diese Flaeche nur Dateinamen
-    // und Urteile — ein Werkzeug fuer Bilder, das keine Bilder zeigt.
-    karte.append(nebeneinander(d.ordner, b, d.bilder));
-    // DIREKT UNTER DEM BILD: von wo gerechnet wurde, wenn niemand es sagte (Entscheid 73).
-    const standpunkt = standpunktZeile(b);
-    if (standpunkt) karte.append(standpunkt);
-
-    if (b.basis) {
-      const u = b.basis.geometrie_bestanden;
-      const wort = u === true ? "bestanden" : (u === false ? "durchgefallen" : "nicht gemessen");
-      const block = feld("div", "basis");
-      block.append(feld("div", null,
-        "Darunter liegt " + (b.basis.bild || "ein Bild") + (b.basis.vorhanden === false
-          ? " — dieses Bild fehlt." : b.basis.lesbar === false ? " — dieses Bild ist nicht lesbar."
-          : b.basis.geaendert === true ? " — dieses Bild wurde geändert." : " — dessen Geometrie ist " + wort + ".")));
-      if (b.basis.grund) block.append(feld("div", "satz", b.basis.grund));
-      if (b.basis.herkunft) block.append(feld("div", "satz", "Zuordnung: " + b.basis.herkunft));
-      karte.append(block);
-    }
-
-    const h = b.herkunft || {};
-    karte.append(liste([
-      ["Prompt", h.prompt], ["Backbone", h.backbone], ["Startwert", h.seed],
-      ["Aus der Skizze", h.skizze], ["Anweisung", h.anweisung],
-      ["Modellstand", h.modell_stand !== "unveraendert" ? h.modell_stand : null],
-    ]));
-    // DIE UEBRIGEN HINWEISE DER BILDSTUFE. `null` heisst nicht gemessen — dann steht
-    // nichts da, und das ist etwas anderes als «keine Hinweise».
-    for (const hinweis of (b.hinweise || [])) {
-      if (hinweis !== b.skizze_hinweis) karte.append(feld("div", "satz", hinweis));
-    }
-    // DER SATZ ZUR UNTERLAGE (gestreckt, oder ohne Unterlage auf Grau) steht sonst in
-    // `hinweise` — nur nicht, wenn die Bildstufe nichts gemeldet hat (`null`): Dann haengt
-    // ihn der Server nicht an, und er kommt allein in `unterlage_hinweis`.
-    if (b.unterlage_hinweis && !(b.hinweise || []).includes(b.unterlage_hinweis)) {
-      karte.append(feld("div", "satz", b.unterlage_hinweis));
-    }
-    karte.append(benennFeld(d, "bild", b));
-    // DIE JUENGSTE KARTE IST DAS ZIEL DES LINKS IM KOPF (A0851). `tabIndex = -1`:
-    // fokussierbar fuer den Sprung, aber kein weiterer Halt beim Durchgehen mit Tab.
-    if (b === juengstes) {
-      karte.id = "juengstes-bild";
-      karte.tabIndex = -1;
-    }
-    ziel.append(karte);
-  }
+  for (const b of d.bilder) ziel.append(bildkarte(d, b, b === juengstes));
 }
+
+/** Die Karte eines Bildes. `schnitt`: wo der Wischregler steht, wenn er an ist. */
+const bildkarte = (d, b, juengste, schnitt = null) => {
+  const karte = feld("div", "bild");
+  karte.dataset.bild = b.bild;
+  const kopf = feld("div", "kopf");
+  kopf.append(zeichenFuer(b));
+  // DER EIGENE NAME VORN, DER DATEINAME DANEBEN — er bleibt die Spur zur Datei.
+  if (b.titel) kopf.append(feld("span", "name-titel", b.titel));
+  kopf.append(feld("span", "name", b.bild));
+  kopf.append(feld("span", "leise", b.schicht));
+  if (b.variantengruppe) {
+    kopf.append(feld("span", "leise",
+      "Variante " + b.variantengruppe.nummer + " von " + b.variantengruppe.von));
+  }
+  karte.append(kopf);
+  // DER SATZ STEHT IMMER DA, auch beim bestandenen Bild. Eine Zahl ohne ihre Bedingung
+  // ist keine Auskunft — und ein Abzeichen ohne Satz ist eine Zahl ohne Bedingung.
+  if (b.modell_fassung) karte.append(feld("div", "satz fassung", fassungssatz(b)));
+  karte.append(feld("div", "satz", urteilssatz(b)));
+  const zahl = zahlText(b.score, b.schwelle);
+  if (zahl) {
+    karte.append(feld("div", "satz zahl",
+      "Wie gut das Bild zur Geometrie passt: " + zahl.score +
+      (zahl.schwelle ? " — Schwelle " + zahl.schwelle : " — Schwelle nicht gemeldet")));
+  }
+
+  // SKIZZE NICHT ANGEKOMMEN — als Meldung, nicht als Fussnote. Der ganze Satz kommt
+  // aus der Bibliothek; hier wird nur erkannt, DASS er da ist (der Server sagt es).
+  if (b.skizze_nicht_angekommen === true) {
+    karte.append(feld("div", "meldung fehler",
+      b.skizze_hinweis || "Die Skizze ist beim Bildmodell nicht angekommen."));
+  }
+
+  // UND JETZT DAS BILD SELBST. Bis zum 21.09.2026 nannte diese Flaeche nur Dateinamen
+  // und Urteile — ein Werkzeug fuer Bilder, das keine Bilder zeigt.
+  karte.append(nebeneinander(d.ordner, b, d.bilder, schnitt));
+  // DIREKT UNTER DEM BILD: von wo gerechnet wurde, wenn niemand es sagte (Entscheid 73).
+  const standpunkt = standpunktZeile(b);
+  if (standpunkt) karte.append(standpunkt);
+
+  if (b.basis) {
+    const u = b.basis.geometrie_bestanden;
+    const wort = u === true ? "bestanden" : (u === false ? "durchgefallen" : "nicht gemessen");
+    const block = feld("div", "basis");
+    block.append(feld("div", null,
+      "Darunter liegt " + (b.basis.bild || "ein Bild") + (b.basis.vorhanden === false
+        ? " — dieses Bild fehlt." : b.basis.lesbar === false ? " — dieses Bild ist nicht lesbar."
+        : b.basis.geaendert === true ? " — dieses Bild wurde geändert." : " — dessen Geometrie ist " + wort + ".")));
+    if (b.basis.grund) block.append(feld("div", "satz", b.basis.grund));
+    if (b.basis.herkunft) block.append(feld("div", "satz", "Zuordnung: " + b.basis.herkunft));
+    karte.append(block);
+  }
+
+  const h = b.herkunft || {};
+  karte.append(liste([
+    ["Prompt", h.prompt], ["Backbone", h.backbone], ["Startwert", h.seed],
+    ["Aus der Skizze", h.skizze], ["Anweisung", h.anweisung],
+    ["Modellstand", h.modell_stand !== "unveraendert" ? h.modell_stand : null],
+  ]));
+  // DIE UEBRIGEN HINWEISE DER BILDSTUFE. `null` heisst nicht gemessen — dann steht
+  // nichts da, und das ist etwas anderes als «keine Hinweise».
+  for (const hinweis of (b.hinweise || [])) {
+    if (hinweis !== b.skizze_hinweis) karte.append(feld("div", "satz", hinweis));
+  }
+  // DER SATZ ZUR UNTERLAGE (gestreckt, oder ohne Unterlage auf Grau) steht sonst in
+  // `hinweise` — nur nicht, wenn die Bildstufe nichts gemeldet hat (`null`): Dann haengt
+  // ihn der Server nicht an, und er kommt allein in `unterlage_hinweis`.
+  if (b.unterlage_hinweis && !(b.hinweise || []).includes(b.unterlage_hinweis)) {
+    karte.append(feld("div", "satz", b.unterlage_hinweis));
+  }
+  karte.append(benennFeld(d, "bild", b));
+  // DIE JUENGSTE KARTE IST DAS ZIEL DES LINKS IM KOPF (A0851). `tabIndex = -1`:
+  // fokussierbar fuer den Sprung, aber kein weiterer Halt beim Durchgehen mit Tab.
+  if (juengste) {
+    karte.id = "juengstes-bild";
+    karte.tabIndex = -1;
+  }
+  return karte;
+};
 
 // ══════════════════════════════════════════════════════════════════════════════════
 // Der Prüfbericht als PDF (A1285)
@@ -1427,6 +1469,7 @@ async function berichtLaden() {
   const sage = (satz) => { if (zielMappe() === mappe) $("berichtsatz").textContent = satz; };
   berichtEntsteht.add(mappe);
   sage("Der Bericht entsteht …");
+  await bilderPruefen();                               // die Seite zeigt dieselben Bilder wie der Bericht
   try {
     const antwort = await fetch("/api/bericht?ordner=" + encodeURIComponent(mappe));
     if (!antwort.ok) {
@@ -1592,6 +1635,10 @@ async function laden(verlangt, gezeigt = [], nachLauf = false) {
     geseheneEinstellungen = {...d.einstellungen};
     for (const name of offen) geseheneEinstellungen[name] = damals[name];
     heutigeFassung = d.modell.fassung || null;
+    bildstaende = d.bildstaende || {};
+    bilderGezeichnet++;
+    gezeigteMappe = d;
+    ohneBild.clear();
     // Der Satz zum letzten Lauf nennt seine Mappe, sobald eine andere offen ist (A1291).
     if (letzterStand && !letzterStand.laeuft) zeigeLauf(letzterStand);
     zeigeRechnen();
@@ -2298,6 +2345,8 @@ const tafel = {
   geht: false,
   /** Ob Enter in der Frage neu gedrueckt wurde, siehe dort. */
   enterNeu: false,
+  /** Welches Bild unter der Tafel liegt: Mappe und Name, ohne den Stand der Datei. */
+  unterlage: null,
   /** Was das Geraet bisher wirklich gemeldet hat — fuer die Zeile unter der Flaeche.
    *  Das ist die einzige Messung, die diese Seite selbst vornimmt, und sie misst das
    *  GERAET, nicht die Zeichnung: Ohne sie weiss niemand, ob der Stift ankommt. */
@@ -2333,8 +2382,22 @@ function tafelGroesse() {
   // geladen wird (nach jedem Lauf): Ohne diese Pruefung loeschte das Ende eines Laufs
   // still, was waehrend des Wartens gezeichnet wurde (Durchsicht der Welle 2, 22.09.2026).
   if (leinwand.width === bild.naturalWidth && leinwand.height === bild.naturalHeight) return;
+  const sx = bild.naturalWidth / leinwand.width, sy = bild.naturalHeight / leinwand.height;
   leinwand.width = bild.naturalWidth;
   leinwand.height = bild.naturalHeight;
+  // DASSELBE BILD, IN ANDERER GROESSE AUSGETAUSCHT (A1485, siehe `unterlageWechseln`): Die Striche
+  // bleiben und wachsen mit. Der Schluessel nicht: Abgelegt wird jetzt ein anderes PNG.
+  // Auch der Punkt, an dem der Stift eben aufgesetzt hat.
+  if (tafel.unterlageGetauscht && (tafel.gezeichnet || tafel.letzte)) {
+    const mit = (p) => ({x: p.x * sx, y: p.y * sy});
+    for (const zug of tafel.zuege.liste) {
+      zug.von = mit(zug.von); zug.bis = mit(zug.bis); zug.breite *= Math.sqrt(sx * sy);
+    }
+    if (tafel.letzte) tafel.letzte = mit(tafel.letzte);
+    tafel.zuege.liste.slice(tafel.zuege.ab).forEach(zeichneZug);
+    tafel.schluessel = null;
+    return;
+  }
   // UND WAS DIE LEINWAND DABEI VERLOR, WEISS AUCH DIE SEITE (derselbe Befund): Bis dahin
   // blieb `gezeichnet` wahr und der Schluessel stehen — «In die Mappe legen» schickte
   // dann eine LEERE Tafel unter dem Schluessel der verlorenen Zeichnung.
@@ -2540,14 +2603,23 @@ function neuerSchluessel() {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-function zeigeSkizzenteil(d) {
-  const hat = (d.bilder || []).filter(bildDa);
-  // EIN BILD, AUF DEM STRICHE LIEGEN, VERSCHWINDET NICHT VON SELBST (A1483). `laden` ruft
-  // hierher auch ohne den Architekten, etwa am Ende eines Laufs: Fehlt das Bild dann in der
-  // Mappe, bleibt es als Unterlage stehen, bis er selbst wechselt.
+/** Welches Bild das ist, ohne den Stand der Datei: Mappe und Name. */
+function unterlagenKennung(name) { return JSON.stringify([zielMappe(), name]); }
+
+/** Ob auf dieses Bild gezeichnet und noch nicht abgelegt ist. */
+function liegtUnterStrichen(name) { return tafel.gezeichnet && tafel.unterlage === unterlagenKennung(name); }
+
+/** `nachgesehen`: Die Seite hat von sich aus nachgesehen, niemand hat die Mappe geoeffnet. */
+function zeigeSkizzenteil(d, nachgesehen = false) {
+  // DAS BILD UNTER EINER ZEICHNUNG BLEIBT WAEHLBAR, auch wenn seine Datei gerade fehlt oder erst halb
+  // geschrieben ist (A1485): Sonst wechselte hier die Unterlage, und die Striche waeren weg.
+  // Und beim Nachsehen bleibt das gewaehlte auch ohne Strich: Sonst laege beim naechsten ein anderes da.
+  const hat = (d.bilder || []).filter((b) => bildDa(b) || liegtUnterStrichen(b.bild) ||
+    (nachgesehen && tafel.unterlage === unterlagenKennung(b.bild)));
+  // UND EIN BILD, AUF DEM STRICHE LIEGEN, VERSCHWINDET NICHT VON SELBST (A1483): Steht es gar nicht
+  // mehr in der Mappe, bleibt es als Unterlage stehen, bis der Architekt selbst wechselt.
   const liegt = $("unterlage").value;
-  if (liegt && bildweg(zielMappe(), liegt) === tafel.unterlagenWeg
-      && !hat.some((b) => b.bild === liegt) && stricheOffen()) hat.push({bild: liegt});
+  if (liegt && liegtUnterStrichen(liegt) && !hat.some((b) => b.bild === liegt) && stricheOffen()) hat.push({bild: liegt});
   $("skizzenlage").hidden = hat.length > 0;
   $("skizzenblock").hidden = hat.length === 0;
   if (!hat.length) {
@@ -2555,7 +2627,7 @@ function zeigeSkizzenteil(d) {
       "Gezeichnet wird auf ein vorhandenes Bild — in diesem Projekt liegt noch keines.";
     // DIE TAFEL IST DANN VERBORGEN UND LEER, sonst laegen Striche der vorigen Mappe darauf.
     tafelLeeren();
-    tafel.unterlagenWeg = null;
+    tafel.unterlagenWeg = tafel.unterlage = null;
     return;
   }
 
@@ -2624,6 +2696,7 @@ function zeigeWarteschlange(d) {
     const marke = feld("img", "marke");
     marke.src = bildweg(d.ordner, s.skizze);
     marke.alt = s.skizze;
+    marke.onerror = () => bildKamNicht(s.skizze);
     marke.loading = "lazy";
     const rechts = feld("div");
     const kopf = feld("div");
@@ -2711,16 +2784,145 @@ function ebenenRechnen() {
  *  jemand zeichnen). Gefragt wird der schmale Weg (A0834): Er rechnet keine Sicht und
  *  stellt die zuletzt geoeffnete Mappe nicht um — das tut nur das Oeffnen. */
 async function nachsehen() {
-  if (document.hidden || laufUhr || ersteSicht === null) return;
+  if (document.hidden || ersteSicht === null) return;
   try {
     // Naht A0831/A0834: nur die offene Mappe (gleich wie zielMappe), ohne weiteren Aufruf.
     const d = await (await fetch("/api/warteschlange?ordner=" +
                                  encodeURIComponent(offeneMappe === null ? "" : offeneMappe))).json();
     if (d.fehler) return;
-    if (skizzenStand(d) !== schlangenStand) zeigeWarteschlange(d);
+    if (!laufUhr && skizzenStand(d) !== schlangenStand) zeigeWarteschlange(d);
+    return d;
   } catch (f) {
     // STILL WAERE FALSCH: Wer wartet, soll sehen, dass nicht mehr nachgesehen wird.
     $("schlangenzahl").title = "Nachsehen gescheitert: " + f;
+  }
+}
+
+/** Nachsehen, und was ausgetauscht wurde, neu zeigen (A1485). Auch waehrend eines Laufs. */
+async function bilderPruefen() {
+  const runde = bilderGezeichnet;
+  pruefungen++;
+  try {
+    const d = await nachsehen();
+    if (!d || runde !== bilderGezeichnet) return;
+    for (const [name, stand] of Object.entries(d.bildstaende || {})) {
+      if (!(name in bildstaende)) bildstaende[name] = stand;         // was eben dazukam
+    }
+    // AUCH OHNE NEUE DATEI KANN DAS URTEIL NEU SEIN: Ein anderes Geraet schreibt zuerst das Bild und
+    // dann, was dazu gilt. Das sagt die Nummer der Mappe.
+    if (d.stand_nr !== gezeigteMappe.stand_nr || getauschte(d).length || wiederDa(d).length) await bilderNachziehen();
+  } catch (f) {
+    $("schlangenzahl").title = "Nachsehen gescheitert: " + f;
+  } finally {
+    pruefungen--;
+  }
+}
+/** Wie viele Nachfragen gerade laufen: Braucht der Server lange, stellt die Uhr keine dazu. */
+let pruefungen = 0;
+
+/** Ein Bild kam nicht: Vielleicht liegt inzwischen ein anderes da (A1485). Mehrere fragen einmal. */
+function bildKamNicht(name) {
+  ohneBild.add(name);
+  clearTimeout(kamNichtUhr);
+  kamNichtUhr = setTimeout(bilderPruefen, 50);
+}
+let kamNichtUhr = null;
+
+/** Die Bilder und Skizzen, deren Datei nicht mehr die gezeigte ist. */
+function getauschte(d) {
+  return Object.keys(d.bildstaende || {}).filter((n) => n in bildstaende && d.bildstaende[n] !== bildstaende[n]);
+}
+
+/** Die Bilder, die nicht kamen, deren Datei aber wieder die von vorher ist. */
+function wiederDa(d) {
+  return [...ohneBild].filter((n) => bildstaende[n] && (d.bildstaende || {})[n] === bildstaende[n]);
+}
+
+/** AUSGETAUSCHTE BILDER NEU ZEIGEN, mit ihrem Urteil von heute (A1485).
+ *
+ *  Erst wenn das neue Bild ganz geladen ist, wird getauscht: Bis dahin stehen das alte Bild und sein
+ *  altes Urteil da, und die Seite springt nicht. Wird waehrenddessen noch einmal getauscht, gibt der
+ *  Server den Stand nicht mehr her, und es beginnt von vorn. Alle anderen Bilder bleiben, wie sie sind. */
+async function bilderNachziehen() {
+  for (let versuch = 0; versuch < 4; versuch++) {
+    const runde = bilderGezeichnet, d = await (await fetch("/api/warteschlange?bilder=1&ordner=" +
+      encodeURIComponent(offeneMappe === null ? "" : offeneMappe))).json();
+    if (d.fehler || runde !== bilderGezeichnet) return;
+    const zeigbar = (n) => { const b = d.bilder.find((x) => x.bild === n); return b ? bildDa(b) : true; };
+    const kommt = (n) => {
+      const probe = new Image();
+      probe.src = bildweg(gezeigteMappe.ordner, n, d.bildstaende[n]);
+      return probe.decode().then(() => {
+        bildmasse[d.bildstaende[n]] = [probe.naturalWidth, probe.naturalHeight];
+        return true;
+      }, () => false);
+    };
+    const neu = getauschte(d), wieder = wiederDa(d).filter(zeigbar);
+    const [da, zurueck] = await Promise.all([
+      Promise.all(neu.filter((n) => d.bildstaende[n] && zeigbar(n)).map(kommt)), Promise.all(wieder.map(kommt))]);
+    if (runde !== bilderGezeichnet) return;
+    // Beim letzten Versuch auch ein Bild, das der Browser nicht zeigen kann: Dann steht das da.
+    if (da.includes(false) && versuch < 3) continue;
+    zeigeGetauschte(d, new Set([...neu, ...wieder.filter((n, i) => zurueck[i])]));
+    return;
+  }
+}
+
+/** `neu`: die Bilder und Skizzen, die neu zu laden sind. Neu gezeichnet wird jede Karte, auf der eines
+ *  davon steht, und jede, zu der die Mappe inzwischen etwas anderes sagt, auch ueber ihr Vorher. */
+function zeigeGetauschte(d, neu) {
+  const heute = new Map(d.bilder.map((b) => [b.bild, b]));
+  const anders = new Set(neu);
+  for (const b of gezeigteMappe.bilder) {
+    const jetzt = heute.get(b.bild);
+    if (jetzt && ((d.fassung || null) !== heutigeFassung || JSON.stringify(jetzt) !== JSON.stringify(b))) anders.add(b.bild);
+  }
+  const m = {...gezeigteMappe, stand_nr: d.stand_nr, bilder: gezeigteMappe.bilder.map((b) => heute.get(b.bild) || b)};
+  if (!anders.size) { gezeigteMappe = m; return; }
+  // WAS GERADE ZU SEHEN IST, BLEIBT AN SEINEM ORT, auch wenn ein Bild weiter oben hoeher wird.
+  // Safari haelt die Seite dabei nicht von selbst.
+  const orte = () => [...document.querySelectorAll("#bilder > *, main section")];
+  const fest = orte().findIndex((e) => { const l = e.getBoundingClientRect(); return l.bottom > 0 && l.top >= 0; });
+  const oben = fest < 0 ? 0 : orte()[fest].getBoundingClientRect().top;
+  bilderGezeichnet++;
+  for (const n of neu) { bildstaende[n] = d.bildstaende[n]; ohneBild.delete(n); }
+  heutigeFassung = d.fassung || null;
+  gezeigteMappe = m;
+  const juengstes = juengstesBild(m.bilder);
+  for (const b of m.bilder) {
+    if (![b.bild, (b.basis || {}).bild, b.vorher, (b.herkunft || {}).skizze].some((n) => anders.has(n))) continue;
+    const ort = '#bilder [data-bild="' + CSS.escape(b.bild) + '"]', alt = document.querySelector(ort);
+    if (alt) {
+      const eingaben = eingabenMerken(ort + " ");
+      const bedienbar = (k) => [...k.querySelectorAll("button, input, a")];
+      const fokus = bedienbar(alt).indexOf(document.activeElement);
+      const wisch = alt.querySelector("[data-schnitt]");
+      const schnitt = wisch ? wisch.dataset.schnitt : alt.dataset.schnittDavor ?? null;
+      const karte = bildkarte(m, b, b === juengstes, schnitt);
+      // Fehlt das Vorher gerade, gibt es keinen Vergleich; kommt es wieder, steht der Regler wie davor.
+      if (schnitt !== null && !karte.querySelector("[data-schnitt]")) karte.dataset.schnittDavor = schnitt;
+      const selbst = alt === document.activeElement;
+      if (b === juengstes) {                       // ein neues Urteil macht auch ein aelteres Bild zum juengsten
+        const bisher = $("juengstes-bild");
+        if (bisher) { bisher.removeAttribute("id"); bisher.removeAttribute("tabindex"); }
+      }
+      alt.replaceWith(karte);
+      eingabenZurueck(eingaben);
+      if (selbst) karte.focus({preventScroll: true});
+      else if (fokus >= 0 && !karte.contains(document.activeElement)) {
+        (bedienbar(karte)[fokus] || karte).focus({preventScroll: true});
+      }
+    }
+    const spalte = document.querySelector('[data-reihenbild="' + CSS.escape(b.bild) + '"]');
+    if (spalte && anders.has(b.bild)) spalte.lastChild.replaceWith(bildrahmen(m.ordner, b));
+  }
+  zeigeReihen(m, $("bilder"), true);
+  for (const marke of document.querySelectorAll("#schlange img.marke")) {
+    if (neu.has(marke.alt)) marke.src = bildweg(m.ordner, marke.alt);
+  }
+  zeigeSkizzenteil(m, true);
+  if (fest >= 0 && !CSS.supports("overflow-anchor", "auto")) {
+    window.scrollBy(0, orte()[fest].getBoundingClientRect().top - oben);
   }
 }
 
@@ -2803,19 +3005,24 @@ function unterlageWechseln() {
   // Datei noch nicht geschrieben), blieb unter diesem Namen fuer immer leer, weil jedes
   // weitere `laden` hier umkehrte. Jetzt versucht es das naechste `laden` neu.
   if (weg === tafel.unterlagenWeg && !tafel.unterlageFehlt) return;
+  // DASSELBE BILD IN NEUEM STAND (A1485): Es wurde ausgetauscht, und die Striche bleiben.
+  // Ist gerade kein heiles da, bleibt das gezeigte liegen.
+  const unterlage = unterlagenKennung(name);
+  if (unterlage === tafel.unterlage && !gezeigteMappe.bilder.some((b) => b.bild === name && bildDa(b))) return;
   // DER STRICH, DER NOCH LAEUFT, ENDET AUF DEM ALTEN BILD (A1561), auch wenn das Neuladen es wechselt.
-  if (weg !== tafel.unterlagenWeg) tafel.stift = tafel.strich = null;
+  if (unterlage !== tafel.unterlage) tafel.stift = tafel.strich = null;
   // EINE ANDERE UNTERLAGE, EINE LEERE TAFEL: Eine Zeichnung gehoert zu dem Bild, auf das
   // sie gezeichnet wurde. Bis dahin leerte das der Groessenwechsel nebenbei — bei einem
   // Bild derselben Groesse haette die Zeichnung sonst die Unterlage gewechselt. Der neue
   // Versuch unter DEMSELBEN Namen leert hier nicht: Die Zeichnung gehoert zu diesem Bild.
-  // ABER: Kommt das Bild beim neuen Versuch in einer ANDEREN Groesse als die Tafel, leert
-  // tafelGroesse sie trotzdem — die Probe faehrt nur gleich grosse Bilder (23.09.2026).
-  if (tafel.unterlagenWeg !== null && weg !== tafel.unterlagenWeg) tafelLeeren();
+  if (tafel.unterlage !== null && unterlage !== tafel.unterlage) tafelLeeren();
+  tafel.unterlageGetauscht = unterlage === tafel.unterlage &&
+    (tafel.unterlageGetauscht || weg !== tafel.unterlagenWeg);
+  tafel.unterlage = unterlage;
   tafel.unterlagenWeg = weg;
   tafel.unterlagenName = name;
   tafel.unterlageFehlt = false;
-  unterlagenPlatz(...(tafel.masse[name] || []));
+  unterlagenPlatz(...(bildmasse[bildstaende[name]] || tafel.masse[name] || []));
   unterlagenSatz("");                                  // er galt dem vorigen Bild
   // HAENGT DAS BILD, steht der Grund da, warum sich nicht zeichnen laesst. Nur auf freigehaltenem
   // Platz: Ohne ihn schoebe der Satz den Knopf weg.
@@ -2834,6 +3041,7 @@ const unterlagenHinweis = feld("span", "nurvorlesen", " Die Unterlage liess sich
  *  fuer einen neuen Versuch beim naechsten Laden der Mappe (siehe `unterlageWechseln`). */
 function unterlageFehlt() {
   tafel.unterlageFehlt = true;
+  bildKamNicht($("unterlage").value);
   unterlagenSatz("Dieses Bild liess sich nicht laden. Beim nächsten Laden der Mappe wird es neu versucht.");
   // Ohne freigehaltenen Platz steht der Satz im Fluss, sonst waere er abgeschnitten.
   $("unterlagensatz").style.position = $("unterlagenplatz").style.aspectRatio ? "" : "static";
@@ -2851,16 +3059,25 @@ async function skizzeAblegen() {
   // Mappe legen», waehrend der erste noch unterwegs ist, legt keine zweite Datei an —
   // der Server erkennt den Schluessel und antwortet wie beim ersten Mal.
   if (!tafel.schluessel) tafel.schluessel = neuerSchluessel();
-  const {zuege, schluessel} = tafel, bis = zuege.liste.length;
+  const ablage = {zuege: tafel.zuege, schluessel: tafel.schluessel}, bis = tafel.zuege.liste.length;
   $("stand").textContent = "legt ab …";
+  // DIE UNTERLAGE IST DAS BILD, DAS ZU SEHEN IST (A1485). Wurde es eben ausgetauscht, entscheidet,
+  // wer gezeichnet hat, ob die Striche noch passen.
+  // DIE MAPPE STEHT VORHER FEST: Wer waehrend der Nachfrage eine andere oeffnet, hat hier gezeichnet.
+  const gesehen = tafel.unterlagenWeg, ueber = $("unterlage").value, ordner = zielMappe();
+  await bilderPruefen();
+  if (zielMappe() === ordner && tafel.unterlagenWeg !== gesehen && $("unterlage").value === ueber) {
+    return $("stand").textContent = "Das Bild unter deiner Skizze wurde eben ausgetauscht. Passen die " +
+                                    "Striche noch, lege sie noch einmal ab.";
+  }
   try {
     const antwort = await fetch("/api/skizze", {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
-        ordner: zielMappe(),
-        ueber: $("unterlage").value,
+        ordner,
+        ueber,
         png_base64: daten,
-        schluessel: tafel.schluessel,
+        schluessel: ablage.schluessel,
       }),
     });
     const d = await antwort.json();
@@ -2871,7 +3088,7 @@ async function skizzeAblegen() {
     if (d.fehler) return d.fehler;
     // NUR WEGNEHMEN, WAS ANGEKOMMEN IST (A1353, A1483): Wer waehrend des Ablegens weiterzeichnet,
     // behaelt genau das Neue, und danach fragt der Wechsel noch einmal.
-    tafelAbgelegt(zuege, bis, schluessel);
+    tafelAbgelegt(ablage.zuege, bis, ablage.schluessel);
     await laden();
     return "";
   } catch (f) {
@@ -2952,7 +3169,8 @@ $("rissuebernehmen").addEventListener("click", rissUebernehmen);
 
 $("abbrechen").addEventListener("click", abbrechen);
 $("ebenenRechnen").addEventListener("click", ebenenRechnen);
-setInterval(nachsehen, 10000);
+setInterval(() => pruefungen || bilderPruefen(), 10000);
+document.onvisibilitychange = bilderPruefen;
 setInterval(ladenNachsehen, 2000);
 setInterval(laufNachsehen, 500);          // gefragt wird hoechstens alle drei Sekunden, siehe dort
 ladenNachsehen();

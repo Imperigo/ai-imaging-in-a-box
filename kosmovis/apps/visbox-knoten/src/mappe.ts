@@ -90,7 +90,7 @@ export interface MappeAntwort {
    *  (`knotenweg.heim_standpunkte`) — `null` ohne Modell. */
   standpunkte?: HeimStandpunkte | null;
   /** Entscheide 95/95a: die Skizzen der Mappe, die neueste zuerst (ohne verworfene). */
-  skizzen?: Skizze[];
+  skizzen?: (Skizze & { bildstand?: string | null })[];
   /** L4-4: die von Hand gesetzten Standpunkte der Bilder, der neueste zuerst (Welt, Meter, Z oben). */
   blicke?: MappenBlick[];
   /** Schritt 3: `true`, wenn die Mac-App die Mappe aus einem Ordner am Mac beantwortet. */
@@ -801,14 +801,22 @@ function mappenFrage(zusatz: Record<string, string> = {}): string {
  * gilt die zuletzt geöffnete Mappe.
  */
 export function skizzenQuelleDerMappe(): SkizzenQuelle {
+  // A1485: der Stand jeder Skizze, aus dem Inhalt ihrer Datei. Er steht in der Adresse des Bildes, darum
+  // zeigt der Knoten nach einem Austausch unter gleichem Namen das neue. Eine Mappe am Mac nennt keinen.
+  let staende = new Map<string, string>();
   return {
     async liste() {
       const antwort = await fetch(`./mappe${mappenFrage()}`);
       if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
       const mappe = (await antwort.json()) as MappeAntwort;
-      return Array.isArray(mappe.skizzen) ? mappe.skizzen.filter((s) => typeof s?.name === 'string' && s.name) : [];
+      const liste = Array.isArray(mappe.skizzen) ? mappe.skizzen.filter((s) => typeof s?.name === 'string' && s.name) : [];
+      staende = new Map(liste.flatMap((s) => (s.bildstand ? [[s.name, s.bildstand] as const] : [])));
+      return liste;
     },
-    bildUrl: (name) => `./skizze${mappenFrage({ name })}`,
+    bildUrl: (name) => {
+      const stand = staende.get(name);
+      return `./skizze${mappenFrage(stand ? { name, stand } : { name })}`;
+    },
   };
 }
 

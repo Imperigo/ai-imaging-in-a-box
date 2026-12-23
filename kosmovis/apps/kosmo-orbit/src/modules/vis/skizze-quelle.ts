@@ -86,7 +86,10 @@ const LEER: SkizzenStand = { quelle: null, liste: null, laedt: false, fehler: nu
 let stand: SkizzenStand = LEER;
 const hoerer = new Set<() => void>();
 let laufendeListe: Promise<void> | null = null;
+/** Was gerade geholt wird, je Adresse. */
 const laufendeBilder = new Map<string, Promise<string | null>>();
+/** Unter welcher Adresse das Bild einer Skizze geholt ist (A1485). */
+const geholtVon = new Map<string, string>();
 
 function setze(neu: Partial<SkizzenStand>): void {
   stand = { ...stand, ...neu };
@@ -100,6 +103,7 @@ function setze(neu: Partial<SkizzenStand>): void {
 export function registriereSkizzenQuelle(quelle: SkizzenQuelle | null): void {
   laufendeListe = null;
   laufendeBilder.clear();
+  geholtVon.clear();
   stand = { ...LEER, quelle };
   for (const h of hoerer) h();
   if (quelle) void aktualisiereSkizzen();
@@ -142,6 +146,9 @@ async function liesListe(quelle: SkizzenQuelle): Promise<void> {
     const liste = await quelle.liste();
     if (stand.quelle !== quelle) return;
     setze({ liste: [...liste], laedt: false, fehler: null });
+    // A1485: Hat eine Skizze seither eine andere Adresse, wurde ihre Datei ausgetauscht. Bildvergleich und
+    // Blatt behalten das alte Bild, bis das neue da ist.
+    for (const name of Object.keys(stand.bilder)) void holeSkizzenBild(name);
   } catch (fehler) {
     if (stand.quelle !== quelle) return;
     setze({
@@ -191,7 +198,7 @@ function alsDataUrl(blob: Blob): Promise<string> {
 }
 
 /**
- * Holt das Bild einer Skizze als data:-Adresse (einmal je Name). Vergleich und Blatt brauchen
+ * Holt das Bild einer Skizze als data:-Adresse (einmal je Name und Adresse). Vergleich und Blatt brauchen
  * das Bild selbst, nicht nur seine Adresse — ein Blatt trägt seine Bilder im Dokument.
  *
  * @returns die data:-Adresse, oder `null` (keine Quelle, nicht erreichbar).
@@ -199,25 +206,30 @@ function alsDataUrl(blob: Blob): Promise<string> {
 export function holeSkizzenBild(name: string): Promise<string | null> {
   const quelle = stand.quelle;
   if (!quelle) return Promise.resolve(null);
+  const adresse = quelle.bildUrl(name);
   const schon = stand.bilder[name];
-  if (schon) return Promise.resolve(schon);
-  const laeuft = laufendeBilder.get(name);
+  if (schon && geholtVon.get(name) === adresse) return Promise.resolve(schon);
+  const laeuft = laufendeBilder.get(adresse);
   if (laeuft) return laeuft;
   const lauf = (async () => {
     try {
-      const antwort = await fetch(quelle.bildUrl(name));
+      const antwort = await fetch(adresse);
       if (!antwort.ok) return null;
       const url = await alsDataUrl(await antwort.blob());
       if (stand.quelle !== quelle) return null;
+      if (quelle.bildUrl(name) !== adresse) return url; // inzwischen noch einmal ausgetauscht
+      // Kam schon das Bild nach einem weiteren Austausch, gilt es nur, bis die Liste neu gelesen ist.
+      if (antwort.headers?.get('X-Bild-Neuer')) geholtVon.delete(name);
+      else geholtVon.set(name, adresse);
       setze({ bilder: { ...stand.bilder, [name]: url } });
       return url;
     } catch {
       return null;
     } finally {
-      laufendeBilder.delete(name);
+      laufendeBilder.delete(adresse);
     }
   })();
-  laufendeBilder.set(name, lauf);
+  laufendeBilder.set(adresse, lauf);
   return lauf;
 }
 
