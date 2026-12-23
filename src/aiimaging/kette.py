@@ -126,6 +126,9 @@ from aiimaging.graph import (
 #: der Standardkette zufällig zusammen — verlassen darf sich darauf nichts.
 ART_GEOMETRIE = "geometrie"
 ART_MULTIPASS = "multipass"
+#: Die dritte ``rahmung`` neben Bauwerk und Szene, für Standpunkte, die die Visbox selbst wählt (A1588):
+#: wie «bauwerk», und füllt das Haus danach weniger als ein Viertel des Bildes, stellt der Runner die Kamera nach.
+RAHMUNG_HAUS = "haus"
 ART_RENDER = "render"
 ART_QA = "qa"
 
@@ -1731,7 +1734,8 @@ def _fuehre_multipass(*, knoten: Knoten, eingaben: list[dict], out_dir: Path) ->
     # DIE RAHMUNG NACH DEM BAUWERK (30.09.2026) — nur mit Richtungskamera, ohne eigene Box und
     # ohne Standpunkt von Hand. Beweislauf auf-20260930-188: Form 6/8 gegen 0/8.
     rahmung_vermerk = None
-    if (p.get("rahmung") == "bauwerk" and "kamera" in weiter
+    # «haus» rahmt gleich und lässt den Runner danach nachmessen und näher heran stellen (A1588).
+    if (p.get("rahmung") in ("bauwerk", RAHMUNG_HAUS) and "kamera" in weiter
             and "kamera_huellbox" not in weiter and auge is None):
         urteil = glbbox.rahmungsbox(glb_path, up_axis=geometrie.get("up_axis") or "Y")
         if urteil["box"] is not None:
@@ -1740,6 +1744,8 @@ def _fuehre_multipass(*, knoten: Knoten, eingaben: list[dict], out_dir: Path) ->
             # Wie im Abholer: Sonst zeigt die Vorschau eine andere Kamera als das Bild (A1604).
             weiter["kamera_ausschnitt"] = True
         rahmung_vermerk = {"nach": urteil["nach"], "grund": urteil["grund"]}
+        if p["rahmung"] == RAHMUNG_HAUS:
+            weiter["haus_gross"] = True
 
     bericht = seams.glb_zu_multipass(
         glb_path, out_dir,

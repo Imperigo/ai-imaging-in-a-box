@@ -115,7 +115,8 @@ def test_mit_echtem_blender_steht_das_haus_danach_gross_im_bild(tmp_path, monkey
     with pytest.MonkeyPatch.context() as frueher:
         frueher.setitem(kette.FASSUNGEN, kette.ART_MULTIPASS, FASSUNG_ANFANG)
         frueher.setattr(glbbox, "rahmungsbox", lambda *_a, **_k: {"box": None, "nach": "szene", "grund": "früher"})
-        arbeitsgang.rechne(mappe, ausfuehrer=tabelle())
+        # Ohne Standpunkt stellte der Runner von heute (A1588) schon dieses Bild nach; «s» rechnet wie damals.
+        arbeitsgang.rechne(mappe, kamera="s", ausfuehrer=tabelle())
     arbeitsgang.rechne(mappe, ausfuehrer=tabelle())
     assert len(berichte) == 2, "Blender lief ein zweites Mal"
     assert _anteil_haus(berichte[0]) < 6 and _anteil_haus(berichte[1]) > 15

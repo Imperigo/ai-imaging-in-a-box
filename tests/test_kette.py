@@ -1405,6 +1405,8 @@ NICHT_BESTELLT_MIT_GRUND = {
                           "Wache, nicht das Bild."),
     # `shift_y` stand hier bis 20.10.2026; seither bestellbar (senkrechte Kamera von Hand,
     # Entscheid 109) — ueber den Abholer und ueber `baue_kette`.
+    "haus_gross": ("Die Kette setzt ihn aus der Rahmung «haus» (A1588), die nur die Vorgabe-Kameras der "
+                   "Mappe tragen; für sich allein ist er nicht bestellbar."),
     "kamera_ausschnitt": ("Der Abholer entscheidet ihn aus der Rahmung (Bauwerk = Szene, "
                           "auf-20261008-271); die Kette rahmt ueber die Bauwerksbox, und mit "
                           "ihr gilt der Ausschnitt ohnehin."),

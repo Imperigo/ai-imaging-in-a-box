@@ -79,12 +79,13 @@ def test_ohne_standpunkt_wird_frontal_von_sueden_gerechnet(tmp_path, glb):
 
 def test_ohne_angabe_ist_der_knoten_derselbe_wie_mit_kamera_s(tmp_path, glb):
     # Die Vorgabe steht im Knoten und damit im Hash: Ein altes Bild ohne Kamera gilt
-    # nicht als Treffer, und «nichts bestellt» rechnet genau dasselbe wie «s bestellt».
+    # nicht als Treffer, und «nichts bestellt» rechnet dasselbe wie «s bestellt» — seit A1588 bis auf
+    # die Rahmung: Nur wo niemand einen Standpunkt gesetzt hat, darf die Kamera näher heran.
     ohne, mit = MerkendeWerkbank(), MerkendeWerkbank()
     arbeitsgang.rechne(_mappe(tmp_path / "a", glb), ausfuehrer=ohne.tabelle(), cache=None)
     arbeitsgang.rechne(_mappe(tmp_path / "b", glb, kamera="s"), ausfuehrer=mit.tabelle(),
                        cache=None)
-    assert ohne.multipass_params == mit.multipass_params
+    assert ohne.multipass_params == [{**p, "rahmung": "haus"} for p in mit.multipass_params]
 
 
 def test_alle_varianten_einer_reihe_tragen_die_vorgabe(tmp_path, glb):

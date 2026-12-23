@@ -97,7 +97,8 @@ def test_die_zaehlung_stimmt_mit_der_gemeldeten():
     # 32 seit auf-20261020-292: `umgebung_belichtung`, `umgebung_toenung` je Stimmung.
     # 33 seit auf-20261020-293: `umgebung_licht` (Licht mit Schatten je Stimmung).
     # 34 seit dem 24.10.2026 (Knoten «Umfeld»): `umfeld_json`.
-    assert len(_multipass_einstellungen()) == 34
+    # 35 seit A1588: `haus_gross`, nur für die Vorgabe-Kameras der Mappe.
+    assert len(_multipass_einstellungen()) == 35
     # 16 und 5 seit dem 26.08.2026: `timeout` ist von STEHENGEBLIEBEN nach DURCHGEREICHT
     # gewandert. Nicht, weil jemand die Tabelle aufgeraeumt haette, sondern weil die
     # BEGRUENDUNG der Luecke gemessen widerlegt wurde — siehe `abholer.ZEITDECKEL_S`.
@@ -111,7 +112,7 @@ def test_die_zaehlung_stimmt_mit_der_gemeldeten():
     # 30 seit auf-20261020-293: die Lichtdaten der Stimmung (`umgebung_licht`).
     # 31 seit dem 24.10.2026 (Knoten «Umfeld»): `umfeld_json`.
     assert len(abholer.MULTIPASS_DURCHGEREICHT) == 31
-    assert len(abholer.MULTIPASS_STEHENGEBLIEBEN) == 3
+    assert len(abholer.MULTIPASS_STEHENGEBLIEBEN) == 4      # 4 seit A1588: `haus_gross`
     # 8 seit dem 21.10.2026 (Entscheid 117): `bildeingang_staerke` aus `vis.bildeingang`.
     # 9 seit dem 21.10.2026 (Strang Treue): `umriss_halten_png` aus `vis.umriss_halten`.
     assert len(abholer.RENDER_DURCHGEREICHT) == 9
@@ -153,7 +154,7 @@ def test_es_sind_absichten_und_luecken_und_beides_kommt_vor():
     luecken = [e for e in alle if not e["absicht"]]
 
     # 6 seit dem 20.10.2026: `shift_y` ist durchgereicht (senkrechte Kamera von Hand).
-    assert len(absichten) == 6
+    assert len(absichten) == 7      # 7 seit A1588: `haus_gross`
     # DREI statt vier seit dem 26.08.2026. `timeout` ist keine Luecke mehr — nicht weil
     # jemand sie weggeschrieben haette, sondern weil ihre Begruendung («hohe Samples
     # sprengen den Deckel») GEMESSEN WIDERLEGT wurde und der Schalter jetzt durchgereicht

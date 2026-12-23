@@ -2222,6 +2222,10 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
     standpunkt_vorgabe = None
     if not any(args.get(n) for n in STANDPUNKT_ANGABEN):
         args["kamera"] = STANDPUNKT_VORGABE
+        # A1588: Die Vorgabe stellt das Haus gross ins Bild, ausser jemand hat Rahmung oder Abstand selbst gesetzt.
+        if args.get("rahmung") in (None, "bauwerk") and not any(
+                args.get(n) for n in ("kamera_huellbox", "deckungsgrad", "abstand_fest_m")):
+            args["rahmung"] = kette.RAHMUNG_HAUS
         standpunkt_vorgabe = {
             "kamera": STANDPUNKT_VORGABE,
             "satz": ("Kein Standpunkt bestellt — gerechnet frontal von Süden, wie der "

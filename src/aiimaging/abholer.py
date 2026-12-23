@@ -6582,6 +6582,14 @@ MULTIPASS_DURCHGEREICHT = {
 #: rot. Eine Tabelle, die von Hand gepflegt werden muss, veraltet — an diesem einen Tag
 #: schon zweimal nachgewiesen.
 MULTIPASS_STEHENGEBLIEBEN = {
+    "haus_gross": {
+        "vorgabe": False,
+        "absicht": True,
+        "grund": "A1588 stellt nur die Vorgabe-Kameras der Mappe nach. Hier zeigt der Knoten «Kamera» seine "
+                 "Kegel vorab ohne Blender (`knotenweg.heim_standpunkte`); nachgestellt stünde die Kamera "
+                 "anders als gezeigt.",
+        "noetig": "Dieselbe Messung ohne Blender in der Vorschau, dann beide zusammen einschalten.",
+    },
     "beauty": {
         "vorgabe": True,
         "absicht": True,

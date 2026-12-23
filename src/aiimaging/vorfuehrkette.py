@@ -174,10 +174,12 @@ def standpunkte(p: dict, wurzel) -> tuple[str, list[dict]]:
                               for b in reversed(blicke)) if _marke(_nur_blick(f)) not in eigene]
     if not funde:
         woher = "keiner gesetzt, darum die drei Richtungen der Vorgabe"
-        funde = [{"kamera": r} for r in abholer.AUTO_RICHTUNGEN]
+        funde = [{"kamera": r, "rahmung": kette.RAHMUNG_HAUS} for r in abholer.AUTO_RICHTUNGEN]
     aus, gesehen = [], set()
     for f in funde:
         angaben = {n: f.get(n) for n in _FELDER}
+        if f.get("rahmung") == kette.RAHMUNG_HAUS:
+            angaben["rahmung"] = f["rahmung"]
         marke = _marke(angaben)
         if marke in gesehen:
             continue
@@ -316,6 +318,18 @@ class _NeuerSpeicher(ArtefaktCache):
         return super().lege_ab(schluessel, ergebnis, zusagen=zusagen)
 
 
+def _haus_im_bild(lauf: dict) -> dict:
+    """Was der Grundbild-Schritt zum Standpunkt sagt (``kameras.haus_ins_bild``), leer ohne Auskunft."""
+    ausgaben = ((lauf.get("knoten") or {}).get(kette.KNOTEN_MULTIPASS) or {}).get("ausgaben") or {}
+    return (ausgaben.get("kamera") or {}).get("haus_im_bild") or {}
+
+
+def _trifft_nichts(lauf: dict) -> bool:
+    """Scheiterte das Grundbild daran, dass die Kamera nichts vom Modell sieht?"""
+    ausgaben = ((lauf.get("knoten") or {}).get(kette.KNOTEN_MULTIPASS) or {}).get("ausgaben") or {}
+    return "keinen einzigen Geometriepixel" in str(ausgaben.get("depth_png_fehler"))
+
+
 class _Lauf:
     """Ein Lauf der Kette: zählt Schritte und Bilder und schreibt sie auf."""
 
@@ -324,7 +338,7 @@ class _Lauf:
         self.nr, self.von, self.was = 0, None, ""
         self.bilder: list[dict] = []                # die Einträge der Mappe, die dieser Lauf rechnete
         self.beginn, self.uhr = datetime.now(timezone.utc), time.monotonic()
-        self.bericht = False
+        self.bericht, self.leer = False, 0
         self.stand, self.geaendert = "", False
 
     def schritt(self, was: str) -> None:
@@ -344,6 +358,10 @@ class _Lauf:
         plan = self._oeffnen()
         for i, s in enumerate(plan, start=1):
             self._standpunkt(i, len(plan), s, cache)
+        if self.leer == len(plan):
+            self.was = "alle Standpunkte"
+            raise KettenlaufError("Aus keiner Richtung ist etwas vom Modell zu sehen. Nächster Schritt: auf der Fläche "
+                                  "einen Standpunkt von Hand setzen.")
         self._bericht()
 
     def _oeffnen(self) -> list[dict]:
@@ -408,6 +426,12 @@ class _Lauf:
         for nummer, lauf in enumerate(r["laeufe"], start=1):
             eintrag, wo = gruppe.get(nummer), f"{wer}, Bild {nummer} von {self.varianten}"
             self.was = wo
+            if s["angaben"].get("rahmung") == kette.RAHMUNG_HAUS and lauf.get("gescheitert") and _trifft_nichts(lauf):
+                # A1588: Eine Richtung, die niemand bestellt hat, hält die anderen nicht auf.
+                self.leer += 1
+                self.fertig(f"{wer} ausgelassen: Aus dieser Richtung ist nichts vom Modell zu sehen. Nächster "
+                            "Schritt: einen Standpunkt von Hand setzen.")
+                return
             if lauf.get("gescheitert"):
                 raise KettenlaufError(lauf.get("error") or "Die Rechnung nannte keinen Grund.")
             if lauf.get("status") != kette.STATUS_OK or eintrag is None:
@@ -428,7 +452,8 @@ class _Lauf:
         self.was = wer
         if len(r["laeufe"]) != self.varianten:
             raise KettenlaufError(f"Die Reihe ist nicht vollständig: {len(r['laeufe'])} von {self.varianten} Bildern.")
-        self.fertig(f"{wer}: {self.varianten} Bilder")
+        satz = _haus_im_bild(r["laeufe"][0]).get("satz")
+        self.fertig(f"{wer}: {self.varianten} Bilder" + (f". {satz}" if satz else ""))
 
     def _bericht(self) -> None:
         self.schritt("Bericht schreiben")

@@ -159,7 +159,7 @@ def test_96b_jedes_gerechnete_bild_traegt_seinen_standpunkt(mappe):
     p = projekt.oeffne(mappe)["projekt"]
     (unterlage,) = [b for b in p["bilder"]]
     # Die Mappe bestellt keinen Standpunkt — gerechnet wurde von Sueden, und das steht da.
-    assert unterlage["herkunft"]["standpunkt"] == {"kamera": arbeitsgang.STANDPUNKT_VORGABE}
+    assert unterlage["herkunft"]["standpunkt"] == {"kamera": arbeitsgang.STANDPUNKT_VORGABE, "rahmung": "haus"}
     von_hand = _bild_von_hand(mappe, auge=AUGE, blick_auf=ZIEL)
     assert projekt.standpunkt_des_bildes(projekt.oeffne(mappe)["projekt"], von_hand) == {
         "auge": AUGE, "blick_auf": ZIEL}

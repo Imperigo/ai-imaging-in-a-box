@@ -5058,3 +5058,331 @@ def rasterzelle_bereich(zelle: str, auge, blick_auf, *, boden_z: float, hoehe_m:
     return [[min(p[0] for p in punkte), min(p[1] for p in punkte), float(boden_z)],
             [max(p[0] for p in punkte), max(p[1] for p in punkte),
              float(boden_z) + float(hoehe_m)]]
+
+
+# --------------------------------------------------------------------------------------
+# Das Haus gross ins Bild (A1588)
+# --------------------------------------------------------------------------------------
+
+#: So viel des Bildes soll das Haus füllen, wenn die Visbox den Standpunkt selbst wählt. Unter
+#: 20 % gibt es kein Urteil (``geometrie_qa.ANTEIL_GEMESSEN_NIEDRIG``); 25 % lassen Luft dazu.
+#: Eine Kamera, die das heute schon erreicht, bleibt Zahl für Zahl dieselbe.
+HAUS_ANTEIL_MINDESTENS = 0.25
+
+#: Auf so viel wird nachgestellt. Etwas mehr als verlangt, weil gezählte Strahlen und fertiges
+#: Bild an den Kanten um Bruchteile eines Prozents auseinanderliegen.
+HAUS_ANTEIL_ZIEL = 0.27
+
+#: Darunter gilt das Haus als nicht im Bild, und die Vorgabe versucht die nächste Richtung.
+HAUS_ANTEIL_LEER = 0.02
+
+#: Lücken in Metern, an denen Bauteile in Gruppen zerfallen, die grösste zuerst: So fällt immer
+#: nur weg, was am weitesten vom Haus entfernt steht. Unter 3 m wird nichts mehr getrennt.
+GRUPPEN_LUECKEN_M = (100.0, 50.0, 25.0, 12.0, 6.0, 3.0)
+
+#: Ab diesem Verhältnis der Ansichtsflächen zählt nicht mehr die Grösse, sondern die Lage.
+GRUPPE_GLEICH_GROSS = 0.9
+
+#: Die drei Richtungen, aus denen ein Lauf ohne gesetzten Standpunkt rechnet
+#: (``abholer.AUTO_RICHTUNGEN``). Eine Ausweichrichtung nimmt sie zuletzt: Sonst zeigten zwei
+#: der drei Bilder dasselbe.
+VORGABE_RICHTUNGEN = ("s", "sSE", "nNW")
+
+#: Ab diesem Verhältnis der Ansichtsflächen gilt eine zweite Gruppe als ähnlich grosses Haus.
+GRUPPE_EBENBUERTIG = 0.5
+
+#: Wie hoch die Bildmitte am Haus liegen darf, als Anteil der Haushöhe über dem Auge. Der erste
+#: Wert ist der jeder anderen Kamera; die höheren nutzen das Bild bei hohen Häusern besser aus.
+ZIELHOEHEN = (ZIEL_ANTEIL_HOEHE, 0.3, 0.4)
+
+#: Mehr verschiedene Teilboxen vergleicht :func:`hausgruppen` nicht; darüber wird gröber gerastert.
+GRUPPEN_TEILE_HOECHSTENS = 1500
+
+
+def _luecke(a, b) -> float:
+    """Der waagrechte Abstand zweier Boxen in Metern, null wenn sie sich überdecken."""
+    dx = max(a[0][0] - b[1][0], b[0][0] - a[1][0], 0.0)
+    dy = max(a[0][1] - b[1][1], b[0][1] - a[1][1], 0.0)
+    return math.hypot(dx, dy)
+
+
+def _box_um(boxen) -> tuple:
+    return (tuple(min(b[0][i] for b in boxen) for i in range(3)),
+            tuple(max(b[1][i] for b in boxen) for i in range(3)))
+
+
+def _gerastert(boxen) -> list[list[int]]:
+    """Die Teile, zusammengelegt nach fast gleicher Lage: höchstens :data:`GRUPPEN_TEILE_HOECHSTENS`."""
+    if len(boxen) <= GRUPPEN_TEILE_HOECHSTENS:
+        return [[i] for i in range(len(boxen))]
+    raster = 0.5
+    while True:
+        faecher: dict = {}
+        for i, (lo, hi) in enumerate(boxen):
+            faecher.setdefault(tuple(math.floor(v / raster) for v in (*lo[:2], *hi[:2])), []).append(i)
+        if len(faecher) <= GRUPPEN_TEILE_HOECHSTENS:
+            return list(faecher.values())
+        raster *= 2.0
+
+
+def _zerlege(huellen, nummern, luecke: float) -> list[list[int]]:
+    """Gruppen, in denen jedes Teil höchstens ``luecke`` vom nächsten entfernt ist."""
+    offen, gruppen = list(nummern), []
+    while offen:
+        rand, gruppe = [offen.pop()], []
+        while rand:
+            n = rand.pop()
+            gruppe.append(n)
+            nah = {m for m in offen if _luecke(huellen[n], huellen[m]) <= luecke}
+            if nah:
+                offen = [m for m in offen if m not in nah]
+                rand.extend(nah)
+        gruppen.append(sorted(gruppe))
+    return gruppen
+
+
+def hausgruppen(boxen) -> list[dict]:
+    """Welche Bauteile zum Haus gehören, wenn andere weit weg liegen (A1588).
+
+    Ein Teil am anderen Ende der Parzelle bläht die Hüllbox auf, und die Kamera zielt auf die
+    leere Mitte. Hier fällt Lücke um Lücke weg, was abseits steht; übrig bleibt je Stufe die Gruppe
+    mit der grössten Ansichtsfläche. Sind mehrere fast gleich gross, gewinnt die nähere zur Mitte aller Teile.
+
+    Args:
+        boxen: ``(lo, hi)`` je Bauteil in Metern, Z oben, ohne Gelände.
+
+    Returns:
+        Je Stufe, die etwas weglässt, ``{luecke_m, box, teile, weggelassen, aehnliche}``, die mit
+        der grössten Lücke zuerst. ``luecke_m`` ist der wirkliche Abstand zum nächsten
+        weggelassenen Teil. Leer, wenn alles beisammensteht.
+    """
+    boxen = [(tuple(map(float, lo)), tuple(map(float, hi))) for lo, hi in boxen]
+    if len(boxen) < 2:
+        return []
+    faecher = _gerastert(boxen)
+    huellen = [_box_um([boxen[i] for i in f]) for f in faecher]
+
+    def ansicht(gruppe):
+        return sum(math.hypot(boxen[i][1][0] - boxen[i][0][0], boxen[i][1][1] - boxen[i][0][1])
+                   * (boxen[i][1][2] - boxen[i][0][2]) for n in gruppe for i in faecher[n])
+
+    ganz = _box_um(huellen)
+    mitte = [(ganz[0][i] + ganz[1][i]) / 2.0 for i in range(2)]
+
+    def lage(gruppe):
+        b = _box_um([huellen[n] for n in gruppe])
+        return round(math.hypot(*((b[0][i] + b[1][i]) / 2.0 - mitte[i] for i in range(2))), 1), b[0]
+
+    stufen, haus, aehnlich = [], list(range(len(huellen))), 0
+    for luecke in GRUPPEN_LUECKEN_M:
+        gruppen = [(ansicht(g), g) for g in _zerlege(huellen, haus, luecke)]
+        if len(gruppen) == 1:
+            continue
+        gross = max(a for a, _ in gruppen)
+        haus = min((g for a, g in gruppen if a >= gross * GRUPPE_GLEICH_GROSS), key=lage)
+        aehnlich += sum(1 for a, g in gruppen if g is not haus and gross > 0.0 and a >= gross * GRUPPE_EBENBUERTIG)
+        drin = set(haus)
+        rest = [n for n in range(len(huellen)) if n not in drin]
+        stufen.append({
+            "luecke_m": min(_luecke(huellen[a], huellen[b]) for a in haus for b in rest),
+            "box": [list(v) for v in _box_um([huellen[n] for n in haus])],
+            "teile": sum(len(faecher[n]) for n in haus),
+            "weggelassen": sum(len(faecher[n]) for n in rest),
+            "aehnliche": aehnlich})
+    return stufen
+
+
+def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), boden=None, gelaende_z: float | None = None,
+                  bias_grad: float = BIAS_GRAD, augenhoehe_m: float = AUGENHOEHE_M,
+                  bildrand: float = BILDRAND) -> dict:
+    """Die Vorgabe-Kamera nachstellen, bis das Haus gross genug im Bild steht (A1588).
+
+    Gemessen wird am Modell und nicht an der Hüllbox: Eine Box ist auch dort voll, wo zwischen den
+    Bauteilen nichts steht. Füllt das Haus mit der Kamera von heute schon
+    :data:`HAUS_ANTEIL_MINDESTENS`, bleibt sie, wie sie ist. Sonst der Reihe nach, bis es genügt:
+
+    1. das ganze Haus so nah wie möglich, zuerst mit allen Teilen, dann ohne die abseits stehenden;
+    2. näher heran, die Ränder des Hauses laufen aus dem Bild;
+    3. reicht auch das nicht, steht etwas davor: dieselbe Reihe aus der nächsten Richtung.
+
+    Args:
+        kamera: Der Eintrag aus :func:`kamerasatz`.
+        box: Die Hüllbox, nach der ``kamera`` gestellt ist.
+        messen: ``(auge, blick_auf, shift_mm) -> Anteil`` des Bildes, den das Haus füllt, 0 bis 1.
+        gruppen: Aus :func:`hausgruppen`.
+        boden: ``(x, y) -> Höhe`` des Geländes oder ``None``. Liegt es über dem Haus, steht die
+            nachgestellte Kamera darauf und nicht darunter.
+        gelaende_z: Ein bestellter Geländestand, wie in :func:`kamerasatz`.
+
+    Returns:
+        ``{kamera, box, haus_im_bild}``. ``kamera`` ist dieselbe wie bestellt, wenn nichts zu
+        ändern war. ``haus_im_bild`` nennt ``anteil``, ``anteil_vorher``, ``genuegt``,
+        ``nachgestellt``, ``ausschnitt``, ``weggelassen``, ``luecke_m``, ``richtung``,
+        ``richtung_bestellt`` und ``satz``.
+    """
+    vorher = float(messen(kamera["auge"], kamera["blick_auf"], kamera["shift_mm"]))
+    bestellt = kamera["kuerzel"]
+    if vorher >= HAUS_ANTEIL_MINDESTENS:
+        return {"kamera": kamera, "box": box, "haus_im_bild": _haus_befund(vorher, vorher, bestellt)}
+
+    brennweite, verhaeltnis = kamera["brennweite_mm"], kamera["seitenverhaeltnis"]
+    optik = {"brennweite_mm": brennweite, "seitenverhaeltnis": verhaeltnis}
+    stufen = [{"box": box, "luecke_m": None, "weggelassen": 0, "aehnliche": 0}, *gruppen]
+
+    def stelle(stufe, azimut, seitlich, anteil_hoehe, abstand):
+        """Eine Kamera im Abstand zur Mitte der Box, oder ``None``, wo keine stehen kann."""
+        lo, hi = stufe["box"]
+        mitte = [(lo[i] + hi[i]) / 2.0 for i in range(3)]
+        hoehe = hi[2] - lo[2]
+        standort, _ = _achsen_aus_azimut(azimut)
+        quer = seitlich * (hi[0] - lo[0]) * FRONTAL_VERSATZ
+        x = mitte[0] + standort[0] * abstand + standort[1] * quer
+        y = mitte[1] + standort[1] * abstand - standort[0] * quer
+        grund = lo[2] if gelaende_z is None else float(gelaende_z)
+        unter = boden(x, y) if boden is not None and gelaende_z is None else None
+        if unter is not None and unter > grund:
+            grund = float(unter)
+        auge = (x, y, grund + augenhoehe_m)
+        ziel = (mitte[0], mitte[1], min(auge[2] + hoehe * anteil_hoehe, lo[2] + hoehe * ZIEL_HOECHSTANTEIL))
+        if kamera["modus"] != MODUS_SHIFT:
+            blick, shift = ziel, 0.0
+        else:
+            s = shift_aus_ziel(auge, ziel, brennweite_mm=brennweite)
+            if s["ueber_grenze"] or _shift_zu_steil(s["shift_mm"], bildrand=bildrand, **optik):
+                return None
+            blick, shift = s["waagrechtes_ziel"], s["shift_mm"]
+        return {"auge": auge, "blick_auf": blick, "shift_mm": shift, "grund": grund, "azimut": azimut,
+                "abstand": math.hypot(x - mitte[0], y - mitte[1])}
+
+    def ganz_im_bild(k, stufe):
+        return k is not None and ecken_im_bild(k["auge"], k["blick_auf"], stufe["box"], bildrand=bildrand,
+                                               shift_mm=k["shift_mm"], **optik)["passt"]
+
+    def nah_und_fern(stufe, azimut):
+        lo, hi = stufe["box"]
+        nah = sichtbare_tiefe([hi[i] - lo[i] for i in range(3)], azimut) / 2.0 + WANDABSTAND_M
+        return nah, max(nah, 4.0 * math.dist(lo, hi) + 20.0)
+
+    def versuche(kuerzel, azimut):
+        """``(beste Stellung, genügt)`` aus einer Richtung."""
+        seitlich = 1.0 if RICHTUNGEN[kuerzel][1] == 0 else 0.0
+        bestes, wahl = None, []
+
+        def miss(k, stufe, ausschnitt):
+            nonlocal bestes
+            # Die Hüllbox füllt immer mindestens so viel wie das Haus darin: Wo sie nicht reicht,
+            # spart das die Strahlen. Mit der Kamera in der Box sagt sie nichts.
+            oben = sichtbarer_flaechenanteil(k["auge"], k["blick_auf"], stufe["box"], shift_mm=k["shift_mm"],
+                                             **optik)
+            if 0.0 < oben < HAUS_ANTEIL_LEER:
+                return 0.0
+            a = float(messen(k["auge"], k["blick_auf"], k["shift_mm"]))
+            if bestes is None or a > bestes["anteil"]:
+                bestes = {**k, "anteil": a, "stufe": stufe, "ausschnitt": ausschnitt, "kuerzel": kuerzel}
+            return a
+
+        for stufe in stufen:
+            nah, fern = nah_und_fern(stufe, azimut)
+            for anteil_hoehe in ZIELHOEHEN:
+                if not ganz_im_bild(stelle(stufe, azimut, seitlich, anteil_hoehe, fern), stufe):
+                    continue
+                lo, hi = nah, fern
+                if ganz_im_bild(stelle(stufe, azimut, seitlich, anteil_hoehe, nah), stufe):
+                    hi = nah
+                for _ in range(24):
+                    m = (lo + hi) / 2.0
+                    if ganz_im_bild(stelle(stufe, azimut, seitlich, anteil_hoehe, m), stufe):
+                        hi = m
+                    else:
+                        lo = m
+                k = stelle(stufe, azimut, seitlich, anteil_hoehe, hi)
+                a = miss(k, stufe, False)
+                if a >= HAUS_ANTEIL_ZIEL:
+                    return bestes, True
+                wahl.append((round(a, 3), stufe, anteil_hoehe, hi, nah))
+        # NÄHER HERAN, dort wo das ganze Haus am grössten stand. Der Eintrag mit der grösseren
+        # Lücke gewinnt bei Gleichstand: `sorted` hält die Reihenfolge.
+        for _, stufe, anteil_hoehe, ab, nah in sorted(wahl, key=lambda w: -w[0])[:2]:
+            for i in range(1, 25):
+                k = stelle(stufe, azimut, seitlich, anteil_hoehe, ab * (nah / ab) ** (i / 24))
+                if k is not None and miss(k, stufe, True) >= HAUS_ANTEIL_ZIEL:
+                    return bestes, True
+        return bestes, bestes is not None and bestes["anteil"] >= HAUS_ANTEIL_MINDESTENS
+
+    winkel = richtungen(bias_grad)
+    bestes, genuegt = versuche(bestellt, kamera["azimut_grad"])
+    if not genuegt:
+        hier = max(vorher, bestes["anteil"] if bestes else 0.0)
+        for r in sorted((r for r in RICHTUNGSFOLGE if r != bestellt),
+                        key=lambda r: (r in VORGABE_RICHTUNGEN,
+                                       round(_winkelabstand(winkel[r], kamera["azimut_grad"]), 6))):
+            neu, genuegt = versuche(r, winkel[r])
+            if genuegt:
+                bestes = neu
+                break
+            # Reicht keine Richtung, bleibt die bestellte, solange dort überhaupt etwas zu sehen ist.
+            if neu is not None and hier < HAUS_ANTEIL_LEER and (bestes is None or neu["anteil"] > bestes["anteil"]):
+                bestes = neu
+    if bestes is None or bestes["anteil"] <= vorher:
+        return {"kamera": kamera, "box": box, "haus_im_bild": _haus_befund(vorher, vorher, bestellt)}
+
+    stufe = bestes["stufe"]
+    lo, hi = stufe["box"]
+    masse = tuple(hi[i] - lo[i] for i in range(3))
+    hfov, vfov = bildwinkel(brennweite, seitenverhaeltnis=verhaeltnis)
+    breite, hoehe = _fuellgrade(masse, bestes["azimut"], bestes["abstand"], hfov=hfov, vfov=vfov,
+                                tiefe_m=sichtbare_tiefe(masse, bestes["azimut"]),
+                                halbe_hoehe_m=masse[2] / 2.0)
+    befund = _haus_befund(bestes["anteil"], vorher, bestellt, bestes)
+    neu = dict(kamera, kuerzel=bestes["kuerzel"], azimut_grad=bestes["azimut"], auge=bestes["auge"],
+               blick_auf=bestes["blick_auf"], shift_mm=bestes["shift_mm"],
+               shift_y=blender_shift_y(bestes["shift_mm"]), shift_ueber_grenze=False,
+               neigung_grad=(0.0 if kamera["modus"] == MODUS_SHIFT else
+                             shift_aus_ziel(bestes["auge"], bestes["blick_auf"])["neigung_grad"]),
+               massgebend="haus_im_bild", durchlaeufe=0, vollstaendig=not bestes["ausschnitt"],
+               abstand_m=bestes["abstand"], fuellgrad=max(breite, hoehe), fuellgrad_breite=breite,
+               fuellgrad_hoehe=hoehe, ausschnitt=bestes["ausschnitt"], warnungen=(),
+               begruendung=befund["satz"], gelaende_z=bestes["grund"],
+               gebaeudehoehe_m=hi[2] - bestes["grund"])
+    return {"kamera": neu, "box": stufe["box"], "haus_im_bild": befund}
+
+
+#: Die Richtung, aus der ein Kürzel blickt, wie sie in einem Satz steht.
+VON_RICHTUNG = {
+    "n": "Norden", "e": "Osten", "s": "Süden", "w": "Westen",
+    "nNE": "Norden, leicht von Osten", "nNW": "Norden, leicht von Westen",
+    "eEN": "Osten, leicht von Norden", "eES": "Osten, leicht von Süden",
+    "sSE": "Süden, leicht von Osten", "sSW": "Süden, leicht von Westen",
+    "wWS": "Westen, leicht von Süden", "wWN": "Westen, leicht von Norden",
+}
+
+
+def _haus_befund(anteil: float, vorher: float, bestellt: str, wahl: dict | None = None) -> dict:
+    """Was die Visbox zum Standpunkt sagt: Zahlen und ein kurzer Satz, leer wenn nichts zu sagen ist."""
+    stufe = (wahl or {}).get("stufe") or {}
+    weg, luecke = stufe.get("weggelassen") or 0, stufe.get("luecke_m")
+    richtung = (wahl or {}).get("kuerzel") or bestellt
+    saetze = []
+    if richtung != bestellt:
+        saetze.append(f"Von {VON_RICHTUNG[bestellt]} steht etwas vor dem Haus, "
+                      f"darum zeigt das Bild es von {VON_RICHTUNG[richtung]}.")
+    if stufe.get("aehnliche"):
+        saetze.append("Im Modell stehen mehrere ähnlich grosse Häuser; das Bild richtet sich nach einem davon. "
+                      "Für ein anderes den Standpunkt von Hand setzen.")
+    elif weg:
+        saetze.append(f"{'Ein Teil des Modells liegt' if weg == 1 else f'{weg} Teile des Modells liegen'} "
+                      f"mindestens {luecke:.0f} m neben dem Haus. Der Bildausschnitt richtet sich nur nach dem "
+                      f"Haus.")
+    genuegt = anteil >= HAUS_ANTEIL_MINDESTENS
+    if anteil < HAUS_ANTEIL_LEER:
+        saetze.append("Vom Haus ist aus keiner Richtung etwas zu sehen. Nächster Schritt: einen Standpunkt "
+                      "von Hand setzen.")
+    elif not genuegt:
+        saetze.append(f"Das Haus füllt nur {anteil * 100:.0f} % des Bildes. Nächster Schritt: einen Standpunkt "
+                      f"näher am Haus setzen.")
+    elif (wahl or {}).get("ausschnitt"):
+        saetze.append("Das Haus steht so nah, dass es am Bildrand angeschnitten ist.")
+    return {"anteil": round(anteil, 4), "anteil_vorher": round(vorher, 4), "genuegt": genuegt,
+            "nachgestellt": wahl is not None, "ausschnitt": bool((wahl or {}).get("ausschnitt")),
+            "weggelassen": weg, "luecke_m": None if luecke is None else round(luecke, 1),
+            "richtung": richtung, "richtung_bestellt": bestellt, "satz": " ".join(saetze)}

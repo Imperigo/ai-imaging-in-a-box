@@ -197,6 +197,9 @@ def _argumente():
     ap.add_argument("--kamera-ausschnitt", action="store_true",
                     help="Lange, flache Bauwerke als Ausschnitt zeigen (Entscheid 75), auch "
                          "ohne --kamera-huellbox: wenn das Bauwerk die Szene ist.")
+    ap.add_argument("--haus-gross", action="store_true",
+                    help="Die Richtungskamera nachstellen, bis das Haus genug vom Bild füllt "
+                         "(A1588, kameras.haus_ins_bild). Wirkt nur mit --kamera.")
     ap.add_argument("--herzschlag-s", type=float, default=None,
                     help="Alle so viele Sekunden ein Lebenszeichen nach "
                          "<out>/herzschlag.txt schreiben. Ohne Angabe: keines. Siehe "
@@ -1103,6 +1106,9 @@ def _kamera_setzen(lo, hi, a=None, boden=None):
                 satz = _satz_ueber_dem_boden(kameras, satz, [list(lo), list(hi)], boden,
                                              augenhoehe, fest)
             k = satz["kameras"][0]
+            haus = _haus_ins_bild(kameras, k, (lo, hi), a) if getattr(a, "haus_gross", False) else None
+            if haus is not None:
+                k = haus["kamera"]
             # Hat die Sichtprüfung die Kamera herangezogen, gilt IHRE Brennweite, nicht
             # die bestellte: Sonst stünde die Kamera näher und das Haus über dem Bildrand.
             if (k.get("sicht") or {}).get("bewegt"):
@@ -1147,13 +1153,14 @@ def _kamera_setzen(lo, hi, a=None, boden=None):
                 "abstand_m": k["abstand_m"],
                 "abstand_fest_m": satz.get("abstand_fest_m"),
                 "seitenverhaeltnis": k["seitenverhaeltnis"],
-                "gelaende_z": satz["gelaende_z"],
+                "gelaende_z": k.get("gelaende_z", satz["gelaende_z"]),
                 # Woher der Nullpunkt kommt und wie hoch das Bauwerk ÜBER IHM ist.
                 # Beides braucht die Kompositionsprüfung diesseits der Prozessgrenze —
                 # ohne sie könnte sie nur raten, und eine ratende Prüfung urteilt zu mild.
                 "gelaende_bezug": satz["gelaende_bezug"],
-                "gebaeudehoehe_m": round(
+                "gebaeudehoehe_m": round(k["gebaeudehoehe_m"] if "gebaeudehoehe_m" in k else
                     satz["mitte"][2] + satz["masse_m"][2] / 2.0 - satz["gelaende_z"], 4),
+                **({"haus_im_bild": haus["haus_im_bild"]} if haus is not None else {}),
                 # DIE WARNUNGEN DES GANZEN SATZES DAZU (Ergebnis auf-20261022-341, d): Bis
                 # dahin standen hier nur die Warnungen je Kamera, und «GELAENDESTAND NICHT
                 # FESTSTELLBAR» — eine Warnung des Satzes — kam nirgends an.
@@ -1234,6 +1241,84 @@ def _kamera_setzen(lo, hi, a=None, boden=None):
                 "FEHLEN: 'aiimaging.kameras' ist von diesem Blender aus nicht erreichbar. "
                 "Die Kompositionspruefung kann nicht urteilen — geraten wird nicht.")
     return kam, mitte, spanne, herkunft
+
+
+#: So viele Strahlen je Bildbreite zählen, wie viel des Bildes das Haus füllt.
+HAUS_STRAHLEN = 64
+
+
+def _haus_ins_bild(kameras, kamera: dict, box, a) -> dict | None:
+    """Die Vorgabe-Kamera am Modell nachmessen und nachstellen (A1588).
+
+    Gerechnet wird in ``kameras.haus_ins_bild``. Von hier kommt nur, was die Szene braucht: die Teile des
+    Hauses, die Strahlen und die Höhe des Geländes. ``None``, wenn kein Haus erkannt ist.
+    """
+    import mathutils
+    from mathutils.bvhtree import BVHTree
+
+    maske = _maske_modul()
+    if maske is None:
+        return None
+    rollen, namen = _gelaende_rollen(maske), set(_bbox_bauwerk()[4]["gelaende_namen"])
+    # EIN Netz für alle Strahlen: `scene.ray_cast` fragt je Strahl jedes Objekt, und ein IFC hat Tausende.
+    ecken, flaechen, art, haus, umfeld = [], [], [], [], []
+    tiefe = bpy.context.evaluated_depsgraph_get()
+    for obj in [o for o in bpy.data.objects if o.type == "MESH" and not _ist_kontext(o)]:
+        # Nachbarn, Bäume und Bestand sind Teil des Bildes und nicht das Haus; dieselbe Regel wie in der
+        # Bauwerksmaske.
+        rolle = _rolle_von(obj)
+        was = ("boden" if obj.name in namen or rolle in rollen or maske.ist_gelaende(obj.name) else
+               "umfeld" if maske.ist_umfeld(obj.name) or maske.ist_bestand(obj.name) or rolle == "existing"
+               or _ist_umfeld_objekt(obj) else "haus")
+        netz, ab = obj.evaluated_get(tiefe).to_mesh(), len(ecken)
+        punkte = [obj.matrix_world @ v.co for v in netz.vertices]
+        if punkte and was != "boden":
+            (haus if was == "haus" else umfeld).append(
+                ([min(p[i] for p in punkte) for i in range(3)], [max(p[i] for p in punkte) for i in range(3)]))
+        ecken += punkte
+        flaechen += [[ab + i for i in f.vertices] for f in netz.polygons]
+        art += [was] * len(netz.polygons)
+        obj.evaluated_get(tiefe).to_mesh_clear()
+    if not haus or not flaechen:
+        return None
+    baum = BVHTree.FromPolygons(ecken, flaechen)
+
+    halbe_b = kameras.SENSOR_BREITE_MM / 2.0 / float(kamera["brennweite_mm"])
+    halbe_h = halbe_b / float(kamera["seitenverhaeltnis"])
+    zeilen = max(1, round(HAUS_STRAHLEN / float(kamera["seitenverhaeltnis"])))
+
+    def messen(auge, blick_auf, shift_mm) -> float:
+        start = mathutils.Vector(auge)
+        vor = (mathutils.Vector(blick_auf) - start).normalized()
+        rechts = vor.cross(mathutils.Vector((0.0, 0.0, 1.0))).normalized()
+        hoch, versatz, n = rechts.cross(vor), float(shift_mm) / float(kamera["brennweite_mm"]), 0
+        for z in range(zeilen):
+            v = (2.0 * (z + 0.5) / zeilen - 1.0) * halbe_h + versatz
+            for s in range(HAUS_STRAHLEN):
+                u = (2.0 * (s + 0.5) / HAUS_STRAHLEN - 1.0) * halbe_b
+                treffer = baum.ray_cast(start, vor + rechts * u + hoch * v)[2]
+                n += treffer is not None and art[treffer] == "haus"
+        return n / (zeilen * HAUS_STRAHLEN)
+
+    def boden(x, y):
+        start, ab = mathutils.Vector((x, y, 1e5)), mathutils.Vector((0.0, 0.0, -1.0))
+        for _ in range(50 if "boden" in art else 0):             # ein Dach darüber ist nicht der Boden
+            ort, _n, treffer, _a = baum.ray_cast(start, ab)
+            if treffer is None:
+                return None
+            if art[treffer] == "boden":
+                return ort.z
+            start = ort + ab * 1e-3
+        return None
+
+    gruppen = kameras.hausgruppen(haus)
+    if umfeld:
+        gruppen = [{"box": [[f(b[k][i] for b in haus) for i in range(3)] for k, f in ((0, min), (1, max))],
+                    "luecke_m": None, "weggelassen": 0, "aehnliche": 0}, *gruppen]
+    return kameras.haus_ins_bild(
+        kamera, [list(box[0]), list(box[1])], messen, gruppen=gruppen, boden=boden,
+        gelaende_z=getattr(a, "gelaende_z", None), bias_grad=_vorgabe(a, "bias", kameras.BIAS_GRAD),
+        augenhoehe_m=_vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M))
 
 
 def _sichtweite_setzen(herkunft: dict) -> dict:

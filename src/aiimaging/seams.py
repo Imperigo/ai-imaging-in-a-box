@@ -1861,7 +1861,7 @@ def _multipass_argumente(glb_path, out_dir, *, drehen: bool, aufloesung: int, sa
                          herzschlag_takt_s=None, kamera_huellbox=None,
                          sonne=None, deckungsgrad=None, augenhoehe=None,
                          bias_grad=None, kontext_ply=None,
-                         kontext_matrix=None, kamera_ausschnitt: bool = False,
+                         kontext_matrix=None, kamera_ausschnitt: bool = False, haus_gross: bool = False,
                          umgebung_hdr=None, umgebung_staerke=None,
                          umgebung_drehung=None, umgebung_weiss=None,
                          umgebung_belichtung=None, umgebung_toenung=None,
@@ -1971,6 +1971,8 @@ def _multipass_argumente(glb_path, out_dir, *, drehen: bool, aufloesung: int, sa
     # Bauwerksbox, weil das Bauwerk die Szene IST — der Ausschnitt hing aber an ihr.
     if kamera_ausschnitt:
         argumente += ["--kamera-ausschnitt"]
+    if haus_gross:
+        argumente += ["--haus-gross"]
     # Der Sonnenstand der Bestellung. Nur, was WIRKLICH bestellt wurde, wird
     # weitergereicht: Ein mitgeschickter Vorgabewert waere im Bericht des Runners von
     # einer Bestellung nicht mehr zu unterscheiden, und genau diesen Unterschied traegt
@@ -2070,7 +2072,7 @@ def glb_zu_multipass(glb_path, out_dir, *, up_axis, aufloesung: int = 512,
                      herzschlag_takt_s: float | None = HERZSCHLAG_TAKT_S,
                      kamera_huellbox=None, sonne=None,
                      deckungsgrad=None, augenhoehe=None, bias_grad=None,
-                     kontext_ply=None, kontext_matrix=None, kamera_ausschnitt: bool = False,
+                     kontext_ply=None, kontext_matrix=None, kamera_ausschnitt: bool = False, haus_gross: bool = False,
                      umgebung_hdr=None, umgebung_staerke=None,
                          umgebung_drehung=None, umgebung_weiss=None,
                          umgebung_belichtung=None, umgebung_toenung=None,
@@ -2333,7 +2335,7 @@ def glb_zu_multipass(glb_path, out_dir, *, up_axis, aufloesung: int = 512,
                               deckungsgrad=deckungsgrad, augenhoehe=augenhoehe,
                               bias_grad=bias_grad, kontext_ply=kontext_ply,
                               kontext_matrix=kontext_matrix,
-                              kamera_ausschnitt=kamera_ausschnitt,
+                              kamera_ausschnitt=kamera_ausschnitt, haus_gross=haus_gross,
                               umgebung_hdr=umgebung_hdr, umgebung_staerke=umgebung_staerke,
                               umgebung_drehung=umgebung_drehung,
                               umgebung_weiss=umgebung_weiss,
@@ -2560,7 +2562,7 @@ def baue_kommando_multipass(glb_path, out_dir, *, up_axis, aufloesung: int = 512
                             kamera_huellbox=None,
                             sonne=None, deckungsgrad=None, augenhoehe=None,
                             bias_grad=None, kontext_ply=None,
-                            kontext_matrix=None, kamera_ausschnitt: bool = False,
+                            kontext_matrix=None, kamera_ausschnitt: bool = False, haus_gross: bool = False,
                          umgebung_hdr=None, umgebung_staerke=None,
                          umgebung_drehung=None, umgebung_weiss=None,
                          umgebung_belichtung=None, umgebung_toenung=None,
@@ -2592,7 +2594,7 @@ def baue_kommando_multipass(glb_path, out_dir, *, up_axis, aufloesung: int = 512
                               deckungsgrad=deckungsgrad, augenhoehe=augenhoehe,
                               bias_grad=bias_grad, kontext_ply=kontext_ply,
                               kontext_matrix=kontext_matrix,
-                              kamera_ausschnitt=kamera_ausschnitt,
+                              kamera_ausschnitt=kamera_ausschnitt, haus_gross=haus_gross,
                               umgebung_hdr=umgebung_hdr, umgebung_staerke=umgebung_staerke,
                               umgebung_drehung=umgebung_drehung,
                               umgebung_weiss=umgebung_weiss,
