@@ -479,22 +479,33 @@ def test_ursprung_ohne_schalter_bleibt_draussen(tmp_path):
 
 
 @_ohne_venv
-def test_grosse_zahlen_in_den_formen_geben_keine_kopie(tmp_path):
-    """Stecken die grossen Zahlen in den Formen (Platzierungen klein), wandern sie beim Verschieben
-    nicht mit und verrieten den Ort: keine Kopie, und ein Satz ohne Zahl aus der Datei (A1526)."""
+def test_grosse_zahlen_in_den_formen_wandern_mit(tmp_path):
+    """Stecken die grossen Zahlen in den Formen (Platzierungen klein), wandern die Formen selbst: Jede Ecke steht
+    um denselben Betrag daneben, und die Kopie nennt den Ort nicht mehr (A1564, vorher keine Kopie)."""
     from aiimaging import seams
     ein = _erzeuge(tmp_path / "ein.ifc")
     ein.write_text(ein.read_text(encoding="utf-8").replace(
         "IFCCARTESIANPOINT((0.,0.))", "IFCCARTESIANPOINT((2600000.,1200000.))"),
         encoding="utf-8")
-    with pytest.raises(seams.SeamError, match="Landeskoordinaten.*Darum wurde keine Kopie geschrieben") as f:
-        seams.ifc_neutralisieren(ein, tmp_path / "aus.ifc")
-    assert "2600" not in str(f.value) and not (tmp_path / "aus.ifc").exists()
+    bericht = seams.ifc_neutralisieren(ein, tmp_path / "aus.ifc")
+    assert bericht["ursprung"]["verschoben"] is True and bericht["ursprung"]["rest_landeskoordinaten"] is False
+    lesen = ("import json, sys, ifcopenshell, ifcopenshell.geom as g\ns = g.settings(); s.set('use-world-coords', True); o = []\n"
+             "for d in sys.argv[1:]:\n    m = ifcopenshell.open(d); t = {}\n    for e in m.by_type('IfcProduct'):\n"
+             "        if e.Representation:\n            f = g.create_shape(s, e); t[e.GlobalId] = list(f.geometry.verts)\n    o.append(t)\n"
+             "print(json.dumps([list(t.values()) for t in o]))")
+    vorher, nachher = json.loads(subprocess.run([seams.finde_ifc_python(), "-c", lesen, str(ein), str(tmp_path / "aus.ifc")],
+                                                capture_output=True, text=True, check=True).stdout)
+    assert len(vorher) == len(nachher) > 0 and [len(v) for v in vorher] == [len(n) for n in nachher]
+    for achse in range(3):
+        weg = [a - b for v, n in zip(vorher, nachher, strict=True) for a, b in zip(v[achse::3], n[achse::3], strict=True)]
+        assert max(weg) - min(weg) < 0.002 and (achse == 2 or min(weg) > 1_000_000)
+    pruefer = Path(seams.__file__).parent / "runners" / "ort_pruefen.py"
+    assert subprocess.run([sys.executable, "-I", "-S", str(pruefer), str(tmp_path / "aus.ifc")], check=False).returncode == 0
     # Ausdrücklich ohne Ursprung verlangt entsteht sie, und der Bericht sagt, dass sie nicht anonym ist.
-    bericht = seams.ifc_neutralisieren(ein, tmp_path / "aus.ifc", ursprung=False)
+    bericht = seams.ifc_neutralisieren(ein, tmp_path / "ohne.ifc", ursprung=False)
     assert bericht["ursprung"]["rest_landeskoordinaten"] is True
     assert any("NICHT anonym" in w for w in bericht["warnungen"])
-    assert (tmp_path / "aus.ifc").exists()
+    assert (tmp_path / "ohne.ifc").exists()
 
 
 @_ohne_venv

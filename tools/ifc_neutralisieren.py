@@ -12,7 +12,8 @@ bleibt, wo sie ist.
 
 ``--ursprung`` ist **Vorgabe**: Liegt das Modell in Landeskoordinaten, wird es als Ganzes an
 einen lokalen Ursprung geschoben (Versatz auf 100 m gerundet, nie im Bericht), gleich ob die Zahlen am
-Grundstück, am Gebäude, am Geschoss oder am einzelnen Bauteil stehen. Ohne das
+Grundstück, am Gebäude, am Geschoss, am einzelnen Bauteil oder in der Form stehen. Formen, die sich nicht
+verschieben lassen, etwa Rohre, nennt der Satz mit Klasse und Zahl; dann gibt es keine Kopie. Ohne das
 verriete die Geometrie den Ort, und glb, Blender und die Auto-Kameras rechneten weit
 draussen. ``--ohne-ursprung`` lässt die Lage, wie sie ist: Diese Kopie ist **nicht anonym**, und die Ausgabe sagt es.
 
