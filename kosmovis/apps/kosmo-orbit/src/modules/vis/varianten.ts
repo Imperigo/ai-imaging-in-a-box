@@ -1,11 +1,14 @@
+import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import {
   BESTELLFORMAT_VORGABE,
   evaluiereGraph,
+  exportGlb,
   findeVariantenKnotenIn,
   gewaehlteAchsen,
   graphMitStimmung,
   KAMERA_RICHTUNGEN,
+  KosmoDoc,
   richtungenAusWahl,
   richtungenDerVariante,
   setzeVariantenStandLeser,
@@ -17,7 +20,6 @@ import {
   verfuegbareStandpunkte,
   verfuegbareStimmungen,
   type JournalEntry,
-  type KosmoDoc,
   type VariantenAchsen,
   type VariantenEntwurf,
   type VariantenStandpunkt,
@@ -30,7 +32,10 @@ import { entwuerfeOhneBestand, OHNE_BESTAND_MELDUNG_MS, ohneBestandSatz } from '
 import {
   abbrechenJob,
   bescheideBridgeCatch,
+  formularZusatz,
   freigebenJob,
+  grundlageStandFuerKnoten,
+  kombiniertePrompt,
   mappeJobStatus,
   renderBedienungAusParams,
   sendeGraphRenderAuftrag,
@@ -38,7 +43,10 @@ import {
   zeitText,
   zeitschaetzungSekunden,
 } from './vis-jobs';
-import { useVisRuntime, type NodeLauf } from './vis-runtime';
+import { memoKey, useVisRuntime, type NodeLauf } from './vis-runtime';
+import { modellStand } from './grundlage';
+import { abonniereModellLaden, modellLadenWirt, modellLadeStand } from './modell-laden';
+import { abonniereSkizzen, aktualisiereSkizzen, skizzenStand, waehleSkizze } from './skizze-quelle';
 import { ergebnisFelder, type GeholterAuftrag } from './letzter-lauf';
 import { heimStandpunkte } from './heim-standpunkte';
 import { kameraQaZeilen, qaUrteil, type LizenzAngabe, type QaUrteil } from './varianten-diff';
@@ -294,6 +302,8 @@ export interface VariantenGruppe {
   standpunkte: string[];
   /** Ging nicht hinaus (der Weg meldete schon warum). */
   nichtGesendet?: true;
+  /** A1639: wofür die Bilder gerechnet sind. Fehlt bei einer Bestellung von vorher. */
+  stand?: GruppenStand;
 }
 
 export interface VariantenBestellung {
@@ -362,6 +372,7 @@ export function letzteBestellungAmKnoten(params: Record<string, unknown> | undef
         entwurf: g.entwurf,
         standpunkte: g.standpunkte.filter((x): x is string => typeof x === 'string'),
         ...(g.nichtGesendet ? { nichtGesendet: true as const } : {}),
+        ...(istGruppenStand(g.stand) ? { stand: g.stand } : {}),
         ...(typeof g.jobId === 'string' && AUFTRAGS_KENNUNG.test(g.jobId) ? { jobId: g.jobId } : {}),
       })),
     };
@@ -384,8 +395,9 @@ export function merkeVariantenLauf(laufId: string, jobId: string): boolean {
     if (!knoten || knoten.typ !== VARIANTEN_TYP) return false;
     const alt = letzteBestellungAmKnoten(knoten.params);
     const gleicheBestellung = alt !== null && alt.nr === b.nr;
-    const jobIdVon = (g: VariantenGruppe): string | undefined =>
-      g.laufId === laufId ? jobId : gleicheBestellung ? alt.gruppen.find((a) => a.laufId === g.laufId)?.jobId : undefined;
+    // A1639: Rückgängig gibt die Nummer wieder frei. Ein Auftrag von vorher zählt darum nur mit demselben Stand.
+    const gemerkt = (g: VariantenGruppe) => alt?.gruppen.find((a) => a.laufId === g.laufId && JSON.stringify(a.stand) === JSON.stringify(g.stand));
+    const jobIdVon = (g: VariantenGruppe): string | undefined => (g.laufId === laufId ? jobId : gleicheBestellung ? gemerkt(g)?.jobId : undefined);
     const text = JSON.stringify({
       nr: b.nr,
       zeilen: b.zeilen,
@@ -493,7 +505,9 @@ export function sendeVarianten(graphId: string, nodeId: string, wunsch?: { richt
     for (const stimmung of a.achsen.stimmungen) {
       const laufId = variantenLaufId(nodeId, stimmung, entwurf.id);
       const bestellt = a.richtungen ? [...a.heim!] : a.heim ? (a.heim[0] === SKIZZE_STANDPUNKT ? [SKIZZE_STANDPUNKT] : []) : [...a.achsen.standpunkte];
-      const gruppe: VariantenGruppe = { laufId, stimmung, entwurf: entwurf.id, standpunkte: bestellt };
+      const art = a.heim ? 'auto' : 'hand';
+      const jetzt = staendeJeBild(doc, graph, a.render.id, { stimmung, entwurf: entwurf.id, art }, a.zeilen);
+      const gruppe: VariantenGruppe = { laufId, stimmung, entwurf: entwurf.id, standpunkte: bestellt, ...(jetzt ? { stand: { v: STAND_FASSUNG, art, ...jetzt } } : {}) };
       if (abbruch) {
         gruppen.push({ ...gruppe, nichtGesendet: true });
         continue;
@@ -535,6 +549,7 @@ export function sendeVarianten(graphId: string, nodeId: string, wunsch?: { richt
     anzahl: a.anzahl,
   };
   useVariantenBestellung.getState().setze(bestellung);
+  void trageSkizzeNach(bestellung, a.render.id);
   return bestellung;
 }
 
@@ -658,6 +673,178 @@ export async function alleAbbrechen(nodeId: string): Promise<number> {
   return ergebnisse.filter(Boolean).length;
 }
 
+/* ───────────────────── Der Stand der Bilder (A1639) ───────────────────── */
+
+/**
+ * A1639: Ein Bild aus diesem Knoten gilt, solange dieselbe Bestellung heute dasselbe rechnen würde. Beim Senden
+ * steht darum je Bild ein Abdruck an der Bestellung und geht mit ihr an den Knoten. Verglichen wird, was auch der
+ * Render-Knoten vergleicht (`memoKey` mit der Hochachse, `grundlageStandFuerKnoten`), dazu das Modell; je Bild nur
+ * mit seiner Kamera und seiner Stimmung, damit eine andere Wahl daneben kein Bild alt macht.
+ */
+export interface GruppenStand {
+  /** Fassung der Rechnung. Ein Abdruck einer anderen Fassung ist nicht vergleichbar: «Stand unbekannt». */
+  v: number;
+  /** Woher die Kameras kamen: Richtungen der Auto-Kamera oder Standpunkte des Modells. */
+  art: 'auto' | 'hand';
+  /** Standpunkt → Abdruck. */
+  je: Record<string, string>;
+  /** Die Skizze, die das Bild führt; leer ohne, `null`, solange sie nicht feststeht. */
+  skizze: string | null;
+}
+const STAND_FASSUNG = 1;
+
+export type BildStand = 'gilt' | 'veraltet' | 'unbekannt';
+
+/** Dieselben Worte wie am Render-Knoten (`RENDER_VERALTET_SATZ`). */
+export const VARIANTE_STAND_SATZ: Record<Exclude<BildStand, 'gilt'>, string> = {
+  veraltet: 'veraltet — die Eingaben haben sich seit diesem Bild geändert',
+  unbekannt: 'Stand unbekannt — es lässt sich nicht sagen, ob das Bild noch zum heutigen Modell passt',
+};
+
+function istGruppenStand(w: unknown): w is GruppenStand {
+  const s = w as Partial<GruppenStand> | null | undefined;
+  return !!s && typeof s.v === 'number' && (s.art === 'auto' || s.art === 'hand') && (s.skizze === null || typeof s.skizze === 'string') && !!s.je && typeof s.je === 'object';
+}
+
+/** 64 bit als Hex. Jedes Wort wird über alle Stellen gemischt: Nur Vorzeichen zu tauschen (ein gespiegeltes
+ *  Haus) höbe sich ohne das zweite `^=` auf. Kein Sicherheitsziel. */
+function abdruck(bytes: Uint8Array): string {
+  const woerter = new Uint32Array(Math.ceil(bytes.byteLength / 4));
+  new Uint8Array(woerter.buffer).set(bytes);
+  const lauf = (h: number, faktor: number): string => {
+    for (const w of woerter) {
+      h = Math.imul(h ^ w, faktor);
+      h ^= h >>> 15;
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  };
+  return `${lauf(0x811c9dc5, 0x5bd1e995)}${lauf(0x9e3779b9, 0x01000193)}`;
+}
+
+/** Zuletzt gemessen (100 MB: 0,5 s). Der Wirt setzt nach jedem neuen Modell den Ladezustand; ein Laden, das noch
+ *  läuft oder scheiterte, lässt das Modell von vorher stehen. */
+let gemessen: { doc: KosmoDoc; stand: string | null } | null = null;
+abonniereModellLaden(() => {
+  const { stand } = modellLadeStand().zustand;
+  if (stand !== 'laeuft' && stand !== 'fehler') gemessen = null;
+});
+
+/**
+ * Der Stand des Modells, der das Neuladen übersteht. In KosmoOrbit steht das Modell im Dokument. Legt ein Wirt es
+ * (Visbox), steht dort nur seine Hüllbox mit jedes Mal neuen Kennungen, darum zählt die Datei selbst. `null`: Es
+ * liegt gerade keines da.
+ */
+function modellAbdruck(doc: KosmoDoc): string | null {
+  if (!modellLadenWirt()) return modellStand(doc);
+  if (gemessen?.doc === doc) return gemessen.stand;
+  let stand: string | null = null;
+  try {
+    stand = abdruck(new Uint8Array(exportGlb(doc, doc.settings.projectName)));
+  } catch {
+    // Kein Modell bereit.
+  }
+  gemessen = { doc, stand };
+  return stand;
+}
+
+/** Ein Dokument ohne Modell: `grundlageStandFuerKnoten` rechnet damit nur die Eingaben. */
+const OHNE_MODELL = new KosmoDoc();
+
+/**
+ * Je Standpunkt der Abdruck dessen, was jetzt gerechnet würde. Einer, den es nicht mehr gibt, fehlt darin. `null`:
+ * Es lässt sich nicht sagen (kein Modell, kein Render-Knoten).
+ */
+function staendeJeBild(
+  doc: KosmoDoc,
+  graph: VisGraph,
+  renderId: string,
+  g: { stimmung: string; entwurf: string; art: GruppenStand['art'] },
+  standpunkte: readonly string[],
+): Pick<GruppenStand, 'je' | 'skizze'> | null {
+  const modell = modellAbdruck(doc);
+  const mit = graphMitStimmung(graph, renderId, g.stimmung);
+  const roh = evaluiereGraph(doc, mit.graph).renderAuftraege.get(renderId);
+  if (modell === null || !roh) return null;
+  const entwurf = verfuegbareEntwuerfe(doc).find((e) => e.id === g.entwurf);
+  if (!entwurf) return { je: {}, skizze: '' };
+  const params = graph.nodes.find((n) => n.id === renderId)?.params ?? {};
+  const vorsatz = mit.ohneStimmungsKnoten ? `${VIS_STIMMUNGEN[g.stimmung]?.prompt ?? g.stimmung}|` : '';
+  const auftrag = { ...roh, prompt: vorsatz + kombiniertePrompt(roh.prompt, formularZusatz(params)) };
+  // Mit Standpunkten des Modells gehen die Richtungen der Auto-Kamera nicht hinaus.
+  const { kamerasAuto, ...ohneAuto } = roh;
+  const eigene = g.art === 'hand' ? verfuegbareStandpunkte(doc, graph, renderId) : [];
+  const richtungen = richtungsNamen();
+  const je: Record<string, string> = {};
+  for (const s of standpunkte) {
+    let kameras: Partial<Pick<typeof roh, 'kameras' | 'kamerasAuto'>>;
+    if (g.art === 'hand') {
+      const kamera = eigene.find((x) => x.name === s)?.kamera;
+      if (!kamera) continue;
+      kameras = { kameras: [{ ...kamera, begruendung: '' }] };
+    } else {
+      const kuerzel = richtungen.find((r) => r.name === s)?.kuerzel;
+      kameras = { ...(kuerzel ? { kamerasAuto: { ...(kamerasAuto ?? {}), richtungen: [kuerzel] } } : {}) };
+    }
+    const eingaben = grundlageStandFuerKnoten(OHNE_MODELL, { ...ohneAuto, ...kameras }, params);
+    je[s] = abdruck(new TextEncoder().encode(JSON.stringify([modell, eingaben, memoKey(auftrag), entwurf.kombination?.ebenen ?? null])));
+  }
+  return { je, skizze: skizzeJetzt(roh.skizze) };
+}
+
+/** Welche Skizze jetzt gölte, mit Zeit und Bemerkung; leer ohne Skizze, `null`, solange die Liste nicht gelesen ist. */
+function skizzeJetzt(skizze: { wahl: string } | undefined): string | null {
+  const { quelle, liste } = skizzenStand();
+  if (!skizze || !quelle) return '';
+  if (!liste) return null;
+  const s = waehleSkizze(liste, skizze.wahl);
+  return JSON.stringify(s && [s.name, s.erzeugt ?? null, s.bemerkung ?? null]);
+}
+
+/**
+ * Das Senden liest die Skizzen neu und nimmt die neueste (`skizzeZurBestellung`). Erst danach steht fest, welche das
+ * Bild führt; dasselbe Lesen wird abgewartet und die Skizze an der Bestellung nachgetragen.
+ */
+async function trageSkizzeNach(b: VariantenBestellung, renderId: string): Promise<void> {
+  const { doc } = useProject.getState();
+  const graph = doc.get<VisGraph>(b.graphId);
+  const wahl = graph && evaluiereGraph(doc, graph).renderAuftraege.get(renderId)?.skizze;
+  if (!wahl || !skizzenStand().quelle) return;
+  await aktualisiereSkizzen();
+  const skizze = skizzenStand().fehler ? null : skizzeJetzt(wahl);
+  if (useVariantenBestellung.getState().bestellungen[b.nodeId] !== b) return;
+  useVariantenBestellung.getState().setze({ ...b, gruppen: b.gruppen.map((g) => (g.stand ? { ...g, stand: { ...g.stand, skizze } } : g)) });
+}
+
+/** Was die Bilder einer Gruppe heute sind. */
+function bildStaende(b: VariantenBestellung, g: VariantenGruppe): (standpunkt: string) => BildStand {
+  const { doc } = useProject.getState();
+  const graph = doc.get<VisGraph>(b.graphId);
+  const render = graph && variantenRenderKnoten(graph, b.nodeId);
+  const stand = g.stand;
+  const heute = stand?.v === STAND_FASSUNG && graph && render ? staendeJeBild(doc, graph, render.id, { ...g, art: stand.art }, b.zeilen) : null;
+  if (!stand || !heute) return () => 'unbekannt';
+  return (s) => {
+    if (stand.je[s] === undefined) return 'unbekannt';
+    if (stand.je[s] !== heute.je[s]) return 'veraltet';
+    if (stand.skizze === null || heute.skizze === null) return 'unbekannt';
+    return stand.skizze === heute.skizze ? 'gilt' : 'veraltet';
+  };
+}
+
+/** Zeichnet neu, wenn sich ändert, woran ein Bild veraltet: Dokument, Modell, Hochachse, Skizzen. */
+export function useBildStand(): void {
+  useProject((s) => s.revision);
+  useSyncExternalStore(abonniereModellLaden, modellLadeStand, modellLadeStand);
+  useSyncExternalStore(abonniereSkizzen, skizzenStand, skizzenStand);
+}
+
+/** «, 2 veraltet, 1 mit unbekanntem Stand» oder nichts. */
+export function standZusatz(zellen: readonly VariantenZelle[]): string {
+  const zahl = (s: BildStand) => zellen.filter((z) => z.stand === s).length;
+  const [alt, offen] = [zahl('veraltet'), zahl('unbekannt')];
+  return `${alt ? `, ${alt} veraltet` : ''}${offen ? `, ${offen} mit unbekanntem Stand` : ''}`;
+}
+
 /* ─────────────────────────────── Raster ─────────────────────────────── */
 
 export type ZellenZustand = 'nicht-gesendet' | 'wartet' | 'rechnet' | 'fertig' | 'fehlgeschlagen';
@@ -672,6 +859,8 @@ export interface VariantenZelle {
   jobId?: string;
   bild?: string;
   urteil?: QaUrteil;
+  /** A1639: nur an einem fertigen Bild. */
+  stand?: BildStand;
   /** Blatt 36: was das Ergebnis meldet — «Vorschau» und «Lizenz offen» stehen am Daumen wie am Render-Bild. */
   guete?: Guete;
   /** Wie dieses Bild entstand (Standpunkt-Angabe aus `NodeLauf.modus`) — «Ohne Grundlagenbild» am Daumen. */
@@ -742,6 +931,7 @@ export function variantenZellen(b: VariantenBestellung, laeufe: Record<string, N
     // Ohne Kameraliste (`cameras: 'auto'`) gilt die Reihenfolge der Zeilen — die Richtungen des Knotens «Kamera».
     const bilder = bilderJeStandpunkt(lauf, g.standpunkte.length > 0 ? g.standpunkte : b.zeilen, heim);
     const qaZeilen = kameraQaZeilen(lauf?.qaJeKamera);
+    const standVon = lauf?.status === 'fertig' ? bildStaende(b, g) : undefined;
     for (const standpunkt of b.zeilen) {
       const basis = { standpunkt, stimmung: g.stimmung, entwurf: g.entwurf };
       if (g.nichtGesendet || !lauf) {
@@ -766,6 +956,7 @@ export function variantenZellen(b: VariantenBestellung, laeufe: Record<string, N
           satz: 'fertig',
           bild,
           urteil,
+          ...(standVon ? { stand: standVon(standpunkt) } : {}),
           ...(lauf.guete ? { guete: lauf.guete } : {}),
           ...(lauf.freiesBild === true ? { freiesBild: true } : {}),
           ...modusDerZelle(lauf, standpunkt, heim),
@@ -874,7 +1065,7 @@ export function variantenStandText(graphId: string, nodeId: string): string {
   const zaehle = (z: ZellenZustand) => zellen.filter((c) => c.zustand === z).length;
   const entwurfName = (id: string) => b.entwuerfe.find((e) => e.id === id)?.name ?? id;
   const kopf =
-    `Varianten-Knoten «${nodeId}», Bestellung ${b.nr}: ${mitZahl(zellen.length, 'Bild', 'Bilder')} — ${zaehle('fertig')} fertig, ` +
+    `Varianten-Knoten «${nodeId}», Bestellung ${b.nr}: ${mitZahl(zellen.length, 'Bild', 'Bilder')} — ${zaehle('fertig')} fertig${standZusatz(zellen)}, ` +
     `${mitZahl(zaehle('wartet'), 'wartet', 'warten')} auf Freigabe, ${mitZahl(zaehle('rechnet'), 'rechnet', 'rechnen')}, ` +
     `${zaehle('fehlgeschlagen')} fehlgeschlagen` +
     `${zaehle('nicht-gesendet') ? `, ${zaehle('nicht-gesendet')} nicht gesendet` : ''}. ${b.gruppen.length === 1 ? 'Auftrag' : 'Aufträge'}: ` +
@@ -883,11 +1074,12 @@ export function variantenStandText(graphId: string, nodeId: string): string {
   const zeilen = zellen.map(
     (c) =>
       `«${c.standpunkt}» · ${VIS_STIMMUNGEN[c.stimmung]?.label ?? c.stimmung} · ${entwurfName(c.entwurf)}: ${c.satz}` +
-      `${c.bild ? `, Bild ${c.bild}` : ''}${c.urteil ? `, ${URTEIL_WORT[c.urteil]}` : ''}`,
+      `${c.bild ? `, Bild ${c.bild}` : ''}${c.urteil ? `, ${URTEIL_WORT[c.urteil]}` : ''}` +
+      `${c.stand && c.stand !== 'gilt' ? `, ${VARIANTE_STAND_SATZ[c.stand]}` : ''}`,
   );
   const wahl = gewaehlteZelle(node?.params, b, zellen);
   const gewaehlt = wahl
-    ? [`Gewählt: «${wahl.standpunkt}» · ${VIS_STIMMUNGEN[wahl.stimmung]?.label ?? wahl.stimmung} · ${entwurfName(wahl.entwurf)}${wahl.bild ? `, Bild ${wahl.bild}` : ''}.`]
+    ? [`Gewählt: «${wahl.standpunkt}» · ${VIS_STIMMUNGEN[wahl.stimmung]?.label ?? wahl.stimmung} · ${entwurfName(wahl.entwurf)}${wahl.bild ? `, Bild ${wahl.bild}` : ''}.${wahl.stand && wahl.stand !== 'gilt' ? ` Dieses Bild: ${VARIANTE_STAND_SATZ[wahl.stand]}.` : ''}`]
     : [];
   return [kopf, ...gewaehlt, ...zeilen].join('\n');
 }
