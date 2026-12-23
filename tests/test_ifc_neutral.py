@@ -479,23 +479,22 @@ def test_ursprung_ohne_schalter_bleibt_draussen(tmp_path):
 
 
 @_ohne_venv
-def test_ursprung_bei_grossen_zahlen_in_den_formen(tmp_path):
-    """Stecken die grossen Zahlen in den Formen (Platzierungen klein), wird über die
-    Geometrie gemessen und an der Platzierung verschoben — das Bild liegt lokal, die Datei
-    trägt die Zahlen aber weiter, und der Bericht sagt das."""
+def test_grosse_zahlen_in_den_formen_geben_keine_kopie(tmp_path):
+    """Stecken die grossen Zahlen in den Formen (Platzierungen klein), wandern sie beim Verschieben
+    nicht mit und verrieten den Ort: keine Kopie, und ein Satz ohne Zahl aus der Datei (A1526)."""
     from aiimaging import seams
     ein = _erzeuge(tmp_path / "ein.ifc")
     ein.write_text(ein.read_text(encoding="utf-8").replace(
         "IFCCARTESIANPOINT((0.,0.))", "IFCCARTESIANPOINT((2600000.,1200000.))"),
         encoding="utf-8")
-    bericht = seams.ifc_neutralisieren(ein, tmp_path / "aus.ifc")
-    lage = bericht["ursprung"]
-    assert lage["verschoben"] is True and lage["weg"] == "geometrie"
-    assert lage["rest_landeskoordinaten"] is True
-    assert any("verrät die Lage aber weiterhin" in w for w in bericht["warnungen"])
-    nach = _glb_bbox(tmp_path, tmp_path / "aus.ifc", "aus.glb")
-    (x0, y0, _), (x1, y1, _) = nach["bbox"]
-    assert max(abs(x0), abs(x1), abs(y0), abs(y1)) < 100.0
+    with pytest.raises(seams.SeamError, match="Landeskoordinaten.*Darum wurde keine Kopie geschrieben") as f:
+        seams.ifc_neutralisieren(ein, tmp_path / "aus.ifc")
+    assert "2600" not in str(f.value) and not (tmp_path / "aus.ifc").exists()
+    # Ausdrücklich ohne Ursprung verlangt entsteht sie, und der Bericht sagt, dass sie nicht anonym ist.
+    bericht = seams.ifc_neutralisieren(ein, tmp_path / "aus.ifc", ursprung=False)
+    assert bericht["ursprung"]["rest_landeskoordinaten"] is True
+    assert any("NICHT anonym" in w for w in bericht["warnungen"])
+    assert (tmp_path / "aus.ifc").exists()
 
 
 @_ohne_venv
