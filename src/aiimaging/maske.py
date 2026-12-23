@@ -98,9 +98,10 @@ from aiimaging.bildlesen import lies_png_farben
 #: Das ist keine Vereinbarung, sondern eine Ableitung aus dem Runner. Für den
 #: Material-ID-Durchgang setzt er die Welt auf ``(0, 0, 0)`` mit Stärke 0 — ein Strahl,
 #: der nichts trifft, bringt exakt Schwarz zurück. Die Kennfarben können Schwarz
-#: dagegen gar nicht treffen: Sie entstehen aus ``hsv_to_rgb(h, 0.85, 1.00)``, haben also
-#: immer einen Kanal auf 255 und keinen unter 38. Deshalb ist der Vergleich hier exakt
-#: und braucht keine Schwelle.
+#: dagegen gar nicht treffen: Die ersten rund 1300 entstehen aus ``hsv_to_rgb(h, 0.85, 1.00)``
+#: und haben keinen Kanal unter 38; danach gilt die zweite Farbfolge aus ``material_id``, dort
+#: liegt jeder Kanal zwischen 48 und 244. Deshalb ist der Vergleich hier exakt und braucht
+#: keine Schwelle.
 HINTERGRUND_FARBE: tuple[int, int, int] = (0, 0, 0)
 
 #: **Die Geländeregel.** Namensmuster, die einen Material- oder Objektnamen als *Gelände*
@@ -623,9 +624,10 @@ def _farbe_aus_eintrag(eintrag, stelle: int) -> tuple[int, int, int]:
 def tabelle_aus_report(report) -> list[dict]:
     """``material_id_tabelle`` aus einem Blender-Report holen — Pfad oder schon geladen.
 
-    **Warum die Tabelle nicht optional ist.** Die Farben des Material-ID-Passes sind über
-    den Goldenen Winkel verteilt (``h = index * 0.618…``), man könnte aus einer Farbe
-    also den Index zurückrechnen. Aus dem Index folgt aber **kein Name** — und ohne Namen
+    **Warum die Tabelle nicht optional ist.** Die Farben des Material-ID-Passes folgen
+    einer festen Vorschrift (zuerst der Goldene Winkel, ``h = index * 0.618…``, danach die
+    zweite Farbfolge aus ``material_id``), man könnte aus einer Farbe also den Index
+    zurückrechnen. Aus dem Index folgt aber **kein Name** — und ohne Namen
     greift keine Geländeregel. Die Rückrechnung führte damit genau zu dem Ergebnis, gegen
     das dieses Modul gebaut ist: einer Maske, die den Boden enthält, ohne es zu sagen.
 
@@ -866,8 +868,8 @@ def bauwerksmaske(farben: Sequence[Sequence[int]], tabelle: Sequence[dict], *,
                 f"material_id_tabelle[{stelle}] ('{name}') trägt die Hintergrundfarbe "
                 f"{HINTERGRUND_FARBE}. Dann wäre nicht mehr unterscheidbar, ob ein "
                 f"schwarzer Bildpunkt dieses Material zeigt oder gar nichts. Die Palette "
-                f"des Runners kann Schwarz nicht erzeugen (Helligkeit 1.0, Sättigung "
-                f"0.85) — diese Tabelle stammt also nicht aus ihr."
+                f"des Runners kann Schwarz nicht erzeugen (kein Farbwert liegt unter 38), "
+                f"diese Tabelle stammt also nicht aus ihr."
             )
         vorher = nach_farbe.get(farbe)
         if vorher is not None:
