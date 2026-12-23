@@ -156,7 +156,7 @@ struct Arbeitsansicht: View {
         case .claude(let an):
             claude.schalte(an)
         case .oeffne(.startansicht):
-            zurueck()
+            Schliesswaechter.nachFrage(zurueck)      // die Striche von der Seite sind noch im Speicher (A1585)
         case .oeffne(.visboxSeite):
             wahl = .seite
         case .oeffne(.einrichten):
@@ -250,6 +250,8 @@ struct Seitenkopf: View {
     /// Beide Wege nehmen die Tafel weg: Liegen dort nicht abgelegte Striche, kommt erst die Frage (A1536).
     init(kopfzeile: String, zurueckZuDenKnoten: @escaping () -> Void, zurueck: @escaping () -> Void) {
         self.kopfzeile = kopfzeile
+        // ZU DEN KNOTEN BLEIBT DER SPEICHER, zur Startansicht nicht: zwei verschiedene Fragen (A1585).
+        let zurueckZuDenKnoten = Schliesswaechter.ZuDenKnoten(weiter: zurueckZuDenKnoten)
         self.zurueckZuDenKnoten = { Schliesswaechter.nachFrage(zurueckZuDenKnoten) }
         self.zurueck = { Schliesswaechter.nachFrage(zurueck) }
     }
@@ -406,6 +408,7 @@ struct Heimflaeche: NSViewRepresentable {
     /// Strang Karten) und kommen beim naechsten Oeffnen zurueck.
     static func dismantleNSView(_ ansicht: WKWebView, coordinator: Flaechenlotse) {
         if Schliesswaechter.gemeinsam.seite === ansicht { Schliesswaechter.gemeinsam.seite = nil }
+        Schliesswaechter.gemeinsam.vergiss(ansicht)
         Knotenki.seiteGeht("Die Knotenansicht wurde geschlossen")
     }
 
