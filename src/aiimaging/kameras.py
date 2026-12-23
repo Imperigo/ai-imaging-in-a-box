@@ -863,7 +863,7 @@ def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *, augenhoehe_m: f
     return {"z": bester["z"], "abstand_m": bester["abstand_m"], "bezug": "gelaende_in_der_naehe"}
 
 
-def satz_ueber_dem_boden(satz, huelle, boden, augenhoehe, fest) -> dict:
+def satz_ueber_dem_boden(satz, huelle, boden, augenhoehe, fest, genau_am_hang=False) -> dict:
     """Den Kamerasatz stellen, bis das Auge über dem Gelände steht, ab dem es zählt.
 
     Mehr als einmal, weil der Standpunkt mit der Höhe leicht wandert und am Hang darum anderes
@@ -871,9 +871,25 @@ def satz_ueber_dem_boden(satz, huelle, boden, augenhoehe, fest) -> dict:
     einmal mit dem Blickziel am Haus (``ziel_am_haus``); dann wandert der Standpunkt kaum.
 
     ``boden`` ist ``{dreiecke, haus}``, ``fest`` sind die übrigen Angaben des :func:`kamerasatz`.
+
+    ``genau_am_hang``: Für nachgestellte Kameras (A1595). Der Spielraum von 0,5 m gilt dann nur, wo
+    das Gelände rund ums Haus eben ist. Dort bleibt so die Kamera, die das Haus allein bekäme.
     """
     def abstand(s):
         return math.hypot(*(s["kameras"][0]["auge"][i] - s["mitte"][i] for i in range(2)))
+
+    def boden_bei(x, y):
+        return boden_fuer_standpunkt(boden["dreiecke"], x, y, boden["haus"], augenhoehe_m=augenhoehe)
+
+    def bleibt(auge, z):
+        if not augenhoehe_bleibt(auge[2], z, augenhoehe):
+            return False
+        if not genau_am_hang or abs(auge[2] - z - augenhoehe) <= 0.05:
+            return True
+        # Eben ist es, wo der Boden im selben Abstand auf den drei anderen Seiten gleich hoch liegt.
+        dx, dy = (auge[i] - satz["mitte"][i] for i in range(2))
+        rundum = [boden_bei(satz["mitte"][0] + x, satz["mitte"][1] + y) for x, y in ((-dy, dx), (-dx, -dy), (dy, -dx))]
+        return all(b is not None and abs(b["z"] - z) <= 0.05 for b in rundum)
 
     def suche(satz, runden, am_haus=False):
         """Der gefundene Satz und wie weit er danebenliegt, 0 heisst angekommen. Springt die Höhe an
@@ -881,11 +897,11 @@ def satz_ueber_dem_boden(satz, huelle, boden, augenhoehe, fest) -> dict:
         gestellt = []
         for runde in range(runden + 1):
             auge = satz["kameras"][0]["auge"]
-            b = boden_fuer_standpunkt(boden["dreiecke"], auge[0], auge[1], boden["haus"], augenhoehe_m=augenhoehe)
+            b = boden_bei(auge[0], auge[1])
             if b is not None:
                 # Auf den Millimeter: Am steilen Hang wüchse ein Lesefehler sonst mit jeder Runde.
                 b = {**b, "z": round(b["z"], 3)}
-            if b is None or (runde == 0 and augenhoehe_bleibt(auge[2], b["z"], augenhoehe)):
+            if b is None or (runde == 0 and bleibt(auge, b["z"])):
                 return satz, 0.0
             daneben = abs(auge[2] - b["z"] - augenhoehe)
             if runde == runden == 0:
@@ -5416,6 +5432,10 @@ def hausgruppen(boxen) -> list[dict]:
     return stufen
 
 
+#: So genau trifft die Suche nach einer näheren Kamera die Augenhöhe über dem Boden.
+AUGENHOEHE_TOLERANZ_HANG_M = 0.02
+
+
 def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, boden=None,
                   gelaende_z: float | None = None, bias_grad: float = BIAS_GRAD, augenhoehe_m: float = AUGENHOEHE_M,
                   bildrand: float = BILDRAND, nur_messen: bool = False, klar: bool = True,
@@ -5441,8 +5461,8 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
         messen: ``(auge, blick_auf, shift_mm) -> Anteil`` des Bildes, den das Haus füllt, 0 bis 1.
         gruppen: Aus :func:`hausgruppen`.
         gewoehnlich: ``(box, kuerzel) -> Eintrag`` aus :func:`kamerasatz`, mit den Angaben von ``kamera``.
-        boden: ``(x, y) -> Höhe`` des Geländes oder ``None``. Liegt es über dem Haus, steht die
-            nachgestellte Kamera darauf und nicht darunter.
+        boden: ``(x, y) -> Höhe`` des Geländes oder ``None``. Die nachgestellte Kamera steht auf Augenhöhe
+            darüber; ohne Gelände zählt die Unterkante des Hauses.
         gelaende_z: Ein bestellter Geländestand, wie in :func:`kamerasatz`.
         nur_messen: Die Richtung hat jemand gewählt. Die Kamera bleibt, nur der Satz kommt dazu.
         messen_alle: Wie ``messen``, aber mit jedem Haus im Modell. ``messen`` zählt dann nur das
@@ -5475,7 +5495,7 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
     optik = {"brennweite_mm": brennweite, "seitenverhaeltnis": verhaeltnis}
     stufen = [{"box": box, "luecke_m": None, "weggelassen": 0, "aehnliche": 0}, *gruppen]
 
-    def stelle(stufe, azimut, seitlich, anteil_hoehe, abstand):
+    def stelle(stufe, azimut, seitlich, anteil_hoehe, abstand, grund):
         """Eine Kamera im Abstand zur Mitte der Box, oder ``None``, wo keine stehen kann."""
         lo, hi = stufe["box"]
         mitte = [(lo[i] + hi[i]) / 2.0 for i in range(3)]
@@ -5484,12 +5504,10 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
         quer = seitlich * (hi[0] - lo[0]) * FRONTAL_VERSATZ
         x = mitte[0] + standort[0] * abstand + standort[1] * quer
         y = mitte[1] + standort[1] * abstand - standort[0] * quer
-        grund = lo[2] if gelaende_z is None else float(gelaende_z)
-        unter = boden(x, y) if boden is not None and gelaende_z is None else None
-        if unter is not None and unter > grund:
-            grund = float(unter)
         auge = (x, y, grund + augenhoehe_m)
-        ziel = (mitte[0], mitte[1], min(auge[2] + hoehe * anteil_hoehe, lo[2] + hoehe * ZIEL_HOECHSTANTEIL))
+        # Am Hang unter dem Haus sitzt das Blickziel am Haus, sonst sänke es mit dem Boden darunter (A1609).
+        ziel = (mitte[0], mitte[1], min(max(auge[2], lo[2] + augenhoehe_m) + hoehe * anteil_hoehe,
+                                        lo[2] + hoehe * ZIEL_HOECHSTANTEIL))
         if kamera["modus"] != MODUS_SHIFT:
             blick, shift = ziel, 0.0
         else:
@@ -5508,6 +5526,34 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
         lo, hi = stufe["box"]
         nah = sichtbare_tiefe([hi[i] - lo[i] for i in range(3)], azimut) / 2.0 + WANDABSTAND_M
         return nah, max(nah, 4.0 * math.dist(lo, hi) + 20.0)
+
+    def nahe_kamera(stufe, azimut, seitlich, anteil_hoehe, grund):
+        """Die nächste Kamera, die das ganze Haus zeigt, mit dem Auge auf dieser Bodenhöhe."""
+        def bei(abstand):
+            return stelle(stufe, azimut, seitlich, anteil_hoehe, abstand, grund)
+
+        nah, fern = nah_und_fern(stufe, azimut)
+        if not ganz_im_bild(bei(fern), stufe):
+            return None
+        lo, hi = nah, nah if ganz_im_bild(bei(nah), stufe) else fern
+        for _ in range(24 if hi > lo else 0):
+            m = (lo + hi) / 2.0
+            if ganz_im_bild(bei(m), stufe):
+                hi = m
+            else:
+                lo = m
+        return bei(hi)
+
+    def ueber_dem_boden(stufe, *wie):
+        """Dieselbe, bis das Auge über dem Boden steht, der dort liegt. ``None``, wo das nicht gelingt."""
+        grund = stufe["box"][0][2] if gelaende_z is None else float(gelaende_z)
+        for _ in range(12):
+            k = nahe_kamera(stufe, *wie, grund)
+            unter = boden(*k["auge"][:2]) if k and boden is not None and gelaende_z is None else None
+            if unter is None or abs(unter - grund) <= AUGENHOEHE_TOLERANZ_HANG_M:
+                return k
+            grund = float(unter)
+        return None
 
     def versuche(kuerzel, azimut):
         """``(beste Stellung, genügt)`` aus einer Richtung."""
@@ -5537,20 +5583,9 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
                     >= HAUS_ANTEIL_MINDESTENS:
                 return bestes, True
         for stufe in stufen:
-            nah, fern = nah_und_fern(stufe, azimut)
             for anteil_hoehe in ZIELHOEHEN:
-                if not ganz_im_bild(stelle(stufe, azimut, seitlich, anteil_hoehe, fern), stufe):
-                    continue
-                lo, hi = nah, fern
-                if ganz_im_bild(stelle(stufe, azimut, seitlich, anteil_hoehe, nah), stufe):
-                    hi = nah
-                for _ in range(24):
-                    m = (lo + hi) / 2.0
-                    if ganz_im_bild(stelle(stufe, azimut, seitlich, anteil_hoehe, m), stufe):
-                        hi = m
-                    else:
-                        lo = m
-                if miss(stelle(stufe, azimut, seitlich, anteil_hoehe, hi), stufe) >= HAUS_ANTEIL_ZIEL:
+                k = ueber_dem_boden(stufe, azimut, seitlich, anteil_hoehe)
+                if k is not None and miss(k, stufe) >= HAUS_ANTEIL_ZIEL:
                     return bestes, True
         return bestes, bestes is not None and bestes["anteil"] >= HAUS_ANTEIL_URTEIL
 

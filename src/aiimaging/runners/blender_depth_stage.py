@@ -1106,13 +1106,22 @@ def _kamera_setzen(lo, hi, a=None, boden=None):
                 satz = _satz_ueber_dem_boden(kameras, satz, [list(lo), list(hi)], boden,
                                              augenhoehe, fest)
             k = satz["kameras"][0]
-            # Ohne die fernen Teile ist nach dem Bauwerk gerahmt, also gilt Entscheid 75 auch da.
-            haus = _haus_ins_bild(kameras, k, (lo, hi), a, lambda box, von: kameras.kamerasatz(
-                box, gelaende_z=von_hand, **{**fest, "kuerzel": [von],
-                                             "ausschnitt": fest["ausschnitt"] or box != [list(lo), list(hi)]}
-                )["kameras"][0])
-            if haus is not None:
+
+            def gewoehnlich(box, von):
+                """Die Kamera, die dieser Kasten allein bekäme, ebenso über dem Boden (A1596)."""
+                ganz = box == [list(lo), list(hi)]
+                # Ohne die fernen Teile ist nach dem Bauwerk gerahmt, also gilt Entscheid 75 auch da.
+                wie = {**fest, "kuerzel": [von], "ausschnitt": fest["ausschnitt"] or not ganz}
+                s = kameras.kamerasatz(box, gelaende_z=von_hand, **wie)
+                if boden is not None and von_hand is None:
+                    s = _satz_ueber_dem_boden(kameras, s, box, boden if ganz else {**boden, "haus": box},
+                                              augenhoehe, wie, genau_am_hang=True)
+                return {**s["kameras"][0], "satz": s}
+
+            haus = _haus_ins_bild(kameras, k, (lo, hi), a, gewoehnlich, boden)
+            if haus is not None and haus["kamera"] is not k:
                 k = haus["kamera"]
+                satz = k.get("satz") or _satz_mit_boden(kameras, satz, k, boden)
             # Hat die Sichtprüfung die Kamera herangezogen, gilt IHRE Brennweite, nicht
             # die bestellte: Sonst stünde die Kamera näher und das Haus über dem Bildrand.
             if (k.get("sicht") or {}).get("bewegt"):
@@ -1255,13 +1264,23 @@ HAUS_STRAHLEN = 64
 MESSEN_HOECHSTENS_DREIECKE = 500_000
 
 
-def _haus_ins_bild(kameras, kamera: dict, box, a, gewoehnlich) -> dict | None:
+def _satz_mit_boden(kameras, satz, kamera, boden) -> dict:
+    """Der Satz mit dem Boden, über dem eine nachgestellte Kamera steht, für den Bericht (A1596)."""
+    b = boden and _boden_am_stand(kameras, boden, *kamera["auge"][:2], boden["haus"], satz["augenhoehe_m"])
+    if not b or satz["gelaende_bezug"] == "gesetzt":
+        return satz
+    return {**satz, "gelaende_bezug": b["bezug"],
+            "warnungen": [w for w in satz["warnungen"] if not w.startswith("GELAENDESTAND")]}
+
+
+def _haus_ins_bild(kameras, kamera: dict, box, a, gewoehnlich, boden=None) -> dict | None:
     """Wie gross steht das Haus im Bild? Mit ``--haus-gross`` wird nachgestellt, sonst nur gemessen (A1588).
 
     Scheitert das Messen, bleibt die Kamera, die bestellt war: Ein Bild wie bisher ist besser als keines.
     """
     try:
-        return _haus_messen(kameras, kamera, box, a, gewoehnlich, nur_messen=not getattr(a, "haus_gross", False))
+        return _haus_messen(kameras, kamera, box, a, gewoehnlich, boden,
+                            nur_messen=not getattr(a, "haus_gross", False))
     except Exception as fehler:                                # noqa: BLE001
         print(f"Anteil des Hauses nicht gemessen: {type(fehler).__name__}", file=sys.stderr)
         return None
@@ -1314,7 +1333,7 @@ def _dreiecke() -> int:
     return sum(len(o.data.loops) - 2 * len(o.data.polygons) for o in bpy.data.objects if o.type == "MESH")
 
 
-def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, *, nur_messen: bool) -> dict | None:
+def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=None, *, nur_messen: bool) -> dict | None:
     """Die Richtungskamera am Modell nachmessen und nachstellen.
 
     Gerechnet wird in ``kameras.haus_ins_bild``. Von hier kommt nur, was die Szene braucht: die Teile des
@@ -1407,12 +1426,18 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, *, nur_messen: bool
     allein = [[f(b[k][i] for b in haus) for i in range(3)] for k, f in ((0, min), (1, max))]
     if umfeld or any(abs(allein[k][i] - box[k][i]) > 0.01 for k in range(2) for i in range(3)):
         gruppen = [{"box": allein, "luecke_m": None, "weggelassen": 0, "aehnliche": 0}, *gruppen]
+    augenhoehe = _vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M)
+
+    def boden_am_stand(x, y):
+        b = _boden_am_stand(kameras, boden_der_szene, x, y, gruppen[-1]["box"] if gruppen else allein, augenhoehe)
+        return b and b["z"]
+
     return kameras.haus_ins_bild(
         kamera, [list(box[0]), list(box[1])], messen, gruppen=gruppen, gewoehnlich=gewoehnlich,
-        boden=boden, nur_messen=nur_messen, klar=klar,
+        boden=boden_am_stand if boden_der_szene else None, nur_messen=nur_messen, klar=klar,
         messen_alle=lambda *k: messen(*k, box=[[-math.inf] * 3, [math.inf] * 3]),
         gelaende_z=getattr(a, "gelaende_z", None), bias_grad=_vorgabe(a, "bias", kameras.BIAS_GRAD),
-        augenhoehe_m=_vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M))
+        augenhoehe_m=augenhoehe)
 
 
 def _sichtweite_setzen(herkunft: dict) -> dict:
@@ -1506,6 +1531,12 @@ def _boden_der_szene(gelaende_namen, haus) -> dict | None:
             "namen": {obj.name for obj in _gelaende_objekte(gelaende_namen)}} if dreiecke else None
 
 
+def _boden_am_stand(kameras, boden, x, y, haus, augenhoehe) -> dict | None:
+    """Der Boden, ab dem die Augenhöhe an diesem Standpunkt zählt, auf den Millimeter wie in der Vorschau."""
+    b = kameras.boden_fuer_standpunkt(boden["dreiecke"], x, y, haus, augenhoehe_m=augenhoehe)
+    return b and {**b, "z": round(b["z"], 3)}
+
+
 def _bauteil_ueber(auge, gelaende) -> float | None:
     """Die Höhe des ersten Bauteils senkrecht über dem Auge, ``None`` für keines."""
     tiefe = bpy.context.evaluated_depsgraph_get()
@@ -1521,9 +1552,9 @@ def _bauteil_ueber(auge, gelaende) -> float | None:
     return None
 
 
-def _satz_ueber_dem_boden(kameras, *satz_huelle_boden_augenhoehe_fest) -> dict:
+def _satz_ueber_dem_boden(kameras, *satz_huelle_boden_augenhoehe_fest, genau_am_hang=False) -> dict:
     """:func:`aiimaging.kameras.satz_ueber_dem_boden`, seit A1604 dort: Die Vorschau rechnet dasselbe."""
-    return kameras.satz_ueber_dem_boden(*satz_huelle_boden_augenhoehe_fest)
+    return kameras.satz_ueber_dem_boden(*satz_huelle_boden_augenhoehe_fest, genau_am_hang=genau_am_hang)
 
 
 def _unterkante_der_flaeche(a) -> float | None:

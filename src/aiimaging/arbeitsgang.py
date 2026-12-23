@@ -2667,7 +2667,8 @@ def _kamera_des_laufs(knoten_ergebnisse: dict) -> dict | None:
     kamera = ((knoten_ergebnisse.get(kette.KNOTEN_MULTIPASS) or {}).get("ausgaben") or {}).get("kamera")
     if not isinstance(kamera, dict):
         return None
-    stand = {n: kamera[n] for n in ("auge", "blick_auf") if kamera.get(n)}
+    stand = {n: kamera.get(n) for n in ("auge", "blick_auf")}
+    stand = stand if all(stand.values()) else {}                  # ein halber Standpunkt nützt niemandem
     return copy.deepcopy({**(kamera.get("haus_im_bild") or {}), **stand}) or None
 
 
