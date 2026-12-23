@@ -118,10 +118,10 @@ def test_ein_teil_ausserhalb_der_zahl_bricht_ab(teil, von):
 
 
 @pytest.mark.parametrize("matrix, gruen", [
-    ("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]", True),
-    ("[1, 1, 3, 4, 5, 6, 7, 8, 9, 10]", False),  # Teil 1 doppelt, Teil 2 fiele weg
-    ("[1, 2, 3, 4, 5, 6, 7, 8, 9]", False),
-    ("[1, 2, 3, 4, 5, 6, 7, 8, 9, 11]", False),
+    ("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]", True),
+    ("[1, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]", False),  # Teil 1 doppelt, Teil 2 fiele weg
+    ("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]", False),
+    ("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15]", False),
 ])
 def test_jeder_teil_prueft_selbst_dass_die_matrix_lueckenlos_ist(tmp_path, matrix, gruen):
     """Die Proben, die das sonst prüfen, liegen selbst in einem Teil: fiele er weg, schwiege alles."""
@@ -129,12 +129,12 @@ def test_jeder_teil_prueft_selbst_dass_die_matrix_lueckenlos_ist(tmp_path, matri
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
     shutil.copy(WERKZEUG, tmp_path / "tools" / "proben_teil.py")
     text = ABLAUF.read_text(encoding="utf-8")
-    echt = "teil: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]"
+    echt = "teil: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"
     assert echt in text
     (tmp_path / ".github" / "workflows" / "pruefung.yml").write_text(
         text.replace(echt, f"teil: {matrix}"), encoding="utf-8")
     lauf = subprocess.run(
-        [sys.executable, str(tmp_path / "tools" / "proben_teil.py"), "wache", "10"],
+        [sys.executable, str(tmp_path / "tools" / "proben_teil.py"), "wache", "14"],
         capture_output=True, text=True, timeout=60)
     assert (lauf.returncode == 0) is gruen, lauf.stderr
     assert lauf.stdout == ""
