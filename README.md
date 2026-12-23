@@ -128,7 +128,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **14190**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **14195**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---
@@ -249,6 +249,7 @@ sie nicht.
 
 ```
 python3 tools/make_test_ifc.py build/testbau.ifc
+python3 tools/demohaus_glb.py build/haus-am-hang.glb   # das Haus aus dem gezeigten Lauf, bytegleich
 ```
 
 **Environment hinter der Prozessgrenze anlegen.** `ifcopenshell` steht unter LGPL und
