@@ -130,7 +130,10 @@ HOCHGEZAEHLT_A0065 = {kette.ART_RENDER, kette.ART_NACHRENDER}
 #: A1403 (22.12.2026): multipass hochgezählt — seit A1394 und A1397 wird ein Modell mit Z oben bei
 #: gleichen Parametern anders gerahmt, und ein alter Treffer zeigte das falsche Bild weiter.
 HOCHGEZAEHLT_A1403 = {kette.ART_MULTIPASS}
-HOCHGEZAEHLT = HOCHGEZAEHLT_A0065 | HOCHGEZAEHLT_A1403
+#: A1591 (23.12.2026): qa hochgezählt. Fällt ein Bild durch, misst die Prüfung ein zweites Mal ohne
+#: den gemalten Boden, und ein alter Treffer zeigte weiter das alte Urteil.
+HOCHGEZAEHLT_A1591 = {kette.ART_QA}
+HOCHGEZAEHLT = HOCHGEZAEHLT_A0065 | HOCHGEZAEHLT_A1403 | HOCHGEZAEHLT_A1591
 
 
 def test_heute_steht_jede_art_auf_der_anfangsfassung():
@@ -141,6 +144,7 @@ def test_heute_steht_jede_art_auf_der_anfangsfassung():
                if a not in HOCHGEZAEHLT), FASSUNGEN
     assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 1 for a in HOCHGEZAEHLT_A0065), FASSUNGEN
     assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 1 for a in HOCHGEZAEHLT_A1403), FASSUNGEN
+    assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 1 for a in HOCHGEZAEHLT_A1591), FASSUNGEN
 
 
 @pytest.mark.parametrize("art", sorted(HOCHGEZAEHLT))
@@ -166,9 +170,11 @@ def test_hochgezaehlte_art_bekommt_einen_neuen_hash_die_anderen_nicht(monkeypatc
     """Genau eine Art — nicht der ganze Speicher. Das ist der Unterschied zu einem
     geänderten ``HASH_SCHEMA_ID``."""
     # A0065: Ausgangslage «alles auf der Anfangsfassung» ausdrücklich herstellen — render steht
-    # seither selbst auf ANFANG + 1, die Probe gilt dem Hochzählen genau einer Art. A1403: multipass ebenso.
+    # seither selbst auf ANFANG + 1, die Probe gilt dem Hochzählen genau einer Art. A1403: multipass ebenso,
+    # A1591: qa ebenso.
     monkeypatch.setitem(FASSUNGEN, kette.ART_RENDER, FASSUNG_ANFANG)
     monkeypatch.setitem(FASSUNGEN, kette.ART_MULTIPASS, FASSUNG_ANFANG)
+    monkeypatch.setitem(FASSUNGEN, kette.ART_QA, FASSUNG_ANFANG)
     monkeypatch.setitem(FASSUNGEN, kette.ART_NACHRENDER, FASSUNG_ANFANG + 1)
 
     for art, alt in ALTE_KNOTENHASHES.items():
