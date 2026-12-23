@@ -108,8 +108,8 @@ from pathlib import Path
 from xml.parsers import expat
 
 from aiimaging import (
-    backbone, bildlesen, bildschreiben, contracts, einlass, geometrie_qa, glbbox, haustreue, kontext,
-    kontext_netz, maske, projekt, realityscan,
+    backbone, bildlesen, bildschreiben, contracts, einlass, geometrie_qa, glbbox, haustreue, kameras,
+    kontext, kontext_netz, maske, projekt, realityscan,
     raumkamera, render, seams, tiefenschaetzer, torwaechter,
 )
 from aiimaging.graph import (
@@ -2561,6 +2561,19 @@ def _fehlende_ausgabedateien(ausgaben: dict) -> list[str]:
     return fehlt
 
 
+def _hinweis_zum_standpunkt(art: str, fertig: dict) -> dict:
+    """``{hinweis, zu_klein, naeher}`` nach dem Grundbild, also bevor das Bildmodell rechnet (A1588); sonst leer."""
+    if art != ART_MULTIPASS:
+        return {}
+    kamera = (fertig.get("ausgaben") or {}).get("kamera")
+    haus = (kamera.get("haus_im_bild") if isinstance(kamera, dict) else None) or {}
+    if not haus.get("satz"):
+        return {}
+    aus = {"hinweis": haus["satz"], "zu_klein": haus.get("genuegt") is False}
+    naeher = kameras.naeher_heran(kamera.get("auge"), kamera.get("blick_auf"), haus.get("anteil"))
+    return {**aus, "naeher": naeher} if aus["zu_klein"] and naeher else aus
+
+
 def _cache_maengel(art: str, ausgaben: dict, bedarf: dict[str, Bedarf]) -> list[str]:
     """Warum ein gefundener Eintrag **kein** Treffer ist. Leer heisst: brauchbar.
 
@@ -3302,7 +3315,8 @@ def fuehre_aus(
                     "nummer": nummer, "von": len(reihenfolge),
                     "status": fertig.get("status"),
                     "aus_cache": fertig.get("aus_cache"),
-                    "dauer_s": fertig.get("dauer_s")})
+                    "dauer_s": fertig.get("dauer_s"),
+                    **_hinweis_zum_standpunkt(knoten.art, fertig)})
     # --- 3) Die zweite Schicht nachtragen --------------------------------------------
     #
     # NACH dem Lauf und NICHT waehrend: Das Urteil ueber die Basis faellt ein QA-Knoten im

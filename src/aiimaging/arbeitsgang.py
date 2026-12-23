@@ -74,7 +74,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from aiimaging import bildlesen, bildschreiben, contracts, importeur, kette, projekt, render
+from aiimaging import bildlesen, bildschreiben, contracts, importeur, kameras, kette, projekt, render
 # DIE KLASSEN DIREKT, nicht das Modul: `graph` heisst hier unten der GRAPH
 # dieses Laufs, und ein Modulname, den eine lokale Zuweisung verdeckt, ist
 # ein Fehler, der erst beim Aufruf auffaellt.
@@ -2223,8 +2223,7 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
     if not any(args.get(n) for n in STANDPUNKT_ANGABEN):
         args["kamera"] = STANDPUNKT_VORGABE
         # A1588: Die Vorgabe stellt das Haus gross ins Bild, ausser jemand hat Rahmung oder Abstand selbst gesetzt.
-        if args.get("rahmung") in (None, "bauwerk") and not any(
-                args.get(n) for n in ("kamera_huellbox", "deckungsgrad", "abstand_fest_m")):
+        if vorgabe_stellt_haus_gross(args):
             args["rahmung"] = kette.RAHMUNG_HAUS
         standpunkt_vorgabe = {
             "kamera": STANDPUNKT_VORGABE,
@@ -2648,6 +2647,30 @@ def _anwendbar_zu(knoten_ergebnisse: dict, qa_id: str | None):
     return wert if isinstance(wert, bool) else None
 
 
+def vorgabe_stellt_haus_gross(angaben: dict) -> bool:
+    """Darf die Vorgabe-Kamera näher heran (A1588)? Nicht, wo Rahmung oder Abstand selbst gesetzt sind."""
+    return angaben.get("rahmung") in (None, "bauwerk", kette.RAHMUNG_HAUS) and not any(
+        angaben.get(n) for n in ("kamera_huellbox", "deckungsgrad", "abstand_fest_m"))
+
+
+def _vorgabe_am_bild(vorgabe: dict | None, kamera: dict | None) -> dict | None:
+    """Die Vorgabe für ein Bild, mit der Richtung, aus der die Kamera wirklich sieht (A1588)."""
+    aus, richtung = copy.deepcopy(vorgabe), (kamera or {}).get("richtung")
+    if aus and richtung in kameras.VON_RICHTUNG and richtung != aus.get("kamera"):
+        aus["zeile"] = f"Kein Standpunkt bestellt — von {kameras.VON_RICHTUNG[richtung]} gerechnet."
+        aus["gezeigt"] = richtung
+    return aus
+
+
+def _kamera_des_laufs(knoten_ergebnisse: dict) -> dict | None:
+    """``{auge, blick_auf}`` des Grundbilds, bei einer Vorgabe-Kamera samt ``kameras.haus_ins_bild``."""
+    kamera = ((knoten_ergebnisse.get(kette.KNOTEN_MULTIPASS) or {}).get("ausgaben") or {}).get("kamera")
+    if not isinstance(kamera, dict):
+        return None
+    stand = {n: kamera[n] for n in ("auge", "blick_auf") if kamera.get(n)}
+    return copy.deepcopy({**(kamera.get("haus_im_bild") or {}), **stand}) or None
+
+
 def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
                entwurf: bool, gruppe: dict | None,
                nicht_begonnen: int | None = None) -> tuple[int, list[str]]:
@@ -2798,6 +2821,11 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
         if plan["nicht_verstanden"]:
             # AM BILD (A1641): Ob die unbekannte Einstellung das Bild ändern würde, weiss diese Fassung nicht.
             herkunft["nicht_verstanden"] = list(plan["nicht_verstanden"])
+        kamera = _kamera_des_laufs(knoten_ergebnisse)
+        if kamera is not None:
+            # A1588: wo die Kamera wirklich stand, und bei einer Vorgabe, was dazu zu sagen ist.
+            herkunft["haus_im_bild"] = kamera
+            herkunft["standpunkt_vorgabe"] = _vorgabe_am_bild(herkunft["standpunkt_vorgabe"], kamera)
         if plan["skizze"] is not None:
             # WORAUS ES ENTSTAND. Die Skizze nennt ihr Bild (`ergebnis`), das Bild seine
             # Skizze — ein Verweis in nur einer Richtung waere von der anderen Seite

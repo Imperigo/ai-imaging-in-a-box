@@ -327,6 +327,10 @@ skizze_hinweis, unterlage_hinweis, standpunkt_vorgabe, augenhoehe_satz}` (`score
 * `augenhoehe_satz` (seit A1597): ab welcher Höhe die Augenhöhe zählt, gebildet aus
   `herkunft.augenhoehe_ab` (`{z, abstand_m, bezug, ueber_m}`). **`null`** bei älteren Bildern und
   ohne erkanntes Gelände. Webseite und PDF zeigen ihn, die App noch nicht.
+* `kurz`, `standpunkt_satz`, `naeher` (seit dem 23.12.2026, A1588): nur da, wenn es etwas zu sagen gibt.
+  `kurz` ist der Grund, warum das Bild kein Urteil hat, in einem Satz; `standpunkt_satz` sagt, was die
+  Kamera der Vorgabe tat; `naeher` ist `{auge: [x, y], ziel: [x, y]}` im Grundriss in Metern.
+  `standpunkt_richtung` ist der Buchstabe der gezeigten Richtung (`N`, `O`, `S`, `W`), wenn sie auswich.
 * `standpunkt_vorgabe` (seit dem 08.10.2026, Entscheid 73): die Zeile «Kein Standpunkt bestellt —
   von Süden gerechnet.», gelesen aus `herkunft.standpunkt_vorgabe.zeile` (dort `{kamera, satz,
   zeile}` wie im Ergebnis von `POST /api/rechnen`, §3). **`null`**, wenn ein Standpunkt bestellt

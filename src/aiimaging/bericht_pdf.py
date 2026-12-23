@@ -703,6 +703,54 @@ def _urteilswort(eintrag: dict) -> str:
     return {"bestanden": BESTANDEN, "nicht bestanden": DURCHGEFALLEN}.get(wort, wort)
 
 
+#: Woran der lange Grund erkannt wird, und der kurze Satz dafür (A1588). Die Reihenfolge zählt.
+_KURZ = (
+    ("angehalten, bevor", "Der Lauf wurde angehalten, bevor das Bild geprüft war."),
+    ("keine Geometrie-Prüfung", "In diesem Lauf war die Geometrieprüfung nicht eingeschaltet."),
+    ("kein Urteil geliefert", "Die Geometrieprüfung ist nicht gelaufen oder gescheitert."),
+    ("von Hand gearbeitet", "An diesem Bild wurde von Hand gearbeitet, dafür gilt die Geometrieprüfung nicht."),
+    ("widersprechen sich", "Zwei Prüfungen kommen zu verschiedenen Ergebnissen."),
+    ("aber kein Urteil gefällt", "Die Geometrieprüfung ist unvollständig, die Messung am Haus selbst fehlt."),
+)
+
+
+def hausanteil(eintrag: dict) -> float | None:
+    """Wie viel des Bildes das Haus füllt, wenn es für ein Urteil zu wenig war (0 bis 1), sonst ``None``."""
+    herkunft = eintrag.get("herkunft")
+    herkunft = herkunft if isinstance(herkunft, dict) else {}
+    messung = herkunft.get("messung")
+    if not isinstance(messung, dict) or messung.get("gesamtwert_anwendbar") is not False:
+        return None
+    fund = re.search(r"füllt nur (\d+(?:\.\d+)?)\s?%", str(herkunft.get("grund") or ""))
+    return float(fund.group(1)) / 100.0 if fund else None
+
+
+def kurzer_grund(eintrag: dict) -> str | None:
+    """Warum ein Bild ohne Urteil ist, in einem kurzen Satz (A1588). ``None``, wenn es eines hat oder ein Entwurf ist.
+
+    Der lange Satz der Prüfung bleibt daneben stehen; er nennt die Messwerte.
+    """
+    if eintrag.get("geometrie_bestanden") is not None or eintrag.get("entwurf") is True:
+        return None
+    anteil = hausanteil(eintrag)
+    if anteil is not None:
+        from . import geometrie_qa
+        grenze = geometrie_qa.ANTEIL_GEMESSEN_NIEDRIG
+        # Abgerundet: 19,6 % dürfen nicht als «20 %» neben der Grenze stehen.
+        return (f"Das Haus füllt nur {math.floor(anteil * 100 + 1e-9)} % des Bildes. Ein Urteil gibt es ab "
+                f"{grenze * 100:.0f} %.")
+    herkunft = eintrag.get("herkunft")
+    grund = " ".join(str((herkunft if isinstance(herkunft, dict) else {}).get("grund") or "").split())
+    grund = grund.removeprefix(haustreue.KOPF[haustreue.UNSICHER]).strip()     # die Stufe steht schon als Wort davor
+    for wort, satz in _KURZ:
+        if wort in grund:
+            return satz
+    if not grund:
+        return "In der Mappe steht kein Grund."
+    erster = re.split(r"(?<=[.!?]) ", grund)[0]
+    return erster if len(erster) <= 160 else erster[:157].rsplit(" ", 1)[0] + " …"
+
+
 def _marke(herkunft: dict) -> str:
     lizenz = herkunft.get("lizenz")
     if not isinstance(lizenz, dict):
@@ -1050,6 +1098,12 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     seite.zeile(_kodiere(f"Urteil: {urteil}"), fett=True, groesse=12, abstand=16)
     for satz in _von_damals(projekt, index, eintrag, wurzel):
         seite.absatz(satz)                       # direkt unter dem Urteil, das er einschränkt
+    kurz = None if seite.ohne else kurzer_grund(eintrag)
+    if kurz:
+        seite.absatz(f"Warum: {_ohne_weg(kurz)}", hoechstens=2)
+    haus = herkunft.get("haus_im_bild")
+    if isinstance(haus, dict) and haus.get("satz"):
+        seite.absatz(f"Standpunkt: {_ohne_weg(haus['satz'])}", hoechstens=3)
     kamera = satz_augenhoehe(herkunft)
     # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen, mit der Kamera 7)
     # und Marke.

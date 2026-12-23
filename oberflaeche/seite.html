@@ -448,6 +448,7 @@
       <div class="balkenrahmen" id="balkenrahmen" hidden><div id="balken"></div></div>
       <div id="laufsatz" class="satz"></div>
       <div id="lauffertige" class="satz"></div>
+      <div id="laufhinweis" class="satz" hidden></div>
       <div class="knopfzeile">
         <button id="abbrechen" type="button" hidden>Lauf abbrechen</button>
         <span id="abbruchsatz" class="satz"></span>
@@ -1248,6 +1249,7 @@ function bildrahmen(ordner, b) {
       if (karte && karte.dataset.bild === b.bild) {
         karte.querySelectorAll(":scope > .zahl").forEach((e) => e.remove());
         karte.querySelector(":scope > .satz:not(.fassung)").textContent = satz;
+        karte.querySelectorAll(":scope > .haus").forEach((e) => e.remove());
         const fassung = karte.querySelector(":scope > .fassung");
         if (fassung) fassung.textContent = fassungssatz({...b, lesbar: false});
         karte.querySelector(".kopf .zeichen").replaceWith(feld("span", "zeichen nicht-gemessen", "Bild nicht geladen"));
@@ -1259,8 +1261,9 @@ function bildrahmen(ordner, b) {
   // DIE AUFLAGE STEHT IMMER DA, auch am bestandenen Bild und auch an der Luecke.
   // Kein Abzeichen sieht aus wie kein Problem.
   if (b.entwurf === true && bildDa(b) && !istFrueher(b)) rahmen.classList.add("entwurf");
-  // Die Stufe steht schon als Wort vorn; der Satz wiederholt sie auf dem Bild nicht.
-  b = {...b, satz: urteilssatz(b.stufe ? {...b, satz: b.satz.replace(/^(Grobprüfung gut|Unsicher, bitte ansehen|Anderes Haus): /, "")} : b)};
+  // AUF DEM BILD DER KURZE GRUND (A1588), der lange mit den Messwerten steht in der Karte. Die Stufe
+  // (A1592) steht schon als Wort vorn, der Satz wiederholt sie nicht.
+  b = {...b, satz: urteilssatz({...b, satz: b.kurz || (b.stufe ? b.satz.replace(/^(Grobprüfung gut|Unsicher, bitte ansehen|Anderes Haus): /, "") : b.satz)})};
   const zahl = zahlText(b.score, b.schwelle);
   const auflage = feld("div", "auflage", zeichenwort(b) +
     (zahl ? " · " + zahl.score + (zahl.schwelle ? " (Schwelle " + zahl.schwelle + ")" : "") : "") +
@@ -1514,11 +1517,30 @@ function standpunktZeile(b) {
   const zeile = feld("div", "standpunkt");
   // «S» wie die Vorgabe der Bibliothek (`arbeitsgang.STANDPUNKT_VORGABE`); eine Probe
   // haelt die beiden gleich.
-  zeile.append(feld("span", "richtung", "S"), feld("span", null, b.standpunkt_vorgabe));
+  const kreis = feld("span", "richtung", "S");
+  if (b.standpunkt_richtung) kreis.textContent = b.standpunkt_richtung;      // die Kamera wich aus (A1588)
+  zeile.append(kreis, feld("span", null, b.standpunkt_vorgabe));
   const weg = feld("a", null, "Standpunkt setzen");
   weg.href = "#standpunkt";
   zeile.append(weg);
   return zeile;
+}
+
+/** WAS DIE KAMERA TAT, UND DER WEG NAEHER HERAN (A1588), direkt unter dem Bild. Der Knopf traegt
+ *  Standort und Blickziel in die Felder am Grundriss ein; uebernommen wird erst mit «Standpunkt
+ *  übernehmen». Ohne lesbaren Grundriss und bei einem frueheren Modell gibt es ihn nicht. */
+function hausZeilen(b, grundriss) {
+  const zeilen = [];
+  if (b.standpunkt_satz) zeilen.push(feld("div", "satz haus", b.standpunkt_satz));
+  if (b.naeher && (grundriss || {}).bbox && !istFrueher(b)) {
+    const zeile = feld("div", "standpunkt haus");
+    const knopf = feld("button", null, "Näher heran");
+    knopf.type = "button";
+    knopf.onclick = () => rissVorschlagen(b.naeher);
+    zeile.append(knopf);
+    zeilen.push(zeile);
+  }
+  return zeilen;
 }
 
 /** DAS JUENGSTE BILD (A0851 R2). Ein Neuvermerk (gleicher Dateiname, neue Messung) ersetzt den
@@ -1589,6 +1611,7 @@ const bildkarte = (d, b, juengste, schnitt = null) => {
   const standpunkt = standpunktZeile(b);
   if (standpunkt) karte.append(standpunkt);
   if (b.augenhoehe_satz) karte.append(feld("div", "satz augenhoehe", b.augenhoehe_satz));
+  karte.append(...hausZeilen(b, d.grundriss));
 
   if (b.basis) {
     const u = b.basis.geometrie_bestanden;
@@ -2023,6 +2046,23 @@ function zeigeLauf(f) {
   const fertige = (f.fertige || []).filter((k) => k.status === "ok").map((k) =>
     `${k.knotenart}${k.aus_cache ? " (aus dem Speicher)" : ""}`);
   $("lauffertige").textContent = fertige.length ? "Erledigt: " + fertige.join(", ") : "";
+
+  // NACH DEM GRUNDBILD UND VOR DEM BILDMODELL (A1588): Steht das Haus zu klein, laesst sich jetzt noch
+  // abbrechen und der Standpunkt aendern.
+  const hinweis = f.laeuft ? (f.fertige || []).filter((k) => k.hinweis).pop() : null;
+  const hinweisStand = JSON.stringify([hinweis, !!riss.bbox]);
+  if ($("laufhinweis").dataset.stand !== hinweisStand) {      // jede Sekunde neu naehme dem Knopf den Fokus
+    $("laufhinweis").dataset.stand = hinweisStand;
+    $("laufhinweis").hidden = !hinweis;
+    $("laufhinweis").replaceChildren();
+    if (hinweis) $("laufhinweis").append(feld("div", null, hinweis.hinweis));
+    if (hinweis && hinweis.zu_klein && hinweis.naeher && riss.bbox) {
+      const knopf = feld("button", null, "Näher heran");
+      knopf.type = "button";
+      knopf.onclick = () => rissVorschlagen(hinweis.naeher);
+      $("laufhinweis").append(knopf);
+    }
+  }
 
   const zeichen = $("laufzeichen");
   zeichen.replaceChildren();
@@ -2579,6 +2619,18 @@ function rissEingabeSatz() {
       "Gib Meter ein, zum Beispiel 2,5."
     : rissZuWeit();
   if ($("risseingabesatz").textContent !== satz) $("risseingabesatz").textContent = satz;
+}
+
+/** Einen Vorschlag in Zustand und Felder schreiben (A1588); gespeichert wird er erst mit dem Knopf. */
+function rissVorschlagen(v) {
+  riss.auge = [...v.auge];
+  riss.ziel = [...v.ziel];
+  rissGeaendert();
+  rissFelderZeigen();
+  $("rissstatus").textContent = "Näher heran: Standort und Blickziel sind eingetragen. Prüfe sie und drücke " +
+    "«Standpunkt übernehmen».";
+  $("standpunkt").scrollIntoView({ block: "start" });
+  $("rissuebernehmen").focus({ preventScroll: true });
 }
 
 /** Die Felder lesen und in den Zustand schreiben; ein Punkt gilt erst mit x und y. */

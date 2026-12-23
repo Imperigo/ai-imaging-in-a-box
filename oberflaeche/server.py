@@ -1401,6 +1401,8 @@ class Laufstand:
                     "aus_cache": ereignis.get("aus_cache"),
                     "dauer_s": ereignis.get("dauer_s"),
                     "variante": (self.variante or {}).get("nummer"),
+                    # WAS ZUM STANDPUNKT ZU SAGEN IST (A1588), bevor das Bildmodell rechnet.
+                    **{n: ereignis[n] for n in ("hinweis", "zu_klein", "naeher") if n in ereignis},
                 })
                 self.schritt = None
             elif art == "schritt":
@@ -2068,6 +2070,8 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         "standpunkt_vorgabe": _standpunkt_zeile(eintrag),
         # AB WELCHER HÖHE DIE AUGENHÖHE ZÄHLT (A1597), derselbe Satz wie im PDF.
         "augenhoehe_satz": bericht_pdf.satz_augenhoehe(eintrag.get("herkunft")),
+        **_gezeigte_richtung(eintrag),
+        **_haus_im_bild(eintrag, urteil, vorhanden is not False and lesbar is not False),
         **_hinweise_zum_bild(eintrag),
     }
 
@@ -2213,6 +2217,38 @@ def _gesamtwert_nicht_anwendbar(eintrag: dict) -> bool:
     herkunft = eintrag.get("herkunft") or {}
     messung = herkunft.get("messung") if isinstance(herkunft, dict) else None
     return isinstance(messung, dict) and messung.get("gesamtwert_anwendbar") is False
+
+
+def _haus_im_bild(eintrag: dict, urteil, bild_da: bool) -> dict:
+    """``{kurz, standpunkt_satz, naeher}`` (A1588), nur was es gibt.
+
+    ``kurz``: warum das Bild kein Urteil hat, ein Satz. ``standpunkt_satz``: was die Vorgabe-Kamera tat.
+    ``naeher``: Standort und Blickziel im Grundriss, von wo das Haus gross genug wäre."""
+    aus: dict = {}
+    if not bild_da:
+        return aus
+    kurz = bericht_pdf.kurzer_grund(eintrag) if urteil is None else None
+    if kurz:
+        aus["kurz"] = kurz
+    herkunft = eintrag.get("herkunft") or {}
+    haus = herkunft.get("haus_im_bild") if isinstance(herkunft, dict) else None
+    if not isinstance(haus, dict):
+        return aus
+    if isinstance(haus.get("satz"), str) and haus["satz"]:
+        aus["standpunkt_satz"] = haus["satz"]
+    anteil = bericht_pdf.hausanteil(eintrag)
+    naeher = kameras.naeher_heran(haus.get("auge"), haus.get("blick_auf"), anteil)
+    if naeher is not None:
+        aus["naeher"] = naeher
+    return aus
+
+
+def _gezeigte_richtung(eintrag: dict) -> dict:
+    """``{standpunkt_richtung}``, der Buchstabe im Kreis, wenn die Kamera der Vorgabe auswich (A1588)."""
+    herkunft = eintrag.get("herkunft") or {}
+    vorgabe = herkunft.get("standpunkt_vorgabe") if isinstance(herkunft, dict) else None
+    richtung = vorgabe.get("gezeigt") if isinstance(vorgabe, dict) else None
+    return {"standpunkt_richtung": kameras.VON_RICHTUNG[richtung][0]} if richtung in kameras.VON_RICHTUNG else {}
 
 
 def _standpunkt_zeile(eintrag: dict):

@@ -174,7 +174,9 @@ def standpunkte(p: dict, wurzel) -> tuple[str, list[dict]]:
                               for b in reversed(blicke)) if _marke(_nur_blick(f)) not in eigene]
     if not funde:
         woher = "keiner gesetzt, darum die drei Richtungen der Vorgabe"
-        funde = [{"kamera": r, "rahmung": kette.RAHMUNG_HAUS} for r in abholer.AUTO_RICHTUNGEN]
+        gross = ({"rahmung": kette.RAHMUNG_HAUS}
+                 if arbeitsgang.vorgabe_stellt_haus_gross(p.get("einstellungen") or {}) else {})
+        funde = [{"kamera": r, **gross} for r in abholer.AUTO_RICHTUNGEN]
     aus, gesehen = [], set()
     for f in funde:
         angaben = {n: f.get(n) for n in _FELDER}
@@ -403,6 +405,7 @@ class _Lauf:
         self.schritt(wer)
         _sag(f"{self.wer}: {wer} beginnt.")
         gescheitert: list[str] = []
+        hinweise: list[str] = []
 
         def melder(ereignis: dict) -> None:
             if ereignis.get("art") == "variante_beginnt":
@@ -411,6 +414,9 @@ class _Lauf:
             elif ereignis.get("art") == "knoten_fertig" and ereignis.get("status") not in (
                     kette.STATUS_OK, kette.STATUS_UEBERSPRUNGEN, kette.STATUS_ABGEBROCHEN):
                 gescheitert.append(ereignis["knoten"])
+            elif ereignis.get("hinweis") and not hinweise:
+                hinweise.append(ereignis["hinweis"])        # einmal je Standpunkt, nicht je Bild
+                _sag(f"  {ereignis['hinweis']}")
 
         # Nach dem ersten Fehler keine weitere Variante: Sie kostete Minuten und änderte nichts am Ausgang.
         # ``qa=True``, weil die Kette ein Urteil je Bild verspricht, auch wo die Mappe es abgestellt hat.
@@ -424,7 +430,9 @@ class _Lauf:
         gruppe = {b["variantengruppe"]["nummer"]: b for b in r["projekt"]["bilder"]
                   if (b.get("variantengruppe") or {}).get("id") == r["variantengruppe"]}
         for nummer, lauf in enumerate(r["laeufe"], start=1):
-            eintrag, wo = gruppe.get(nummer), f"{wer}, Bild {nummer} von {self.varianten}"
+            gezeigt = _haus_im_bild(lauf).get("richtung")       # A1588: wich die Kamera aus, heisst das Bild danach
+            von = f"Standpunkt {i} von {n} ({_richtung(gezeigt)})" if gezeigt else wer
+            eintrag, wo = gruppe.get(nummer), f"{von}, Bild {nummer} von {self.varianten}"
             self.was = wo
             if s["angaben"].get("rahmung") == kette.RAHMUNG_HAUS and lauf.get("gescheitert") and _trifft_nichts(lauf):
                 # A1588: Eine Richtung, die niemand bestellt hat, hält die anderen nicht auf.
@@ -442,11 +450,12 @@ class _Lauf:
                                       "Befehl mit --neu fahren.")
             self.bilder.append(eintrag)
             urteil, dauer = _wort(eintrag), float(lauf.get("dauer_s") or 0.0)
+            kurz = bericht_pdf.kurzer_grund(eintrag)
             render = (lauf.get("knoten") or {}).get(kette.KNOTEN_RENDER) or {}
             herkunft = "aus dem Speicher der Mappe" if render.get("aus_cache") else "gerechnet"
             self.protokoll.zeile(f"Bild {len(self.bilder)}", t, dauer, urteil,
                                  f"{wo}, Startwert {eintrag['variantengruppe'].get('seed')}, {herkunft}: "
-                                 f"{eintrag['bild']}")
+                                 f"{eintrag['bild']}" + (f". {kurz}" if kurz else ""))
             t = datetime.fromtimestamp(t.timestamp() + dauer, timezone.utc)
             _sag(f"  {wo}: {urteil} ({dauer:.1f} s, {herkunft})")
         self.was = wer
