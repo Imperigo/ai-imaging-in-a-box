@@ -158,6 +158,7 @@ struct Bildansicht: View {
                 Bildvergleich(vorher: vorher, nachher: aktuell.grafik,
                               zeichen: zeichen, art: vergleich)
                 standpunkt
+                augenhoehe
                 if let name = aktuell.vorher {
                     Text("Unterlage: " + name)
                         .font(Schrift.zahl(12))
@@ -168,6 +169,7 @@ struct Bildansicht: View {
                 Bildflaeche(grafik: aktuell.grafik, vorhanden: aktuell.vorhanden)
                     .pruefzeichen(zeichen, .gross)
                 standpunkt
+                augenhoehe
                 Text(ohneVorherSatz)
                     .font(Schrift.text(13))
                     .foregroundStyle(Zeichenblatt.leise)
@@ -207,6 +209,18 @@ struct Bildansicht: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// Ab welcher Höhe die Augenhöhe zählt (A1624), an derselben Stelle wie auf der Web-Seite. Ältere Bilder
+    /// tragen den Satz nicht, dann bleibt die Zeile weg. Am Gerät unbestätigt.
+    @ViewBuilder
+    private var augenhoehe: some View {
+        if let satz = aktuell.angaben.augenhoeheSatz {
+            Text(satz)
+                .font(Schrift.text(14))
+                .foregroundStyle(Zeichenblatt.schrift)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -28,7 +28,8 @@
         "skizze_hinweis": null,
         "vorher": null,
         "unterlage_hinweis": null,
-        "standpunkt_vorgabe": null
+        "standpunkt_vorgabe": null,
+        "augenhoehe_satz": null
       }
     },
     {
@@ -52,7 +53,8 @@
         "skizze_hinweis": null,
         "vorher": null,
         "unterlage_hinweis": null,
-        "standpunkt_vorgabe": null
+        "standpunkt_vorgabe": null,
+        "augenhoehe_satz": null
       }
     },
     {
@@ -78,7 +80,8 @@
         "skizze_hinweis": "SKIZZE NICHT ANGEKOMMEN: Das Vorgabemodell nimmt gemessen kein Ausgangsbild an (Befund auf-20260919-123). Das Bild ist aus Tiefenkarte und Text gerechnet — was hineingezeichnet war, steckt nicht darin.",
         "vorher": null,
         "unterlage_hinweis": null,
-        "standpunkt_vorgabe": null
+        "standpunkt_vorgabe": null,
+        "augenhoehe_satz": null
       }
     },
     {
@@ -102,7 +105,8 @@
         "skizze_hinweis": null,
         "vorher": null,
         "unterlage_hinweis": null,
-        "standpunkt_vorgabe": null
+        "standpunkt_vorgabe": null,
+        "augenhoehe_satz": null
       }
     },
     {
@@ -126,7 +130,8 @@
         "skizze_hinweis": null,
         "vorher": null,
         "unterlage_hinweis": null,
-        "standpunkt_vorgabe": null
+        "standpunkt_vorgabe": null,
+        "augenhoehe_satz": null
       }
     },
     {
@@ -150,7 +155,8 @@
         "skizze_hinweis": null,
         "vorher": null,
         "unterlage_hinweis": null,
-        "standpunkt_vorgabe": null
+        "standpunkt_vorgabe": null,
+        "augenhoehe_satz": null
       }
     }
   ]
