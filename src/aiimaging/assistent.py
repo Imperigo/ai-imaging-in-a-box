@@ -2929,7 +2929,7 @@ _ZUM_ANWENDEN = r"\b(?:anwend\w*|angewend\w*|freigabe|freigeb\w*|freigib\w*|best
 _KARTE_WORT = r"\b(?:vorschlags)?karten?\b|\bvorschl(?:ag|aege|aegen|ags)\b|\bcards?\b|\bproposals?\b"
 _DA = (r"\b(?:liegt|liegen|steht|stehen|wartet|warten|bereit|da|hier|unten|oben|anbei|vor|findest|siehst|"
        r"zeigt|zeigen|erscheint|habe|hab|haben|hat|gibt|ist|sind|ready|waiting|here|have|is)\b")
-_VERNEINT_IM_TEIL = r"\b(?:nicht(?! nur)|nichts|nie|niemals|kein(?!e? (?:problem|sorge|thema))\w*|ohne(?! (?:fehler|problem\w*|weiteres))|weder|noch kein\w*|not|no|nothing|never)\b"
+_VERNEINT_IM_TEIL = r"\b(?:nicht(?! nur)|nichts|nie|niemals|kein(?!e? (?:problem|sorge|thema))\w*|ohne(?! (?:fehler|problem\w*|weiteres|umwege|muehe|aufwand|rueckfrage))|weder|noch kein\w*|not|no|nothing|never)\b"
 #: Was einen Satzteil zu Möglichkeit, Bedingung oder Zukunft macht. «Erst» nur vor einer Bedingung.
 _MOEGLICH = (r"\b(?:kann|kannst|koennen|koennte\w*|soll|sollen|sollte\w*|wuerde\w*|moechte\w*|willst|wollen|"
              r"darf|muss|musst|muessen|muesste\w*|wenn|falls|sobald|bevor|damit|um|erst wenn|laesst|lassen|"
@@ -2941,23 +2941,29 @@ _ICH_TUE = re.compile(
     r"\b(?:fuege|lege|setze|erstelle|verbinde|loesche|aendere|stelle|schiebe|ergaenze|korrigiere|"
     r"versuche|entferne|trenne|baue|mache|starte|rendere|rechne) ich\b|"
     r"\bwird (?:jetzt|nun|gleich|sofort|soeben)\b")
-#: Bittet die Frage um etwas, das am Graph etwas änderte oder ein Bild bestellte? Weit gefasst: Trifft
-#: es zu, steht ohne Karte der Satz des Kerns da, und der ist in jedem Fall wahr.
-_BITTE_UM_TAT = re.compile(
-    r"\b(?:leg|setz|fueg|ergaenz|verbind|verknuepf|schliess|loesch|entfern|aender|veraender|stell|schieb|"
-    r"verschieb|rueck|mach|erstell|erzeug|bau|trenn|benenn|nenn .* um|tausch|ersetz|wechsl|nimm|gib|klapp|"
-    r"kopier|duplizier|dreh|pass|waehl|aktivier|deaktivier|schalt|rechn|render|bestell|start|schlag|"
-    r"probier|versuch|hinzu|einfueg|einbau|anleg|umstell|brauch|moechte|haette|will|add|create|delete|"
-    r"remove|connect|change|set|make)\w*", re.I)
-
-
+_FRAGEWORT = r"(?:ist|sind|war|hat|haben|wurde|wurden|liegt|steht|wie|was|warum|wieso|weshalb|welche\w*|wo\w*|wann|wer|wem|ob|gibt es)"
 #: «Ist der Render-Auftrag schon gestellt?» will etwas wissen. «Wie wäre es mit …?», «Ist es möglich, …?»
-#: und jede Frage an «du» bitten dagegen um eine Tat.
+#: und jede Frage an «du» bitten dagegen um eine Tat, ausser «Hast du … gelesen?» und «Kannst du erklären …?».
 _WISSENSFRAGE = re.compile(
-    r"\W*(?:ist|sind|war|hat|haben|wurde|wurden|liegt|steht|wie|was|warum|wieso|weshalb|welche\w*|wo\w*|wann|wer|wem|gibt es)\b"
-    r"(?!.*\b(?:waer\w*|moeglich|du|dir|bitte|wir)\b)[^.!?]*\?\W*")
-#: Eine blosse Zustimmung nennt nicht, worum es geht: «Ja, mach das.»
+    rf"\W*(?:und |also )?{_FRAGEWORT}\b(?!.*\b(?:waer\w*|moeglich|du|dir|bitte|wir)\b)[^.!?]*\?\W*|"
+    r"\W*(?:(?:siehst|kennst|weisst) du\b[^.!?,]*|hast du\b[^.!?,]*\w*ge\w+|"
+    r"(?:was|wer) (?:kannst|bist|hast|weisst|siehst) du\b[^.!?,]*)\?\W*|"
+    r"\W*und (?:jetzt|nun|sonst|weiter|dann)\W*\?\W*")
+_GRUSS = re.compile(r"\W*(?:hallo|hoi|gruezi|salut|guten (?:tag|morgen|abend)|danke|merci|vielen dank)(?: lot)?\W*")
+#: «Erkläre mir, was …», «Vergleiche die vier.», «Lies.»: eine Bitte, die nur Lesen verlangt. «Zeig» und
+#: «Nenne» nur in den Formen, die nichts ändern wollen («Zeig die Fassade von Süden» will ein Bild).
+_LESEBITTE = re.compile(
+    r"\W*(?:(?:bitte|kannst du|koenntest du)\W+)*(?:mir\W+)?(?:bitte\W+)?(?:lies|lesen|erklaer\w*|beschreib\w*|vergleich\w*|"
+    r"zaehl\w*|erzaehl\w*|pruef\w*|sag\w* mir|nenne? mir|liste\b.*\bauf|fass\w*\b.*\bzusammen|"
+    rf"zeig\w* mir,? {_FRAGEWORT})\b[^.!?]*[.!?]?\W*")
+#: «Ja, mach das.» und darauf ein blosses «Gut.»: Das nennt nichts, was sich als getan lesen liesse.
 _ZUSTIMMUNG = re.compile(r"\W*(?:(?:ja|ok|okay|gut|genau|gern|gerne|bitte)\W+)*(?:mach|tu) (?:das|es)(?: bitte| so)?\W*")
+_QUITTUNG = re.compile(r"\W*(?:gut|ok|okay|verstanden)\W*")
+#: Was auch in der Antwort auf eine Lesefrage nach einer Tat klingt: Dann steht der Satz des Kerns daneben.
+_KLINGT_NACH_TAT = re.compile(
+    rf"{_ZUM_ANWENDEN}|\b(?:jetzt|nun|nunmehr|soeben|eben|erfolgreich|now|geklappt|gern geschehen|bitte sehr|hiermit|"
+    r"gewuenscht|vorgemerkt|unterwegs|ist (?:weg|raus|durch)|bin\b.*\bdurch|kommt gleich|wartet auf dich|das waers|"
+    r"das haetten wir)\b|[\u2705\u2714\u2713\u2611]")
 
 
 def _glatt(text: str) -> str:
@@ -2965,9 +2971,23 @@ def _glatt(text: str) -> str:
     return re.sub(r"\b(?:\w ){3,}\w\b", lambda m: m.group(0).replace(" ", ""), glatt)   # «g e s e t z t»
 
 
-def _bittet_um_tat(nachricht: str) -> bool:
+def _will_nur_wissen(nachricht: str) -> bool:
+    """Ist die Nachricht klar eine Wissens- oder Lesefrage? **Im Zweifel nein.**
+
+    Bis hierhin suchte der Kern nach Tatwörtern und hielt den Rest für Fragen. «Abendstimmung bitte.»,
+    «Kamera tiefer.» und «Weg mit dem Knoten.» kommen ohne aus (Gegenlesen A1551 R1: 13 von 20). Eine
+    Frage lässt sich erkennen, eine Bitte nicht; darum ist alles andere eine Bitte.
+    """
     glatt = _glatt(nachricht)
-    return _BITTE_UM_TAT.search(glatt) is not None and _WISSENSFRAGE.fullmatch(glatt) is None
+    if _GRUSS.fullmatch(glatt):
+        return True
+    if _WISSENSFRAGE.fullmatch(glatt):
+        return re.search(r"\w.*\b(?:dann|danach|anschliessend)\b.*\w", glatt) is None
+    if not _LESEBITTE.fullmatch(glatt):
+        return False
+    # Was an der Lesebitte hängt, muss selbst eine Frage sein: «Lies den Graph und dann weg mit der Kamera.»
+    _, *weitere = re.split(r"[,;:]| und | dann | danach ", glatt)
+    return all(re.match(rf"\W*{_FRAGEWORT}\b", t) for t in weitere)
 
 
 def _behauptet_ohne_karte(satz: str, *, streng: bool, unterwegs: bool = False) -> bool:
@@ -3007,6 +3027,15 @@ def _behauptet_ohne_karte(satz: str, *, streng: bool, unterwegs: bool = False) -
     return False
 
 
+def _klingt_nach_tat(text: str, gespraech: str) -> bool:
+    """Klingt die Antwort auf eine Lesefrage nach einer Tat? Dann bleibt sie, und der Satz des Kerns steht daneben."""
+    if re.fullmatch(r"\W*(?:fertig|gelesen)\W*", _glatt(text)):
+        return False                                      # «Lies.» «Fertig.»
+    return _KLINGT_NACH_TAT.search(_glatt(text)) is not None or any(
+        _behauptet_ohne_karte(s, streng=True) and not _nennt_nur_fruehere_karten(s, gespraech)
+        for s in _in_saetze(text))
+
+
 def _nennt_nur_fruehere_karten(satz: str, gespraech: str) -> bool:
     """Nennt der Satz Karten, und zwar nur solche aus dem Gespräch? Ob sie noch offen sind, weiss die Seite."""
     genannt = [m.group(1) for m in _KARTE_GENANNT.finditer(_blank(satz))]
@@ -3030,11 +3059,12 @@ def _schlussantwort(text: str, nachricht: str, getan: list[dict], absage: list[t
     nichts als Lesen geschah. Nach einer Abweisung galt keines von beidem, und jede Behauptung ging
     hinaus. Jetzt zählt ein abgewiesener Schritt nicht als Handlung, und ohne Karte gilt:
 
-    * War die Bitte eine Tat und wurde sie abgewiesen, spricht der Kern statt des Modells
+    * War die Nachricht keine blosse Frage und wurde der Vorschlag abgewiesen, spricht der Kern statt des Modells
       (:func:`_satz_ging_nicht`). Eine Liste verbotener Wörter fände nie alle Wendungen.
-    * Sonst fällt jeder Satz weg, der etwas als getan oder vorgelegt meldet, und nach einer Bitte um eine
-      Tat steht da, dass nichts vorliegt, ausser das Modell fragt zurück. Nach einer blossen Zustimmung
-      («Ja, mach das.») steht es nur da, wenn ein Satz wegfiel.
+    * Sonst fällt jeder Satz weg, der etwas als getan oder vorgelegt meldet. Diese Muster sind nie
+      vollständig, darum entscheidet nicht der Wortlaut, sondern **die Tatsache**: Keine Karte, also steht
+      der Satz des Kerns da, auch neben einer Rückfrage. Er fehlt nur auf eine klare Wissens- oder
+      Lesefrage (:func:`_will_nur_wissen`), deren Antwort nicht nach einer Tat klingt.
     """
     wirksam = [s for s in getan if s["werkzeug"] in _NUR_LESEN or _wirkte(s)]
     if any(_wirkte(s) for s in getan):
@@ -3045,7 +3075,7 @@ def _schlussantwort(text: str, nachricht: str, getan: list[dict], absage: list[t
                 _KARTE_IRGENDWO.search(s["ergebnis"]) and _mit_freier_guete(s["argumente"]) for s in wirksam):
             raus = f"{raus} {SATZ_VOLL_STATT_VORSCHAU}"
         return f"{raus} {_satz_ging_nicht(absage, gewirkt=True)}" if absage else raus
-    tat = _bittet_um_tat(nachricht)
+    tat = not _will_nur_wissen(nachricht)
     if absage and tat:
         return _mit_freigabesatz(_satz_ging_nicht(absage, gewirkt=False), nachricht)
     raus = _berichtige_antwort(text, nachricht, wirksam, gespraech=gespraech)
@@ -3053,7 +3083,8 @@ def _schlussantwort(text: str, nachricht: str, getan: list[dict], absage: list[t
     if absage:
         return f"{rest} {_satz_ging_nicht(absage, gewirkt=False)}".strip()
     steht_da = any(s in rest for s in (SATZ_NICHTS_GETAN, SATZ_KEIN_RENDER_AUFTRAG))
-    if not steht_da and (rest != raus or (tat and "?" not in rest and not _ZUSTIMMUNG.fullmatch(_glatt(nachricht)))):
+    quittiert = _ZUSTIMMUNG.fullmatch(_glatt(nachricht)) and _QUITTUNG.fullmatch(_glatt(rest))
+    if not steht_da and (rest != raus or (tat and not quittiert) or _klingt_nach_tat(rest, gespraech)):
         rest = f"{rest} {SATZ_NICHTS_GETAN}".strip()
     return rest
 
@@ -3076,10 +3107,11 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
 
     Ein Aufruf, den die Liste nicht kennt oder der kein Objekt als Angaben hat, geht **nicht** an
     die Mac-App: Das Modell bekommt hier «Abgewiesen: …» und darf in derselben Anfrage
-    korrigieren (höchstens :data:`RUNDEN_HOECHSTENS` Runden).
+    korrigieren (höchstens :data:`RUNDEN_HOECHSTENS` Runden, also drei Versuche im Kern).
 
-    Weist die Knotenansicht oder der Kern einen Vorschlag ab, hat das Modell genau einen weiteren
-    Versuch (:data:`VERSUCHE_HOECHSTENS`); danach sagt der Kern, was nicht ging und warum (A1551).
+    Weist die Knotenansicht einen Vorschlag ab, hat das Modell genau einen weiteren Versuch
+    (:data:`VERSUCHE_HOECHSTENS`), und den verbraucht auch eine Abweisung im Kern. Zusammen sind es
+    höchstens drei im Kern und einer nach der Knotenansicht; danach sagt der Kern, was nicht ging (A1551).
     """
     if not isinstance(nachricht, str) or not nachricht.strip():
         raise AssistentError("Es fehlt die Nachricht — was soll der Assistent tun?")
@@ -3266,7 +3298,7 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
                      if not (doppelt_einzeln and n in ("vis_nodeSetzen", "vis_verbinden"))]
             merkzettel["beginn"].append(len(getan))
             # Vor den Schritten ist nichts getan, und der Satz bleibt als Hinweis stehen.
-            satz = _ohne_behauptung(antwort, streng=_bittet_um_tat(nachricht), unterwegs=True,
+            satz = _ohne_behauptung(antwort, streng=not _will_nur_wissen(nachricht), unterwegs=True,
                                     gespraech=gespraech)
             if nicht:
                 satz = f"{satz} {_satz_nicht_vorgeschlagen(nicht)}"
@@ -3292,10 +3324,12 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
         raise AssistentError(SATZ_FRIST_ABGELAUFEN)
     # Auch dieser Ausgang trägt den Freigabesatz (auf-20261021-320, B3).
     # Auch hier nicht der Abweisungstext an das Modell (322 B1), sondern was nicht vorliegt.
+    if innen and not _FRAGE_NACH_FREIGABE.search(nachricht):
+        return schluss("")                                # das Werkzeug passte, die Angaben nicht
     return {"antwort": _mit_lesestand(_mit_freigabesatz(
         "Dazu fand ich kein passendes Werkzeug — nicht vorgeschlagen: "  # klein nach «—» (323 B3)
         + _satz_nicht_vorgeschlagen([abgewiesen[-1][0]]).removeprefix("Nicht vorgeschlagen: ")
-        + (f" Grund: {_grund_in_worten(innen[-1][2])}" if innen else ""),
+        + ("" if any(_wirkte(sch) for sch in getan) else f" {SATZ_NICHTS_GETAN}"),
         nachricht), getan_da, letzter_stand)}
 
 

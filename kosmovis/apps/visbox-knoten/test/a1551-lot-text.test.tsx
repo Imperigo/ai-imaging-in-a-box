@@ -28,6 +28,10 @@ const ERLAUBT = new Set(['P', 'STRONG', 'EM', 'CODE', 'PRE', 'UL', 'OL', 'LI']);
 describe('lesbar', () => {
   it.each([
     ['Das ist **fett**.', '<p>Das ist <strong>fett</strong>.</p>'],
+    ['Das **geht über\nzwei Zeilen** weiter.', '<p>Das <strong>geht über\nzwei Zeilen</strong> weiter.</p>'],
+    ['- **a\n  b** c\n- d', '<ul><li><strong>a\nb</strong> c</li><li>d</li></ul>'],
+    ['***beides*** und **A**', '<p><strong><em>beides</em></strong> und <strong>A</strong></p>'],
+    ['Ein **offenes\n\nund zu** Ende', '<p>Ein **offenes</p><p>und zu** Ende</p>'],
     ['Eins.\n\nZwei.', '<p>Eins.</p><p>Zwei.</p>'],
     ['Eins\nzwei', '<p>Eins\nzwei</p>'],
     ['Drei:\n- a\n- **b**', '<p>Drei:</p><ul><li>a</li><li><strong>b</strong></li></ul>'],
@@ -59,6 +63,8 @@ describe('nichts wird ausgeführt', () => {
   const HUELLEN: [string, (a: string) => string][] = [
     ['blank', (a) => a],
     ['fett', (a) => `**${a}**`],
+    ['drei Sterne', (a) => `***${a}***`],
+    ['fett über den Umbruch', (a) => `**vor\n${a}\nnach**`],
     ['Listenpunkt', (a) => `- ${a}\n  - ${a}`],
     ['Titel', (a) => `# ${a}`],
     ['Code', (a) => `\`${a}\``],
@@ -76,7 +82,7 @@ describe('nichts wird ausgeführt', () => {
 
   it('eine bösartig lange Zeile hält das Feld nicht auf', () => {
     const beginn = performance.now();
-    for (const text of [`# x${' '.repeat(3000)}y`, '**a'.repeat(1500), '_a '.repeat(1500), '`'.repeat(4000), '  - a\n'.repeat(1500)]) {
+    for (const text of [`# x${' '.repeat(3000)}y`, '**a'.repeat(1500), '***a\n'.repeat(1500), '*'.repeat(4000), '_a '.repeat(1500), '`'.repeat(4000), '  - a\n'.repeat(1500)]) {
       const feld = zeichne(text);
       expect(feld).toBeTruthy();
       act(() => root!.unmount());
