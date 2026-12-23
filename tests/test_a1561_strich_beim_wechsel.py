@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
 import pytest
 
 from test_a1285_bericht_knopf import _Ablage, _mappe, browser, server_modul  # noqa: F401
-from test_a1483_striche import (ABLEGEN, OFFEN, PUNKTE, RUHT, VERWERFEN, WAHL, _bilder, _oeffne,  # noqa: F401
+from test_a1432_knopf_platz import GELADEN
+from test_a1483_striche import (ABLEGEN, BLEIBEN, OFFEN, PUNKTE, RUHT, VERWERFEN, WAHL, _bilder, _oeffne,  # noqa: F401
                                 _skizzen, _waehle, _zeichne, offen)
 
 ORT = "(() => { const r = document.querySelector('%s').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()"
@@ -135,3 +137,191 @@ def test_ein_laufender_strich_geht_nicht_auf_dem_neuen_bild_weiter(offen):
     _am_stueck(tab, strich[2:])
     assert tab.werte(PUNKTE) == 0
     assert _zeichne(tab) > 0                    # abgehoben und neu angesetzt, geht es wieder
+
+
+# ------------------------------------------------------------------ Runde 2: «Hier bleiben» gilt
+
+@pytest.mark.parametrize("ms", [0, 30, 60, 100])
+@pytest.mark.parametrize("wie", ["knopf", "esc"])
+@pytest.mark.parametrize("wohin", ["mappe", "bild"])
+def test_hier_bleiben_gilt_auch_wenn_das_ablegen_noch_laeuft(offen, tmp_path, server_modul, monkeypatch,  # noqa: F811
+                                                             wohin, wie, ms):
+    """Gleich nach «Hier bleiben» wird ein weiteres Bild gewählt. Dann erst ist das Ablegen fertig."""
+    tab, mappe = offen
+    alt, zweites, drittes = _bilder(mappe)
+    weiter, echt = threading.Event(), server_modul.Flaeche._skizze
+
+    def langsam(*a):
+        assert weiter.wait(20)
+        return echt(*a)
+    monkeypatch.setattr(server_modul.Flaeche, "_skizze", langsam)
+    _zeichne(tab)
+    tab.werte("(addEventListener('close', (e) => { if (!e.isTrusted) return; e.stopImmediatePropagation(); const z = e.target;"
+              f" setTimeout(() => z.dispatchEvent(new Event('close')), {ms}); }}, true), 1)")
+    if wohin == "bild":
+        _waehle(tab, zweites)
+    else:
+        _oeffne(tab, _mappe(tmp_path / "b", "Zweite"))
+    tab.warte_auf(OFFEN)
+    tab.werte(f"(document.querySelector('{ABLEGEN}').click(), 1)")
+    bleiben = (f"document.querySelector('{BLEIBEN}').click()" if wie == "knopf"
+               else "document.getElementById('strichfrage').requestClose()")
+    # Beides in einem Zug, sonst käme die zweite Wahl erst nach dem späten `close`.
+    tab.werte(f"({bleiben}, setTimeout(() => {{ const w = document.getElementById('unterlage'); w.value = {json.dumps(drittes)};"
+              " w.dispatchEvent(new Event('change', {bubbles: true})); }, 5), 1)")
+    tab.warte_auf(OFFEN)
+    time.sleep(0.2)
+    weiter.set()
+    tab.warte_auf(RUHT)
+    time.sleep(0.3)
+    assert (tab.werte(OFFEN), tab.werte(WAHL), tab.werte("zielMappe()")) == (True, alt, str(mappe))
+    assert [s["ueber"] for s in _skizzen(mappe)] == [alt]
+
+
+# ------------------------------------------------------------------ Runde 2: alle Wege weg von der Seite
+
+WEGE = {"knotenansicht": "document.getElementById('knoten').click()", "startseite": "location.href = '/?neu=1'",
+        "neuladen": "Page.reload", "zurueck": "Page.navigateToHistoryEntry"}
+#: Die alte Seite schreibt mit, was auf ihrer Tafel liegt. Gelesen wird es auf der nächsten.
+MITSCHRIFT = ("(() => { const auf = () => { localStorage.zuege = tafel.zuege.liste.length;"
+              " localStorage.laeuft = tafel.stift !== null; };"
+              " window.alteSeite = true; auf(); setInterval(auf, 20); addEventListener('pagehide', auf); return 1; })()")
+
+
+def _sende(tab, methode: str, **angaben) -> None:
+    """Ohne auf die Antwort zu warten: Während die Seite geht, kommt keine."""
+    tab.nummer += 1
+    tab.draht.sende(json.dumps({"id": tab.nummer, "method": methode, "params": angaben}))
+
+
+def _gehe_weg(tab, weg: str) -> None:
+    if weg == "neuladen":
+        _sende(tab, "Page.reload")
+    elif weg == "zurueck":
+        verlauf = tab.rufe("Page.getNavigationHistory")
+        _sende(tab, WEGE[weg], entryId=verlauf["entries"][verlauf["currentIndex"] - 1]["id"])
+    else:
+        tab.werte(f"(setTimeout(() => {{ {WEGE[weg]}; }}, 5), 1)")
+    time.sleep(0.3)
+
+
+def _antworte_dem(tab, weg: str, gehen: bool) -> None:
+    """Beim Weg zur Knotenansicht fragt die Seite, sonst der Browser."""
+    if weg == "knotenansicht":
+        tab.werte(f"(document.querySelector('{VERWERFEN if gehen else BLEIBEN}').click(), 1)")
+    else:
+        tab.rufe("Page.handleJavaScriptDialog", accept=gehen)
+
+
+@pytest.fixture
+def unterwegs(offen, server_modul, monkeypatch):  # noqa: F811
+    """Die Seite mit einem Vorgänger im Verlauf. Jede nächste Seite kommt erst nach anderthalb Sekunden."""
+    tab, _ = offen
+    adresse = tab.werte("location.origin")
+    for weg in ("/knoten/", "/"):
+        tab.gehe(adresse + weg)
+        tab.warte_auf("document.readyState === 'complete'")
+    tab.warte_auf(GELADEN)
+    tab.rufe("Page.enable")
+    echt = server_modul.Flaeche.do_GET
+
+    def warte(anfrage):
+        if anfrage.path.split("?")[0] in ("/", "/knoten/"):
+            time.sleep(1.5)
+        try:
+            echt(anfrage)
+        except OSError:                          # der Browser wartet nicht mehr
+            pass
+    monkeypatch.setattr(server_modul.Flaeche, "do_GET", warte)
+    return tab
+
+
+@pytest.mark.parametrize("ms", [0, 30, 100])
+@pytest.mark.parametrize("striche", [True, False], ids=["mit-strichen", "leer"])
+@pytest.mark.parametrize("weg", WEGE)
+def test_wer_geht_verliert_keinen_strich_ohne_frage(unterwegs, weg, striche, ms):
+    """Die nächste Seite lässt auf sich warten, und auf der alten wird weitergezeichnet."""
+    tab = unterwegs
+    if striche:
+        _zeichne(tab)
+    tab.werte("(addEventListener('close', (e) => { if (!e.isTrusted) return; e.stopImmediatePropagation(); const z = e.target;"
+              f" setTimeout(() => z.dispatchEvent(new Event('close')), {ms}); }}, true), 1)")
+    tab.werte(MITSCHRIFT)
+    tab.werte("document.getElementById('tafel').scrollIntoView({block: 'center'})")
+    strich, vorher = _strich(tab), tab.werte("tafel.zuege.liste.length")
+    _gehe_weg(tab, weg)
+    if striche:
+        _antworte_dem(tab, weg, True)
+    for art, (x, y) in strich:
+        _sende(tab, "Input.dispatchMouseEvent", type=art, x=x, y=y, button="left", buttons=1, clickCount=1)
+    tab.warte_auf("!window.alteSeite && document.readyState === 'complete'", 10)
+    assert tab.werte("[+localStorage.zuege, localStorage.laeuft]") == [vorher, "false"]
+
+
+@pytest.mark.parametrize("weg", WEGE)
+def test_der_aufgesetzte_stift_zeichnet_beim_gehen_nicht_weiter(unterwegs, weg):
+    """Aufgesetzt, noch nicht gezogen: Die Tafel ist leer, und es fragt niemand."""
+    tab = unterwegs
+    tab.werte("document.getElementById('tafel').scrollIntoView({block: 'center'})")
+    tab.werte(MITSCHRIFT)
+    strich = _strich(tab)
+    _am_stueck(tab, strich[:1])
+    _gehe_weg(tab, weg)
+    for art, (x, y) in strich[1:]:
+        _sende(tab, "Input.dispatchMouseEvent", type=art, x=x, y=y, button="left", buttons=1, clickCount=1)
+    tab.warte_auf("!window.alteSeite && document.readyState === 'complete'", 10)
+    assert tab.werte("[+localStorage.zuege, localStorage.laeuft]") == [0, "false"]
+
+
+@pytest.mark.parametrize("weg", WEGE)
+def test_wer_bleibt_zeichnet_weiter(unterwegs, weg):
+    tab = unterwegs
+    n = _zeichne(tab)
+    _gehe_weg(tab, weg)
+    _antworte_dem(tab, weg, False)
+    tab.warte_auf("!tafel.verlaesst", 5)
+    assert tab.werte(PUNKTE) == n and _zeichne(tab, hoehe=0.7) > n
+
+
+@pytest.mark.parametrize("zeichnet", [True, False])
+def test_kommt_die_knotenansicht_nicht_ist_die_tafel_wieder_frei(unterwegs, server_modul, monkeypatch, zeichnet):  # noqa: F811
+    """Der Server lässt warten. Wer weiterzeichnet, bleibt und behält den Strich; sonst kommt die Ansicht noch."""
+    tab, weiter = unterwegs, threading.Event()
+    echt = server_modul.Flaeche.do_GET
+    monkeypatch.setattr(server_modul.Flaeche, "do_GET",
+                        lambda a: (a.path.startswith("/knoten/") and weiter.wait(30), echt(a)))
+    _zeichne(tab)
+    tab.werte("(window.alteSeite = true, verlassenFrist = 700, 1)")
+    tab.werte("document.getElementById('tafel').scrollIntoView({block: 'center'})")
+    strich = _strich(tab)
+    _gehe_weg(tab, "knotenansicht")
+    _antworte_dem(tab, "knotenansicht", True)
+    time.sleep(1.5)
+    if zeichnet:
+        for art, (x, y) in strich:
+            _sende(tab, "Input.dispatchMouseEvent", type=art, x=x, y=y, button="left", buttons=1, clickCount=1)
+        time.sleep(0.5)
+    weiter.set()
+    time.sleep(3)
+    if not zeichnet:
+        assert tab.werte("location.pathname") == "/knoten/"
+        return
+    assert tab.werte("[!!window.alteSeite, tafel.verlaesst, tafel.geht]") == [True, False, False]
+    assert "Knotenansicht" in tab.werte("document.getElementById('stand').textContent")
+    assert tab.werte(PUNKTE) > 900                # der alte Strich und der neue
+
+
+def test_faellt_das_bild_weg_endet_der_strich(offen):
+    """Der Stift ist aufgesetzt und noch nicht gezogen, da nimmt das Neuladen das Bild aus der Mappe."""
+    tab, mappe = offen
+    tab.werte("document.getElementById('tafel').scrollIntoView({block: 'center'})")
+    strich, alt = _strich(tab), tab.werte(WAHL)
+    _am_stueck(tab, strich[:1])
+    datei = mappe / "projekt.json"
+    stand = json.loads(datei.read_text(encoding="utf-8"))
+    stand["bilder"] = stand["bilder"][1:]
+    datei.write_text(json.dumps(stand), encoding="utf-8")
+    tab.werte("laden()")
+    tab.warte_auf(f"{WAHL} !== {json.dumps(alt)} && {RUHT}")
+    _am_stueck(tab, strich[1:])
+    assert tab.werte(PUNKTE) == 0
