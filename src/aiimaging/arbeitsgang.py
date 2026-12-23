@@ -2049,7 +2049,10 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
     # DIE MAPPE TRAEGT DIE VORGABE, DER AUFRUF DAS BESONDERE. Anders herum muesste man
     # jede Einstellung bei jedem Lauf wiederholen, und der erste vergessene Wert faellt
     # niemandem auf — er sieht aus wie eine Entscheidung.
-    args = {**(p.get("einstellungen") or {}), **kettenargumente}
+    # EINE NEUERE VISBOX DARF MEHR IN DIE MAPPE SCHREIBEN (A1641): Was die Kette nicht kennt, geht nicht hinein,
+    # bleibt in der Mappe und wird genannt. Der Aufruf selbst wird nicht gefiltert.
+    eigene_der_mappe, fremd = kette.trenne_einstellungen(p.get("einstellungen"))
+    args = {**eigene_der_mappe, **kettenargumente}
     args.pop("ifc_path", None)
     # DER SPLAT DER MAPPE (Entscheid 76): relativ zur Mappe gespeichert, hier aufgeloest.
     args = _kontext_aus_der_mappe(args, Path(wurzel))
@@ -2148,6 +2151,9 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
                        "unterlage": None, "standpunkt_vorgabe": standpunkt_vorgabe,
                        "graph": _baue_grundgraph(glb, args, p)})
 
+    for plan in plaene:
+        plan["nicht_verstanden"] = fremd
+
     gruppe_id = _gruppenkennung(art) if len(plaene) > 1 else None
 
     if cache is SPEICHER_IN_DER_MAPPE:
@@ -2209,6 +2215,7 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
         p, wurzel, gerechnet, stand, entwurf=entwurf,
         nicht_begonnen=nicht_begonnen if gruppe_id is not None else None)
     return {"projekt": p, "lauf": laeufe[-1], "laeufe": laeufe, "vermerkt": vermerkt,
+            "einstellungen_hinweis": kette.satz_nicht_verstanden(fremd, am_bild=True),
             "bilder": bilder, "modell_stand": stand, "pfad": pfad,
             "abgebrochen": (laeufe[-1].get("status") == kette.STATUS_ABGEBROCHEN
                             or zwischen_angehalten),
@@ -2643,6 +2650,9 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
             "standpunkt": {n: copy.deepcopy(args[n]) for n in projekt.STANDPUNKT_FELDER_BILD
                            if args.get(n) is not None},
         }
+        if plan["nicht_verstanden"]:
+            # AM BILD (A1641): Ob die unbekannte Einstellung das Bild ändern würde, weiss diese Fassung nicht.
+            herkunft["nicht_verstanden"] = list(plan["nicht_verstanden"])
         if plan["skizze"] is not None:
             # WORAUS ES ENTSTAND. Die Skizze nennt ihr Bild (`ergebnis`), das Bild seine
             # Skizze — ein Verweis in nur einer Richtung waere von der anderen Seite

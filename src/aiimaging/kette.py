@@ -96,6 +96,7 @@ Blender durch (siehe ``AUSFUEHRER``).
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import shutil
@@ -467,6 +468,31 @@ def _als_bbox(bbox) -> list[list[float]] | None:
             werte.append(float(wert))
         ecken.append(werte)
     return ecken
+
+
+def trenne_einstellungen(einstellungen) -> tuple[dict, list[str]]:
+    """Die Einstellungen einer Mappe → ``(was baue_kette kennt, die Namen der übrigen)`` (A1641).
+
+    Eine Mappe aus einer neueren Visbox darf mehr tragen. Gerechnet wird ohne das Unbekannte; die Mappe selbst
+    bleibt, wie sie ist. **Nur für Gespeichertes:** Was ein Aufruf neu mitgibt, bleibt ein Fehler, wenn es
+    niemand kennt, sonst verschwände ein Tippfehler.
+    """
+    bekannt = inspect.signature(baue_kette).parameters
+    alle = dict(einstellungen or {})
+    return ({n: w for n, w in alle.items() if n in bekannt}, [n for n in alle if n not in bekannt])
+
+
+def satz_nicht_verstanden(namen, *, am_bild: bool = False) -> str:
+    """Der Satz zu den Namen aus :func:`trenne_einstellungen`, leer ohne solche.
+
+    ``am_bild`` spricht vom Lauf, der war; sonst von der Mappe, die offen ist.
+    """
+    if not namen:
+        return ""
+    liste = ", ".join(f"«{n}»" for n in namen)
+    if am_bild:
+        return f"Mit nicht verstandener Einstellung gerechnet: {liste}."
+    return f"Diese Visbox versteht nicht: {liste}. Gerechnet wird ohne, in der Mappe bleibt es stehen."
 
 
 def baue_kette(
