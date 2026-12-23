@@ -1,0 +1,547 @@
+[
+ {
+  "name": "ohne Karte",
+  "stand": {
+   "satz": "Nichts geändert",
+   "fest": "",
+   "karten": []
+  },
+  "ereignisse": [],
+  "zeile": "Nichts geändert"
+ },
+ {
+  "name": "angewendet ohne Karte",
+  "stand": {
+   "satz": "Angewendet: Kamera gesetzt",
+   "fest": "Angewendet: Kamera gesetzt",
+   "karten": []
+  },
+  "ereignisse": [],
+  "zeile": "Angewendet: Kamera gesetzt"
+ },
+ {
+  "name": "eine liegt",
+  "stand": {
+   "satz": "Vorschlag liegt bereit",
+   "fest": "",
+   "karten": [
+    "A-1"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   }
+  ],
+  "zeile": "Vorschlag liegt bereit"
+ },
+ {
+  "name": "zwei liegen",
+  "stand": {
+   "satz": "2 Vorschläge liegen bereit",
+   "fest": "",
+   "karten": [
+    "A-1",
+    "A-2"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-2",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   }
+  ],
+  "zeile": "2 Vorschläge liegen bereit"
+ },
+ {
+  "name": "angewendet",
+  "stand": {
+   "satz": "Vorschlag liegt bereit",
+   "fest": "",
+   "karten": [
+    "A-1"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": true,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": true,
+     "text": "ANGEWENDET vom Architekten: …"
+    }
+   }
+  ],
+  "zeile": "Angewendet: Knoten «Kamera» verschieben"
+ },
+ {
+  "name": "abgelehnt",
+  "stand": {
+   "satz": "Vorschlag liegt bereit",
+   "fest": "",
+   "karten": [
+    "A-1"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": false,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": false,
+     "text": "ABGELEHNT: …"
+    }
+   }
+  ],
+  "zeile": "Nichts geändert · Vorschlag abgelehnt"
+ },
+ {
+  "name": "verworfen",
+  "stand": {
+   "satz": "Vorschlag liegt bereit",
+   "fest": "",
+   "karten": [
+    "A-1"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": false,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": false,
+     "text": "VERWORFEN: …"
+    }
+   }
+  ],
+  "zeile": "Nichts geändert · Vorschlag verworfen"
+ },
+ {
+  "name": "ging nicht",
+  "stand": {
+   "satz": "Vorschlag liegt bereit",
+   "fest": "",
+   "karten": [
+    "A-1"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": true,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": false,
+     "text": "FEHLGESCHLAGEN: …"
+    }
+   }
+  ],
+  "zeile": "Nichts geändert · Vorschlag liess sich nicht anwenden"
+ },
+ {
+  "name": "zwei angewendet",
+  "stand": {
+   "satz": "2 Vorschläge liegen bereit",
+   "fest": "",
+   "karten": [
+    "A-1",
+    "A-2"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-2",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": true,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": true,
+     "text": "ANGEWENDET vom Architekten: …"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-2",
+    "angewendet": true,
+    "ergebnis": {
+     "kennung": "A-2",
+     "ok": true,
+     "text": "ANGEWENDET vom Architekten: …"
+    }
+   }
+  ],
+  "zeile": "Angewendet: Knoten «Kamera» verschieben · Knoten «Kamera» verschieben"
+ },
+ {
+  "name": "zwei abgelehnt",
+  "stand": {
+   "satz": "2 Vorschläge liegen bereit",
+   "fest": "",
+   "karten": [
+    "A-1",
+    "A-2"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-2",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": false,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": false,
+     "text": "ABGELEHNT: …"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-2",
+    "angewendet": false,
+    "ergebnis": {
+     "kennung": "A-2",
+     "ok": false,
+     "text": "ABGELEHNT: …"
+    }
+   }
+  ],
+  "zeile": "Nichts geändert · 2 Vorschläge abgelehnt"
+ },
+ {
+  "name": "eine von zweien",
+  "stand": {
+   "satz": "2 Vorschläge liegen bereit",
+   "fest": "",
+   "karten": [
+    "A-1",
+    "A-2"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-2",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": true,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": true,
+     "text": "ANGEWENDET vom Architekten: …"
+    }
+   }
+  ],
+  "zeile": "Angewendet: Knoten «Kamera» verschieben · Vorschlag liegt bereit"
+ },
+ {
+  "name": "von allem",
+  "stand": {
+   "satz": "Angewendet: Kamera gesetzt · 4 Vorschläge liegen bereit",
+   "fest": "Angewendet: Kamera gesetzt",
+   "karten": [
+    "A-1",
+    "A-2",
+    "A-3",
+    "A-4"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-2",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-3",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-4",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": true,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": true,
+     "text": "ANGEWENDET vom Architekten: …"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-2",
+    "angewendet": false,
+    "ergebnis": {
+     "kennung": "A-2",
+     "ok": false,
+     "text": "ABGELEHNT: …"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-4",
+    "angewendet": true,
+    "ergebnis": {
+     "kennung": "A-4",
+     "ok": false,
+     "text": "FEHLGESCHLAGEN: …"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-3",
+    "angewendet": false,
+    "ergebnis": {
+     "kennung": "A-3",
+     "ok": false,
+     "text": "VERWORFEN: …"
+    }
+   }
+  ],
+  "zeile": "Angewendet: Kamera gesetzt · Angewendet: Knoten «Kamera» verschieben · Vorschlag abgelehnt · Vorschlag liess sich nicht anwenden · Vorschlag verworfen"
+ },
+ {
+  "name": "eine abgelehnt, zwei liegen",
+  "stand": {
+   "satz": "3 Vorschläge liegen bereit",
+   "fest": "",
+   "karten": [
+    "A-1",
+    "A-2",
+    "A-3"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-2",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-3",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": false,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": false,
+     "text": "ABGELEHNT: …"
+    }
+   }
+  ],
+  "zeile": "2 Vorschläge liegen bereit · Vorschlag abgelehnt"
+ },
+ {
+  "name": "unklar und abgelehnt",
+  "stand": {
+   "satz": "Stand unklar, bitte im Graphen nachsehen · Vorschlag liegt bereit",
+   "fest": "Stand unklar, bitte im Graphen nachsehen",
+   "karten": [
+    "A-1"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": false,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": false,
+     "text": "ABGELEHNT: …"
+    }
+   }
+  ],
+  "zeile": "Stand unklar, bitte im Graphen nachsehen · Vorschlag abgelehnt"
+ }
+]

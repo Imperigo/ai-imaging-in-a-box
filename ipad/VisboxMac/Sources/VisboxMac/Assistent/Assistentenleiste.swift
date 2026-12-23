@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 // DER KERN KOMMT JE NACH AUFBAU DES PAKETS ALS MODUL ODER MITUEBERSETZT (Plan v0.1.7,
@@ -87,6 +88,7 @@ final class Assistentenmodell: ObservableObject {
 
     let anschluss: AssistentAnschluss
     let ordner: String?
+    private var kartenwache: AnyCancellable?
     /// Stufe 5 (KI-Bedienung, 21.10.2026): woher die Werkzeugliste kommt und wo die Schritte laufen —
     /// dieselbe Zentrale wie fuer Claude.
     var zentrale: Kizentrale { .gemeinsam }
@@ -98,6 +100,15 @@ final class Assistentenmodell: ObservableObject {
     init(anschluss: AssistentAnschluss, ordner: String?) {
         self.anschluss = anschluss
         self.ordner = ordner
+        // UEBER EINE KARTE IST ENTSCHIEDEN: die Zeilen unter den Antworten nachfuehren (A1635).
+        kartenwache = zentrale.$stand.sink { [weak self] neu in self?.fuehreNach(neu) }
+    }
+
+    /// Nur, wenn sich eine Zeile aendert: Der Stand der KI-Leiste wechselt bei jeder Taetigkeit.
+    private func fuehreNach(_ karten: Kileistenstand) {
+        var neu = gespraech
+        neu.fuehreNach(karten)
+        if neu != gespraech { gespraech = neu }
     }
 
     func wacheUeberStand() async {
@@ -166,6 +177,7 @@ final class Assistentenmodell: ObservableObject {
                 let anfrage = try Anfragen.assistent(b, anmeldung: anschluss.anmeldung)
                 let (status, daten) = try await anschluss.schicke(anfrage)
                 gespraech.empfange(try Assistentenantwort.lies(status: status, daten: daten))
+                fuehreNach(zentrale.stand)   // eine Karte kann schon entschieden sein
                 while let schritt = gespraech.naechsterSchritt() {
                     let ergebnis = await zentrale.rufeFuerAssistent(schritt.aufruf, kennung: schritt.kennung)
                     if let weiter = gespraech.schrittErledigt(ergebnis) { naechste = weiter }
@@ -288,12 +300,22 @@ private struct Beitragsblase: View {
 
     var body: some View {
         let mensch = beitrag.von == .mensch
-        Text(beitrag.text)
-            .textSelection(.enabled)
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 10)
-                .fill(mensch ? Color.secondary.opacity(0.12) : Color.clear))
-            .frame(maxWidth: .infinity, alignment: mensch ? .trailing : .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(beitrag.text)
+                .textSelection(.enabled)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 10)
+                    .fill(mensch ? Color.secondary.opacity(0.12) : Color.clear))
+                .frame(maxWidth: .infinity, alignment: mensch ? .trailing : .leading)
+            // OB SICH ETWAS GEAENDERT HAT (A1635), leise unter der Antwort wie in der Knotenansicht.
+            if let zeile = beitrag.zeile {
+                Text(zeile)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+            }
+        }
     }
 }
 

@@ -46,7 +46,7 @@
   "kosmovis/apps/visbox-knoten/src/thema.ts": "54828ebf8e69c38ad8eafcc6cd75f397c6ca01f5f9e29dfbda7d2732c8b6f785",
   "kosmovis/apps/visbox-knoten/src/visbox.css": "3034a0274d24552c88cff53b3d1d6d40f69386bd7000e23731a5a6e7af2cda33",
   "kosmovis/apps/visbox-knoten/src/voll-render.ts": "f34cbd6d5f92523bf0206ecc92f7fd34a82893568fd7586283130e7c14239e53",
-  "kosmovis/apps/visbox-knoten/src/wirt-bruecke.ts": "b01d82577fe0ee37b6624a13df8d7edae06e68982c57aaff75202187fc33bff8",
+  "kosmovis/apps/visbox-knoten/src/wirt-bruecke.ts": "08ee5d0e426341c2ea177bcde463f57ef646a6d3f874f6606204d3d043fb6206",
   "kosmovis/apps/visbox-knoten/vite.config.ts": "060d2f44f2ea8947dff6f2abf3c19f19f1931fb8a206047d75a58eea40301040",
   "kosmovis/package-lock.json": "ea1ee96848d4686c2ca0a64b292b7c50570e79e4cd38eb67fdaa7c6e0010322a",
   "kosmovis/packages/kosmo-ai/package.json": "7564920354248f5d062b2afa05136d52377f096024dad09243ed56dc3b3eb20a",

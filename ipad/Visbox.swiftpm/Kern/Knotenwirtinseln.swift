@@ -115,7 +115,10 @@ public struct Assistentenlage: Equatable, Sendable {
     public var wert: JSONWert {
         var o: [String: JSONWert] = [
             "beitraege": .liste(gespraech.angezeigt.map {
-                .objekt(["von": .text($0.von.rawValue), "text": .text($0.text)])
+                var b: [String: JSONWert] = ["von": .text($0.von.rawValue), "text": .text($0.text)]
+                // DIE FERTIGE ZEILE (A1635): Die App fuehrt sie nach, sie ueberlebt ein Neuladen der Seite.
+                b["stand"] = $0.zeile.map(JSONWert.text)
+                return .objekt(b)
             }),
             "wartet": .wahrheit(gespraech.wartet),
             "hinweis": gespraech.hinweis.map(JSONWert.text) ?? .null,

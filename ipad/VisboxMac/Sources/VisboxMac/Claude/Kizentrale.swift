@@ -255,7 +255,7 @@ final class Kizentrale: ObservableObject {
         meldung = nil
         switch ablage.entscheide(kennung, ja: ja, mappe: kartenmappe, seiteOffen: knoten != nil) {
         case .hier(let antwort, let satz):
-            stand.entferne(kennung)
+            stand.nimm(.entschieden(kennung: kennung, angewendet: false, ergebnis: antwort))
             meldung = satz
             sendeAnClaude(kennung, antwort)
             return

@@ -29,6 +29,8 @@ import { setzeClaudeLage, type ClaudeLage } from '../../kosmo-orbit/src/state/cl
 import { registriereModusWeg, setzeModusVonApp, type VisboxModus } from '../../kosmo-orbit/src/state/kosmo-coop';
 import type { AutosaveLage } from '../../kosmo-orbit/src/state/project-vault';
 import { useKosmoMaus } from '../../kosmo-orbit/src/state/kosmo-maus-freigabe';
+import { statuszeileVon } from './assistent-browser';
+import { useKosmoStatus } from '../../kosmo-orbit/src/state/kosmo-status';
 import { setzeGespraechVonApp, registriereGespraechWeg, type GespraechVonApp, type GespraechWunsch, type Assistentenstand } from '../../kosmo-orbit/src/shell/kosmo-gespraech';
 import { setzeThema } from './thema';
 
@@ -173,6 +175,12 @@ const STAENDE: readonly Assistentenstand[] = ['bereit', 'laedt', 'fehlt', 'aus']
 const ARBEITEN: readonly Rechenarbeit[] = ['blenderRender', 'bildmodell', 'bedienKI'];
 const ORTE: readonly Rechnerort[] = ['heimPC', 'diesesGeraet'];
 
+/** Womit eine Zeile unter der Antwort beginnt (A1635): `STAND_…` in `assistent.py`, nachgeführt vom Kern der App. */
+const STANDZEILE = /^(?:Nichts geändert|Angewendet: |Vorschlag liegt bereit|\d+ Vorschläge liegen bereit|Stand unklar, )/;
+/** Die Zeile der App in der Form, die `statuszeileVon` liest; eine unbekannte steht nicht da. */
+const liesZeile = (x: unknown): object =>
+  typeof x === 'string' && STANDZEILE.test(x) ? { stand: { satz: x, fest: '', karten: [] } } : {};
+
 /** Das Gespräch des Assistenten — nur die Felder von `Knotenwirt.Assistentenlage`, jedes geprüft. */
 export function liesAssistent(roh: unknown): GespraechVonApp | null {
   const o = objekt(roh);
@@ -180,7 +188,7 @@ export function liesAssistent(roh: unknown): GespraechVonApp | null {
   const beitraege = (o['beitraege'] as unknown[]).flatMap((b) => {
     const x = objekt(b);
     return x && (x['von'] === 'mensch' || x['von'] === 'assistent') && typeof x['text'] === 'string'
-      ? [{ von: x['von'] as 'mensch' | 'assistent', text: x['text'] }]
+      ? [{ von: x['von'] as 'mensch' | 'assistent', text: x['text'], ...(x['von'] === 'assistent' ? liesZeile(x['stand']) : {}) }]
       : [];
   });
   const k = objekt(o['karte']);
@@ -287,7 +295,14 @@ export function legeLage(lage: WirtLage): void {
   if (lage.claudeMcp !== undefined) z.claudeMcp = lage.claudeMcp;
   if (lage.neuigkeiten !== undefined) z.neuigkeiten = lage.neuigkeiten;
   useWirt.setState(z);
-  if (lage.assistent) setzeGespraechVonApp(lage.assistent);
+  if (lage.assistent) {
+    const vorher = useKosmoStatus.getState().antwortBlase;
+    setzeGespraechVonApp(lage.assistent);
+    // BEI GESCHLOSSENEM FELD steht die Antwort als Blase an der Kugel: auch dort mit ihrem Stand, wie im Browser.
+    const { antwortBlase, setzeAntwortBlase } = useKosmoStatus.getState();
+    const zeile = antwortBlase && antwortBlase !== vorher ? statuszeileVon(lage.assistent.beitraege.at(-1)!) : null;
+    if (antwortBlase && zeile) setzeAntwortBlase({ ...antwortBlase, text: `${antwortBlase.text} · ${zeile}` });
+  }
   if (lage.claude) setzeClaudeLage(lage.claude);
   if (lage.modus) setzeModusVonApp(lage.modus);
   if (lage.thema) setzeThema(lage.thema);
