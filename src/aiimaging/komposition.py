@@ -873,6 +873,15 @@ BEZUGSPUNKTE = {
                       "zum Gelände, nicht zum Gebäude.",
         "verlaesslich": True,
     },
+    # A1596: am Modell gemessen. `None` hiesse in `kamerahoehe` «von Hand gesetzt»; wie weit das
+    # Gelände weg ist, sagt der Satz zur Augenhöhe (`kameras.augenhoehe_befund`).
+    "gelaende_in_der_naehe": {
+        "beschreibung": "Nächstes Gelände zwischen Kamera und Haus oder daneben, am Modell "
+                        "gemessen. Unter der Kamera selbst liegt keine Geländefläche.",
+        "kippt_wenn": "Am Hang liegt der Boden unter der Kamera anders als am Rand des "
+                      "modellierten Geländes.",
+        "verlaesslich": True,
+    },
     "okff": {
         "beschreibung": "Oberkante Fertigfussboden des betretenen Raums. Der Bezug für "
                         "Innenaufnahmen.",

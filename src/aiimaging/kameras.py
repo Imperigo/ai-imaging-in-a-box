@@ -498,6 +498,228 @@ def gelaende_naechster_punkt(flaechen, x: float, y: float) -> dict | None:
     return {"z": beste[1], "abstand_m": beste[0], "punkt": [beste[2][0], beste[2][1]]}
 
 
+#: Wie weit das Auge neben der bestellten Augenhöhe über dem Gelände stehen darf, ohne dass die
+#: Kamera neu gestellt wird, und wie hoch es dabei mindestens über dem Gelände steht (A1596,
+#: Entscheid der Steuerung vom 23.12.2026). Am Demohaus sind es 0,38 m: Dort bleibt das Bild gleich.
+AUGENHOEHE_SPIEL_M = 0.5
+AUGENHOEHE_MINDESTENS_M = 1.0
+
+#: Steiler als das (Höhe je Meter) steht niemand: die Flanke eines Geländekörpers, kein Boden.
+GELAENDE_STEIL = 1.0
+
+_SPIEL_BODENLINIE_M = 0.1
+_SPIEL_NAEHE_M = 5.0
+_UEBER_DEM_HAUSFUSS_M = 0.5
+
+
+def gelaende_dreiecke(flaechen) -> list:
+    """Die Geländeflächen als Dreiecke aus Zahlentripeln, Vielecke als Fächer."""
+    aus = []
+    for flaeche in flaechen or ():
+        punkte = [(float(p[0]), float(p[1]), float(p[2])) for p in flaeche]
+        aus.extend((punkte[0], b, c) for b, c in zip(punkte[1:-1], punkte[2:]))
+    return aus
+
+
+def _grundriss_flaeche(d) -> float:
+    a, b, c = d
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _steil(d) -> bool:
+    a, b, c = d
+    u, v = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)]
+    quer = math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2])
+    return quer > GELAENDE_STEIL * abs(_grundriss_flaeche(d))
+
+
+def _schichten(dreiecke, x: float, y: float) -> list:
+    """Jede Geländefläche über und unter ``(x, y)``: ``[(z, steil)]``, von unten nach oben."""
+    aus = {}
+    for d in dreiecke:
+        z = gelaende_hoehe_am_punkt((d,), x, y)
+        if z is not None:
+            aus[round(z, 6)] = _steil(d)
+    return sorted(aus.items())
+
+
+def _entlang(dreiecke, von, nach) -> list:
+    """Nur die Dreiecke, über die die Strecke ``von`` → ``nach`` im Grundriss führt."""
+    (x0, y0), (x1, y1) = von[:2], nach[:2]
+    links, rechts, unten, oben = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+    dx, dy, aus = x1 - x0, y1 - y0, []
+    for d in dreiecke:
+        (ax, ay, _), (bx, by, _), (cx, cy, _) = d
+        if (max(ax, bx, cx) < links or min(ax, bx, cx) > rechts
+                or max(ay, by, cy) < unten or min(ay, by, cy) > oben):
+            continue
+        seiten = [dx * (py - y0) - dy * (px - x0) for px, py in ((ax, ay), (bx, by), (cx, cy))]
+        if min(seiten) <= 1e-9 and max(seiten) >= -1e-9:
+            aus.append(d)
+    return aus
+
+
+def _trifft(d, von, nach) -> bool:
+    """Schneidet die Strecke dieses Dreieck, auch ein senkrechtes?"""
+    a, b, c = d
+    e1, e2 = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)]
+    r = [nach[i] - von[i] for i in range(3)]
+    p = (r[1] * e2[2] - r[2] * e2[1], r[2] * e2[0] - r[0] * e2[2], r[0] * e2[1] - r[1] * e2[0])
+    det = sum(e1[i] * p[i] for i in range(3))
+    if abs(det) < 1e-12:
+        return False
+    t = [von[i] - a[i] for i in range(3)]
+    u = sum(t[i] * p[i] for i in range(3)) / det
+    q = (t[1] * e1[2] - t[2] * e1[1], t[2] * e1[0] - t[0] * e1[2], t[0] * e1[1] - t[1] * e1[0])
+    v = sum(r[i] * q[i] for i in range(3)) / det
+    w = sum(e2[i] * q[i] for i in range(3)) / det
+    return u >= -1e-9 and v >= -1e-9 and u + v <= 1 + 1e-9 and 1e-6 < w < 1 - 1e-6
+
+
+def _proben(von, nach) -> list[float]:
+    n = max(40, min(400, int(math.hypot(nach[0] - von[0], nach[1] - von[1]) / 0.5)))
+    return [i / n for i in range(1, n + 1)]
+
+
+def _versperrt(dreiecke, von, nach) -> bool:
+    return any(_trifft(d, von, nach) for d in _entlang(dreiecke, von, nach))
+
+
+def _sieht(dreiecke, von, nach) -> bool:
+    """Führt der Blick ``von`` → ``nach`` durch die Luft über dem Gelände?
+
+    Er darf keine Geländefläche treffen, und wo Gelände ist, liegt welches unter ihm. Das Zweite
+    fängt den Blick von unten durch das Loch, das im Gelände um das Haus ausgespart ist.
+    """
+    if _versperrt(dreiecke, von, nach):
+        return False
+    nah = _entlang(dreiecke, von, nach)
+    for t in _proben(von, nach):
+        x, y, z = (von[i] + t * (nach[i] - von[i]) for i in range(3))
+        lagen = _schichten(nah, x, y)
+        if lagen and lagen[0][0] > z:
+            return False
+    return True
+
+
+def _hausmitte(haus) -> tuple:
+    return tuple((float(haus[0][i]) + float(haus[1][i])) / 2.0 for i in range(3))
+
+
+def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *,
+                          augenhoehe_m: float = AUGENHOEHE_M) -> dict | None:
+    """Das Gelände, ab dem die Augenhöhe an diesem Standpunkt zählt (A1596).
+
+    1. **Gelände am Standpunkt.** Liegen dort mehrere Flächen übereinander, gilt die unterste, von
+       der aus man das Haus sieht, sonst die oberste. So zählt der Boden unter einer Platte und nicht
+       ihre Oberseite, und nie die Unterseite eines Geländekörpers oder eine verdeckte Schicht.
+    2. **Gelände zwischen Standpunkt und Haus:** das nächste, von dem aus kein Gelände den Fuss des
+       Hauses verdeckt. Ein tiefer Rest oder die Flanke eines Geländekörpers fällt damit weg.
+    3. **Gelände daneben:** das nächste überhaupt.
+
+    Args:
+        dreiecke: aus :func:`gelaende_dreiecke`.
+        haus: ``[lo, hi]`` des Bauwerks ohne Gelände.
+
+    Returns:
+        ``{z, abstand_m, bezug}`` oder ``None`` ohne Geländefläche. ``bezug`` ist
+        ``terrain_an_kamera`` oder ``gelaende_in_der_naehe``.
+    """
+    ort, mitte = (float(x), float(y)), _hausmitte(haus)
+    hier = _schichten(dreiecke, *ort)
+    if hier:
+        z = next((z for z, _ in hier[:-1]
+                  if _sieht(dreiecke, (*ort, z + augenhoehe_m), mitte)), hier[-1][0])
+        return {"z": z, "abstand_m": 0.0, "bezug": "terrain_an_kamera"}
+    nah = _entlang(dreiecke, ort, mitte)
+
+    def oberste(t):
+        lagen = _schichten(nah, *(ort[i] + t * (mitte[i] - ort[i]) for i in range(2)))
+        return lagen[-1] if lagen else None
+
+    proben = _proben(ort, mitte)
+    linie = [(t, *o) for t in proben if (o := oberste(t)) is not None]
+    if linie:
+        gipfel = max(z for _, z, _ in linie)
+        t_ende, z_ende = [(t, z) for t, z, _ in linie if z >= gipfel - _SPIEL_BODENLINIE_M][-1]
+        for i, (t, z, steil) in enumerate(linie):
+            auge, fuss = z + augenhoehe_m, z_ende + _UEBER_DEM_HAUSFUSS_M
+            if not steil and all(zj <= auge + (fuss - auge) * tj / t_ende
+                                 for tj, zj, _ in linie[i:] if tj <= t_ende):
+                break
+        else:
+            t, z = t_ende, z_ende
+        # Der Rand liegt zwischen dieser Probe und der davor.
+        leer = t - proben[0]
+        for _ in range(20):
+            halb = (leer + t) / 2.0
+            o = oberste(halb)
+            if o is None or o[1] or abs(o[0] - z) > _SPIEL_BODENLINIE_M:
+                leer = halb
+            else:
+                t, z = halb, o[0]
+        weite = math.hypot(mitte[0] - ort[0], mitte[1] - ort[1])
+        return {"z": z, "abstand_m": t * weite, "bezug": "gelaende_in_der_naehe"}
+    raender = [n for d in dreiecke if not _steil(d) and (n := gelaende_naechster_punkt((d,), *ort))]
+    if not raender:
+        return None
+    grenze = min(n["abstand_m"] for n in raender) + _SPIEL_NAEHE_M
+    bester = max((n for n in raender if n["abstand_m"] <= grenze),
+                 key=lambda n: (round(n["z"], 3), -n["abstand_m"]))
+    return {"z": bester["z"], "abstand_m": bester["abstand_m"], "bezug": "gelaende_in_der_naehe"}
+
+
+def augenhoehe_bleibt(auge_z: float, boden_z: float, augenhoehe_m: float) -> bool:
+    """Steht das Auge nahe genug an der bestellten Höhe über dem Boden, um es stehen zu lassen?"""
+    ueber = float(auge_z) - float(boden_z)
+    return (ueber >= AUGENHOEHE_MINDESTENS_M
+            and abs(ueber - float(augenhoehe_m)) <= AUGENHOEHE_SPIEL_M + AUGENHOEHE_TOLERANZ_M)
+
+
+def steht_unter_gelaende(dreiecke, auge, blick_auf, haus, boden: dict | None) -> bool:
+    """Steht das Auge so unter dem Gelände, dass das Bild das Haus nicht zeigt?
+
+    Tiefer als das Gelände allein genügt nicht: Im Keller und talwärts vor dem Rand des
+    modellierten Geländes ist die Sicht frei. Darum zählt der Blick, von ausserhalb des Hauses auf das
+    Ziel und auf das Haus. Im Haus darf nur keine Geländefläche zwischen Auge und Ziel liegen.
+    """
+    if boden is None or float(auge[2]) >= boden["z"]:
+        return False
+    auge = tuple(float(v) for v in auge)
+    ziel = tuple(float(v) for v in blick_auf)
+    if all(float(haus[0][i]) <= auge[i] <= float(haus[1][i]) for i in range(3)):
+        return _versperrt(dreiecke, auge, ziel)
+    return not (_sieht(dreiecke, auge, ziel) and _sieht(dreiecke, auge, _hausmitte(haus)))
+
+
+def _meter(wert: float) -> str:
+    return f"{wert:.1f}".replace(".", ",")
+
+
+def satz_unter_gelaende(auge_z: float, boden_z: float, unterkante: float | None) -> str:
+    """Warum es kein Bild gibt und welche Zahl die Kamera auf den Boden stellt.
+
+    Die Fläche rechnet die Höhe eines gesetzten Standpunkts als Unterkante des Bauwerks plus
+    eingetragene Augenhöhe; ``unterkante`` ist darum die aus ``glbbox.grundrissbox``.
+    """
+    tief = max(0.1, float(boden_z) - float(auge_z))
+    anfang = f"Die Kamera stünde {_meter(tief)} m unter dem Gelände. "
+    if unterkante is None:
+        return anfang + "Setze den Standpunkt auf die Geländefläche oder trage eine grössere Augenhöhe ein."
+    zahl = math.ceil((float(boden_z) + AUGENHOEHE_M - float(unterkante)) * 10 - 1e-3) / 10
+    return (anfang + f"Trage als Augenhöhe mindestens {_meter(zahl)} m ein, dann stehst du "
+            f"{_meter(AUGENHOEHE_M)} m über dem Boden.")
+
+
+def satz_augenhoehe_ab(auge_z: float, boden: dict) -> str:
+    """Ab welcher Höhe die Augenhöhe zählt und wie weit das benutzte Gelände entfernt ist."""
+    wo = ("am Standpunkt" if boden["bezug"] == "terrain_an_kamera"
+          else f"{_meter(boden['abstand_m'])} m vom Standpunkt entfernt")
+    ueber = float(auge_z) - boden["z"]
+    return (f"Das Auge steht {abs(ueber):.2f} m {'über' if ueber >= 0 else 'unter'} dem Gelände bei "
+            f"z = {boden['z']:.2f} m, gemessen {wo}.")
+
+
 def satzwarnungen(satz: dict) -> list[str]:
     """Die Warnungen eines :func:`kamerasatz`, die keiner einzelnen Kamera gehören.
 
@@ -603,8 +825,10 @@ def augenhoehe_befund(kamera: dict, *, band_m: tuple = AUGENHOEHE_BAND_M,
                 zusatz = (" OK EG = Weltnull angenommen (z = 0): Die Szene nennt keine "
                           "EG-Kote.")
         hoehe = auge_z - bezug_z
-    elif (nahe_z is not None and bezug_kamera == "huellbox_unterkante"
-          and (nahe_abstand is None or nahe_abstand <= GELAENDE_NAHE_MAX_M)):
+    elif nahe_z is not None and (
+            bezug_kamera == "gelaende_in_der_naehe"        # A1596: danach gestellt, auch von weiter weg
+            or bezug_kamera == "huellbox_unterkante"
+            and (nahe_abstand is None or nahe_abstand <= GELAENDE_NAHE_MAX_M)):
         hoehe, bezug, bezug_z = auge_z - nahe_z, "gelaende_in_der_naehe", nahe_z
         abstand = "" if nahe_abstand is None else f"{nahe_abstand:.1f} m vom Standpunkt, "
         zusatz = (f" Gelaende in der Naehe: naechster Rand der erkannten Gelaendeflaeche "
@@ -2948,6 +3172,7 @@ def kamerasatz(bbox, *,
                deckungsgrad: float = DECKUNGSGRAD,
                augenhoehe_m: float = AUGENHOEHE_M,
                gelaende_z: float | None = None,
+               gelaende_bezug: str | None = None,
                bias_grad: float = BIAS_GRAD,
                bildrand: float = BILDRAND,
                modus: str = MODUS_SHIFT,
@@ -2972,6 +3197,8 @@ def kamerasatz(bbox, *,
 
     Args:
         bbox: ``[[xmin,ymin,zmin],[xmax,ymax,zmax]]`` in Metern, **im Weltsystem**.
+        gelaende_bezug: Woher ``gelaende_z`` kommt, wenn es gemessen ist (A1596):
+            ``terrain_an_kamera`` oder ``gelaende_in_der_naehe``. Ohne Angabe ``gesetzt``.
         gelaende_z: Höhe des Geländes im Weltsystem, in Metern. ``None`` nimmt die
             Unterkante der Hüllbox. Angeben, wenn das Bauwerk ein **Untergeschoss** hat —
             sonst steht die Kamera im Keller. Nicht angeben heisst nicht „egal", sondern
@@ -3081,10 +3308,10 @@ def kamerasatz(bbox, *,
     # gerechneten Weg keine Warnung, auf dem vorgegebenen «NICHT GEPRÜFT». Jetzt sagen
     # beide Wege `gesetzt` (`tests/test_gelaendestand_nicht_geprueft.py`).
     #
-    # `terrain_an_kamera` bleibt in `komposition.BEZUGSPUNKTE` stehen — fuer ein Gelaende,
-    # das wirklich GEMESSEN ist. Einen solchen Weg in `kamerasatz` gibt es heute nicht:
-    # Jede Zahl, die hier ankommt, hat jemand angegeben.
-    gelaende_bezug = "huellbox_unterkante" if gelaende_z is None else "gesetzt"
+    # `terrain_an_kamera` und `gelaende_in_der_naehe` nennt nur, wer wirklich GEMESSEN hat:
+    # seit A1596 der Runner, über `gelaende_bezug`.
+    gelaende_bezug = ("huellbox_unterkante" if gelaende_z is None
+                      else gelaende_bezug or "gesetzt")
     auge_z = grund + augenhoehe_m
     # Das Blickziel liegt darüber, aber niemals über dem Bauwerk hinaus (ZIEL_HOECHSTANTEIL).
     ziel_z = min(auge_z + masse[2] * ZIEL_ANTEIL_HOEHE,
