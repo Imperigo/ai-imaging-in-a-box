@@ -756,7 +756,7 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
 
     Rückgabe ohne den Versatz: ``verschoben``, ``groessenordnung_km``, ``weg``,
     ``n_platzierungen``, ``nicht_verschiebbar`` (Produkte ohne lokale Platzierung),
-    ``rest_landeskoordinaten`` (die Datei trägt danach noch grosse Zahlen in Formen).
+    ``rest_landeskoordinaten`` (die Datei trägt danach noch grosse Zahlen: dann gibt es keine Kopie).
 
     **Mit ``vorgabe``** (aus :func:`versatz_lesen`): kein eigener Median — verschoben wird um genau den Versatz der
     ersten Datei (``versatz_aus_datei``). Passt die Lage nicht (:func:`lage_vergleich`), steht der Satz unter
@@ -779,6 +779,7 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
             return bericht
     if abstand_m <= GROSSE_KOORDINATE_M:
         return bericht
+    bericht["rest_landeskoordinaten"] = True          # bis unten das Gegenteil feststeht
     if vorgabe is not None:
         mitte = None
         bericht["weg"] = "versatzdatei"
@@ -806,12 +807,15 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
     for ort in oberste:
         alt = ort.RelativePlacement
         koord = list(alt.Location.Coordinates) + [0.0] * (3 - len(alt.Location.Coordinates))
+        # Eine Lage in 2D bleibt eine in 2D: Ihre Richtung hat zwei Zahlen und passt nur dort (A1526).
+        flach = alt.is_a("IfcAxis2Placement2D") and not versatz[2]
         punkt = modell.create_entity(
-            "IfcCartesianPoint", [float(koord[a]) - versatz[a] for a in range(3)])
-        if alt.is_a("IfcAxis2Placement3D"):
-            neu = modell.create_entity("IfcAxis2Placement3D", punkt, alt.Axis, alt.RefDirection)
-        else:
-            neu = modell.create_entity("IfcAxis2Placement3D", punkt, None, None)
+            "IfcCartesianPoint", [float(koord[a]) - versatz[a] for a in range(2 if flach else 3)])
+        if flach:
+            neu = modell.create_entity("IfcAxis2Placement2D", punkt, alt.RefDirection)
+        else:                                         # 2D mit Höhe: die Richtung fehlt, der Vergleich weist es ab
+            neu = modell.create_entity("IfcAxis2Placement3D", punkt, getattr(alt, "Axis", None),
+                                       alt.RefDirection if alt.is_a("IfcAxis2Placement3D") else None)
         ort.RelativePlacement = neu
         if not modell.get_inverse(alt):
             alter_punkt = alt.Location
@@ -819,6 +823,10 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
             if not modell.get_inverse(alter_punkt):
                 modell.remove(alter_punkt)
         bericht["n_platzierungen"] += 1
+    # Ein Punkt, auf den nichts zeigt, wandert mit keiner Platzierung und verriete den Ort: weg damit.
+    for p in _klassen(modell, "IfcCartesianPoint"):
+        if any(abs(k) > grenze for k in p.Coordinates or ()) and not modell.get_inverse(p):
+            modell.remove(p)
     bericht["nicht_verschiebbar"] = sum(
         1 for p in _klassen(modell, "IfcProduct")
         if getattr(p, "Representation", None)
@@ -835,11 +843,35 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
 #: Was Lage und Form eines Bauteils bestimmt. Stile fehlen hier: Farbe ist keine Form.
 FORM_KLASSEN = ("IfcObjectPlacement", "IfcRepresentationItem", "IfcProfileDef", "IfcRepresentation",
                 "IfcProductRepresentation", "IfcRepresentationMap", "IfcRepresentationContext",
-                "IfcUnitAssignment", "IfcNamedUnit", "IfcMeasureWithUnit")
+                "IfcUnitAssignment", "IfcNamedUnit", "IfcMeasureWithUnit", "IfcVirtualGridIntersection",
+                "IfcGridAxis")
 
 
 def _nr(e):
     return None if e is None else e.id()
+
+
+def _achsen(lage) -> tuple:
+    """Die Zeilen von RefDirection und Axis; eine Lage in 2D hat nur die erste."""
+    return _nr(lage.RefDirection), _nr(getattr(lage, "Axis", None))
+
+
+def _wert(wert):
+    """Ein Attributwert zum Vergleichen. Eine Zeile darin zählt als Nummer: Ihr Inhalt wird an ihr selbst verglichen."""
+    if isinstance(wert, tuple):
+        return tuple(_wert(w) for w in wert)
+    return ("#", wert.id()) if hasattr(wert, "is_a") and wert.id() else str(wert)
+
+
+def _wandert_mit(produkt) -> bool:
+    """Hängt seine Lage an einer obersten Platzierung, wie sie :func:`ursprung_verschieben` verschiebt?"""
+    ort, gesehen = produkt.ObjectPlacement, set()
+    while getattr(ort, "PlacementRelTo", None) is not None:
+        if ort.id() in gesehen:                       # im Kreis: keine oberste, also wandert nichts
+            return False
+        gesehen.add(ort.id())
+        ort = ort.PlacementRelTo
+    return ort is not None and ort.is_a("IfcLocalPlacement")
 
 
 def _schnitte(modell) -> set[tuple]:
@@ -866,9 +898,7 @@ class Original:
         for ort in _klassen(modell, "IfcLocalPlacement"):
             lage = ort.RelativePlacement
             if ort.PlacementRelTo is None and lage is not None:
-                richtungen = ((_nr(lage.RefDirection), _nr(lage.Axis)) if lage.is_a("IfcAxis2Placement3D")
-                              else (None, None))
-                self.oberste[ort.id()] = [*lage.Location.Coordinates, 0.0][:3], richtungen
+                self.oberste[ort.id()] = [*lage.Location.Coordinates, 0.0][:3], _achsen(lage)
         self._modell = None
         self._ohne_text = None
 
@@ -905,9 +935,9 @@ def abweichende_bauteile(original: Original, kopie, zeilen, versatz=(0.0, 0.0, 0
             neu = ort.RelativePlacement
             verschoben |= {ort.id(), neu.id(), neu.Location.id()}
             soll, richtungen = original.oberste.get(ort.id(), (None, None))
-            if soll is None or richtungen != (_nr(neu.RefDirection), _nr(neu.Axis)) or any(
+            if soll is None or richtungen != _achsen(neu) or any(
                     abs(a - v - b) > 1e-9 * max(1.0, abs(a))
-                    for a, v, b in zip(soll, versatz, neu.Location.Coordinates, strict=True)):
+                    for a, v, b in zip(soll, versatz, [*neu.Location.Coordinates, 0.0][:3], strict=True)):
                 anders.add(ort.id())
 
     def gleiche_zeile(e) -> bool:
@@ -918,7 +948,7 @@ def abweichende_bauteile(original: Original, kopie, zeilen, versatz=(0.0, 0.0, 0
         if o.is_a() != e.is_a():
             return False
         for i, (a, b) in enumerate(zip(o, e, strict=True)):
-            if str(a) == str(b) or isinstance(a, str):
+            if _wert(a) == _wert(b) or o.attribute_type(i) == "STRING":      # Text, keine Aufzählung
                 continue
             if e.is_a("IfcRepresentation") and o.attribute_name(i) == "Items" and [_nr(x) for x in b or ()] == [
                     _nr(x) for x in a if x.is_a() not in ENTFERNEN_KLASSEN]:
@@ -945,6 +975,8 @@ def abweichende_bauteile(original: Original, kopie, zeilen, versatz=(0.0, 0.0, 0
     teile = {p.id(): p for p in _klassen(kopie, "IfcProduct")}
     betroffen = {i for i, p in teile.items()
                  if original.teile.get(i) != (p.is_a(), _nr(p.ObjectPlacement), _nr(p.Representation))}
+    if any(versatz):                                  # blieb es stehen, während alles andere wanderte?
+        betroffen |= {i for i, p in teile.items() if p.Representation is not None and not _wandert_mit(p)}
     # Eine Öffnung, die ihre Wand nicht mehr ausschneidet, ändert deren Form.
     betroffen |= {wand for wand, oeffnung in original.schnitte - _schnitte(kopie)
                   if wand in teile and oeffnung in teile}
@@ -969,6 +1001,33 @@ def satz_abweichung(zahl: dict[str, int]) -> str:
         wer = (("1 Teil steht oder ist" if n == 1 else f"{n} Teile stehen oder sind")
                + " in der Kopie anders als im Original (" + ", ".join(f"{k} ×{v}" for k, v in zahl.items()) + ")")
     return wer + ". Darum wurde keine Kopie geschrieben."
+
+
+def satz_landeskoordinaten(modell, skala: float) -> str:
+    """Warum es keine Kopie gibt, wenn nach dem Verschieben noch Landeskoordinaten dastehen: wen es trifft, was hilft."""
+    import ifcopenshell.util.placement  # noqa: PLC0415
+    grenze = GROSSE_KOORDINATE_M / skala
+    zahl: dict[str, int] = {}
+    rahmen = {z.id() for k in _klassen(modell, "IfcRepresentationContext") for z in modell.traverse(k)}
+    for p in _klassen(modell, "IfcProduct"):
+        if p.Representation is None:
+            continue
+        ort = p.ObjectPlacement
+        werte = [k for wurzel in (ort, p.Representation) if wurzel is not None
+                 for z in modell.traverse(wurzel) if z.is_a("IfcCartesianPoint") and z.id() not in rahmen
+                 for k in z.Coordinates]
+        if ort is not None and _wandert_mit(p):       # bei einem Kreis gibt es keine Weltlage
+            werte += [zeile[3] for zeile in ifcopenshell.util.placement.get_local_placement(ort)[:3]]
+        if any(abs(w) > grenze for w in werte):
+            zahl[p.is_a()] = zahl.get(p.is_a(), 0) + 1
+    n = sum(zahl.values())
+    if n:
+        wer = (("1 Teil trägt" if n == 1 else f"{n} Teile tragen") + " Landeskoordinaten in der eigenen Form oder Lage ("
+               + ", ".join(f"{k} ×{v}" for k, v in sorted(zahl.items())) + ")")
+    else:
+        wer = "Die Datei trägt Landeskoordinaten ausserhalb der Bauteile"
+    return (wer + ", das verriete den Ort. Darum wurde keine Kopie geschrieben. Im CAD "
+            + ("diese Teile weglassen oder " if n else "") + "ohne Landeskoordinaten ausgeben.")
 
 
 def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_aus=None,
@@ -1185,6 +1244,8 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
         if lage.get("widerspruch"):
             # NICHT SCHREIBEN: eine Kopie, die neben dem Situationsmodell läge, ist schlimmer als keine.
             return {"status": "lage_widerspruch", "error": lage["widerspruch"], "ursprung": lage}
+        if lage["rest_landeskoordinaten"]:
+            return {"status": "landeskoordinaten", "error": satz_landeskoordinaten(modell, skala)}
     else:
         benutzt = [0.0, 0.0, 0.0]
         weit = max(_weiteste_punktkoordinate(modell, skala),
@@ -1198,19 +1259,14 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
     if landeskoordinaten and not lage["verschoben"]:
         warnungen.append(
             f"Koordinaten liegen über {int(GROSSE_KOORDINATE_M / 1000)} km vom Ursprung "
-            "entfernt — wohl Landeskoordinaten — und das Modell wurde NICHT verschoben"
-            + ("" if ursprung else " (ohne --ursprung)")
-            + ". Die Lage folgt aus der Geometrie selbst, und Bild und Kameras rechnen "
-              "dann weit draussen.")
+            "entfernt — wohl Landeskoordinaten — und das Modell wurde NICHT verschoben "
+            "(ohne --ursprung). Die Kopie ist NICHT anonym: Die Lage folgt aus der Geometrie "
+            "selbst, und Bild und Kameras rechnen dann weit draussen.")
     if lage["verschoben"]:
         warnungen.append(
             f"Modell aus Landeskoordinaten (Grössenordnung {lage['groessenordnung_km']} km) "
             "an einen lokalen Ursprung verschoben, auf 100 m gerundet; die Höhe nur, wenn "
             "auch sie über 10 km lag.")
-    if lage["rest_landeskoordinaten"] and lage["verschoben"]:
-        warnungen.append(
-            "Die Formen selbst tragen grosse Koordinaten; verschoben wurde über die "
-            "Platzierung. Das Bild liegt lokal, die Datei verrät die Lage aber weiterhin.")
     if lage["nicht_verschiebbar"]:
         warnungen.append(f"{lage['nicht_verschiebbar']} Produkt(e) mit Form ohne lokale "
                          "Platzierung — nicht verschoben.")

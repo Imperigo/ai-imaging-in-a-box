@@ -13,7 +13,7 @@ bleibt, wo sie ist.
 ``--ursprung`` ist **Vorgabe**: Liegt das Modell in Landeskoordinaten, wird es als Ganzes an
 einen lokalen Ursprung geschoben (Versatz auf 100 m gerundet, nie im Bericht). Ohne das
 verriete die Geometrie den Ort, und glb, Blender und die Auto-Kameras rechneten weit
-draussen. ``--ohne-ursprung`` lässt die Lage, wie sie ist, und warnt nur.
+draussen. ``--ohne-ursprung`` lässt die Lage, wie sie ist: Diese Kopie ist **nicht anonym**, und die Ausgabe sagt es.
 
 **Zwei Dateien desselben Orts** (Situationsmodell und Umgebungsbauten, 25.10.2026): die erste mit
 ``--versatz-schreiben V.json``, die zweite mit ``--versatz-lesen V.json`` — dann liegen beide um denselben
@@ -27,7 +27,7 @@ und nie ein Pfad. Rückgabewert:
 * 3 — geschrieben, aber Resttexte gefunden: **die Kopie nicht weitergeben**
 * 2 — Aufruf falsch (Ziel = Eingabe, Ziel vorhanden, Endung)
 * 1 — Lauf gescheitert (venv fehlt, Datei nicht lesbar), oder ein Teil stünde in der Kopie anders als im
-  Original: nichts geschrieben, der Satz nennt Klassen und Zahlen
+  Original oder trüge noch Landeskoordinaten: nichts geschrieben, der Satz nennt Klassen und Zahlen
 * 4 — Lage passt nicht zur Versatzdatei (eine Datei lokal, die andere in Landeskoordinaten): nichts
   geschrieben — die Lage beider prüfen
 
@@ -66,6 +66,8 @@ def urteil(bericht: dict) -> tuple[int, str]:
                             for s in rest.get("stellen", []))
         return RESTTEXTE, (f"{anzahl} Resttexte ({stellen}) — die Kopie NICHT weitergeben. "
                            + satz)
+    if (bericht.get("ursprung") or {}).get("rest_landeskoordinaten"):     # nur mit --ohne-ursprung
+        satz += " Die Kopie ist NICHT anonym: Sie trägt Landeskoordinaten, und die verraten den Ort."
     return OK, "0 Resttexte. " + satz
 
 
