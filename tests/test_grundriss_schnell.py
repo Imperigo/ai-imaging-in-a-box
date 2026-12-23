@@ -24,7 +24,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from aiimaging import grundriss, umfeld  # noqa: E402
-from test_grundriss_geschosse import _flaeche, _lamellen, _messe, _ueberlappung  # noqa: E402
+from test_grundriss_geschosse import _flaeche, _lamellen, _messe, _schnitt, _ueberlappung  # noqa: E402
 
 
 def _szene(seite, art, saat=5000):
@@ -55,11 +55,36 @@ def _fingerabdruck(ergebnis) -> str:
     return hashlib.sha1(json.dumps(ergebnis, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _vergleichsgruppierung(grund) -> int:
+    """Eine feste Rechnung derselben Art wie die Gruppierung, ganz ohne das Produkt (A1533): die Teile nach ihrem linken
+    Rand durchgehen, alle überlappenden Hüllpaare sammeln und jedes achte wirklich schneiden. Die Vergleichsrechnung der
+    Grundrisse passt hier nicht: Sie braucht kaum Speicher, und unter Last lief ihr Verhältnis davon."""
+    teile = [(min(x for x, _ in p), min(y for _, y in p), max(x for x, _ in p), max(y for _, y in p), p)
+             for p in grund if p]
+    offen, paare, schnitte = [], [], {}
+    for i in sorted(range(len(teile)), key=lambda i: teile[i][0]):
+        x0, y0, _, y1, _ = teile[i]
+        offen = [j for j in offen if teile[j][2] > x0]
+        paare += [(j, i) for j in offen if teile[j][1] < y1 and teile[j][3] > y0]
+        offen.append(i)
+    for i, j in paare[::8]:
+        s = _schnitt(teile[i][4], teile[j][4])
+        schnitte[i, j] = (_flaeche(s) if len(s) > 2 else 0.0, s)
+    return len(schnitte)
+
+
+#: Was die Gruppierung höchstens kosten darf, als Vielfaches von :func:`_vergleichsgruppierung` (A1533). Gemessen mit
+#: Python 3.11 bis 3.13, einfache Arbeit und doppelte: ohne Last (36 Runden) 1.59 bis 2.00 und 3.14 bis 3.94, mit Last
+#: (72 Runden, zwölf Prozesse auf vier Kernen) 1.67 bis 2.27 und 3.41 bis 4.18. Die Schranke liegt in der Mitte der Lücke.
+GRUPPIERUNG_AUFWAND = 2.65
+
+
 def test_der_dichteste_gedrehte_fall_bleibt_unter_einer_sekunde():
     """5000 lauter gedrehte Teile auf 700 m Seite: Median aus 5 unter 1 s (am Kopf f220e2e38 1,03 bis 1,39 s).
     Gemessen ist die eigene Rechenzeit, dazu der Aufwand gegenüber einer festen Vergleichsrechnung (A1426)."""
     boxen, grund = _szene(700, "gedreht")
-    zeiten, _ = _messe(lambda: umfeld.grundriss_cluster(boxen, grundrisse=grund), 4.4)
+    zeiten, _ = _messe(lambda: umfeld.grundriss_cluster(boxen, grundrisse=grund), GRUPPIERUNG_AUFWAND,
+                       lambda: _vergleichsgruppierung(grund))
     assert statistics.median(zeiten) < 1.0, zeiten
 
 
