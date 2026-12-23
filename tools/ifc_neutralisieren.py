@@ -26,7 +26,8 @@ und nie ein Pfad. Rückgabewert:
 * 0 — geschrieben, 0 Resttexte
 * 3 — geschrieben, aber Resttexte gefunden: **die Kopie nicht weitergeben**
 * 2 — Aufruf falsch (Ziel = Eingabe, Ziel vorhanden, Endung)
-* 1 — Lauf gescheitert (venv fehlt, Datei nicht lesbar)
+* 1 — Lauf gescheitert (venv fehlt, Datei nicht lesbar), oder ein Teil stünde in der Kopie anders als im
+  Original: nichts geschrieben, der Satz nennt Klassen und Zahlen
 * 4 — Lage passt nicht zur Versatzdatei (eine Datei lokal, die andere in Landeskoordinaten): nichts
   geschrieben — die Lage beider prüfen
 
@@ -68,6 +69,15 @@ def urteil(bericht: dict) -> tuple[int, str]:
     return OK, "0 Resttexte. " + satz
 
 
+def _vorlaeufige(aus: Path) -> set[Path]:
+    """Die ungeprüften Dateien neben dem Ziel, wie der Runner sie nennt."""
+    try:
+        return {p for p in aus.parent.iterdir()
+                if p.name.startswith(f".{aus.stem}.ungeprueft-") and p.suffix == ".ifc"}
+    except OSError:
+        return set()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("ein", help="die IFC mit Namen (wird nur gelesen)")
@@ -96,6 +106,7 @@ def main(argv=None) -> int:
     if aus.exists() and not a.ueberschreiben:
         print("Das Ziel gibt es schon; ersetzen nur mit --ueberschreiben.", file=sys.stderr)
         return AUFRUF_FALSCH
+    vorher = _vorlaeufige(aus)
     try:
         extra = {k: v for k, v in (("versatz_lesen", a.versatz_lesen),
                                     ("versatz_schreiben", a.versatz_schreiben)) if v}
@@ -105,7 +116,12 @@ def main(argv=None) -> int:
         print(str(e), file=sys.stderr)
         return LAGE_WIDERSPRUCH
     except seams.SeamError as e:
-        print(str(e), file=sys.stderr)
+        # Stürzt der Lauf ab, räumt er nicht mehr selbst auf: keine halbe Kopie zurücklassen.
+        for rest in _vorlaeufige(aus) - vorher:
+            rest.unlink(missing_ok=True)
+        satz = str(e)
+        print(satz if "keine Kopie geschrieben" in satz else satz.rstrip(".") + ". Es wurde keine Kopie geschrieben.",
+              file=sys.stderr)
         return GESCHEITERT
     text = json.dumps(bericht, indent=2, ensure_ascii=False)
     if a.bericht:

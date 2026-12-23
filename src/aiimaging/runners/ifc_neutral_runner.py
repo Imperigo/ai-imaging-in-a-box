@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -795,6 +796,113 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
     return bericht
 
 
+#: Was Lage und Form eines Bauteils bestimmt. Stile fehlen hier: Farbe ist keine Form.
+FORM_KLASSEN = ("IfcObjectPlacement", "IfcRepresentationItem", "IfcProfileDef", "IfcRepresentation",
+                "IfcProductRepresentation", "IfcRepresentationMap", "IfcRepresentationContext",
+                "IfcUnitAssignment", "IfcNamedUnit", "IfcMeasureWithUnit")
+
+
+def abweichende_bauteile(original, kopie, versatz=(0.0, 0.0, 0.0)) -> dict[str, int]:
+    """Was in der Kopie anders steht oder anders geformt ist als im Original: ``{Klasse: Anzahl}`` (A1526).
+
+    Verglichen wird Zeile für Zeile: Die Kopie behält die Nummern des Originals, und gleiche
+    Zeilen ergeben dieselbe Lage und dieselbe Form. Das ist strenger als ein Vergleich der
+    fertigen Eckpunkte und kostet einen Bruchteil davon.
+
+    Erlaubt sind drei Unterschiede: der gemeinsame ``versatz`` (Modelleinheiten) an den obersten
+    Platzierungen, getilgter Text, und eine Beschriftung, die aus einer Darstellung verschwand.
+    ``{"": 1}`` heisst: Einheit oder Achsen weichen ab, und kein einzelnes Bauteil ist schuld.
+    """
+    schema = _Schema(original)
+    nr = lambda e: None if e is None else e.id()      # noqa: E731
+    anders: set[int] = set()
+    verschoben: set[int] = set()                      # die neuen Zeilen der obersten Platzierungen
+    if any(versatz):
+        for ort in _klassen(kopie, "IfcLocalPlacement"):
+            if ort.PlacementRelTo is not None:
+                continue
+            neu = ort.RelativePlacement
+            verschoben |= {ort.id(), neu.id(), neu.Location.id()}
+            try:
+                vorher = original.by_id(ort.id())
+                alt = vorher.RelativePlacement
+                soll = [*alt.Location.Coordinates, 0.0][:3]
+                gleich = vorher.PlacementRelTo is None and all(
+                    abs(a - v - b) <= 1e-9 * max(1.0, abs(a))
+                    for a, v, b in zip(soll, versatz, neu.Location.Coordinates, strict=True)) and (
+                    nr(neu.RefDirection), nr(neu.Axis)) == (
+                    (nr(alt.RefDirection), nr(alt.Axis)) if alt.is_a("IfcAxis2Placement3D") else (None, None))
+            except Exception:                         # noqa: BLE001 — nicht vergleichbar heisst: anders
+                gleich = False
+            if not gleich:
+                anders.add(ort.id())
+
+    def gleiche_zeile(e) -> bool:
+        try:
+            o = original.by_id(e.id())
+        except Exception:                             # noqa: BLE001 — eine Zeile, die es nicht gab
+            return False
+        if str(o) == str(e):
+            return True
+        if o.is_a() != e.is_a():
+            return False
+        texte = {i for i, *_ in schema.textattribute(o.is_a())}
+        for i, (a, b) in enumerate(zip(o, e, strict=True)):
+            if a == b or str(a) == str(b) or (i in texte and any(True for _ in _texte_im_wert(a))):
+                continue
+            if e.is_a("IfcRepresentation") and o.attribute_name(i) == "Items" and [nr(x) for x in b or ()] == [
+                    nr(x) for x in a if x.is_a() not in ENTFERNEN_KLASSEN]:
+                continue
+            return False
+        return True
+
+    ohne = verschoben | {e.id() for e in _klassen(kopie, "IfcStyledItem")}
+    for klasse in FORM_KLASSEN:
+        for e in _klassen(kopie, klasse):
+            if e.id() not in ohne and not gleiche_zeile(e):
+                anders.add(e.id())
+
+    teile = {p.id(): p for p in _klassen(kopie, "IfcProduct")}
+    betroffen: set[int] = set()
+    for i, p in teile.items():
+        try:
+            o = original.by_id(i)
+            gleich = (o.is_a() == p.is_a() and nr(o.ObjectPlacement) == nr(p.ObjectPlacement)
+                      and nr(o.Representation) == nr(p.Representation))
+        except Exception:                             # noqa: BLE001
+            gleich = False
+        if not gleich:
+            betroffen.add(i)
+    # Eine Öffnung, die ihre Wand nicht mehr ausschneidet, ändert deren Form.
+    schnitte = {(nr(v.RelatingBuildingElement), nr(v.RelatedOpeningElement))
+                for v in _klassen(kopie, "IfcRelVoidsElement")}
+    for v in _klassen(original, "IfcRelVoidsElement"):
+        paar = nr(v.RelatingBuildingElement), nr(v.RelatedOpeningElement)
+        if paar not in schnitte and paar[0] in teile and paar[1] in teile:
+            betroffen.add(paar[0])
+    if anders:                                        # nur jetzt lohnt die Suche, wen es trifft
+        for i, p in teile.items():
+            if i not in betroffen and any(
+                    z.id() in anders for wurzel in (p.ObjectPlacement, p.Representation) if wurzel is not None
+                    for z in kopie.traverse(wurzel)):
+                betroffen.add(i)
+    zahl: dict[str, int] = {}
+    for i in betroffen:
+        zahl[teile[i].is_a()] = zahl.get(teile[i].is_a(), 0) + 1
+    return dict(sorted(zahl.items())) or ({"": 1} if anders else {})
+
+
+def satz_abweichung(zahl: dict[str, int]) -> str:
+    """Warum es keine Kopie gibt: Klassen und Zahlen, nie ein Name."""
+    if "" in zahl:
+        wer = "Einheiten oder Achsen der Kopie weichen vom Original ab"
+    else:
+        n = sum(zahl.values())
+        wer = (("1 Teil steht oder ist" if n == 1 else f"{n} Teile stehen oder sind")
+               + " in der Kopie anders als im Original (" + ", ".join(f"{k} ×{v}" for k, v in zahl.items()) + ")")
+    return wer + ". Darum wurde keine Kopie geschrieben."
+
+
 def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_aus=None,
                    versatz_schreiben_nach=None) -> dict:
     import ifcopenshell            # noqa: PLC0415 — bewusst lokal: nur in diesem Prozess
@@ -1008,10 +1116,8 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
         if lage.get("widerspruch"):
             # NICHT SCHREIBEN: eine Kopie, die neben dem Situationsmodell läge, ist schlimmer als keine.
             return {"status": "lage_widerspruch", "error": lage["widerspruch"], "ursprung": lage}
-        if versatz_schreiben_nach:
-            versatz_schreiben(versatz_schreiben_nach, lage["verschoben"], benutzt)
-            lage["versatz_geschrieben"] = True
     else:
+        benutzt = [0.0, 0.0, 0.0]
         weit = max(_weiteste_punktkoordinate(modell, skala),
                    max((max(abs(c) for c in p) for p in _platzierungsorte(modell)),
                        default=0.0) * skala)
@@ -1048,12 +1154,27 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
                          + " in der Datei nur als Angabe, ohne eigene Form. "
                          + ("Er ist" if n_platzhalter == 1 else "Sie sind") + " in der Kopie weggelassen.")
 
-    modell.write(aus)
+    # ── 10 · Steht jedes Teil noch, wo es stand? An der GESCHRIEBENEN Datei, und das Ziel
+    #        entsteht erst danach: Eine Kopie mit verdrehten Wänden gibt es nicht (A1526).
+    vorlaeufig = Path(aus).with_name(f".{Path(aus).stem}.ungeprueft-{os.getpid()}.ifc")
+    try:
+        modell.write(str(vorlaeufig))
+        geschrieben = ifcopenshell.open(str(vorlaeufig))
+        abweichung = abweichende_bauteile(ifcopenshell.open(ein), geschrieben, [v / skala for v in benutzt])
+        if abweichung:
+            return {"status": "abweichung", "error": satz_abweichung(abweichung), "abweichung": abweichung}
+        # ── 11 · Die Restprüfung, ebenso an der geschriebenen Datei. Das Ziel ersetzen ist der
+        #        letzte Schritt: Bricht vorher etwas ab, steht dort keine ungeprüfte Kopie.
+        rest = resttexte_zusammenfassen(restpruefung(geschrieben))
+        nachher = _zaehlung(geschrieben)
+        n_bauteile_nachher = _n_bauteile(geschrieben)
+        if ursprung and versatz_schreiben_nach:
+            versatz_schreiben(versatz_schreiben_nach, lage["verschoben"], benutzt)
+            lage["versatz_geschrieben"] = True
+        os.replace(vorlaeufig, aus)
+    finally:
+        vorlaeufig.unlink(missing_ok=True)
 
-    # ── 10 · Die Restprüfung an der GESCHRIEBENEN Datei, nicht am Speicherstand.
-    geschrieben = ifcopenshell.open(aus)
-    rest = resttexte_zusammenfassen(restpruefung(geschrieben))
-    nachher = _zaehlung(geschrieben)
     entfernt = {k: n - nachher.get(k, 0) for k, n in sorted(vorher.items())
                 if n - nachher.get(k, 0) > 0}
     return {
@@ -1070,7 +1191,7 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
         "ursprung": lage,
         "beschriftung_entfernt": beschriftung,
         "resttexte": rest,
-        "n_bauteile": {"vorher": n_bauteile_vorher, "nachher": _n_bauteile(geschrieben)},
+        "n_bauteile": {"vorher": n_bauteile_vorher, "nachher": n_bauteile_nachher},
         "n_entitaeten": {"vorher": sum(vorher.values()), "nachher": sum(nachher.values())},
         "warnungen": warnungen,
         "hinweis": ("Der Bericht nennt nur Zahlen und Klassen, nie einen ursprünglichen "
