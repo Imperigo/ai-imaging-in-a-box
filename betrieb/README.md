@@ -96,11 +96,42 @@ Wege schon.
   (`journalctl --user -u visbox-flaeche -f`) — und als **Mitteilung am Bildschirm**, wenn
   `notify-send` da ist (Paket `libnotify-bin`). Fehlt es oder scheitert es (der Dienst sieht
   keine Sitzung am Bildschirm), steht der Grund unter der Zahl im Fenster.
-* **Was gilt:** 5 Minuten, einmal, 3 Versuche; höchstens eine neue Zahl je 30 Sekunden. Die
-  Zahl steht nie in einer Antwort des Servers — nur am Bildschirm des Heim-PC.
+* **Was gilt:** 5 Minuten, einmal, 3 Versuche. Bleiben viele Zahlen ungebraucht, wächst die
+  Wartezeit bis zur nächsten auf bis zu eine Stunde. Dann hilft der Link unten. Die Zahl steht
+  nie in einer Antwort des Servers, nur am Bildschirm des Heim-PC.
 * **Wer eine Zahl sieht, die er nicht angefordert hat:** nichts tun. Sie verfällt nach fünf
   Minuten oder nach drei falschen Versuchen. Erscheinen immer wieder neue, rät jemand im
   eigenen Netz — dann den Dienst anhalten (`systemctl --user stop visbox-flaeche`).
+
+### Koppeln mit einem Bild: `--koppel-link`
+
+Ohne Zahl, und auch dann, wenn ein fremdes Gerät die Zahlen verbraucht. Am Heim-PC, während der
+Dienst läuft:
+
+    .venv-render/bin/python oberflaeche/server.py --koppel-link --kennwort-datei ~/.config/visbox/kennwort
+
+Oder in der angemeldeten Visbox-Seite oben auf **Gerät koppeln**. Beide zeigen einen QR-Code und
+nehmen ihn weg, sobald er gebraucht oder nach fünf Minuten abgelaufen ist.
+
+* **Mac-App:** Den Link kopieren oder das Bild aufnehmen, dann in der App unter «Koppeln» auf
+  «Link oder Bild einfügen». Sie nennt den Heim-PC mit denselben Worten wie das Bild. Stimmt beides
+  überein, auf «Mit Link koppeln» drücken, und sie ist verbunden.
+* **Ein anderes Gerät mit Browser:** Die Kamera auf das Bild halten und die Seite öffnen.
+* **Woher die Adresse kommt:** aus Tailscale Serve, sonst aus `--heimnetz`. Im Heimnetz steht auch
+  der Fingerabdruck des Zertifikats im Link. Der Mac schickt den Schlüssel dann niemand anderem.
+
+**Wenn es klemmt:**
+
+* **Kein Bild, nur ein Satz zur Adresse:** Weder Tailscale Serve noch `--heimnetz` führt zum
+  Dienst. `tailscale serve status` muss den Anschluss des Dienstes nennen (oben, 8731).
+* **Das Fenster ist zu klein:** Aufziehen, bis das Bild erscheint. Der Befehl nennt das Mass.
+* **«Dieser Link gilt nicht mehr»:** Er war gebraucht, abgelaufen oder von einem neuen ersetzt.
+  Einen neuen holen.
+* **Es erscheinen immer wieder Zahlen, die niemand anforderte:** Der Link geht trotzdem. Mit jedem
+  gelungenen Koppeln beginnt auch die Wartezeit der Zahlen neu.
+
+Das Bild ist ein Schlüssel: Wer es vor dir abfilmt, koppelt sein Gerät statt deines. Dann meldet
+der Heim-PC «Verbunden», bevor du fertig bist. In dem Fall das Kennwort erneuern («Gerät verloren?»).
 
 ### Im Heim-WLAN ohne Tailscale: `--heimnetz` (ausdrücklich einschalten)
 

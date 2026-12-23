@@ -84,7 +84,8 @@ __all__ = [
     "SATZ_FUER_DAS_GERAET_VOM_MAC",
     "STAND_ABGELAUFEN", "STAND_AUFGEBRAUCHT", "STAND_OFFEN", "STAND_VERBRAUCHT",
     "Kopplung", "KopplungError", "Schluessel", "eroeffne", "eroeffne_schluessel", "pruefe",
-    "pruefe_schluessel", "schliesse", "schluessel_gilt", "stand", "ungenutzt_nach",
+    "pruefe_schluessel", "schliesse", "schluessel_gilt", "schluesselstand", "stand",
+    "ungenutzt_nach", "koppelbild",
 ]
 
 
@@ -390,6 +391,19 @@ def pruefe_schluessel(schluessel: Schluessel | None, eingabe, *, jetzt=None) -> 
     return True
 
 
+def schluesselstand(schluessel: Schluessel | None, wert, *, jetzt=None) -> str:
+    """Wie es um **diesen** Schlüssel steht: offen, verbraucht oder abgelaufen (auch: ersetzt).
+
+    Danach verschwindet sein Bild. Einen Versuch kostet die Frage nicht.
+    """
+    if (schluessel is None or not isinstance(wert, str) or not wert.isascii()
+            or not hmac.compare_digest(wert, schluessel.wert)):
+        return STAND_ABGELAUFEN
+    if schluessel.verbraucht:
+        return STAND_VERBRAUCHT
+    return STAND_OFFEN if schluessel_gilt(schluessel, jetzt=jetzt) else STAND_ABGELAUFEN
+
+
 def schliesse(kopplung: Kopplung) -> None:
     """Die Zahl von Hand für ungültig erklären.
 
@@ -409,3 +423,180 @@ def _antwort(angenommen: bool, lage: str, grund: str, rest: int) -> dict:
         "satz_fuer_das_geraet": "" if angenommen else SATZ_FUER_DAS_GERAET,
         "versuche_uebrig": max(0, rest),
     }
+
+
+# ================================================================== das Koppelbild (A1529)
+#
+# EIN QR-CODE OHNE FREMDES PAKET: ISO/IEC 18004, nur was ein Link braucht. Bytes, Fehlerkorrektur L
+# (am Bildschirm wird nichts schmutzig, und L ergibt das kleinste Bild), Fassungen 1 bis 15.
+
+#: Je Fassung: Prüfbytes je Block und Zahl der Blöcke (Stufe L).
+_QR_BLOECKE = ((7, 1), (10, 1), (15, 1), (20, 1), (26, 1), (18, 2), (20, 2), (24, 2), (30, 2),
+               (18, 4), (20, 4), (24, 4), (26, 4), (30, 4), (22, 6))
+
+_QR_MASKEN = (lambda x, y: (x + y) % 2, lambda x, y: y % 2, lambda x, y: x % 3,
+              lambda x, y: (x + y) % 3, lambda x, y: (x // 3 + y // 2) % 2,
+              lambda x, y: x * y % 2 + x * y % 3, lambda x, y: (x * y % 2 + x * y % 3) % 2,
+              lambda x, y: ((x + y) % 2 + x * y % 3) % 2)
+
+
+def koppelbild(text: str) -> list[str]:
+    """Der Text als QR-Code: Zeilen aus ``1`` (dunkel) und ``0`` (hell), **ohne** hellen Rand.
+
+    Der Rand gehört dazu, mindestens vier Punkte breit: Ohne ihn findet die Kamera den Anfang nicht.
+
+    Raises:
+        KopplungError: Der Text ist zu lang für ein Bild, das man vom Bildschirm liest.
+    """
+    roh = text.encode("utf-8")
+    for fassung, (pruefbytes, bloecke) in enumerate(_QR_BLOECKE, 1):
+        nutzbytes = _qr_punkte(fassung) // 8 - pruefbytes * bloecke
+        laengenbits = 8 if fassung < 10 else 16
+        if 4 + laengenbits + 8 * len(roh) <= 8 * nutzbytes:
+            break
+    else:
+        raise KopplungError(f"Der Link ist mit {len(roh)} Zeichen zu lang für ein Bild.")
+    bits = "0100" + format(len(roh), f"0{laengenbits}b") + "".join(format(b, "08b") for b in roh)
+    bits += "0" * min(4, 8 * nutzbytes - len(bits))
+    bits += "0" * (-len(bits) % 8)
+    daten = [int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)]
+    daten += [(0xEC, 0x11)[i % 2] for i in range(nutzbytes - len(daten))]
+
+    folge = _qr_verschraenke(daten, pruefbytes, bloecke)
+    feld, fest = _qr_geruest(fassung)
+    _qr_lege_ein(feld, fest, folge)
+    masken = [_qr_maskiere(feld, fest, nummer) for nummer in range(8)]
+    bestes = min(masken, key=_qr_strafe)
+    return ["".join("1" if p else "0" for p in zeile) for zeile in bestes]
+
+
+def _qr_punkte(fassung: int) -> int:
+    """Wie viele Punkte für Daten und Prüfbytes bleiben."""
+    punkte = (16 * fassung + 128) * fassung + 64
+    if fassung >= 2:
+        muster = fassung // 7 + 2
+        punkte -= (25 * muster - 10) * muster - 55
+        if fassung >= 7:
+            punkte -= 36
+    return punkte
+
+
+def _qr_mal(a: int, b: int) -> int:
+    """Malnehmen im Körper mit 256 Elementen."""
+    ergebnis = 0
+    while b:
+        if b & 1:
+            ergebnis ^= a
+        a = a << 1 ^ (0x11D if a & 0x80 else 0)
+        b >>= 1
+    return ergebnis
+
+
+def _qr_verschraenke(daten: list[int], pruefbytes: int, bloecke: int) -> list[int]:
+    """In Blöcke teilen, je Block die Prüfbytes nach Reed und Solomon, dann reihum auslegen."""
+    teiler, wurzel = [0] * (pruefbytes - 1) + [1], 1
+    for _ in range(pruefbytes):
+        teiler = [_qr_mal(t, wurzel) ^ n for t, n in zip(teiler, teiler[1:] + [0])]
+        wurzel = _qr_mal(wurzel, 2)
+    kurz, lange = divmod(len(daten), bloecke)
+    nutz, pruef, ab = [], [], 0
+    for nummer in range(bloecke):
+        bis = ab + kurz + (nummer >= bloecke - lange)
+        block, rest = daten[ab:bis], [0] * pruefbytes
+        for byte in block:
+            faktor = byte ^ rest[0]
+            rest = [r ^ _qr_mal(t, faktor) for r, t in zip(rest[1:] + [0], teiler)]
+        nutz.append(block)
+        pruef.append(rest)
+        ab = bis
+    return ([b[i] for i in range(kurz + 1) for b in nutz if i < len(b)]
+            + [p[i] for i in range(pruefbytes) for p in pruef])
+
+
+def _qr_geruest(fassung: int) -> tuple[list[list[int]], list[list[bool]]]:
+    """Die festen Muster und welche Punkte ihnen gehören."""
+    n = 17 + 4 * fassung
+    feld, fest = [[0] * n for _ in range(n)], [[False] * n for _ in range(n)]
+
+    def setze(x, y, dunkel):
+        if 0 <= x < n and 0 <= y < n:
+            feld[y][x], fest[y][x] = int(dunkel), True
+
+    for i in range(n):
+        setze(6, i, i % 2 == 0)
+        setze(i, 6, i % 2 == 0)
+    if fassung > 1:
+        zahl = fassung // 7 + 2
+        schritt = (fassung * 8 + zahl * 3 + 5) // (zahl * 4 - 4) * 2
+        orte = [6] + [n - 7 - i * schritt for i in range(zahl - 1)][::-1]
+        ecken = {(6, 6), (6, n - 7), (n - 7, 6)}
+        for mx, my in ((x, y) for x in orte for y in orte if (x, y) not in ecken):
+            for dx in range(-2, 3):
+                for dy in range(-2, 3):
+                    setze(mx + dx, my + dy, max(abs(dx), abs(dy)) != 1)
+    for mx, my in ((3, 3), (n - 4, 3), (3, n - 4)):
+        for dx in range(-4, 5):
+            for dy in range(-4, 5):
+                setze(mx + dx, my + dy, max(abs(dx), abs(dy)) not in (2, 4))
+    if fassung >= 7:
+        rest = fassung
+        for _ in range(12):
+            rest = rest << 1 ^ (rest >> 11) * 0x1F25
+        angabe = fassung << 12 | rest
+        for i in range(18):
+            setze(n - 11 + i % 3, i // 3, angabe >> i & 1)
+            setze(i // 3, n - 11 + i % 3, angabe >> i & 1)
+    for x, y in _qr_formatorte(n):       # frei halten; gefüllt wird mit der Maske
+        setze(x, y, 0)
+    setze(8, n - 8, 1)
+    return feld, fest
+
+
+def _qr_formatorte(n: int) -> list[tuple[int, int]]:
+    """Wo die 15 Punkte der Formatangabe stehen, zweimal, je ab dem niedrigsten."""
+    innen = ([(8, i) for i in range(6)] + [(8, 7), (8, 8), (7, 8)] + [(14 - i, 8) for i in range(9, 15)])
+    aussen = [(n - 1 - i, 8) for i in range(8)] + [(8, n - 15 + i) for i in range(8, 15)]
+    return innen + aussen
+
+
+def _qr_lege_ein(feld, fest, folge: list[int]) -> None:
+    """Die Bits im Zickzack einlegen, von rechts unten, je zwei Spalten."""
+    n, nummer = len(feld), 0
+    for rechts in (x for x in range(n - 1, 0, -2)):
+        rechts -= rechts <= 6                       # die Taktspalte wird übersprungen
+        aufwaerts = (rechts + 1) & 2 == 0
+        for hoehe in range(n):
+            y = n - 1 - hoehe if aufwaerts else hoehe
+            for x in (rechts, rechts - 1):
+                if not fest[y][x] and nummer < 8 * len(folge):
+                    feld[y][x] = folge[nummer >> 3] >> 7 - (nummer & 7) & 1
+                    nummer += 1
+
+
+def _qr_maskiere(feld, fest, nummer: int) -> list[list[int]]:
+    """Das Feld unter einer der acht Masken, mit der Formatangabe dazu (Stufe L)."""
+    n, maske = len(feld), _QR_MASKEN[nummer]
+    neu = [[p ^ (not fest[y][x] and maske(x, y) == 0) for x, p in enumerate(zeile)]
+           for y, zeile in enumerate(feld)]
+    angabe = rest = 1 << 3 | nummer
+    for _ in range(10):
+        rest = rest << 1 ^ (rest >> 9) * 0x537
+    angabe = (angabe << 10 | rest) ^ 0x5412
+    for i, (x, y) in enumerate(_qr_formatorte(n)):
+        neu[y][x] = angabe >> i % 15 & 1
+    return neu
+
+
+def _qr_strafe(feld) -> int:
+    """Wie schlecht sich das Bild liest: lange Reihen, volle Vierecke, falsche Ecken, Schieflage."""
+    n, strafe = len(feld), 0
+    for zeilen in (feld, list(zip(*feld))):
+        for zeile in zeilen:
+            text = "".join("1" if p else "0" for p in zeile)
+            for reihe in text.replace("10", "1 0").replace("01", "0 1").split():
+                strafe += len(reihe) - 2 if len(reihe) >= 5 else 0
+            strafe += 40 * sum(text.startswith(("00001011101", "10111010000"), i) for i in range(n - 10))
+    strafe += 3 * sum(feld[y][x] == feld[y][x + 1] == feld[y + 1][x] == feld[y + 1][x + 1]
+                      for y in range(n - 1) for x in range(n - 1))
+    dunkel = sum(map(sum, feld))
+    return strafe + 10 * int(abs(20 * dunkel - 10 * n * n) / (n * n))

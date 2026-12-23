@@ -245,4 +245,117 @@ final class HeimkopplungTests: XCTestCase {
         XCTAssertEqual(Fingerabdruck.zeichen("ab12cd34ef567890" + String(repeating: "0", count: 48)),
                        "ab12 cd34 ef56 7890")
     }
+
+    // ------------------------------------------------------------ der Link (A1529)
+
+    private let schluessel = String(repeating: "aB3-_", count: 8) + "xyz"
+
+    func testDerLinkUeberTailscaleTraegtAdresseUndSchluessel() throws {
+        let text = "  https://heim-pc.beispiel.ts.net:8443/koppeln#\(schluessel)\n"
+        guard case .gut(let link) = Koppellink.lies(text) else { return XCTFail("nicht gelesen") }
+        XCTAssertEqual(link.adresse.absoluteString, "https://heim-pc.beispiel.ts.net:8443")
+        XCTAssertEqual(link.schluessel, schluessel)
+        XCTAssertNil(link.abdruck)
+        XCTAssertEqual(link.ziel, "heim-pc.beispiel.ts.net:8443")
+        XCTAssertEqual(link.kennung, "Heim-PC: heim-pc.beispiel.ts.net:8443")
+    }
+
+    func testDerLinkImHeimnetzTraegtDazuDenFingerabdruck() throws {
+        let text = "https://192.0.2.7:8732/koppeln#\(schluessel)&zertifikat=\(abdruck)"
+        guard case .gut(let link) = Koppellink.lies(text) else { return XCTFail("nicht gelesen") }
+        XCTAssertEqual(link.abdruck, abdruck)
+        XCTAssertEqual(link.schluessel, schluessel)
+        XCTAssertEqual(link.kennung, "Heim-PC: 192.0.2.7:8732, Zeichen \(Fingerabdruck.zeichen(abdruck))")
+    }
+
+    /// Sonst bände ein gefälschter Link den Mac unter dem richtigen Namen an einen fremden Rechner.
+    func testEinFingerabdruckGiltNurBeiEinerNummer() {
+        for host in ["heim-pc.beispiel.ts.net", "heim-pc.local", "192.0.2.7.beispiel.ts.net", "192.0.2",
+                     "192.0.2.007", "192.0.2.256", "0xc0.0.2.7", "3221225991"] {
+            XCTAssertEqual(Koppellink.lies("https://\(host):8443/koppeln#\(schluessel)&zertifikat=\(abdruck)"),
+                           .schlecht(Koppellink.satzNameMitZertifikat), host)
+        }
+    }
+
+    func testEineUmleitungIstKeineZusage() throws {
+        guard case .gut(let link) = Koppellink.lies("https://heim-pc.beispiel.ts.net:8443/koppeln#\(schluessel)")
+        else { return XCTFail("nicht gelesen") }
+        for status in [301, 302, 307, 308] {
+            guard case .fehler = link.deute(status: status, daten: Data(), gesehen: nil) else {
+                return XCTFail("\(status)")
+            }
+        }
+    }
+
+    func testWasKeinKoppellinkIstWirdAbgewiesen() {
+        let anfang = "https://heim-pc.beispiel.ts.net:8443"
+        for text in ["", "123456", "heim-pc.png", anfang, "\(anfang)/koppeln", "\(anfang)/koppeln#kurz",
+                     "\(anfang)/koppeln#\(schluessel)x", "\(anfang)/koppeln?s=1#\(schluessel)",
+                     "\(anfang)/anders#\(schluessel)", "http://192.0.2.7:8731/koppeln#\(schluessel)",
+                     "https://wer:was@heim-pc.beispiel.ts.net:8443/koppeln#\(schluessel)",
+                     "\(anfang)/koppeln#\(schluessel)&zertifikat=", "\(anfang)/koppeln#\(schluessel)&zertifikat=0f",
+                     "\(anfang)/koppeln#\(schluessel)&anders=\(abdruck)",
+                     "https://192.0.2.7:8732/koppeln#\(schluessel)&zertifikat=\(abdruck)&x=1"] {
+            XCTAssertEqual(Koppellink.lies(text), .schlecht(Koppellink.satzKeinLink), text)
+        }
+    }
+
+    func testDerSchluesselStehtNurImRumpf() throws {
+        guard case .gut(let link) = Koppellink.lies("https://heim-pc.beispiel.ts.net:8443/koppeln#\(schluessel)")
+        else { return XCTFail("nicht gelesen") }
+        let anfrage = try Anfragen.verbinden(link)
+        XCTAssertEqual(anfrage.adresse(basis: link.adresse)?.absoluteString,
+                       "https://heim-pc.beispiel.ts.net:8443/api/verbinden")
+        XCTAssertNil(anfrage.kopfzeilen["Authorization"])
+        XCTAssertFalse(anfrage.kopfzeilen.values.contains { $0.contains(schluessel) })
+        XCTAssertEqual(try JSONWert.lies(XCTUnwrap(anfrage.rumpf)).alsObjekt?["schluessel"]?.alsText, schluessel)
+        var gedruckt = ""
+        dump(link, to: &gedruckt)
+        for text in ["\(link)", String(reflecting: link), gedruckt, link.ziel] {
+            XCTAssertFalse(text.contains(schluessel), text)
+        }
+    }
+
+    func testMitDemLinkIstDerMacVerbunden() throws {
+        guard case .gut(let link) = Koppellink.lies("https://heim-pc.beispiel.ts.net:8443/koppeln#\(schluessel)")
+        else { return XCTFail("nicht gelesen") }
+        let daten = antwort("{\"weg\": \"wie_gefragt\", \"adresse\": null, \"zertifikat_sha256\": null}")
+        var ablauf = Koppelablauf()
+        ablauf.mitLink(link.deute(status: 200, daten: daten, gesehen: abdruck))
+        XCTAssertEqual(ablauf.schritt, .verbunden)
+        XCTAssertEqual(ablauf.zugang?.adresse, link.adresse)
+        XCTAssertNil(ablauf.zugang?.fingerabdruck, "über Tailscale prüft das System")
+        XCTAssertFalse(try XCTUnwrap(ablauf.zugang).anmeldung.kennwort.isEmpty)
+    }
+
+    func testEinVerbrauchterLinkSagtWasZuTunIstUndZaehltNicht() throws {
+        guard case .gut(let link) = Koppellink.lies("https://heim-pc.beispiel.ts.net:8443/koppeln#\(schluessel)")
+        else { return XCTFail("nicht gelesen") }
+        for status in [401, 403] {
+            var ablauf = Koppelablauf()
+            ablauf.mitLink(link.deute(status: status, daten: Data("{\"fehler\": \"x\"}".utf8), gesehen: nil))
+            XCTAssertEqual(ablauf.schritt, .suchen)
+            XCTAssertEqual(ablauf.satz, Koppellink.satzGiltNicht)
+            XCTAssertEqual(ablauf.fehlversuche, 0)
+        }
+    }
+
+    func testImHeimnetzGiltNurDasZertifikatAusDemLink() throws {
+        guard case .gut(let link) = Koppellink.lies("https://192.0.2.7:8732/koppeln#\(schluessel)&zertifikat=\(abdruck)")
+        else { return XCTFail("nicht gelesen") }
+        let fremd = String(repeating: "aa", count: 32)
+        for (gesehen, genannt, gut) in [(abdruck, abdruck, true), (fremd, fremd, false), (abdruck, fremd, false)] {
+            let daten = antwort("{\"weg\": \"heimnetz\", \"adresse\": \"https://192.0.2.7:8732\", "
+                                + "\"zertifikat_sha256\": \"\(genannt)\"}")
+            let ergebnis = link.deute(status: 200, daten: daten, gesehen: gesehen)
+            if case .verbunden(let zugang, _) = ergebnis {
+                XCTAssertTrue(gut)
+                XCTAssertEqual(zugang.fingerabdruck, abdruck)
+            } else {
+                XCTAssertFalse(gut, "\(ergebnis)")
+            }
+        }
+        guard case .fehler(let satz) = link.deute(status: 200, daten: Data(), gesehen: nil) else { return XCTFail() }
+        XCTAssertEqual(satz, Koppellink.satzAnderesZertifikat, "ohne gesehenes Zertifikat gilt nichts")
+    }
 }

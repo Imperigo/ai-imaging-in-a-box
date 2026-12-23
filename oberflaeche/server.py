@@ -220,7 +220,8 @@ KOPPELSEITE = """<!DOCTYPE html>
 const $ = (id) => document.getElementById(id);
 // Der lange Schlüssel steht im Link hinter «#». Diesen Teil schickt der Browser nie an den Server;
 // hier kommt er auch aus der Adresszeile und dem Verlauf.
-const schluessel = location.hash.slice(1);
+// Nach «&» steht der Fingerabdruck fürs Heimnetz (A1529): Den prüft die Mac-App, nicht der Browser.
+const schluessel = location.hash.slice(1).split("&")[0];
 // Ein neuer Link im selben Fenster ändert nur den Teil hinter «#»; von selbst lädt da nichts neu.
 addEventListener("hashchange", () => location.reload());
 if (schluessel) {
@@ -545,6 +546,8 @@ LANGSAMSTES_LADEN = 10_000
 #: So viele Verbindungen ohne Anmeldung dürfen zugleich offen sein, an beiden Servern zusammen (A1487).
 #: Sechs Fenster mit je sechs Leitungen haben mehrfach Platz, und für Mappen bleiben Dateien übrig.
 LEITUNGEN_HOECHSTENS = 96
+#: So lange und so viel liest der Server nach einer Absage noch weg, damit sie ankommt (A1529).
+ABSAGE_WARTET_S, ABSAGE_LIEST_HOECHSTENS = 2.0, 2 ** 20
 #: So lange behält eine neue Verbindung ihren Platz auch im Andrang, um sich anzumelden. Dafür wartet die
 #: Annahme je Verbindung nur den Bruchteil, der auf einen Platz fällt (A1571).
 LEITUNG_SCHONFRIST_S = 0.1
@@ -868,14 +871,53 @@ def erneuere_kennwort(datei) -> None:
 
 
 SATZ_SCHLUESSEL_GILT_NICHT = "Das hat nicht geklappt. Hol am Heim-PC einen neuen Link."
+SATZ_NICHTS_OFFEN = "Das hat nicht geklappt. Hol am Heim-PC eine neue Zahl oder einen neuen Link."
+#: Warum es keinen ganzen Link gibt, und damit kein Bild.
+SATZ_OHNE_ADRESSE = ("Der Heim-PC weiss nicht, unter welcher Adresse andere Geräte diesen Rechner erreichen. "
+                     "Richte Tailscale Serve oder --heimnetz ein (betrieb/README.md), dann erscheint hier "
+                     "ein Bild zum Abfilmen.")
 
 
-def hole_koppel_link(datei, anschluss: int) -> str:
+def tailscale_adresse(anschluss: int, starte=subprocess.run) -> str | None:
+    """Unter welcher https-Adresse Tailscale Serve diesen Dienst zeigt, oder ``None``.
+
+    Gelesen wird ``tailscale serve status --json``: Es zählt nur ein Eintrag, dessen Wurzel auf unseren
+    Anschluss an diesem Rechner führt. Fehlt Tailscale oder antwortet es nicht, gibt es keine Adresse.
+    """
+    try:
+        antwort = starte(["tailscale", "serve", "status", "--json"], capture_output=True, text=True,
+                         timeout=3, stdin=subprocess.DEVNULL)
+        stand = json.loads(antwort.stdout)
+        for ort, eintrag in (stand.get("Web") or {}).items():
+            ziel = ((eintrag.get("Handlers") or {}).get("/") or {}).get("Proxy") or ""
+            teile = urllib.parse.urlparse(ziel if "://" in ziel else f"http://{ziel}")
+            aussen = ((stand.get("TCP") or {}).get(ort.rpartition(":")[2]) or {})
+            if (aussen.get("HTTPS") is True and re.fullmatch(r"[A-Za-z0-9.-]+:\d+", ort)
+                    and teile.hostname in ("127.0.0.1", "localhost") and teile.port == anschluss):
+                return f"https://{ort}"
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def hole_koppel_link(datei, anschluss: int) -> dict:
     """Den laufenden Dienst um einen Schlüssel bitten (``--koppel-link``, A1482).
 
     Wer die Kennwortdatei lesen darf, sitzt am Heim-PC. Der Dienst selbst zeigt den Schlüssel nie an:
     Sein Fenster ist ein Protokoll.
     """
+    code, antwort = _frage_kopplung(datei, anschluss, {"schluessel": True})
+    if code == 401:
+        raise FlaechenError("Der Dienst nimmt dieses Kennwort nicht an. Ist es die Datei, mit der er "
+                            "läuft, und ist er seit dem letzten Erneuern neu gestartet?")
+    if "pfad" not in antwort:
+        raise FlaechenError(f"{NAME} gab keinen Schlüssel heraus (Antwort {code}). Läuft dort eine ältere "
+                            f"Fassung?")
+    return antwort
+
+
+def _frage_kopplung(datei, anschluss: int, wunsch: dict) -> tuple[int, dict]:
+    """``POST /api/kopplung`` am laufenden Dienst, angemeldet mit der Kennwortdatei."""
     try:
         kennwort = Path(datei).expanduser().read_text(encoding="utf-8").strip()
     except (OSError, ValueError) as fehler:
@@ -883,7 +925,7 @@ def hole_koppel_link(datei, anschluss: int) -> str:
     wer = base64.b64encode(f"{BENUTZER}:{kennwort}".encode()).decode()
     leitung = http.client.HTTPConnection("127.0.0.1", anschluss, timeout=10)
     try:
-        leitung.request("POST", WEG_KOPPLUNG, json.dumps({"schluessel": True}),
+        leitung.request("POST", WEG_KOPPLUNG, json.dumps(wunsch),
                         {"Authorization": f"Basic {wer}", "Content-Type": "application/json"})
         antwort = leitung.getresponse()
         code, roh = antwort.status, antwort.read()
@@ -891,15 +933,78 @@ def hole_koppel_link(datei, anschluss: int) -> str:
         raise FlaechenError(f"{NAME} antwortet nicht unter 127.0.0.1:{anschluss}. Läuft der Dienst, und dort?") from fehler
     finally:
         leitung.close()
-    if code == 401:
-        raise FlaechenError("Der Dienst nimmt dieses Kennwort nicht an. Ist es die Datei, mit der er "
-                            "läuft, und ist er seit dem letzten Erneuern neu gestartet?")
     try:
-        pfad = json.loads(roh)["pfad"]
-    except (ValueError, KeyError, TypeError) as fehler:
-        raise FlaechenError(f"{NAME} gab keinen Schlüssel heraus (Antwort {code}). Läuft dort eine ältere "
-                            f"Fassung?") from fehler
-    return pfad
+        inhalt = json.loads(roh)
+    except ValueError:
+        inhalt = None
+    return code, inhalt if isinstance(inhalt, dict) else {}
+
+
+#: Heller Rand um das Bild, in Punkten. Weniger, und die Kamera findet den Anfang nicht.
+_BILDRAND = 4
+
+
+def _bild_aus_zeichen(bild: list[str]) -> list[str]:
+    """Das Koppelbild für ein Fenster aus Zeichen: zwei Punkte übereinander sind ein Zeichen. Schwarz auf
+    Weiss ausdrücklich, sonst wäre es in einem dunklen Fenster umgekehrt."""
+    leer, seite = "0" * (len(bild) + 2 * _BILDRAND), "0" * _BILDRAND
+    punkte = [leer] * _BILDRAND + [seite + zeile + seite for zeile in bild] + [leer] * (_BILDRAND + 1)
+    return ["\x1b[38;5;16;48;5;231m"
+            + "".join({"00": " ", "10": "▀", "01": "▄", "11": "█"}[o + u] for o, u in zip(oben, unten))
+            + "\x1b[0m" for oben, unten in zip(punkte[::2], punkte[1::2])]
+
+
+def _heim_pc(antwort: dict) -> str:
+    """Mit denselben Worten nennt die Mac-App den Heim-PC vor dem Klick (``Koppellink.kennung``)."""
+    return f"Heim-PC: {antwort['rechner']}" + (f", Zeichen {antwort['zeichen']}" if antwort["zeichen"] else "")
+
+
+def _zeige_koppelbild(antwort: dict, frage_stand, schirm) -> str:
+    """Bild und Link zeigen, bis der Link gebraucht oder abgelaufen ist, und beides wieder wegnehmen.
+
+    Gezeichnet wird auf dem zweiten Blatt des Fensters: Danach ist davon auch beim Zurückblättern nichts
+    mehr da. Ist das Fenster zu klein, bittet es um das nötige Mass und zeichnet, sobald es passt.
+    """
+    link, ende = antwort["link"], time.monotonic() + antwort["gilt_noch_s"]
+    bild = _bild_aus_zeichen(antwort["bild"])
+    breite, gezeichnet = len(antwort["bild"]) + 2 * _BILDRAND, None
+    satz = f"Der Link gilt {_dauer(antwort['gilt_noch_s'])} und für ein Gerät. Abbrechen mit Strg+C."
+    wer = _heim_pc(antwort)
+
+    def hoehe_bei(spalten: int) -> int:
+        """Bild, Leerzeile und die Texte, wie sie in dieser Breite umbrechen, und eine Zeile Luft."""
+        return len(bild) + 2 + sum(math.ceil(len(text) / spalten) for text in (link, wer, satz))
+
+    schirm.write("\x1b[?1049h")
+    try:
+        while True:
+            mass = os.get_terminal_size(schirm.fileno())
+            passt = mass.columns >= breite and mass.lines >= hoehe_bei(mass.columns)
+            if gezeichnet is None and not passt:
+                spalten = max(breite, mass.columns)                      # manche Fenster folgen der Bitte
+                schirm.write(f"\x1b[8;{max(hoehe_bei(spalten), mass.lines)};{spalten}t")
+            if mass != gezeichnet:
+                kopf = bild if passt else [f"Zieh das Fenster auf {breite} mal {hoehe_bei(breite)} Zeichen auf, dann "
+                                           f"erscheint hier das Bild zum Abfilmen."]
+                schirm.write("\x1b[2J\x1b[H" + "\n".join([*kopf, "", link, wer, satz]))
+                schirm.flush()
+                gezeichnet = mass
+            if time.monotonic() >= ende:
+                return "Der Link ist abgelaufen. Für einen neuen ruf den Befehl noch einmal auf."
+            try:
+                stand = frage_stand()
+            except FlaechenError:
+                stand = kopplung.STAND_OFFEN           # der Dienst startet gerade neu: die Frist entscheidet
+            if stand == kopplung.STAND_VERBRAUCHT:
+                return "Verbunden. Der Link ist damit verbraucht."
+            if stand != kopplung.STAND_OFFEN:
+                return "Der Link gilt nicht mehr. Für einen neuen ruf den Befehl noch einmal auf."
+            time.sleep(1)
+    except KeyboardInterrupt:
+        return "Abgebrochen. Ein neuer Aufruf macht diesen Link ungültig, sonst läuft er von selbst ab."
+    finally:
+        schirm.write("\x1b[?1049l")
+        schirm.flush()
 
 
 def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
@@ -2887,6 +2992,14 @@ class Flaeche(BaseHTTPRequestHandler):
     kopplung_ausgegeben_um = None
     #: Der lange Schlüssel des Besitzers, neben der Zahl und unabhängig von ihr (A1482).
     schluessel_offen = None
+    #: Wann das Fenster zuletzt «gerade gilt nichts» sagte (:meth:`_nichts_offen`, A1529).
+    nichts_offen_gemeldet_um = None
+    #: Der Anschluss des Hauptservers, auf den Tailscale Serve weiterleitet.
+    hauptanschluss = None
+    #: Adresse und Fingerabdruck des Zuhörers im Heimnetz, wenn es ihn gibt (``--heimnetz``).
+    zugang_im_heimnetz = None
+    #: Womit der Link zum Koppeln beginnt, vor der Reihe gesucht (:meth:`_suche_adresse`).
+    _anfang = None, ""
     #: Der schon gelesene Rumpf dieser Anfrage, oder ``None`` (:meth:`_lies_rumpf_voraus`).
     _rumpf = None
     #: Ob die Kopfzeilen da sind. Danach meldet eine Frist der Leitung keine halbe Anfrage mehr.
@@ -3018,11 +3131,15 @@ class Flaeche(BaseHTTPRequestHandler):
         #
         # *Eine Tuer, die man zum Hereinkommen braucht, laesst sich nicht abschaffen —
         # aber sie laesst sich auf die Breite eines Menschen bringen.*
-        if (self.command == "POST"
-                and urllib.parse.urlparse(self.path).path == WEG_VERBINDEN
-                and (self.kopplung_offen is not None
-                     or type(self).schluessel_offen is not None)):
-            return True
+        #
+        # «OFFEN» HEISST: ES GILT (A1529). Vorher genuegte, dass seit dem Start einmal etwas offen
+        # war. Danach nahm dieser Weg bis zum Neustart Anfragen an und schrieb zu jeder eine Zeile.
+        if self.command == "POST" and weg == WEG_VERBINDEN:
+            if self._etwas_gilt():
+                return True
+            if self.kopplung_offen is not None or type(self).schluessel_offen is not None:
+                self._nichts_offen()
+                return False
         # DIE ZWEITE OEFFNUNG, und sie fuehrt zur ersten (Entscheid 26, 22.09.2026): die
         # Koppelseite fuer einen Browser, der das Kennwort noch nicht hat. Ohne sie haette
         # die Webflaeche kein erstes Verbinden — der Browser fragt nach einem Kennwort, das
@@ -3034,8 +3151,7 @@ class Flaeche(BaseHTTPRequestHandler):
         # Die Seite selbst traegt keine Daten — nur ein Zahlenfeld.
         if (self.command == "GET"
                 and urllib.parse.urlparse(self.path).path == WEG_KOPPELN
-                and (self._kopplung_gilt()
-                     or kopplung.schluessel_gilt(type(self).schluessel_offen))):
+                and self._etwas_gilt()):
             return True
         # DIE DRITTE OEFFNUNG (Entscheid 83, 13.10.2026): Der Mac fordert eine Zahl an, die
         # AM BILDSCHIRM DES HEIM-PC erscheint. Er bekommt sie nicht zurueck — wer sie kennt,
@@ -3222,6 +3338,26 @@ class Flaeche(BaseHTTPRequestHandler):
         offen = type(self).kopplung_offen
         return offen is not None and kopplung.stand(offen) == kopplung.STAND_OFFEN
 
+    def _etwas_gilt(self) -> bool:
+        """Ob sich gerade ein Gerät verbinden kann, mit der Zahl oder mit dem Schlüssel."""
+        return self._kopplung_gilt() or kopplung.schluessel_gilt(type(self).schluessel_offen)
+
+    def _satz_zur_zahl(self) -> str:
+        """Was ein Gerät hört, dessen Zahl nicht gilt: wo es die nächste holt, nicht was falsch war."""
+        return (kopplung.SATZ_FUER_DEN_MAC_ANGEFORDERT if type(self).kopplung_angefordert else
+                kopplung.SATZ_FUER_DAS_GERAET_VOM_MAC if type(self).kopplung_vom_mac else
+                kopplung.SATZ_FUER_DAS_GERAET)
+
+    def _nichts_offen(self) -> None:
+        """Schon an der Tür: Es gilt nichts mehr. Den Rumpf wertet niemand aus, und ins Fenster kommt
+        höchstens eine Zeile je Minute, gleich wie oft jemand fragt (A1529)."""
+        klasse, jetzt = type(self), time.monotonic()
+        if klasse.nichts_offen_gemeldet_um is None or jetzt - klasse.nichts_offen_gemeldet_um >= 60:
+            klasse.nichts_offen_gemeldet_um = jetzt
+            print("  Verbinden abgelehnt: Gerade gilt weder eine Zahl noch ein Link.")
+        self._sende({"verbunden": False, "satz": SATZ_NICHTS_OFFEN if klasse.schluessel_offen
+                     else self._satz_zur_zahl()}, 403)
+
     # -------------------------------------------------------------- kleine Handgriffe
     def _sende(self, nutzlast: dict, code: int = 200) -> None:
         # EIN HALBES ZEICHEN aus einer Mappe reisst keine Antwort ab, wo immer es steht (A1484).
@@ -3367,6 +3503,21 @@ class Flaeche(BaseHTTPRequestHandler):
         if 0 <= laenge <= hoechstens:
             self._rumpf = self._nimm_rumpf(laenge)
 
+    def _leere_leitung(self) -> None:
+        """Nach einer Absage den Rest der Anfrage wegwerfen, ausserhalb der Reihe (A1529).
+
+        Schliesst der Server, während noch etwas ungelesen ist oder gleich eintrifft, verwirft das
+        Betriebssystem die Verbindung samt der Absage. Das trifft jeden, der Kopf und Rumpf getrennt sendet.
+        """
+        rest = min(self._rumpflaenge(), ABSAGE_LIEST_HOECHSTENS)
+        if not rest or getattr(self, "connection", None) is None:
+            return
+        self._ende = time.monotonic() + ABSAGE_WARTET_S
+        with contextlib.suppress(OSError, ValueError):       # sie ging, oder sie musste Platz machen
+            self.wfile.flush()
+            while rest > 0 and (stueck := self.rfile.read1(min(rest, 65536))):
+                rest -= len(stueck)
+
     def _anfrage_steht(self, weg: str) -> None:
         self.close_connection = True
         if self._beendet():                          # da hört niemand mehr zu
@@ -3397,14 +3548,20 @@ class Flaeche(BaseHTTPRequestHandler):
             if (self.command, weg) in WEGE_NEBENHER or ausserhalb_der_reihe(self.command, weg):
                 if self._darf_herein():
                     handeln()
+                else:
+                    self._leere_leitung()
                 return
             with self._in_der_reihe():
-                if not self._darf_herein():
-                    return
-                if self.command != "POST":
+                herein = self._darf_herein()
+                if herein and self.command != "POST":
                     handeln()
                     return
+            if not herein:
+                self._leere_leitung()
+                return
             self._lies_rumpf_voraus(weg)
+            if weg == WEG_KOPPLUNG:
+                self._suche_adresse()
             if self._platz is not None and self._platz.am_rechner:
                 self._platz.fest = True
             with self._in_der_reihe():
@@ -3451,7 +3608,7 @@ class Flaeche(BaseHTTPRequestHandler):
         Seite mit einem Zahlenfeld, in das keine Zahl passt, wäre ein Bedienelement ohne
         Wirkung.
         """
-        if not (self._kopplung_gilt() or kopplung.schluessel_gilt(type(self).schluessel_offen)):
+        if not self._etwas_gilt():
             self._fehler(f"Auf dieser HomeStation ist gerade kein Verbinden offen. {NAME} "
                          f"mit --kopplung starten, dann gilt die angezeigte Zahl zehn "
                          f"Minuten.", 404)
@@ -4313,11 +4470,7 @@ class Flaeche(BaseHTTPRequestHandler):
             # HomeStation, also in das Fenster, in dem die Flaeche gestartet wurde.
             print(f"  Verbinden abgelehnt: {antwort['grund']} "
                   f"(noch {antwort['versuche_uebrig']} Versuche)")
-            satz = antwort["satz_fuer_das_geraet"]
-            if type(self).kopplung_angefordert:
-                satz = kopplung.SATZ_FUER_DEN_MAC_ANGEFORDERT
-            elif type(self).kopplung_vom_mac:
-                satz = kopplung.SATZ_FUER_DAS_GERAET_VOM_MAC
+            satz = self._satz_zur_zahl()
             if antwort["stand"] == kopplung.STAND_AUFGEBRAUCHT:
                 print("  Koppeln:    Die Zahl ist nach den Fehlversuchen geschlossen.")
             self._sende({"verbunden": False, "satz": satz}, 403)
@@ -4354,6 +4507,30 @@ class Flaeche(BaseHTTPRequestHandler):
             return {"weg": "heimnetz", "adresse": zugang["adresse"],
                     "zertifikat_sha256": zugang["zertifikat_sha256"]}
         return {"weg": "wie_gefragt", "adresse": None, "zertifikat_sha256": None}
+
+    def _adresse_fuer_andere(self) -> tuple[str | None, str]:
+        """Womit der Link für ein anderes Gerät beginnt, und was hinter dem Schlüssel steht.
+
+        Über Tailscale prüft das Gerät das Zertifikat selbst. Im Heimnetz ist es selbst unterschrieben:
+        Dort steht sein Fingerabdruck mit im Link, damit der Mac den Schlüssel niemand anderem schickt.
+        """
+        adresse = tailscale_adresse(type(self).hauptanschluss)
+        if adresse:
+            return adresse, ""
+        zugang = type(self).zugang_im_heimnetz
+        if zugang:
+            return zugang["adresse"], f"&zertifikat={zugang['zertifikat_sha256']}"
+        return None, ""
+
+    def _suche_adresse(self) -> None:
+        """Wird ein Link verlangt, die Adresse dazu suchen, **vor** der Reihe: Tailscale lässt sich
+        manchmal Zeit, und darauf soll keine andere Anfrage warten (A1529)."""
+        try:
+            wunsch = json.loads(self._rumpf or b"")
+        except ValueError:
+            return
+        if isinstance(wunsch, dict) and wunsch.get("schluessel") is True:
+            self._anfang = self._adresse_fuer_andere()
 
     # ------------------------------------------------------------- das Gerätebuch
     def _kopf(self, name: str):
@@ -4554,17 +4731,31 @@ class Flaeche(BaseHTTPRequestHandler):
         Satz statt Kopplung.
 
         **Mit** ``{"schluessel": true}`` (A1482) gibt es statt der Zahl einen langen Schlüssel, den
-        kein Fehlversuch schliesst. Eine offene Zahl bleibt dabei, wie sie ist.
+        kein Fehlversuch schliesst. Eine offene Zahl bleibt dabei, wie sie ist. Dazu kommen der
+        ganze Link und sein Bild (A1529), wenn der Server seine Adresse kennt.
+
+        **Mit** ``{"stand": "<schluessel>"}`` sagt die Antwort nur, ob dieser Schlüssel noch offen,
+        verbraucht oder abgelaufen ist: Danach verschwindet das Bild.
         """
         if not self.kennwort:
             self._fehler(f"{NAME} läuft ohne Kennwort — es gibt nichts, was eine Zahl "
                          f"übergeben könnte. Mit --kennwort-datei oder --kennwort-erzeugen "
                          f"starten, dann gibt es hier eine Zahl.")
             return
+        if isinstance(wunsch, dict) and "stand" in wunsch:
+            self._sende({"stand": kopplung.schluesselstand(type(self).schluessel_offen, wunsch["stand"])})
+            return
         if isinstance(wunsch, dict) and wunsch.get("schluessel") is True:
+            anfang, zusatz = self._anfang
             neu = kopplung.eroeffne_schluessel()
             type(self).schluessel_offen = neu
-            self._sende({"schluessel": neu.wert, "pfad": f"{WEG_KOPPELN}#{neu.wert}",
+            pfad = f"{WEG_KOPPELN}#{neu.wert}"
+            link = anfang and f"{anfang}{pfad}{zusatz}"
+            self._sende({"schluessel": neu.wert, "pfad": pfad, "link": link,
+                         "bild": link and kopplung.koppelbild(link),
+                         "ohne_bild": None if link else SATZ_OHNE_ADRESSE,
+                         "rechner": anfang and anfang.partition("://")[2],
+                         "zeichen": heimnetz.zeichen(zusatz.partition("=")[2]) if zusatz else None,
                          "gilt_noch_s": int(kopplung.FRIST_SCHLUESSEL_S),
                          "satz": f"Der Schlüssel gilt {_dauer(kopplung.FRIST_SCHLUESSEL_S)} für EIN "
                                  f"Gerät. Ein neuer ersetzt ihn."})
@@ -5632,12 +5823,16 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
                    "kopplung_angefordert_um": None,
                    "kopplung_ungenutzt": 0,
                    "kopplung_ausgegeben_um": None,
-                   "schluessel_offen": None})
+                   "schluessel_offen": None,
+                   "nichts_offen_gemeldet_um": None,
+                   "zugang_im_heimnetz": None})
     # JEDE ANFRAGE IN EINEM EIGENEN FADEN (01.10.2026) — damit eine Frage an den
     # Assistenten den Server nicht festhaelt. Hintereinander laeuft trotzdem alles ausser
     # `WEGE_NEBENHER`, unter `Flaeche.reihe`. Die Faeden sind Daemonen: Ein Strg-C wartet
     # nicht auf eine Frage, die noch Minuten denken koennte.
-    return Hauptserver((adresse, anschluss), klasse)
+    server = Hauptserver((adresse, anschluss), klasse)
+    klasse.hauptanschluss = server.server_address[1]
+    return server
 
 
 class Visboxserver(_MitPlatz, ThreadingHTTPServer):
@@ -5751,6 +5946,7 @@ def baue_heimnetz_server(haupt: ThreadingHTTPServer, *, adresse: str,
                             leitungen=haupt.leitungen)
     # DER WIRKLICHE ANSCHLUSS (bei 0 waehlt ihn das System).
     zugang["adresse"] = f"https://{adresse}:{server.server_address[1]}"
+    klasse.zugang_im_heimnetz = zugang
     return server
 
 
@@ -5934,8 +6130,8 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
                          "ist jedes Gerät ausgesperrt, bis es neu gekoppelt ist. Siehe "
                          "betrieb/README.md, «Gerät verloren?».")
     ap.add_argument("--koppel-link", action="store_true",
-                    help="Am Heim-PC, während der Dienst läuft: einen Link zum Koppeln anzeigen und "
-                         "aufhören. Er geht auch, wenn ein fremdes Gerät die Zahlen verbraucht. "
+                    help="Am Heim-PC, während der Dienst läuft: einen Link zum Koppeln als QR-Code anzeigen, "
+                         "bis er gebraucht oder abgelaufen ist. Er geht auch, wenn ein fremdes Gerät die Zahlen verbraucht. "
                          "Verlangt --kennwort-datei.")
     ap.add_argument("--kopplung", action="store_true",
                     help="Eine sechsstellige Zahl anzeigen, mit der sich ein Gerät "
@@ -5995,12 +6191,23 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
             print("Den Link gibt es nur am Bildschirm, nicht in einer Datei oder einem Protokoll.")
             return 2
         try:
-            pfad = hole_koppel_link(a.kennwort_datei, a.anschluss)
+            antwort = hole_koppel_link(a.kennwort_datei, a.anschluss)
         except FlaechenError as fehler:
             print(str(fehler))
             return 2
-        print(f"Öffne am neuen Gerät die Adresse, unter der es {NAME} erreicht, und häng das an:\n"
-              f"    {pfad}\n"
+        if antwort.get("link"):
+            try:
+                os.get_terminal_size(sys.stdout.fileno())
+            except (OSError, ValueError):
+                print(f"Kopier diesen Link auf das neue Gerät:\n    {antwort['link']}\n{_heim_pc(antwort)}\n"
+                      f"Er gilt {_dauer(kopplung.FRIST_SCHLUESSEL_S)} und für ein Gerät.")
+                return 0
+            print(_zeige_koppelbild(antwort, lambda: _frage_kopplung(
+                a.kennwort_datei, a.anschluss, {"stand": antwort["schluessel"]})[1].get("stand"), sys.stdout))
+            return 0
+        print(f"{SATZ_OHNE_ADRESSE}\n"
+              f"Bis dahin: Öffne am neuen Gerät die Adresse, unter der es {NAME} erreicht, und häng das an:\n"
+              f"    {antwort['pfad']}\n"
               f"Der Link gilt {_dauer(kopplung.FRIST_SCHLUESSEL_S)} und für ein Gerät.")
         return 0
     kennwort = a.kennwort

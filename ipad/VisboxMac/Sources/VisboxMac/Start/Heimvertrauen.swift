@@ -70,6 +70,53 @@ final class Heimvertrauenslotse: NSObject, URLSessionDelegate, @unchecked Sendab
     }
 }
 
+/// Der Lotse **eines Koppellinks** (A1529), für genau eine Anfrage: Nennt der Link ein Zertifikat,
+/// kommt nur dieses durch, und bei einem anderen geht der Schlüssel gar nicht erst hinaus. Nennt er
+/// keines, prüft das System. Einer Umleitung folgt er nicht: Sonst schickte der Mac den Schlüssel weiter,
+/// wohin die Gegenseite will.
+final class Linklotse: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let abdruck: String?
+    private let sperre = NSLock()
+    private var zuletzt: String?
+
+    init(_ link: Koppellink) { abdruck = link.abdruck }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    /// Was der Handschlag zeigte.
+    var gesehen: String? {
+        sperre.lock()
+        defer { sperre.unlock() }
+        return zuletzt
+    }
+
+    private func merke(_ neu: String?) {
+        sperre.lock()
+        zuletzt = neu
+        sperre.unlock()
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge)
+        async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let vertrauen = challenge.protectionSpace.serverTrust else {
+            return (.performDefaultHandling, nil)
+        }
+        let neu = Heimvertrauen.fingerabdruck(vertrauen)
+        merke(neu)
+        switch Fingerabdruck.pruefe(gesehen: neu, angeheftet: abdruck) {
+        case .systemprueft: return (.performDefaultHandling, nil)
+        case .passt: return (.useCredential, URLCredential(trust: vertrauen))
+        case .passtNicht: return (.cancelAuthenticationChallenge, nil)
+        }
+    }
+}
+
 /// Der Lotse **der Suche** — er lernt, statt zu prüfen, und nur für Kandidaten im WLAN.
 ///
 /// Vertrauen beim ersten Mal (Entscheid 83b): Für `hallo`, `anfordern` und `verbinden` an

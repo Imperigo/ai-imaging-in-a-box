@@ -79,6 +79,13 @@
   #strichfrage::backdrop { background: #000; opacity: .6; }
   #strichfrage p { margin: 0 0 12px; overflow-wrap: anywhere; }
   #strichfrage button { display: block; width: 100%; min-height: 44px; margin-top: 8px; }
+  #koppelbild { width: min(420px, calc(100vw - 32px)); box-sizing: border-box; padding: 18px;
+                border-radius: 8px; border: 1px solid var(--rand); background: var(--feld); color: var(--schrift); }
+  #koppelbild::backdrop { background: #000; opacity: .6; }
+  #koppelbild p { margin: 0 0 12px; overflow-wrap: anywhere; }
+  #koppelbild .knopfzeile { flex-wrap: wrap; }
+  #koppelbild button { min-height: 44px; }
+  #koppelcode canvas { display: block; width: min(100%, 46vh); height: auto; margin: 0 auto 12px; }
   #strichfrage button:focus { outline: 2px solid var(--schrift); outline-offset: 2px; }
   /* DER GRUND EINES LAUFS kommt aus der Bibliothek und kann lange Wörter tragen (A1195). */
   #laufsatz { overflow-wrap: anywhere; }
@@ -361,6 +368,7 @@
   <!-- DIE KNOTENANSICHT (E26, 24.09.2026): gleich wichtig wie diese Seite, darum oben und
        nicht in einem Menue. Sie oeffnet dieselbe Mappe; `?ordner=` setzt das Skript unten. -->
   <a id="knoten" class="knopf" href="/knoten/">Knotenansicht</a>
+  <button id="koppeln" type="button">Gerät koppeln</button>
   <span id="stand" class="leise"></span>
   <a id="laufoben" href="#lauf" hidden></a>
   <!-- NUR BEGINN UND ENDE (A1490): Die Zeile daneben aendert sich mit jedem Schritt und meldet sich nicht. -->
@@ -375,6 +383,19 @@
     und wähle «Öffnen», oder <a href="/knoten/">Modell laden</a> in der Knotenansicht.</p>
 </header>
 
+<!-- EIN NEUES GERAET KOPPELN (A1529): das Bild vom Heim-PC. Es steht nur da, solange der Link gilt. -->
+<dialog id="koppelbild" aria-labelledby="koppeltitel">
+  <h2 id="koppeltitel">Gerät koppeln</h2>
+  <p id="koppelsatz" role="status"></p>
+  <div id="koppelcode" hidden></div>
+  <p id="koppelort"></p>
+  <p id="koppelfrist" class="leise"></p>
+  <div class="knopfzeile">
+    <button id="koppelkopie" type="button" hidden>Link kopieren</button>
+    <button id="koppelneu" type="button" hidden>Neues Bild</button>
+    <button id="koppelzu" type="button">Schliessen</button>
+  </div>
+</dialog>
 <main>
   <!-- GLEICHER NAME, ANDERER INHALT (A1339): die offene Rueckfrage, sonst nicht zu sehen. -->
   <section id="modellfrage" style="grid-column: 1 / -1" aria-live="polite" hidden></section>
@@ -3382,6 +3403,98 @@ function zeigeAngefangen(a, text) {
 globalThis.addEventListener?.("focus", modellfrageHolen);
 document.addEventListener?.("visibilitychange", () => { if (!document.hidden) modellfrageHolen(); });
 modellfrageHolen();
+
+// ---------------------------------------------------------------- ein Geraet koppeln (A1529)
+// Der Schluessel steht nur in dieser Variablen und im Bild. Beides geht, sobald er gebraucht oder
+// abgelaufen ist oder das Fenster zugeht.
+let koppeln = null;
+
+/** Das Bild wegnehmen und sagen, warum. */
+function koppelEnde(satz) {
+  if (koppeln) clearInterval(koppeln.takt);
+  koppeln = null;
+  $("koppelcode").replaceChildren();
+  $("koppelcode").hidden = $("koppelkopie").hidden = true;
+  $("koppelort").textContent = $("koppelfrist").textContent = "";
+  $("koppelsatz").textContent = satz;
+}
+
+/** Das Bild aus den Punkten des Dienstes. Schwarz auf Weiss mit Rand, auch auf dunkler Seite: So liest
+ *  es jede Kamera. */
+function koppelZeichnung(zeilen) {
+  const bild = feld("canvas"), rand = 4, mass = 8, stift = bild.getContext("2d");
+  bild.width = bild.height = (zeilen.length + 2 * rand) * mass;
+  bild.setAttribute("role", "img");
+  bild.setAttribute("aria-label", "QR-Code mit dem Link zum Koppeln");
+  stift.fillStyle = "#fff";
+  stift.fillRect(0, 0, bild.width, bild.height);
+  stift.fillStyle = "#000";
+  zeilen.forEach((zeile, y) => [...zeile].forEach((p, x) => {
+    if (p === "1") stift.fillRect((x + rand) * mass, (y + rand) * mass, mass, mass);
+  }));
+  return bild;
+}
+
+async function koppelFrage(wunsch) {
+  const antwort = await fetch("/api/kopplung", {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(wunsch)});
+  return antwort.json();
+}
+
+async function koppelHolen() {
+  koppelEnde("Der Link wird geholt …");
+  $("koppelneu").hidden = true;
+  let d;
+  try {
+    d = await koppelFrage({schluessel: true});
+  } catch (fehler) {
+    d = {fehler: "Der Heim-PC antwortet nicht."};
+  }
+  if (!$("koppelbild").open) return;
+  $("koppelneu").hidden = false;
+  if (!d.link) { koppelEnde(d.fehler || d.ohne_bild || "Der Heim-PC gab keinen Link heraus."); return; }
+  koppelEnde("Halt das neue Gerät vor dieses Bild. Für die Mac-App: Link kopieren oder das Bild " +
+             "aufnehmen und dort unter «Koppeln» einfügen.");
+  $("koppelcode").append(koppelZeichnung(d.bild));
+  // MIT DENSELBEN WORTEN WIE AM MAC: Dort steht das vor dem Klick, hier zum Vergleichen.
+  $("koppelort").textContent = `Heim-PC: ${d.rechner}` + (d.zeichen ? `, Zeichen ${d.zeichen}` : "");
+  $("koppelcode").hidden = $("koppelkopie").hidden = false;
+  const lauf = koppeln = {link: d.link, ende: performance.now() + 1000 * d.gilt_noch_s, fragt: false};
+  const schlag = async () => {
+    const rest = Math.ceil((lauf.ende - performance.now()) / 1000);
+    if (rest <= 0) { koppelEnde("Der Link ist abgelaufen."); return; }
+    $("koppelfrist").textContent = `Gilt noch ${Math.floor(rest / 60)}:${String(rest % 60).padStart(2, "0")}, ` +
+                                   "für ein Gerät.";
+    if (lauf.fragt) return;
+    lauf.fragt = true;
+    try {
+      const {stand} = await koppelFrage({stand: d.schluessel});
+      if (koppeln !== lauf) return;
+      if (stand === "verbraucht") koppelEnde("Verbunden. Der Link ist damit verbraucht.");
+      else if (stand && stand !== "offen") koppelEnde("Der Link gilt nicht mehr.");
+    } catch (fehler) {
+      // Der Dienst antwortet gerade nicht: Die eigene Uhr nimmt das Bild trotzdem weg.
+    } finally {
+      lauf.fragt = false;
+    }
+  };
+  lauf.takt = setInterval(schlag, 1000);
+  schlag();
+}
+
+$("koppeln").addEventListener("click", () => { $("koppelbild").showModal(); koppelHolen(); });
+$("koppelneu").addEventListener("click", koppelHolen);
+$("koppelzu").addEventListener("click", () => $("koppelbild").close());
+$("koppelbild").addEventListener("close", () => koppelEnde(""));
+$("koppelkopie").addEventListener("click", async () => {
+  if (!koppeln) return;
+  try {
+    await navigator.clipboard.writeText(koppeln.link);
+    $("koppelsatz").textContent = "Der Link ist kopiert.";
+  } catch (fehler) {
+    $("koppelsatz").textContent = "Der Browser liess das Kopieren nicht zu. Nimm das Bild auf.";
+  }
+});
 
 laden();
 // UND EINMAL NACHSEHEN, OB SCHON EINER LAEUFT — siehe `fortschrittHolen`.

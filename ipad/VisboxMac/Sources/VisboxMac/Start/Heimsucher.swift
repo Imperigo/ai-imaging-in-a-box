@@ -31,6 +31,10 @@ final class Heimsucher: ObservableObject {
     private var browser: NWBrowser?
 
     init() {
+        sitzung = URLSession(configuration: Heimsucher.leitungsart(), delegate: lotse, delegateQueue: nil)
+    }
+
+    private static func leitungsart() -> URLSessionConfiguration {
         let art = URLSessionConfiguration.ephemeral
         art.timeoutIntervalForRequest = 10
         art.urlCache = nil
@@ -39,7 +43,7 @@ final class Heimsucher: ObservableObject {
         art.httpCookieAcceptPolicy = .never
         // KEIN PROXY DES SYSTEMS — wie die Leitung nach Hause (`Heimstrecke`).
         art.connectionProxyDictionary = [:]
-        sitzung = URLSession(configuration: art, delegate: lotse, delegateQueue: nil)
+        return art
     }
 
     deinit {
@@ -240,6 +244,28 @@ final class Heimsucher: ObservableObject {
         }
     }
 
+    /// «Koppeln» mit einem Link (A1529): der Schlüssel gegen den Zugang, über eine **eigene**
+    /// Sitzung. Eine Leitung aus der Suche hätte jedes Zertifikat angenommen.
+    @MainActor
+    func verbinde(_ link: Koppellink) async -> Verbindungsergebnis {
+        guard let anfrage = try? Anfragen.verbinden(link) else {
+            return .fehler(satz: "Die Anfrage liess sich nicht bauen.")
+        }
+        let linklotse = Linklotse(link)
+        let eigene = URLSession(configuration: Heimsucher.leitungsart(), delegate: linklotse,
+                                delegateQueue: nil)
+        defer { eigene.finishTasksAndInvalidate() }
+        switch await hole(anfrage, basis: link.adresse, frist: 10, ueber: eigene) {
+        case .antwort(let status, let daten):
+            return link.deute(status: status, daten: daten, gesehen: linklotse.gesehen)
+        case .keine(let fehler):
+            if link.abdruck != nil, let gesehen = linklotse.gesehen, gesehen != link.abdruck {
+                return .fehler(satz: Koppellink.satzAnderesZertifikat)
+            }
+            return .fehler(satz: fehler.satz)
+        }
+    }
+
     // ------------------------------------------------------------------ senden
 
     private enum Ergebnis {
@@ -247,7 +273,8 @@ final class Heimsucher: ObservableObject {
         case keine(Leitungsfehler)
     }
 
-    private func hole(_ anfrage: Anfrage, basis: URL, frist: TimeInterval) async -> Ergebnis {
+    private func hole(_ anfrage: Anfrage, basis: URL, frist: TimeInterval,
+                      ueber eigene: URLSession? = nil) async -> Ergebnis {
         guard let ziel = anfrage.adresse(basis: basis) else { return .keine(.sonstig(code: 0)) }
         var auftrag = URLRequest(url: ziel)
         auftrag.httpMethod = anfrage.methode.rawValue
@@ -257,7 +284,7 @@ final class Heimsucher: ObservableObject {
             auftrag.setValue(wert, forHTTPHeaderField: name)
         }
         do {
-            let (daten, antwort) = try await sitzung.data(for: auftrag)
+            let (daten, antwort) = try await (eigene ?? sitzung).data(for: auftrag)
             guard let http = antwort as? HTTPURLResponse else { return .keine(.sonstig(code: 0)) }
             return .antwort(status: http.statusCode, daten: daten)
         } catch let fehler as URLError {

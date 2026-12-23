@@ -374,6 +374,98 @@ public enum Verbindungsergebnis: Equatable, Sendable {
     }
 }
 
+// ============================================================ der Link vom Heim-PC (A1529)
+
+/// Was der Heim-PC mit `--koppel-link` und unter «Gerät koppeln» zeigt, als Text oder als QR-Code:
+/// `https://<name>:<anschluss>/koppeln#<schluessel>`, im Heimnetz dazu `&zertifikat=<64 hex>`.
+///
+/// Der Schlüssel gilt fünf Minuten und einmal, und anders als die Zahl schliesst ihn kein
+/// Fehlversuch eines anderen Geräts. **Er steht in keiner Ausgabe dieser Struktur.**
+public struct Koppellink: Equatable, Sendable {
+    /// Der Heim-PC, geprüft wie eine von Hand eingetragene Adresse, ohne Pfad und Schlüssel.
+    public let adresse: URL
+    public let schluessel: String
+    /// Im Heimnetz das einzige Zertifikat, dem der Schlüssel gegeben wird. `nil`: Das System prüft.
+    public let abdruck: String?
+
+    public enum Lesung: Equatable, Sendable {
+        case gut(Koppellink)
+        case schlecht(String)
+    }
+
+    public static let satzKeinLink = "Das ist kein Link zum Koppeln. Am Heim-PC unter «Gerät "
+        + "koppeln» den Link kopieren oder das Bild aufnehmen."
+    public static let satzNameMitZertifikat = "Dieser Link ist nicht vom Heim-PC: Er nennt zu einem Namen "
+        + "ein eigenes Zertifikat. Nicht verwenden. Am Heim-PC einen neuen holen."
+    public static let satzGiltNicht = "Dieser Link gilt nicht mehr. Am Heim-PC einen neuen holen."
+    public static let satzAnderesZertifikat = "Am anderen Ende antwortet nicht der Heim-PC aus dem "
+        + "Link. Nichts gesendet, nichts gemerkt. Am Heim-PC einen neuen Link holen."
+
+    public static func lies(_ eingabe: String) -> Lesung {
+        let text = eingabe.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let teile = URLComponents(string: text), teile.scheme?.lowercased() == "https",
+              teile.path == "/koppeln", teile.query == nil, teile.user == nil, teile.password == nil,
+              let host = teile.host, let hinten = teile.fragment else {
+            return .schlecht(satzKeinLink)
+        }
+        let stuecke = hinten.split(separator: "&", omittingEmptySubsequences: false).map(String.init)
+        let erlaubt = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard let schluessel = stuecke.first, schluessel.count == 43,
+              schluessel.allSatisfy(erlaubt.contains), stuecke.count <= 2 else {
+            return .schlecht(satzKeinLink)
+        }
+        var abdruck: String?
+        if stuecke.count == 2 {
+            let name = "zertifikat="
+            // EIN UNLESBARER FINGERABDRUCK IST KEIN FEHLENDER: Sonst fiele die Prüfung still weg.
+            guard stuecke[1].hasPrefix(name),
+                  let gut = Fingerabdruck.normalisiere(String(stuecke[1].dropFirst(name.count))) else {
+                return .schlecht(satzKeinLink)
+            }
+            // NUR BEI EINER NUMMER (Heimnetz). Bei einem Namen prüft das System: Sonst bände ein gefälschter
+            // Link den Mac unter dem richtigen Namen an einen fremden Rechner.
+            guard istNummer(host) else { return .schlecht(satzNameMitZertifikat) }
+            abdruck = gut
+        }
+        guard case .gut(let adresse, _) = Heimadresse.pruefe("https://\(host):\(teile.port ?? 443)") else {
+            return .schlecht(satzKeinLink)
+        }
+        return .gut(Koppellink(adresse: adresse, schluessel: schluessel, abdruck: abdruck))
+    }
+
+    /// Vier Zahlen von 0 bis 255, ohne führende Null, wie der Heim-PC seine Adresse im Heimnetz schreibt.
+    private static func istNummer(_ host: String) -> Bool {
+        let teile = host.split(separator: ".", omittingEmptySubsequences: false)
+        return teile.count == 4 && teile.allSatisfy { UInt8($0).map(String.init) == String($0) }
+    }
+
+    /// Mit wem gekoppelt würde, mit Anschluss.
+    public var ziel: String { "\(adresse.host ?? ""):\(adresse.port ?? 443)" }
+
+    /// Das steht vor dem Klick da, mit denselben Worten wie am Heim-PC: Ein Link kann auch von jemand
+    /// anderem sein, und so lässt es sich vergleichen. Über Tailscale bürgt der Name, ohne Zeichen.
+    public var kennung: String {
+        "Heim-PC: \(ziel)" + (abdruck.map { ", Zeichen \(Fingerabdruck.zeichen($0))" } ?? "")
+    }
+
+    /// Die Antwort auf den Schlüssel. Wie bei der Zahl, nur mit dem Satz für den Link.
+    public func deute(status: Int, daten: Data, gesehen: String?) -> Verbindungsergebnis {
+        guard Fingerabdruck.pruefe(gesehen: gesehen, angeheftet: abdruck) != .passtNicht else {
+            return .fehler(satz: Koppellink.satzAnderesZertifikat)
+        }
+        let ergebnis = Verbindungsergebnis.lies(status: status, daten: daten, gefragtBei: adresse,
+                                                gesehen: abdruck == nil ? nil : gesehen)
+        if case .abgelehnt = ergebnis { return .abgelehnt(satz: Koppellink.satzGiltNicht) }
+        return ergebnis
+    }
+}
+
+extension Koppellink: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "Koppellink(\(ziel), schluessel: verdeckt)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["ziel": ziel]) }
+}
+
 // ============================================================ der Ablauf (Blatt 17)
 
 /// Die drei Schritte von Blatt 17: **suchen → Zahl → verbunden.**
@@ -433,6 +525,19 @@ public struct Koppelablauf: Equatable, Sendable {
             fehlversuche += 1
             satz = geschlossen ? Heimkopplung.satzGeschlossen : s
         case .fehler(let s):
+            satz = s
+        }
+    }
+
+    /// Was der Link ergab (A1529). Er zählt nicht als Fehlversuch der Zahl; geht er nicht, bleibt
+    /// die Suche stehen, mit dem Satz.
+    public mutating func mitLink(_ e: Verbindungsergebnis) {
+        switch e {
+        case .verbunden(let z, _):
+            zugang = z
+            schritt = .verbunden
+            satz = nil
+        case .abgelehnt(let s), .fehler(let s):
             satz = s
         }
     }
