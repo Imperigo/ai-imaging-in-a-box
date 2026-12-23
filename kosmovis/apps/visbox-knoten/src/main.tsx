@@ -82,6 +82,7 @@ import {
   brueckeSagtDenSatz,
   koerperAlsBytes,
   ladeMappe,
+  zeigeOeffnen,
   ladeWirt,
   nimmFertigesLadenAn,
   offeneMappeName,
@@ -172,7 +173,7 @@ if (aufDemVisboxServer()) {
   // Anfang) — vorher erst nach dem Neuladen der Seite.
   registriereMappenWechsel(() => graphDerNeuenMappe());
   void ladeMappe()
-    .then((satz) => melde(satz))
+    .then(zeigeOeffnen)
     .catch((fehler: unknown) => melde(`Die Mappe liess sich nicht laden: ${String(fehler)}`, { ton: 'fehler' }))
     .then(() => fetch('./modell-laden'))
     .then(async (antwort) => {
