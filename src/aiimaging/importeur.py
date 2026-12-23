@@ -64,6 +64,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from aiimaging import einlass, konversionstreue, seams
@@ -240,11 +241,16 @@ def _blender_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict
     bericht_datei = ziel.parent / f"{ziel.stem}_import.json"
     ziel.parent.mkdir(parents=True, exist_ok=True)
 
-    cmd = [blender, "--background", "--factory-startup", "--python", str(runner), "--",
-           "--quelle", str(quelle), "--glb", str(ziel), "--report", str(bericht_datei)]
-    if quelle.suffix.lower() == ".obj" and einlass.obj_material_draussen(quelle):
-        cmd.append("--ohne-material")                       # A1492: die Farben bleiben weg
-    ergebnis = starte(cmd, int(timeout))
+    with tempfile.TemporaryDirectory() as buehne:
+        # A1524: Blender bekommt nur, was im Ordner bleibt; das Übrige erfährt es gar nicht.
+        bereit = einlass.bereite_vor(quelle, buehne)
+        cmd = [blender, "--background", "--factory-startup", "--python", str(runner), "--",
+               "--quelle", str(bereit["datei"]), "--glb", str(ziel), "--report", str(bericht_datei)]
+        if bereit["datei"] != quelle:
+            cmd += ["--ordner", str(quelle.parent)]
+        if bereit["ohne_material"]:
+            cmd.append("--ohne-material")                   # A1492: die Farben bleiben weg
+        ergebnis = starte(cmd, int(timeout))
 
     # DER BERICHT ZUERST, DER RUECKGABEWERT DANACH — und die Reihenfolge ist ein Entscheid.
     #
@@ -260,6 +266,9 @@ def _blender_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict
                 f"Der Import-Bericht liess sich nicht lesen ({fehler}). Das ist ein "
                 f"Fehler der Einrichtung, nicht der Datei.") from fehler
         if bericht.get("status") in ("ok", "abgelehnt"):
+            bericht["warnungen"] = [*(bericht.get("warnungen") or ()), *einlass.satz_bilder(
+                bereit["weg"] + (bericht.get("bilder_weg") or 0),
+                bereit["fehlen"] + (bericht.get("bilder_fehlen") or 0))]
             return bericht
         raise ImporteurError(
             f"Blender konnte {quelle.name} nicht lesen: {bericht.get('error')}")
@@ -1381,6 +1390,7 @@ def importiere(quelle, ziel_glb, *, erwartung: dict | None = None,
         # Durchreichen spaeter aus wie eine gelungene Konversion.
         bericht = {"status": "ok", "glb_path": str(quelle), "umgewandelt": False,
                    "note": "Zielformat — nichts umgewandelt, nichts kopiert."}
+        hinweise += einlass.satz_bilder(0, einlass.gltf_bilder_fehlen(quelle))      # A1524
         return _erfolg(glb=quelle, weg=weg, quelle=quelle, befund=befund,
                        bericht=bericht, hinweise=hinweise, treue=None)
 
