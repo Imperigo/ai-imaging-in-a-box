@@ -17,6 +17,8 @@ import { useVisRuntime, type NodeLauf } from './vis-runtime';
 
 /** So oft wird nachgefragt; mit dem Holen bleibt es unter den zehn Sekunden der Visbox-Seite. */
 export const NACHFRAGEN_MS = 8000;
+/** So schnell noch einmal, wenn eine Datei vielleicht noch geschrieben wird. */
+export const NOCHMALS_MS = 1000;
 
 export interface GeholtesBild {
   url: string | null;
@@ -32,8 +34,8 @@ interface Eintrag {
   bild: GeholtesBild;
   kopf: BildKopf;
   laeuft: boolean;
-  /** Die Marke einer Datei, die sich nicht zeichnen liess: beim zweiten Mal gilt sie als kaputt. */
-  unlesbar?: string | undefined;
+  /** Die Marke einer Datei, die noch nicht ganz aussieht: Kommt sie noch einmal gleich, gilt sie. */
+  wartet?: string | undefined;
 }
 
 const eintraege = new Map<string, Eintrag>();
@@ -44,17 +46,21 @@ let lausche: (() => void) | null = null;
 const schluessel = (jobId: string, name: string) => `${jobId}/${name}`;
 const melde = () => hoerer.forEach((h) => h());
 
-/** Laesst sich das Bild ganz zeichnen? Ohne `decode` (Proben ohne Browser) gilt es als lesbar. */
-async function lesbar(blob: Blob, url: string): Promise<boolean> {
+/** Laesst sich das Bild zeichnen? Ohne `decode` (Proben ohne Browser) gilt es als lesbar. */
+async function lesbar(url: string): Promise<boolean> {
   const bild = new Image();
   if (typeof bild.decode !== 'function') return true;
-  // Chromium zeichnet auch ein abgeschnittenes PNG, unten leer. Ganz ist es erst mit seinem Schlussblock.
-  if (blob.type === 'image/png' && !(await blob.slice(-8).text()).startsWith('IEND')) return false;
   bild.src = url;
   return bild.decode().then(
     () => true,
     () => false,
   );
+}
+
+/** Ein PNG endet mit seinem Schlussblock. Fehlt er, wird die Datei vielleicht gerade erst geschrieben: Chromium
+ *  zeichnet auch ein abgeschnittenes Bild, unten leer. */
+async function sicherGanz(blob: Blob): Promise<boolean> {
+  return typeof Image.prototype.decode !== 'function' || (await blob.slice(-8).text()).startsWith('IEND');
 }
 
 async function hole(e: Eintrag): Promise<void> {
@@ -65,27 +71,38 @@ async function hole(e: Eintrag): Promise<void> {
   try {
     const kopf: BildKopf = e.bild.url && e.kopf.marke ? { marke: e.kopf.marke } : {};
     const blob = await bildBlob(e.jobId, e.name, kopf);
-    if (!gilt() || kopf.unveraendert) return;
+    if (!gilt()) return;
+    if (kopf.unveraendert) {
+      // Dasselbe Bild, aber sein Stand kann erst jetzt bekannt sein.
+      if (kopf.stand && kopf.stand !== e.kopf.stand) {
+        e.kopf = { ...e.kopf, stand: kopf.stand };
+        merkeStand(e);
+      }
+      return;
+    }
     neu = URL.createObjectURL(blob);
     // Beim ersten Holen zeigt das `<img>` selbst, was es kann. Ein Austausch wartet, bis das neue Bild ganz da ist.
     let kaputt = false;
     if (e.bild.url || e.bild.fehler) {
-      kaputt = !(await lesbar(blob, neu));
+      kaputt = !(await lesbar(neu));
+      const ganz = await sicherGanz(blob);
       if (!gilt()) return;
-      if (kaputt && e.unlesbar !== kopf.marke) {
-        e.unlesbar = kopf.marke; // vielleicht wird die Datei gerade erst geschrieben
+      if ((kaputt || !ganz) && e.wartet !== kopf.marke) {
+        // Bleibt die Datei eine Sekunde gleich, ist sie fertig, etwa ein JPEG unter dem Namen .png.
+        e.wartet = kopf.marke;
+        setTimeout(() => gilt() && void hole(e), NOCHMALS_MS);
         return;
       }
     }
     const alt = e.bild.url;
-    e.unlesbar = undefined;
+    e.wartet = undefined;
     e.kopf = kopf;
     e.bild = kaputt ? { url: null, fehler: true } : { url: neu, fehler: false };
     if (!kaputt) neu = null;
     merkeStand(e);
     melde();
     if (alt) URL.revokeObjectURL(alt);
-    if (kopf.stand === 'gleich' || kopf.stand === 'geaendert') starteTakt();
+    if (kopf.stand) starteTakt();
   } catch {
     // Ein Aussetzer beim Nachfragen nimmt das gezeigte Bild nicht weg.
     if (gilt() && !e.bild.url) {
@@ -100,7 +117,7 @@ async function hole(e: Eintrag): Promise<void> {
 
 function frageNach(): void {
   if (document.hidden) return;
-  for (const e of eintraege.values()) if (e.kopf.stand === 'gleich' || e.kopf.stand === 'geaendert') void hole(e);
+  for (const e of eintraege.values()) if (e.kopf.stand) void hole(e);
 }
 
 function starteTakt(): void {
@@ -129,7 +146,7 @@ function brauche(jobId: string, name: string): () => void {
       for (const x of [...eintraege.values()]) if (x.bild.url) merkeStand(x);
     });
     void hole(e);
-  }
+  } else if (e.bild.fehler) void hole(e); // die Gegenseite war vielleicht nur kurz weg
   const mein = e;
   mein.zahl += 1;
   return () => {

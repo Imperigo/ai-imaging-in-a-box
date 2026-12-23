@@ -295,6 +295,25 @@ def test_ein_altes_ergebnis_sagt_dass_der_stand_unbekannt_ist(mappe, tab, plan):
     assert "keine Prüfsumme" in tab.werte(FUSS)
 
 
+def test_bei_unbekanntem_stand_kommt_das_neue_bild_und_spaeter_der_stand(mappe, tab, plan):  # noqa: F811
+    ordner = _fertig(mappe)
+    vermerk = ordner / knotenweg.DATEI_BILDSTAENDE
+    inhalt = vermerk.read_text(encoding="utf-8")
+    vermerk.unlink()
+    _knoten(mappe, JOB)
+    plan()
+    tab.warte_auf(f"{MARKE} === '{UNBEKANNT}'", frist=2)
+    _lege(ordner / "nSW.png", NEU)
+    _nach_vorne(tab)
+    tab.warte_auf(f"{BREITE} === {NEU}", frist=4)
+    assert tab.werte(MARKE) == UNBEKANNT
+    # Die Prüfsumme kommt dazu, das Bild bleibt: Jetzt ist es als geändert erkannt.
+    vermerk.write_text(inhalt, encoding="utf-8")
+    _nach_vorne(tab)
+    tab.warte_auf(f"{MARKE} === '{GEAENDERT}'", frist=4)
+    assert tab.werte(BREITE) == NEU
+
+
 # ------------------------------------------------------------------ Satz 3: der Plan bleibt
 
 def test_plan_eingaben_und_verbindungen_bleiben(mappe, tab, plan):  # noqa: F811

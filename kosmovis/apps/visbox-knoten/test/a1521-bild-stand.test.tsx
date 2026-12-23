@@ -2,8 +2,9 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BildKachel } from '../../kosmo-orbit/src/modules/vis/NodeCanvas';
 import { BridgeBild } from '../../kosmo-orbit/src/modules/vis/BridgeBild';
-import { NACHFRAGEN_MS } from '../../kosmo-orbit/src/modules/vis/bild-stand';
+import { NACHFRAGEN_MS, NOCHMALS_MS } from '../../kosmo-orbit/src/modules/vis/bild-stand';
 import { BILD_GEAENDERT_SATZ, urteilNachStand } from '../../kosmo-orbit/src/modules/vis/bild-urteil';
 import { deckungDerReihe, deckungUrteilDesLaufs } from '../../kosmo-orbit/src/modules/vis/grossansicht';
 import { variantenZellen, type VariantenBestellung } from '../../kosmo-orbit/src/modules/vis/varianten';
@@ -32,7 +33,9 @@ const LAUF = {
 } as unknown as NodeLauf;
 
 let anfragen: (string | null)[] = [];
-let antwort: { stand?: string; marke?: string } = {};
+let antwort: { stand?: string; marke?: string; inhalt?: string; weg?: boolean } = {};
+// jsdom liest den Blob von `Response.blob()` nicht; darum ein eigener.
+const antwortMit = (inhalt: string, headers: Headers) => ({ ok: true, status: 200, headers, blob: async () => new Blob([inhalt]) });
 let nummer = 0;
 let root: Root;
 let feld: HTMLDivElement;
@@ -47,8 +50,9 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (_w: string, o?: RequestInit) => {
     const marke = new Headers(o?.headers).get('If-None-Match');
     anfragen.push(marke);
+    if (antwort.weg) throw new TypeError('nicht erreichbar');
     const headers = new Headers(antwort.stand ? { 'X-Bild-Stand': antwort.stand, ETag: antwort.marke! } : {});
-    return marke && marke === antwort.marke ? new Response(null, { status: 304, headers }) : new Response('bild', { headers });
+    return marke && marke === antwort.marke ? new Response(null, { status: 304, headers }) : antwortMit(antwort.inhalt ?? 'bild', headers);
   });
   feld = document.createElement('div');
   document.body.append(feld);
@@ -109,12 +113,113 @@ describe('Bild und Stand', () => {
     expect(useVisRuntime.getState().laeufe.r).toBe(LAUF);
   });
 
+  // A1613 (B2 aus der Lesung zu A1602): Das Bild bleibt dasselbe, nur sein Stand ist jetzt bekannt.
+  it.each(['gleich', 'geaendert'])('übernimmt den Stand «%s», wenn die Prüfsumme später dazukommt', async (stand) => {
+    antwort = { stand: 'unbekannt', marke: '"1"' };
+    await zeichne();
+    const lauf = () => useVisRuntime.getState().laeufe.r!;
+    expect(lauf().bildStaende).toEqual({ 'a.png': 'unbekannt' });
+    antwort = { stand, marke: '"1"' };
+    await warte(NACHFRAGEN_MS);
+    expect(quellen()).toEqual(['blob:1']);
+    expect(lauf().bildStaende).toEqual(stand === 'gleich' ? {} : { 'a.png': stand });
+    // Auch wenn die Station den Lauf danach noch einmal holt.
+    await act(async () => useVisRuntime.setState({ laeufe: { r: { ...LAUF } } }));
+    expect(lauf().bildStaende?.['a.png']).toBe(stand === 'gleich' ? undefined : stand);
+  });
+
+  describe('mit einem Browser, der zeichnet', () => {
+    let zeichenbar = true;
+    beforeEach(() => {
+      zeichenbar = true;
+      Object.assign(Image.prototype, { decode: () => (zeichenbar ? Promise.resolve() : Promise.reject(new Error('kaputt'))) });
+      Object.assign(Blob.prototype, { text(this: Blob) { return Promise.resolve(inhaltVon(this)); } });
+    });
+    afterEach(() => {
+      delete (Image.prototype as { decode?: unknown }).decode;
+      delete (Blob.prototype as { text?: unknown }).text;
+    });
+    const inhaltVon = (_b: Blob) => (antwort.inhalt ?? '').slice(-8);
+
+    it('zeigt ein fertiges PNG sofort', async () => {
+      antwort = { stand: 'gleich', marke: '"1"' };
+      await zeichne();
+      antwort = { stand: 'geaendert', marke: '"2"', inhalt: 'bildIEND\u00aeB`\u0082' };
+      await warte(NACHFRAGEN_MS);
+      expect(quellen()).toEqual(['blob:2']);
+    });
+
+    it('zeigt ein JPEG unter dem Namen .png, sobald die Datei stillhält', async () => {
+      antwort = { stand: 'gleich', marke: '"1"' };
+      await zeichne();
+      antwort = { stand: 'geaendert', marke: '"2"', inhalt: 'jpeg-inhalt' };
+      await warte(NACHFRAGEN_MS);
+      expect(quellen(), 'vielleicht noch im Schreiben').toEqual(['blob:1']);
+      expect(useVisRuntime.getState().laeufe.r, 'Bild und Urteil zusammen').toBe(LAUF);
+      await warte(NOCHMALS_MS);
+      expect(quellen()).toEqual(['blob:3']);
+      expect(qaUrteil(useVisRuntime.getState().laeufe.r!.qa)).toBe('bild-geaendert');
+    });
+
+    it('wartet weiter, solange die Datei noch wächst', async () => {
+      antwort = { stand: 'gleich', marke: '"1"' };
+      await zeichne();
+      antwort = { stand: 'geaendert', marke: '"2"', inhalt: 'halb' };
+      await warte(NACHFRAGEN_MS);
+      antwort = { stand: 'geaendert', marke: '"3"', inhalt: 'mehr' };
+      await warte(NOCHMALS_MS);
+      expect(quellen()).toEqual(['blob:1']);
+      antwort = { stand: 'geaendert', marke: '"4"', inhalt: 'ganzIEND\u00aeB`\u0082' };
+      await warte(NOCHMALS_MS);
+      expect(quellen()).toEqual(['blob:4']);
+    });
+
+    it('sagt es, wenn die Datei gar kein Bild ist', async () => {
+      antwort = { stand: 'gleich', marke: '"1"' };
+      await zeichne();
+      zeichenbar = false;
+      antwort = { stand: 'geaendert', marke: '"2"', inhalt: 'text' };
+      await warte(NACHFRAGEN_MS + NOCHMALS_MS);
+      expect(quellen()).toEqual([]);
+      expect(feld.textContent).toContain('Bild nicht ladbar');
+    });
+  });
+
+  it('fragt auch bei unbekanntem Stand nach und zeigt das neue Bild', async () => {
+    antwort = { stand: 'unbekannt', marke: '"1"' };
+    await zeichne();
+    antwort = { stand: 'unbekannt', marke: '"2"' };
+    await warte(NACHFRAGEN_MS);
+    expect(quellen()).toEqual(['blob:2']);
+    expect(useVisRuntime.getState().laeufe.r!.bildStaende).toEqual({ 'a.png': 'unbekannt' });
+  });
+
+  it('holt ein nicht geladenes Bild noch einmal, sobald eine weitere Anzeige es braucht', async () => {
+    antwort = { weg: true };
+    await zeichne();
+    antwort = {};
+    await zeichne(2);
+    expect(quellen()).toEqual(['blob:1', 'blob:1']);
+  });
+
   it('fragt nicht mehr, wenn niemand das Bild zeigt', async () => {
     antwort = { stand: 'gleich', marke: '"1"' };
     await zeichne();
     await act(async () => root.render(null));
     await warte(NACHFRAGEN_MS * 2);
     expect(anfragen).toHaveLength(1);
+  });
+});
+
+describe('Bildvergleich', () => {
+  it.each([['unbekannt', 'Stand unbekannt'], ['geaendert', 'QA gilt nicht']])('nennt den Stand «%s»', async (stand, wort) => {
+    antwort = { stand, marke: '"2"' };
+    const Kachel = () => <BildKachel jobId={JOB} bild="a.png" qa={useVisRuntime((s) => s.laeufe.r!.qa)} alt="Bild" />;
+    await act(async () => {
+      root.render(<Kachel />);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(feld.textContent).toContain(wort);
   });
 });
 

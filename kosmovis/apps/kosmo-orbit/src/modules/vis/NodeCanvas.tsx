@@ -78,6 +78,7 @@ import {
   wartetNochImTakt,
 } from './vis-runtime';
 import { BildStandMarke } from './BildStandMarke';
+import { standDesBilds, STAND_UNBEKANNT_SATZ } from './bild-urteil';
 import { BridgeBild } from './BridgeBild';
 import { RenderVorschauBild } from './render-vorschau-bild';
 import { KameraAus3dKoerper } from './KameraAus3dKnoten';
@@ -1158,6 +1159,8 @@ export function BildKachel({
   // des Vorbehalts, ungekuerzt und nie als «geliefert». Getrennt vom
   // QA-Warnzeichen, das allein an `reason` haengt.
   const liefer = lieferVorbehalt(lieferstatus, lieferstatusGrund);
+  // A1602: Ohne Pruefsumme gilt das Urteil nur unter Vorbehalt. «Bild geändert» steht schon im Urteil.
+  const standUnbekannt = useVisRuntime((s) => standDesBilds(s, jobId, bild)) === 'unbekannt';
   return (
     <div className="vis-bild-kachel">
       <BridgeBild jobId={jobId} imageName={bild} alt={alt} className="vis-img-full" />
@@ -1185,6 +1188,13 @@ export function BildKachel({
             data-testid="vis-bild-kachel-qa-vorbehalt"
           >
             {vorbehalt}
+          </span>
+        </KTooltip>
+      )}
+      {standUnbekannt && (
+        <KTooltip text={STAND_UNBEKANNT_SATZ} lage="unten" className="vis-bild-kachel-grund-huelle">
+          <span tabIndex={0} className="vis-bild-kachel-qa-vorbehalt vis-bild-kachel-grund-zeile" data-testid="vis-bild-kachel-bild-stand">
+            Stand unbekannt
           </span>
         </KTooltip>
       )}
