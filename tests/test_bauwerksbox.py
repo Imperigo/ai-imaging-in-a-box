@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from aiimaging import maske
+from conftest import blender_fehlt
 
 RUNNER = (Path(__file__).resolve().parents[1]
           / "src" / "aiimaging" / "runners" / "ifc_to_glb_runner.py")
@@ -229,12 +230,7 @@ def _ifc_fehlt() -> bool:
         return True
 
 
-def _blender_fehlt() -> bool:
-    import shutil
-    return not shutil.which("blender") and not Path("/opt/blender/blender").exists()
-
-
-@pytest.mark.skipif(_ifc_fehlt() or _blender_fehlt(),
+@pytest.mark.skipif(_ifc_fehlt() or blender_fehlt(),
                     reason=".venv-ifc oder Blender fehlt")
 def test_die_bauwerksbox_trennt_das_gelaende_wirklich_ab(tmp_path):
     """IFC → glb → Blender, mit Gelände. **Die Probe, die den Befund gefunden hätte.**
@@ -274,7 +270,7 @@ def test_die_bauwerksbox_trennt_das_gelaende_wirklich_ab(tmp_path):
         f"26.08.2026, in dem der Rahmungsriegel einen Breitenanteil von 1.0 sah.")
 
 
-@pytest.mark.skipif(_ifc_fehlt() or _blender_fehlt(),
+@pytest.mark.skipif(_ifc_fehlt() or blender_fehlt(),
                     reason=".venv-ifc oder Blender fehlt")
 def test_der_rahmungsriegel_greift_bei_einem_bauwerk_auf_einem_grundstueck(tmp_path):
     """Und das Urteil, auf das es ankommt.

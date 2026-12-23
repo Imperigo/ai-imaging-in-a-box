@@ -36,7 +36,7 @@ from pathlib import Path
 import pytest
 
 from aiimaging import abholer, kette, kosmo_szene, kontext_netz as kn, realityscan as rs, seams
-from conftest import MINI_PNG
+from conftest import MINI_PNG, blender_fehlt
 
 WURZEL = Path(__file__).resolve().parents[1]
 
@@ -995,11 +995,7 @@ def test_der_kettenknoten_traegt_den_realityscan_vermerk(tmp_path, monkeypatch):
 # 5 · Bis zur Blender-Stufe
 # ======================================================================================
 
-def _blender_fehlt() -> bool:
-    return not shutil.which("blender") and not Path("/opt/blender/blender").exists()
-
-
-@pytest.mark.skipif(_blender_fehlt(), reason="Blender fehlt")
+@pytest.mark.skipif(blender_fehlt(), reason="Blender fehlt")
 def test_der_ganze_weg_bis_blender(tmp_path, eingerichtet):
     splat = _splat_neben_aufnahme(tmp_path)
     v = seams.kontext_vorbereiten(splat)
@@ -1328,7 +1324,7 @@ def test_einbindung_eckfarben_sagt_den_rueckfall(tmp_path, eingerichtet):
     assert v["netz"]["art"] == rs.ART_ECKFARBEN and v["netz"]["hinweise"] == [rs.SATZ_ECKFARBEN]
 
 
-@pytest.mark.skipif(_blender_fehlt(), reason="Blender fehlt")
+@pytest.mark.skipif(blender_fehlt(), reason="Blender fehlt")
 def test_der_ganze_weg_bis_blender_mit_textur(tmp_path, textur):
     """Das texturierte OBJ wird als Netz geladen, mit Emission 1 aus der Textur schattiert,
     und das Bauwerk merkt davon nichts (Zahl der Materialien, Kennungen)."""
@@ -1407,7 +1403,7 @@ def _kulisse_obj(ordner: Path) -> Path:
     return p
 
 
-@pytest.mark.skipif(_blender_fehlt(), reason="Blender fehlt")
+@pytest.mark.skipif(blender_fehlt(), reason="Blender fehlt")
 def test_blender_zeichnet_die_textur_mit_emission_1(tmp_path):
     """Ein texturiertes OBJ als Umgebung: geladen als Netz, je Material seine Textur, und im
     Beauty steht **genau** ihre Farbe (Emission 1, Ansicht «Standard») — kein Licht, kein

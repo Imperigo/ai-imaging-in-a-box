@@ -43,25 +43,13 @@ from pathlib import Path
 import pytest
 
 from aiimaging import abholer, bruecke, kameras
-from conftest import MINI_PNG
+from conftest import MINI_PNG, blender_fehlt, ifc_fehlt
 
 WURZEL = Path(__file__).resolve().parents[1]
 
 
-def _blender_fehlt() -> bool:
-    return not shutil.which("blender") and not Path("/opt/blender/blender").exists()
-
-
-def _ifc_fehlt() -> bool:
-    from aiimaging import seams
-    try:
-        return not Path(seams.finde_ifc_python()).exists()
-    except Exception:                                  # noqa: BLE001
-        return True
-
-
 ohne_kette = pytest.mark.skipif(
-    _blender_fehlt() or _ifc_fehlt(), reason="Blender oder .venv-ifc fehlt")
+    blender_fehlt() or ifc_fehlt(), reason="Blender oder .venv-ifc fehlt")
 
 
 def _echte_glb(tmp_path, *schalter) -> Path:
@@ -106,7 +94,7 @@ def frei(tmp_path_factory):
     zu wiederholen kostete die Testsammlung mehr als alles andere zusammen. Was danach
     geprüft wird, sind Dateien und Wörterbücher — die ändern sich nicht mehr.
     """
-    if _blender_fehlt() or _ifc_fehlt():
+    if blender_fehlt() or ifc_fehlt():
         pytest.skip("Blender oder .venv-ifc fehlt")
     ordner_tmp = tmp_path_factory.mktemp("kette_frei")
     glb = _echte_glb(ordner_tmp)
@@ -116,13 +104,20 @@ def frei(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def auf_grundstueck(tmp_path_factory):
-    """Derselbe Bau, aber auf einer Platte von 20 × 20 m — der Fall des Riegels."""
-    if _blender_fehlt() or _ifc_fehlt():
+    """Derselbe Bau, aber auf einer Platte von 20 × 20 m — der Fall des Riegels.
+
+    Seit dem Owner-Entscheid vom 30.09.2026 rahmt der Abholer von sich aus das Bauwerk, und der
+    Riegel fällt hier nicht mehr. Er bleibt nötig, wo nach der Szene gerahmt wird (kein erkanntes
+    Gelände); darum stellt diese Vorrichtung die Rahmung nach der Szene ausdrücklich ein.
+    """
+    if blender_fehlt() or ifc_fehlt():
         pytest.skip("Blender oder .venv-ifc fehlt")
     ordner_tmp = tmp_path_factory.mktemp("kette_grundstueck")
     glb = _echte_glb(ordner_tmp, "--gelaende")
     auftrag = _auftragsordner(ordner_tmp, glb)
-    return _lauf(ordner_tmp, auftrag)
+    with pytest.MonkeyPatch.context() as stelle:
+        stelle.setattr(abholer, "RAHMUNG_NACH_BAUWERK", False)
+        return _lauf(ordner_tmp, auftrag)
 
 
 @pytest.fixture(scope="module")
@@ -139,7 +134,7 @@ def frei_ohne_gelaendeerwartung(tmp_path_factory):
     erzeugen — unser Exportweg schreibt IFC-Klassen —, er steht darum in
     ``tests/test_maske.py``.
     """
-    if _blender_fehlt() or _ifc_fehlt():
+    if blender_fehlt() or ifc_fehlt():
         pytest.skip("Blender oder .venv-ifc fehlt")
     ordner_tmp = tmp_path_factory.mktemp("kette_kein_gelaende")
     glb = _echte_glb(ordner_tmp)
@@ -223,7 +218,8 @@ def test_der_bestellte_sonnenstand_kommt_bis_in_den_bericht(frei):
             inhalt = json.loads(pfad.read_text(encoding="utf-8"))
         except ValueError:
             continue
-        if isinstance(inhalt, dict) and isinstance(inhalt.get("sonne"), dict):
+        # Die Grundlage (``_grundlagen/``) führt unter «sonne» die Bestellung, nicht den Bericht.
+        if isinstance(inhalt, dict) and isinstance(inhalt.get("sonne"), dict) and "blender" in inhalt:
             berichte.append(inhalt)
     assert berichte, "Kein Multipass-Bericht mit Sonnenblock im Ausgabeordner."
     sonne = berichte[0]["sonne"]
@@ -276,7 +272,7 @@ def test_und_der_grund_steht_im_ergebnis_und_nicht_nur_im_logbuch(auf_grundstuec
 @ohne_kette
 def test_der_gesunde_lauf_traegt_keine_solche_zeile(frei):
     """**Die Gegenprobe.** Ein Vertragsgrund, der immer «NICHT GERENDERT» sagt, sagt nichts."""
-    antwort, protokoll, _ = frei
+    antwort, protokoll, ausgabe = frei
 
     assert protokoll["render"], "Der gesunde Fall muss rendern."
     # **Was die Gegenprobe seit dem 01.09.2026 unterscheidet — und was nicht mehr.**
@@ -299,7 +295,10 @@ def test_der_gesunde_lauf_traegt_keine_solche_zeile(frei):
     # beide Zahlen zufällig gleich: Von den drei Kameras rendert jede ihre Varianten,
     # aber sSE und nNW blieben am Riegel hängen (63,9 % < 65 %) — übrig blieben drei
     # Aufrufe einer einzigen Kamera. Seit dem Wandabstand von 3 m rendern alle drei.
-    standpunkte = {Path(r.ausgabe_png).parent.name for r in protokoll["render"]}
+    # Der Ordner des Standpunkts ist der erste unter dem Auftrag: Das Bildmodell rechnet seit
+    # auf-20261020-292 einen Ordner tiefer, in ``_ki_raster/``.
+    standpunkte = {Path(r.ausgabe_png).relative_to(ausgabe / "vis-1-abcdef").parts[0]
+                   for r in protokoll["render"]}
     # Und seit dem 24.09.2026 abends rechnet sie nur ZWEI davon (auf-169): Der Testbau ist
     # punktsymmetrisch, `nNW` zeigt dieselbe Ansicht wie `sSE`, und die Zwillingserkennung
     # greift endlich auch im Betrieb. Der dritte Standpunkt ist «übersprungen» mit Grund

@@ -27,6 +27,7 @@ import pytest
 from aiimaging import abholer, bruecke, kosmo_szene
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from conftest import blender_fehlt  # noqa: E402
 from test_abholer import _kette  # noqa: E402
 
 WURZEL = Path(__file__).resolve().parents[1]
@@ -196,11 +197,7 @@ def test_das_demohaus_laeuft_durch_den_abholer(tmp_path, kameras, bilder):
     shutil.rmtree(tmp_path / "aus", ignore_errors=True)
 
 
-def _blender_fehlt() -> bool:
-    return not shutil.which("blender") and not Path("/opt/blender/blender").exists()
-
-
-@pytest.mark.skipif(_blender_fehlt(), reason="Blender fehlt")
+@pytest.mark.skipif(blender_fehlt(), reason="Blender fehlt")
 def test_das_licht_steht_im_bericht_des_echten_laufs(tmp_path):
     """Nicht die Argumente, sondern die Lampe: Was Blender gesetzt hat, sagt sein Bericht."""
     from aiimaging import seams
@@ -220,7 +217,7 @@ def test_das_licht_steht_im_bericht_des_echten_laufs(tmp_path):
     assert sonne["licht_bestellt"] == ["staerke", "kelvin", "winkelGrad"]
 
 
-@pytest.mark.skipif(_blender_fehlt(), reason="Blender fehlt")
+@pytest.mark.skipif(blender_fehlt(), reason="Blender fehlt")
 def test_ohne_lichtangaben_bleibt_die_feste_sonne(tmp_path):
     """Gegenprobe: Nicht bestellt heisst die festen 2.0 und 3 Grad — und das steht da."""
     from aiimaging import seams

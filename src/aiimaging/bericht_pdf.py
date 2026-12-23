@@ -857,6 +857,8 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     seite.luecke(8)
 
     urteil, grund = _urteilswort(eintrag), _angabe(herkunft.get("grund"))
+    # «≥» fehlt in WinAnsi und stünde als «?» da (A1607).
+    grund = grund.replace(" ≥ Schwelle", ", Schwelle")
     if seite.ohne == "geaendert":
         urteil = "Bild geändert, Urteil gilt nicht"
         grund = ("Die Datei ist nicht mehr dieselbe wie beim Urteil. Liegt die ursprüngliche "
