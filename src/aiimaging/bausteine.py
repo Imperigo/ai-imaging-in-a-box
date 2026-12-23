@@ -1068,28 +1068,71 @@ def _ifc_sperre(ordner: Path):
         os.close(fd)
 
 
+#: Was ``venv`` und pip in die IFC-Umgebung legen, je Ordner (A1518): gemessen an echten Umgebungen mit Python 3.11 bis
+#: 3.13. Was hier nicht steht, hat jemand dazugetan; kommt ein Paket dazu, gehört es in ``IFC_PAKETE``.
+IFC_PAKETE = re.compile(
+    r"(ifcopenshell|shapely|numpy|isodate|(python_)?dateutil|tzdata|six|lark|typing_extensions|trimesh"
+    r"|pip|setuptools|pkg_resources|_distutils_hack|distutils-precedence|__pycache__)"
+    r"(\.py|\.pth|\.libs|-[0-9][0-9a-z.+]*\.dist-info)?")
+IFC_BEFEHLE = re.compile(r"[Aa]ctivate(\.(csh|fish|ps1))?|(python|\U0001d70bthon|pip)[0-9.]*|f2py|numpy-config|trimesh")
+IFC_EIGENES = (("ifc-venv", re.compile(r"bin|include|lib|lib64|share|pyvenv\.cfg|\.gitignore")),
+               ("ifc-venv/bin", IFC_BEFEHLE), ("ifc-venv/include", re.compile(r"python[0-9.]+")),
+               ("ifc-venv/include/python*", None), ("ifc-venv/share", None), ("ifc-venv/lib64", None),
+               ("ifc-venv/lib", re.compile(r"python[0-9.]+")), ("ifc-venv/lib/python*", re.compile("site-packages")),
+               ("ifc-venv/lib/python*/site-packages", IFC_PAKETE))
+
+
+def _ifc_eigen(roh: Path, eben: bool = False) -> str | None:
+    """Das Kennzeichen von Visbox in ``roh``; ``None``, wenn dort etwas liegt, das nicht nachweislich von ihr stammt (A1518).
+
+    Geprüft wird wie beim Rhino-Leser (:func:`_bau_eigen`, A1465), dazu ``bin``, ``include`` und ``share``. Leer ist das
+    Kennzeichen nur, wenn der Lauf genau beim Schreiben endete; dann liegt sonst nichts da. ``eben``: Dieser Lauf hat
+    die Umgebung selbst angelegt, darin ist nichts zu prüfen, nur daneben."""
+    def lies(p: Path) -> str:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)   # eine Pipe wartete sonst
+        with open(fd, encoding="utf-8") as f:
+            return f.read(65536)
+    if not (namen := set(os.listdir(roh))):
+        return ""
+    marke = lies(roh / RHINO_MARKE)
+    if namen == {RHINO_MARKE} and not marke:
+        return ""
+    if not re.fullmatch(r"[0-9a-f]{32}", marke) or namen - {RHINO_MARKE, "ifc-venv"}:
+        return None
+    if (roh / "ifc-venv").is_symlink():
+        return None
+    for ort_, eigen in () if eben else IFC_EIGENES:
+        for o in roh.glob(ort_):
+            # Ein Verweis fällt weg, ohne dass ihm jemand folgt (``lib64`` ist einer); dahinter ist nichts zu prüfen.
+            if any(q.is_symlink() for q in (o, *o.parents) if q.is_relative_to(roh)):
+                continue
+            try:
+                inhalt = os.listdir(o)
+            except FileNotFoundError:      # pip überlebt das harte Ende und räumt dort gerade selbst auf
+                continue
+            if any(not (eigen and eigen.fullmatch(n)) for n in inhalt):
+                return None
+    # Wer ``python -m venv`` noch einmal darüber laufen lässt, hat sich den Ordner genommen (A1465).
+    cfg = roh / "ifc-venv" / "pyvenv.cfg"
+    if os.path.lexists(cfg) and (text := lies(cfg)) and not re.search(rf"^prompt = .*/{re.escape(roh.name)}/ifc-venv['\"]$", text, re.M):
+        return None
+    return marke
+
+
 def _ifc_rest_weg(roh: Path, eben: bool = False) -> bool:
     """Den halben Bau der IFC-Umgebung in ``roh`` entfernen; ``False``, wenn dort etwas liegen bleibt (A1518).
 
-    Entfernt wird nur, was Visbox mit ihrem Kennzeichen angelegt hat und worin nichts Fremdes liegt. Leer ist der Ordner
-    nur, wenn der Lauf vor dem Kennzeichen endete. ``eben``: Dieser Lauf hat ihn selbst angelegt, da ist nichts zu prüfen."""
+    Entfernt wird nur, was Visbox mit ihrem Kennzeichen angelegt hat und worin nichts Fremdes liegt. ``eben``
+    gilt am Ende des eigenen Laufs: Der dauert Minuten, und was jemand inzwischen neben die Umgebung legt, bleibt."""
     from aiimaging import gewichte_abruf as regel
-    venv, datei, marke = roh / "ifc-venv", roh / RHINO_MARKE, ""
     try:
-        namen = set(os.listdir(roh))
-        if namen and not eben:
-            fd = os.open(datei, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-            with open(fd, "rb") as f:
-                marke = f.read(64).decode("ascii")
-            if namen - {RHINO_MARKE, venv.name} or not re.fullmatch(r"[0-9a-f]{32}", marke) and namen != {RHINO_MARKE}:
-                return False
-            if venv.name in namen and (venv.is_symlink() or not RHINO_EIGENES.issuperset(os.listdir(venv))):
-                return False
-        _bau_anhalten(marke)       # die Einrichtung von pip überlebt den Lauf, der sie gestartet hat
-        if venv.name in namen:
-            regel._entferne(venv)
-        if not os.path.lexists(venv):
-            _weg(datei)            # DAS KENNZEICHEN ZULETZT: sonst erkennt der nächste Lauf den Rest nicht mehr
+        if (marke := _ifc_eigen(roh, eben)) is None:
+            return False
+        _bau_anhalten(marke, zuerst_int=True)   # die Einrichtung von pip überlebt den Lauf, der sie gestartet hat
+        if os.path.lexists(haus := roh / "ifc-venv"):
+            regel._entferne(haus)
+        if not os.path.lexists(haus):
+            _weg(roh / RHINO_MARKE)   # DAS KENNZEICHEN ZULETZT: sonst erkennt der nächste Lauf den Rest nicht mehr
         os.rmdir(roh)
         return True
     except (OSError, ValueError):
@@ -1099,20 +1142,26 @@ def _ifc_rest_weg(roh: Path, eben: bool = False) -> bool:
 def ifc_aufraeumen(ordner: Path) -> str:
     """Halbe Bauten der IFC-Umgebung nach einem harten Ende entfernen (A1518); ein Satz, wenn etwas liegen bleibt.
 
-    A1406 baut sie in «.entpackt-…» im Ordner der Bausteine. Richtet gerade ein anderer Lauf ein, geschieht nichts."""
+    A1406 baut sie in «.entpackt-…» im Ordner der Bausteine. Richtet gerade ein anderer Lauf ein, geschieht nichts. Der
+    Ordner der Bausteine selbst darf verknüpft oder eingehängt sein: Dort hat Visbox die Reste ja angelegt."""
     bleibt = []
     try:
         with _gesperrt(), _ifc_sperre(ordner) as frei:
-            for p in sorted(ordner.iterdir()) if frei else ():
-                if re.fullmatch(r"\.entpackt-[a-z0-9_]{8}", p.name) and _betretbar(ordner, p) and p.is_dir():   # wie mkdtemp
-                    if not _ifc_rest_weg(p):
+            for p in sorted(ordner.iterdir()):
+                if re.fullmatch(r"\.entpackt-[a-z0-9_]{8}", p.name) and _betretbar(p, p) and p.is_dir():   # wie mkdtemp
+                    if not frei or not _ifc_rest_weg(p):
                         bleibt.append(f"«{p.name}»")
     except (OSError, Fehler):
         return ""
     if not bleibt:
         return ""
-    return (f"Im Ordner der Bausteine liegt {' und '.join(bleibt)}, vielleicht der Rest eines früheren Abbruchs. Nachweislich "
-            f"von Visbox stammt das nicht; gelöscht wird dort nichts. Der Ordner ist {ordner}.")
+    satz = f"Im Ordner der Bausteine liegt {' und '.join(bleibt)}, vielleicht der Rest eines früheren Abbruchs. "
+    if frei:
+        satz += "Nachweislich von Visbox stammt das nicht; gelöscht wird dort nichts."
+    else:
+        satz += ("Ob ein anderes Fenster dort gerade etwas einrichtet, lässt sich auf diesem Laufwerk nicht feststellen; "
+                 "gelöscht wird dort nichts.")
+    return f"{satz} Der Ordner ist {ordner}."
 
 
 def hole_ifc(lauf: Lauf) -> None:
@@ -1139,7 +1188,8 @@ def hole_ifc(lauf: Lauf) -> None:
         try:
             _kennzeichnen(roh, secrets.token_hex(16))
             eingabe = halt.enter_context(open(roh / RHINO_MARKE, "rb"))   # daran erkennt ``_bau_anhalten``, was dieser Lauf startet
-            r = lauf.ausfuehren([lauf.python, "-I", "-m", "venv", str(neu)], capture_output=True,
+            # Der Name ist der Ordner dieses Baus: Daran erkennt ``_ifc_eigen``, dass Visbox die Umgebung angelegt hat.
+            r = lauf.ausfuehren([lauf.python, "-I", "-m", "venv", str(neu), "--prompt", str(neu)], capture_output=True,
                                 text=True, env=_sauber_env(), timeout=600, stdin=eingabe)
             if r.returncode == 0:
                 r = lauf.ausfuehren([str(py), "-I", "-m", "pip", "--version"], capture_output=True, text=True,
@@ -1174,7 +1224,7 @@ def hole_ifc(lauf: Lauf) -> None:
                       f"«{alt.name}» und wird nicht mehr gebraucht.", flush=True)
         finally:
             with _gesperrt():
-                _ifc_rest_weg(roh, eben=True)     # nur, was dieser Lauf eben angelegt hat
+                _ifc_rest_weg(roh, eben=True)
 
 
 def hole_himmel(lauf: Lauf) -> None:
@@ -1332,15 +1382,22 @@ def _kennzeichnen(bau: Path, marke: str) -> None:
     fd = os.open(bau / RHINO_MARKE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with open(fd, "w", encoding="ascii") as f:
         f.write(marke)
+        f.flush()
+        os.fsync(f.fileno())       # nach einem Stromausfall stünde es sonst leer da und wiese nichts mehr aus (A1518)
 
 
-def _bau_anhalten(marke: str) -> None:
+def _bau_anhalten(marke: str, *, zuerst_int: bool = False) -> None:
     """Was die Einrichtung selbst gestartet hat und noch in den halben Ordner schreibt, anhalten: ``venv`` startet die
     Einrichtung von pip als eigenen Prozess, und der überlebt das Ende seines Elternprozesses (A1390).
 
     Erkannt wird er am Kennzeichen als Standardeingabe, nicht am Pfad in seinem Aufruf: Den hat auch ein Editor, in dem
-    jemand eine Datei aus dem Ordner offen hat (A1465)."""
+    jemand eine Datei aus dem Ordner offen hat (A1465).
+
+    ``zuerst_int`` (A1518): pip legt Zwischendateien im Ordner des Systems ab, bis 63 MB. Nach KILL bleiben sie dort
+    liegen, nach INT räumt es sie selbst weg; KILL kommt erst, wenn es nach fünf Sekunden noch läuft."""
     ende = time.monotonic() + 10
+    hart = ende - 5 if zuerst_int else 0
+    gebeten = set()
 
     def gehoert(pid: str) -> bool:
         eingabe = f"/proc/{pid}/fd/0"
@@ -1361,7 +1418,11 @@ def _bau_anhalten(marke: str) -> None:
                 fd = os.pidfd_open(int(n))
                 try:
                     if gehoert(n):   # immer noch derselbe
-                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        if time.monotonic() >= hart:
+                            signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        elif n not in gebeten:   # nur einmal: ein zweites INT unterbräche das Wegräumen
+                            gebeten.add(n)
+                            signal.pidfd_send_signal(fd, signal.SIGINT)
                 finally:
                     os.close(fd)
         time.sleep(0.05)
