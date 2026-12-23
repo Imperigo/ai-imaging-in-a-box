@@ -1554,7 +1554,8 @@ async function laden(verlangt, gezeigt = [], nachLauf = false) {
     || (offeneMappe === ordner && nr < gezeigteNummer);
   if (!nachLauf) $("stand").textContent = "lädt …";
   try {
-    const antwort = await fetch("/api/projekt?ordner=" + encodeURIComponent(ordner));
+    // NUR WER HIER EINE MAPPE WAEHLT, OEFFNET SIE (A1544): Alles andere ist Nachsehen und gibt keinem Geraet etwas frei.
+    const antwort = await fetch("/api/projekt?ordner=" + encodeURIComponent(ordner) + (gewaehlt ? "" : "&nachsehen=1"));
     const d = await antwort.json();
     if (ueberholt()) return;
     // DER LEERE START (A0848): Ohne Eintrag und ohne offene Mappe hat der Dienst keine zu

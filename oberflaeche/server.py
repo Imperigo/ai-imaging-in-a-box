@@ -3131,6 +3131,11 @@ class Flaeche(BaseHTTPRequestHandler):
         #
         # DIE SEITE AM RECHNER FOLGT DEM GERAET (A1530): Ohne Angabe zeigt sie, was ein Geraet zuletzt
         # oeffnete, und fragt es danach mit Ort ab. Gewaehlt hat es dort niemand, also gibt es nichts frei.
+        #
+        # NACHSEHEN IST KEIN ÖFFNEN (A1544): Lädt ein Fenster von selbst nach, etwa nach dem Lauf eines
+        # Geräts, hat am Rechner niemand etwas geöffnet.
+        if frage.get("nachsehen"):
+            return
         klasse = type(self)
         folgt = klasse.zuletzt_geoeffnet and Path(ordner).resolve() == Path(klasse.zuletzt_geoeffnet).resolve()
         if not folgt:
