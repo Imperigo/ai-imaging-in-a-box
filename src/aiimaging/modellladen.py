@@ -817,6 +817,7 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     fassung = (projekt.modellfassung(projekt.oeffne(mappe)["projekt"]) + 1) if ersetzen else 1
     neu_angelegt = False
     ablage: Path | None = None
+    quellen_da = os.path.lexists(mappe / QUELLORDNER)
     vorher = {} if wieder_in is None else {p.name: _spur(p) for p in mappe.iterdir()}
     beiseite: dict[Path, Path] = {}
     bleibt = ""
@@ -829,27 +830,41 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
     def raeume_eigenes() -> str:
         """Nur, was dieser Versuch selbst geschrieben hat (A1435, A1406), und nichts, sobald in der Mappe die
         Projektdatei eines anderen liegt. Beim erneuten Laden bleibt die Quelldatei. Bleibt darum eine neue
-        Mappe liegen, kommt der Satz dazu zurück."""
-        if ersetzen and ablage and _zeigt_auf(mappe, ablage):
-            return ""                                            # die Mappe braucht sie schon (A1445)
+        Mappe liegen, kommt der Satz dazu zurück (A1496: immer, auch wenn sie leer oder schon fertig ist)."""
+        if ersetzen and ablage and _zeigt_auf(mappe, ablage):    # die Mappe braucht sie schon (A1445)
+            return (f" Ob die neue Fassung in der Mappe «{mappe.name}» schon gilt, ist nicht sicher. Öffne die Mappe "
+                    f"und sieh nach.")
         weg = [d for d, spur in geschrieben.items() if spur and _spur(d) == spur]
         if not ersetzen:
             projektdatei = mappe / projekt.PROJEKTDATEI
             if projektdatei.exists() and projektdatei not in weg:
-                return ""
-            weg += _vom_umwandler(mappe, vorher, fremd)
+                if ablage and _fertig_mit(mappe, ablage / dateiname):      # das Speichern meldete einen Fehler
+                    return (f" Die Mappe «{mappe.name}» ist trotzdem fertig geworden und bleibt. Öffne sie und "
+                            f"sieh nach, ob alles da ist.")
+                return liegt(projektdatei) if neu_angelegt or wieder_in else ""
+            weg += _vom_umwandler(mappe, vorher, fremd) if ablage else []
             offen = {mappe / "modell.glb", mappe / "modell_import.json"} - set(weg)
             if wieder_in is not None or any(d.exists() for d in offen):
                 weg = [d for d in weg if d.parent == mappe]      # die Quelldatei bleibt, es lässt sich nachholen
         for datei in weg:
             _still(datei.unlink)
-        if ablage and wieder_in is None:
-            for ordner in [ablage, ablage.parent, *([mappe] if neu_angelegt else [])]:
+        if wieder_in is None:
+            quellen = [mappe / QUELLORDNER] if ablage or neu_angelegt or (ersetzen and not quellen_da) else []
+            for ordner in [*([ablage] if ablage else []), *quellen, *([mappe] if neu_angelegt else [])]:
                 _still(ordner.rmdir)                             # nur, wenn sonst nichts darin liegt
-        reste = sorted(p.name for p in mappe.rglob("*") if p.is_file() and p not in geschrieben
-                       and p.name not in _VOM_DATEIMANAGER) if neu_angelegt else []
-        return (f" Die Mappe «{mappe.name}» bleibt liegen: Darin ist «{reste[0]}», und ob das von Visbox stammt, "
-                f"ist nicht sicher." if reste else "")
+        ort = mappe if neu_angelegt else ablage if ersetzen else None
+        if ort is None or not ort.exists():
+            return ""
+        reste = sorted((p for p in ort.rglob("*") if p.is_file() and p.name not in _VOM_DATEIMANAGER
+                        and (p not in geschrieben or _spur(p) != geschrieben[p])), key=lambda p: p.name)
+        if reste:
+            return liegt(reste[0])
+        return f" Die Mappe «{mappe.name}» bleibt liegen. Ein fertiges Modell ist nicht darin." if neu_angelegt else ""
+
+    def liegt(datei: Path) -> str:
+        was = (f"In der Mappe «{mappe.name}» bleibt «{datei.name}» liegen. Ob" if ersetzen else
+               f"Die Mappe «{mappe.name}» bleibt liegen: Darin ist «{datei.name}», und ob")
+        return f" {was} das von Visbox stammt, ist nicht sicher."
 
     def melde(schritt: str, satz: str, **mehr) -> None:
         if melder is not None:
@@ -949,7 +964,9 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         bleibt = raeume()
         protokolliere(fehler)
         if isinstance(fehler, OSError) and fehler.errno in (errno.ENOSPC, errno.EDQUOT):
-            return _fehler(satz_dateifehler(fehler) + bleibt, herkunft=herkunft)      # A1339: volle Platte
+            satz = satz_dateifehler(fehler)                                           # A1339: volle Platte
+            return _fehler((satz.replace(" Nichts ist geändert.", "") if bleibt else satz) + bleibt,
+                           herkunft=herkunft)
         satz = importeur.satz_zum_fehlschlag(dateiname, fehler)
         if importeur.NEU_AUSGEBEN.split(":")[0] not in satz:
             satz = f"{satz}. {importeur.NEU_AUSGEBEN}"
@@ -1066,6 +1083,16 @@ def _zeigt_auf(mappe: Path, ordner: Path) -> bool:
         return projekt.loese_pfad(pfad, mappe).resolve().is_relative_to(ordner.resolve())
     except (projekt.ProjektError, OSError, KeyError, TypeError):
         return True
+
+
+def _fertig_mit(mappe: Path, quelle: Path) -> bool:
+    """Ist die Mappe gespeichert, mit einem Modell aus genau dieser Quelldatei? Unlesbar gilt als nein."""
+    try:
+        p = projekt.oeffne(mappe)["projekt"]
+        return (p["import"]["status"] == "ok"
+                and projekt.loese_pfad(p["modell"]["pfad"], mappe).resolve() == quelle.resolve())
+    except (projekt.ProjektError, OSError, KeyError, TypeError):
+        return False
 
 
 def _still(tu) -> None:
