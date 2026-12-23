@@ -40,9 +40,8 @@ export type ModellLadeZustand =
       /** Die wievielte Fassung des Modells in dieser Mappe (1 beim ersten Laden). */
       fassung?: number;
       satz?: string;
-      /** A1423 (Visbox): Das Laden hat eine andere Mappe geöffnet, diese war es vorher. Der Knoten
-       *  zeigt den Knopf zurück; `kennung` geht mit ihm an den Wirt. */
-      zurueck?: { kennung: string; mappe: string };
+      /** A1423 (Visbox): Das Laden hat eine andere Mappe geöffnet, diese war es vorher. */
+      vorher?: string;
     }
   /** (4) Nicht lesbar — mit dem Satz, warum, und was stattdessen zu tun ist. `noch`: das
    *  Modell, das davor geladen war und weiter gilt (KV-STARTGRAPH, Visbox-Plan «Modell laden
@@ -101,8 +100,6 @@ export interface ModellLadeWirt {
     antwort: ModellAntwort,
     melde: (zustand: ModellLadeZustand) => void,
   ): Promise<ModellLadeZustand | null>;
-  /** Öffnet wieder die Mappe, die vor dem Laden offen war (A1423). Wirft mit dem Satz, warum nicht. */
-  zurueck?(kennung: string): Promise<ModellLadeZustand>;
 }
 
 interface Stand {
@@ -172,20 +169,6 @@ export async function beantworteModellFrage(antwort: ModellAntwort): Promise<Mod
   return fuehreAus({ name: frage.datei }, async () =>
     (await antworten(frage, antwort, (zwischen) => setze({ zustand: zwischen })))
       ?? (noch ? { stand: 'geladen', ...noch } : { stand: 'leer' }));
-}
-
-/** Zurück in die Mappe, die vor dem Laden offen war (A1423). Geht es nicht, bleibt alles, wie es ist,
- *  und der Satz sagt warum. */
-export async function zurueckZurMappe(): Promise<void> {
-  const { wirt, zustand } = stand;
-  if (!wirt?.zurueck || zustand.stand !== 'geladen' || !zustand.zurueck) return;
-  const { zurueck, ...bleibt } = zustand;
-  setze({ zustand: bleibt }); // der Knopf ist weg, ein zweiter Klick trifft nichts
-  try {
-    setze({ zustand: await wirt.zurueck(zurueck.kennung) });
-  } catch (fehler) {
-    setze({ zustand: { ...bleibt, zurueck, satz: fehler instanceof Error ? fehler.message : String(fehler) } });
-  }
 }
 
 async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZustand>): Promise<ModellLadeZustand> {

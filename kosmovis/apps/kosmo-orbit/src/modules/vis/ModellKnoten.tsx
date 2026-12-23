@@ -6,7 +6,6 @@ import { useProject } from '../../state/project-store';
 import {
   abonniereModellLaden,
   beantworteModellFrage,
-  zurueckZurMappe,
   ladeModellDatei,
   modellLadeStand,
   szeneZeile,
@@ -291,19 +290,6 @@ export function ModellKnotenKoerper({
               Mac) schob ihn sonst unten hinaus und nahm den Rückweg. Der Satz ist begrenzt, der
               volle Text steht im Hinweis. */}
           {knopf('Andere Datei …')}
-          {/* A1423: wie A0266 vor dem Satz, damit ein langer ihn nicht hinausschiebt. */}
-          {zustand.zurueck ? (
-            <KButton
-              size="sm"
-              tone="quiet"
-              data-testid="modell-zurueck"
-              onClick={() => void zurueckZurMappe()}
-              onPointerDown={(e) => e.stopPropagation()}
-              className="vis-modell-knopf"
-            >
-              Zurück zu «{zustand.zurueck.mappe}»
-            </KButton>
-          ) : null}
           {zustand.satz ? (
             <div className="vis-modell-satz" data-testid="modell-satz" title={zustand.satz}>{zustand.satz}</div>
           ) : null}

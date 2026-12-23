@@ -2613,6 +2613,14 @@ async function nachsehen() {
  *  Heim-PC, bei einer grossen IFC viele Minuten. Hier steht, wie viele Bauteile fertig sind.
  *  Der Satz kommt vom Server. */
 let ladeKennung = null;
+/** Lief beim letzten Nachsehen ein Laden? Weiss der Server danach von keinem, ist er neu gestartet.
+ *  War die Seite seither verdeckt ("verdeckt"), kann es vorher noch fertig geworden sein. */
+let ladeLief = null;
+const LADEN_ABGEBROCHEN = {
+  gesehen: "Das Laden ist abgebrochen, die Visbox wurde neu gestartet. Lade die Datei noch einmal.",
+  verdeckt: "Die Visbox wurde neu gestartet. Öffne die Mappe und sieh nach, ob das Modell da ist, sonst lade die Datei noch einmal.",
+};
+document.addEventListener?.("visibilitychange", () => { if (document.hidden && ladeLief) ladeLief = "verdeckt"; });
 let eigeneLadung = null;           // «true», solange die eigene Antwort unterwegs ist, dann ihre Kennung
 let beantworteteFrage = null;      // eine Antwort, die unterwegs war, holt die Frage nicht zurueck
 
@@ -2625,6 +2633,8 @@ async function ladenNachsehen() {
     const d = await ladestandHolen(), l = d.laden, ziel = $("ladesatz");
     if (ziel.dataset.bild === "aussetzer") { ziel.textContent = ""; delete ziel.dataset.bild; }
     const laeuft = !!l && l.stand === "laeuft";
+    if (!l && ladeLief) { ziel.textContent = LADEN_ABGEBROCHEN[ladeLief]; ziel.hidden = false; }
+    ladeLief = laeuft ? "gesehen" : null;
     // EINE OFFENE RUECKFRAGE (A1339) IMMER, auch wenn das Laden schneller war als das Nachsehen.
     if (d.rueckfrage && d.rueckfrage.kennung !== beantworteteFrage) zeigeModellfrage(d.rueckfrage);
     // AN EINEM ANDEREN GERAET BEANTWORTET (A1406): Der Server kennt sie nicht mehr, die Knoepfe gehen
@@ -2637,56 +2647,20 @@ async function ladenNachsehen() {
     // Der Satz einer Rueckfrage schickt auf die Web-Seite, und die ist schon offen.
     zeigeLadesatz(l);
   } catch (f) {
-    // Beim naechsten gelungenen Nachsehen steht wieder, was hier stand, samt Knopf (A1423).
+    // Beim naechsten gelungenen Nachsehen steht wieder, was hier stand (A1423).
     $("ladesatz").textContent = "Der Stand des Ladens liess sich nicht abfragen: " + f;
     $("ladesatz").dataset.bild = "aussetzer";
   }
 }
 
-/** Der Satz zum Laden, und nach einem Laden in eine andere Mappe der Knopf zurueck (A1423). Neu
- *  gezeichnet nur bei einer Aenderung: Sonst verloere der Knopf alle zwei Sekunden den Fokus. */
+/** Der Satz zum Laden; nach einem Laden in eine andere Mappe nennt er die bisherige (A1423). */
 function zeigeLadesatz(l) {
   const ziel = $("ladesatz"), laeuft = l.stand === "laeuft";
-  // Zeigt diese Seite die bisherige Mappe noch, fuehrt der Knopf nirgends hin.
-  const hier = (offenerOrdner || "").split(/[\\/]/).pop();
-  const zurueck = l.stand === "geladen" && !l.veraltet && l.vorher && l.vorher !== hier;
-  const satz = (laeuft ? `«${l.datei}»: ` : "") + l.satz;
-  const bild = JSON.stringify([l.kennung, satz, !!zurueck]);
   // Und was bei der eigenen Antwort steht, steht hier nicht noch einmal (A1406).
   const beiDerAntwort = (eigeneLadung === true || eigeneLadung === l.kennung)
     && !($("modellfrage").hidden && $("angefangen").hidden);
   ziel.hidden = (!laeuft && !!(l.frage || l.frage_mappe)) || beiDerAntwort;
-  if (ziel.dataset.bild === bild) return;
-  ziel.dataset.bild = bild;
-  ziel.replaceChildren(document.createTextNode(satz));
-  if (!zurueck) return;
-  const zeile = feld("div", "knopfzeile");
-  zeile.append(zurueckKnopf(l));
-  ziel.append(zeile);
-}
-
-function zurueckKnopf(l) {
-  const knopf = feld("button", "zurueck", "Zurück zu «" + l.vorher + "»");
-  knopf.type = "button";
-  knopf.addEventListener("click", () => ladenZurueck(l, knopf));
-  return knopf;
-}
-
-async function ladenZurueck(l, knopf) {
-  knopf.disabled = true;
-  try {
-    const d = await (await fetch("/knoten/modell-laden?zurueck=" + encodeURIComponent(l.kennung),
-                                 {method: "POST"})).json();
-    if (d.fehler) { $("stand").textContent = d.fehler; knopf.disabled = false; return; }
-    // Wie nach dem Laden: leer gefragt zeigt der Server die zuletzt geoeffnete, jetzt die bisherige.
-    $("ordner").value = "";
-    if (!await laden("")) { knopf.disabled = false; return; }
-    $("ladesatz").hidden = true;
-    ladeKennung = null;
-  } catch (f) {
-    $("stand").textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + f;
-    knopf.disabled = false;
-  }
+  ziel.textContent = (laeuft ? `«${l.datei}»: ` : "") + l.satz;
 }
 
 function unterlageWechseln() {
@@ -2897,7 +2871,7 @@ async function modellfrageAntworten(f, antwort, zeile, satz) {
     }
     if (!stand || stand.kennung !== kennung || stand.stand !== "geladen") {
       satz.textContent = stand && stand.kennung === kennung ? stand.satz
-        : "Inzwischen wurde eine andere Datei geladen.";
+        : stand ? "Inzwischen wurde eine andere Datei geladen." : LADEN_ABGEBROCHEN.gesehen;
       return;                      // die Knoepfe bleiben gesperrt: Diese Frage ist beantwortet
     }
     zeigeModellfrage(null);
@@ -2905,9 +2879,6 @@ async function modellfrageAntworten(f, antwort, zeile, satz) {
     $("ordner").value = "";
     await laden("");
     $("stand").textContent = stand.satz;
-    // Im Kopf, wo der Satz im kleinen Fenster zu sehen ist: Im Abschnitt Modell steht er unter dem,
-    // was die neue Mappe zur Hochachse fragt.
-    if (stand.vorher) $("stand").append(" ", zurueckKnopf(stand));
     ladeKennung = kennung;
     zeigeLadesatz(stand);
   } catch (fehler) {
