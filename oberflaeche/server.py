@@ -1000,11 +1000,87 @@ def _zeige_koppelbild(antwort: dict, frage_stand, schirm) -> str:
             if stand != kopplung.STAND_OFFEN:
                 return "Der Link gilt nicht mehr. Für einen neuen ruf den Befehl noch einmal auf."
             time.sleep(1)
-    except KeyboardInterrupt:
-        return "Abgebrochen. Ein neuer Aufruf macht diesen Link ungültig, sonst läuft er von selbst ab."
     finally:
-        schirm.write("\x1b[?1049l")
-        schirm.flush()
+        try:
+            _nimm_blatt_weg(schirm)
+        except KeyboardInterrupt:                      # das Signal fiel genau in das Wegnehmen
+            _nimm_blatt_weg(schirm)
+            raise
+
+
+def _nimm_blatt_weg(schirm) -> None:
+    schirm.write("\x1b[?1049l")
+    schirm.flush()
+
+
+#: So lange wartet das abgebrochene Koppeln höchstens auf den Dienst.
+RUECKNAHME_S = 0.7
+
+
+def _nimm_link_zurueck(datei, anschluss: int, antwort: dict) -> str:
+    """Den Schlüssel am Dienst sofort ungültig machen und sagen, was daraus wurde (A1638).
+
+    Gefragt wird nebenher: Auch ein Dienst, der hängt, hält das Ende nicht auf. Eine ältere Fassung liest
+    nur ``stand`` und meldet «offen»; dann steht hier, dass der Link noch gilt.
+    """
+    stand = []
+
+    def frage():
+        with contextlib.suppress(FlaechenError):
+            stand.append(_frage_kopplung(datei, anschluss, {"stand": antwort["schluessel"],
+                                                            "zurueck": True})[1].get("stand"))
+
+    faden = threading.Thread(target=frage, daemon=True)
+    faden.start()
+    faden.join(RUECKNAHME_S)
+    if stand == [kopplung.STAND_ABGELAUFEN]:
+        return "Abgebrochen. Der Link gilt nicht mehr."
+    if stand == [kopplung.STAND_VERBRAUCHT]:
+        return "Der Link war schon verbraucht: Ein Gerät hat sich damit verbunden."
+    return (f"Abgebrochen. {NAME} hat nicht bestätigt, dass der Link ungültig ist. Er läuft spätestens nach "
+            f"{_dauer(kopplung.FRIST_SCHLUESSEL_S)} ab. Ein neuer Aufruf macht ihn sofort ungültig.")
+
+
+def _koppeln_am_heim_pc(datei, anschluss: int, ende: _Ende | None) -> int:
+    """``--koppel-link``: den Link zeigen. Endet das vorzeitig, gleich wie, gilt er nicht mehr (A1638)."""
+    antwort = {}
+    try:
+        if ende is not None:
+            ende.bereit()                              # ab hier wirkt Strg+C sofort (A1386)
+        antwort = hole_koppel_link(datei, anschluss)
+        print(_zeige_koppel_link(datei, anschluss, antwort), flush=True)
+    except FlaechenError as fehler:
+        print(str(fehler))
+        return 2
+    except BaseException as grund:
+        if antwort:
+            satz = _nimm_link_zurueck(datei, anschluss, antwort)
+        else:
+            satz = "Abgebrochen."                      # noch hat niemand einen Link gesehen
+        try:
+            print(satz, flush=True)
+        except OSError:                                # das Fenster ist zu
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        if not isinstance(grund, (KeyboardInterrupt, OSError)):
+            raise
+    return 0
+
+
+def _zeige_koppel_link(datei, anschluss: int, antwort: dict) -> str:
+    """Der Link als Bild, bis er gebraucht oder abgelaufen ist, oder zum Abschreiben. Zurück kommt der Schluss."""
+    dauer = _dauer(kopplung.FRIST_SCHLUESSEL_S)
+    if not antwort.get("link"):
+        return (f"{SATZ_OHNE_ADRESSE}\n"
+                f"Bis dahin: Öffne am neuen Gerät die Adresse, unter der es {NAME} erreicht, und häng das an:\n"
+                f"    {antwort['pfad']}\n"
+                f"Der Link gilt {dauer} und für ein Gerät.")
+    try:
+        os.get_terminal_size(sys.stdout.fileno())
+    except (OSError, ValueError):
+        return (f"Kopier diesen Link auf das neue Gerät:\n    {antwort['link']}\n{_heim_pc(antwort)}\n"
+                f"Er gilt {dauer} und für ein Gerät.")
+    return _zeige_koppelbild(antwort, lambda: _frage_kopplung(
+        datei, anschluss, {"stand": antwort["schluessel"]})[1].get("stand"), sys.stdout)
 
 
 def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
@@ -4735,7 +4811,8 @@ class Flaeche(BaseHTTPRequestHandler):
         ganze Link und sein Bild (A1529), wenn der Server seine Adresse kennt.
 
         **Mit** ``{"stand": "<schluessel>"}`` sagt die Antwort nur, ob dieser Schlüssel noch offen,
-        verbraucht oder abgelaufen ist: Danach verschwindet das Bild.
+        verbraucht oder abgelaufen ist: Danach verschwindet das Bild. Steht ``"zurueck": true`` dabei,
+        läuft er vorher ab: So macht ein abgebrochenes Koppeln seinen Link ungültig (A1638).
         """
         if not self.kennwort:
             self._fehler(f"{NAME} läuft ohne Kennwort — es gibt nichts, was eine Zahl "
@@ -4743,7 +4820,9 @@ class Flaeche(BaseHTTPRequestHandler):
                          f"starten, dann gibt es hier eine Zahl.")
             return
         if isinstance(wunsch, dict) and "stand" in wunsch:
-            self._sende({"stand": kopplung.schluesselstand(type(self).schluessel_offen, wunsch["stand"])})
+            frage = (kopplung.nimm_schluessel_zurueck if wunsch.get("zurueck") is True
+                     else kopplung.schluesselstand)
+            self._sende({"stand": frage(type(self).schluessel_offen, wunsch["stand"])})
             return
         if isinstance(wunsch, dict) and wunsch.get("schluessel") is True:
             anfang, zusatz = self._anfang
@@ -6190,26 +6269,7 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
         if not sys.stdout.isatty():
             print("Den Link gibt es nur am Bildschirm, nicht in einer Datei oder einem Protokoll.")
             return 2
-        try:
-            antwort = hole_koppel_link(a.kennwort_datei, a.anschluss)
-        except FlaechenError as fehler:
-            print(str(fehler))
-            return 2
-        if antwort.get("link"):
-            try:
-                os.get_terminal_size(sys.stdout.fileno())
-            except (OSError, ValueError):
-                print(f"Kopier diesen Link auf das neue Gerät:\n    {antwort['link']}\n{_heim_pc(antwort)}\n"
-                      f"Er gilt {_dauer(kopplung.FRIST_SCHLUESSEL_S)} und für ein Gerät.")
-                return 0
-            print(_zeige_koppelbild(antwort, lambda: _frage_kopplung(
-                a.kennwort_datei, a.anschluss, {"stand": antwort["schluessel"]})[1].get("stand"), sys.stdout))
-            return 0
-        print(f"{SATZ_OHNE_ADRESSE}\n"
-              f"Bis dahin: Öffne am neuen Gerät die Adresse, unter der es {NAME} erreicht, und häng das an:\n"
-              f"    {antwort['pfad']}\n"
-              f"Der Link gilt {_dauer(kopplung.FRIST_SCHLUESSEL_S)} und für ein Gerät.")
-        return 0
+        return _koppeln_am_heim_pc(a.kennwort_datei, a.anschluss, ende)
     kennwort = a.kennwort
     kennwort_aus_datei = None
     if getattr(a, "kennwort_datei", None):
