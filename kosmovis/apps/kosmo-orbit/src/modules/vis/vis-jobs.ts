@@ -1218,50 +1218,39 @@ export interface BildwegOffen {
   readonly warum: string;
 }
 
+// A1631: diese Sätze stehen als Kurzhilfe auf dem Schirm; Belege und Daten stehen darum hier. 53: style.refs am 04.09.2026
+// zurückgezogen, Frage offen. 57: unsere Hälfte seit 21.09.2026 (`bild/bereich.ts`), unbekannte Felder weist die Bildseite
+// seit auf-20260911-103 ab, bestellt als auf-orbit-20260921-01. 59: seit 21.09.2026 in `derive/bauteilmaske.ts`.
 export const BILDWEG_OFFEN: readonly BildwegOffen[] = [
   {
     zeile: '50b',
-    was: 'Alle Ebenen (Passes) mit ausgeben',
+    was: 'Alle Ebenen mit ausgeben',
     warum:
-      'Der Vertrag hat kein Feld dafuer, und der Rueckweg traegt es nicht: die Gegenseite legt je Kamera ' +
-      'genau EIN Bild in «images» (das KI-Bild). Tiefe, Schoenbild und Material-ID rechnet sie, behaelt sie aber.',
+      'Die Bildseite rechnet Tiefe, Grundbild und Materialflächen zwar mit, behält sie aber. Zurück kommt je Kamera nur ein Bild, das KI-Bild.',
   },
   {
     zeile: '53',
-    was: 'Stil aus Referenzbildern uebernehmen',
+    was: 'Stil aus Referenzbildern übernehmen',
     warum:
-      'Beide Seiten warten aufeinander: unser Feld style.refs wurde am 04.09.2026 zurueckgezogen, weil es ' +
-      'niemand las — drueben steht es bis heute in der Liste «stehengeblieben», samt der Frage, auf welchem ' +
-      'Weg fremde Referenzbilder ueberhaupt ankommen sollen. Die Frage ist an uns gestellt und unbeantwortet.',
+      'Es ist noch offen, auf welchem Weg fremde Referenzbilder zur Bildseite kommen sollen. Bis dahin liest sie keine und wir senden keine mit.',
   },
   {
     zeile: '57',
-    was: 'Etwas nachtraeglich ins fertige Bild setzen (Inpainting)',
+    was: 'Etwas nachträglich ins fertige Bild setzen',
     warum:
-      'UNSERE HAELFTE STEHT SEIT DEM 21.09.2026 (`bild/bereich.ts`): der Bearbeitungsbereich samt weicher ' +
-      'Kante, als PNG-Maske weitergebbar. Was fehlt, ist DRUEBEN und nur dort — im ganzen Repo der ' +
-      'Bildseite gibt es das Wort «inpaint» nicht ein einziges Mal, und ihr Bildauftrag (RenderAuftrag) ' +
-      'hat kein Feld fuer Maske oder Ausbesserung. Wir koennen es nicht von uns aus hinzufuegen: sie ' +
-      'weisen seit auf-20260911-103 jede Bestellung mit unbekannten Feldern ab, und das zu Recht. ' +
-      'Bestellt als auf-orbit-20260921-01.',
+      'Der Bereich mit weicher Kante lässt sich hier schon festlegen. Die Bildseite kann aber noch kein Bild stellenweise ausbessern und weist eine solche Bestellung ab.',
   },
   {
     zeile: '58',
     was: 'Einen Bereich vorgeben, ausserhalb dessen nichts angefasst wird',
     warum:
-      'Dieselbe Lage wie 57, und dieselbe Vorlage: Der Bereich ist gebaut (Rechteck, Bauteil oder ganzes ' +
-      'Bild, mit Uebergang), er hat eine Maske, und sie ist ein echtes PNG. Die Bildseite hat zwar ein ' +
-      'Maskenmodul — es trennt aber Bauwerk von Gelaende, um die Geometrie zu MESSEN, und fuehrt nirgends ' +
-      'in den Bildschritt hinein.',
+      'Der Bereich ist hier gebaut (Rechteck, Bauteil oder ganzes Bild, mit Übergang). Die Bildseite nutzt Masken bisher nur zum Messen, nicht beim Rechnen des Bilds.',
   },
   {
     zeile: '59',
-    was: 'Im Bild die Flaeche eines bestimmten Bauteils finden',
+    was: 'Im Bild die Fläche eines bestimmten Bauteils finden',
     warum:
-      'ERLEDIGT AM 21.09.2026, und zwar OHNE die Bildseite: `derive/bauteilmaske.ts` rechnet die Flaeche ' +
-      'aus der eigenen Geometrie. Der aeltere Eintrag hier sagte, es fehle der Rueckweg zum Material-ID-Pass ' +
-      'des Workers — das stimmte und war der teurere Weg. Wer die Zugehoerigkeit selbst rechnen kann, ' +
-      'braucht sie nicht zurueckgeschickt.',
+      'Bei der Bildseite lässt sich das nicht bestellen. Es ist auch nicht nötig: Die Fläche wird hier aus dem eigenen Modell gerechnet.',
   },
 ];
 

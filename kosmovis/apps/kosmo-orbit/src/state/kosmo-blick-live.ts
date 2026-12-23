@@ -340,7 +340,7 @@ export function formatiereBlick(l: BlickLage): string {
   if (l.normansichten.length) {
     z.push(
       l.normansichtenGeschwaerzt
-        ? `NORMANSICHTEN: ${l.normansichten.length} Fläche(n) mit Normtext — für Claude geschwärzt (Owner-Entscheid E157): ${l.normansichten.map(r2s).join('; ')}`
+        ? `NORMANSICHTEN: ${l.normansichten.length} Fläche(n) mit Normtext — für Claude geschwärzt: ${l.normansichten.map(r2s).join('; ')}`
         : `NORMANSICHTEN: ${l.normansichten.length} Fläche(n) mit Normtext: ${l.normansichten.map(r2s).join('; ')}`,
     );
   }

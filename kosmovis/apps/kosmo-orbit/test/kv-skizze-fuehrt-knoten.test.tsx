@@ -157,7 +157,8 @@ describe('KV-SKIZZE-FUEHRT · mit Wirt (Visbox)', () => {
     expect(zeile.dataset['warnung']).toBe('false');
     const title = (q('render-skizze') as HTMLElement).dataset['satz']!;
     expect(title).toContain('«Balkon · 15.10. 08:12» führt das Bild');
-    expect(title).toContain('auf-20261021-298');
+    // Umgestellt (A1631): der Beleg steht in SKIZZE_KOMMT_AN, nicht mehr auf dem Schirm.
+    expect(title).not.toMatch(/auf-\d{8}/);
     expect(title).toContain('SKIZZE ALS STARTBILD');
   });
 

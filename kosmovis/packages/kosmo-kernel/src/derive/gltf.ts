@@ -153,7 +153,7 @@ export function pruefeGlasnaht(glb: ArrayBuffer): GlasnahtBefund {
         `Die Quelle trug ${fenster} Fenster, die Ausfuhr führt ${materialien.length} Material(ien) ` +
         'und darunter KEINES mit `alphaMode: BLEND` und KEINES mit Durchlass ' +
         '(`KHR_materials_transmission`). Im Bild ist dann jede Scheibe deckend — ' +
-        'genau der Befund, der drei Demoläufen am 01./02.09.2026 unbemerkt geblieben ist.',
+        'genau der Befund, der drei Demoläufen unbemerkt geblieben ist.',
       gemessen,
     };
   }

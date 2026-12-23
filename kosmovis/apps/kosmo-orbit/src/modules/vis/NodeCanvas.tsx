@@ -3160,6 +3160,9 @@ const KLEMME_EINZEILIG: CSSProperties = { minWidth: 0, overflow: 'hidden', white
 /** Entscheid 96/96b: die Zeile «Skizze» (`RENDER_ZEILE_SKIZZE`, 58 px) — vier Zeilen, der Rest in der Kurzhilfe. */
 const KLEMME_TEXT_VIERZEILIG: CSSProperties = { ...KLEMME_TEXT_ZWEIZEILIG, WebkitLineClamp: 4 };
 
+/** A1631: der gesperrte Knopf «Vorschau» sieht nicht anklickbar aus — matt, ohne Unterstrich, mit Sperrzeiger. */
+const GUETE_GESPERRT_STIL: CSSProperties = { color: 'var(--k-ink-faint)', textDecoration: 'none', fontWeight: 400, cursor: 'not-allowed' };
+
 /**
  * Entscheid 104 (Blatt 29) — der Schalter «Güte: Vorschau | Voll» in der Zeile `grundlage` (Stufe 2).
  * Er waehlt die Güte von «Variante erzeugen»; ohne Wahl steht er seit Entscheid 143 auf Voll
@@ -3194,12 +3197,15 @@ function GueteSchalter({
       </KTooltip>
     );
   }
+  const alteVorschau = guete === 'vorschau';
   return (
     <div data-testid="render-guete" data-guete={guete} role="group" aria-label="Güte" style={KLEMME_EINZEILIG}>
-      Güte:{' '}
+      {/* A1631: die Sperre steht als Wort da, nicht nur in der Kurzhilfe. Trägt eine alte Mappe die Vorschau noch, sagt
+          die Zeile statt der Wahl, was zu tun ist («Vorschau gesperrt, bitte Voll wählen»); umgestellt wird nichts. */}
+      {alteVorschau ? '' : 'Güte: '}
       {(['vorschau', 'voll'] as const).map((g, i) => (
         <span key={g}>
-          {i > 0 && ' | '}
+          {i > 0 && (alteVorschau ? ' gesperrt, bitte ' : ' gesperrt | ')}
           {/* A0061 (Owner-Entscheid «Immer vom Render», 31.10.2026): die Vorschau steht noch da (eine alte Wahl bleibt
               sichtbar), ist aber nicht waehlbar; die Kurzhilfe sagt den Visbox-Stand nach A0051b (VORSCHAU_ABSAGE). */}
           <KTooltip text={g === 'vorschau' ? VORSCHAU_ABSAGE : GUETE_TEXTE[g].hinweis}>
@@ -3210,6 +3216,7 @@ function GueteSchalter({
               aria-pressed={guete === g}
               // `aria-disabled` statt `disabled`: ein gesperrter Knopf bekommt in Chromium keine Zeigerereignisse, und
               // dann zeigte die Kurzhilfe den Grund nicht. Der Klick bleibt wirkungslos (onClick unten).
+              style={g === 'vorschau' ? GUETE_GESPERRT_STIL : undefined}
               {...(g === 'vorschau' ? { 'aria-disabled': true, 'data-gesperrt': 'true' } : {})}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => {
@@ -3220,6 +3227,7 @@ function GueteSchalter({
               {GUETE_TEXTE[g].name}
             </button>
           </KTooltip>
+          {alteVorschau && i > 0 && ' wählen'}
         </span>
       ))}
     </div>
@@ -3266,7 +3274,7 @@ function RenderBedienung({
           className="vis-node-select-voll"
           style={KLEMME_VOLL}
         >
-          <option value="">kein Preset (Default 128 Samples)</option>
+          <option value="">ohne Voreinstellung</option>
           {RENDER_PRESETS.map((p) => (
             <option key={p.id} value={p.id}>{p.name}</option>
           ))}
@@ -4642,7 +4650,7 @@ function NodeKoerper({
                                 : lauf
                                   ? 'Bild erscheint hier'
                                   : cloudLeer
-                                ? 'Cloud-Betrieb: kein lokaler Render. Geprüfter Cloud-Weg (Gemini Omni Flash, Preview) wartet auf Owner-Entscheid + Schlüssel — siehe KosmoDoc → Tech-Radar.'
+                                ? 'Betrieb ohne eigenen Rechner: hier entsteht kein Bild. Ein geprüfter Weg über das Internet (Gemini Omni Flash, Vorabversion) ist noch nicht freigegeben und braucht einen Schlüssel — siehe KosmoDoc → Tech-Radar.'
                                 : 'Bild erscheint hier'}
                   {/* Worker + Fortschritt, sobald der Worker den Job hält
                       (HS3-Auflage 5). A15: IM Platzhalter statt als eigene
