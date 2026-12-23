@@ -5315,7 +5315,7 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                 try:
                     bericht = multipass(einstellungen.pop("glb_path"), aus, **einstellungen)
                 except _seams.SeamError as fehler:
-                    # DER STANDPUNKT LIEGT UNTER DEM GELAENDE ODER IN EINEM BAUTEIL (A1596):
+                    # DER STANDPUNKT LIEGT UNTER DEM GELAENDE (A1596):
                     # kein Bild fuer DIESE Kamera, die uebrigen des Auftrags werden gerechnet.
                     # Jeder andere Fehler haelt den Auftrag an wie bisher.
                     satz = _kameras_modul.satz_zum_standpunkt(fehler)
