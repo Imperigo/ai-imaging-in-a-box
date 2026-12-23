@@ -402,7 +402,7 @@ def test_echt_der_gesetzte_standpunkt_rechnet_und_steht_ueber_dem_boden(server_m
 
     def rechne(z):
         return seams.glb_zu_multipass(glb, tmp_path / "aus", up_axis="Y", aufloesung=128, samples=1,
-                                      auge=(*ort, z), blick_auf=(0, 0, 4))["kamera"]
+                                      auge=(*ort, z), blick_auf=(0, 0, 4) if ort != (0, 0) else (6, 0, z))["kamera"]
     assert rechne(boden["z"] + 1.7)["augenhoehe_ab"]["z"] == pytest.approx(boden["z"], abs=0.001)
     # Seite und Runner sind sich auch einig, welcher alte Standpunkt unter dem Gelände steht.
     if boden["unter"] is None:

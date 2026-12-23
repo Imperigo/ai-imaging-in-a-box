@@ -1096,6 +1096,155 @@ def warnung_im_koerper(name) -> str:
     return f"Die Kamera steht mitten in «{name}», das kann Teile des Bildes verdecken."
 
 
+#: Näher als das steht ein Körper «dicht vor der Kamera» (A1640).
+VERSTELLT_NAH_M = 5.0
+#: Verdeckt er mehr als diesen Anteil des Hauses, weicht die Vorgabe-Kamera aus oder warnt.
+VERSTELLT_AB = 0.25
+#: Eine neue Kamera hat freie Sicht, wenn so ein Körper höchstens diesen Anteil verdeckt.
+VERSTELLT_FREI = 0.05
+#: So weit dreht die Kamera um das Haus, in Grad, und so viel rückt sie vor oder zurück.
+AUSWEICHEN_GRAD = tuple(2.5 * n for n in range(11))
+AUSWEICHEN_ABSTAND = (1.0, 1.1, 0.9, 1.2, 0.8, 1.35)
+#: Ein Gebäude unter diesem Anteil am Gewicht des grössten ist eher ein Nebenbau als das Haus.
+NEBENBAU_ANTEIL = 0.2
+
+
+def gebaeude(huellen, luecke_m: float = 0.1) -> list:
+    """Was beisammensteht, ist ein Gebäude (A1640): je Hülle ``(lo, hi)`` die Nummer ihres Gebäudes.
+
+    Zwei Teile gehören zusammen, wenn ihre Hüllen sich bis auf ``luecke_m`` berühren.
+    """
+    wurzel = list(range(len(huellen)))
+
+    def finde(n):
+        while wurzel[n] != n:
+            wurzel[n] = n = wurzel[wurzel[n]]
+        return n
+
+    offen: list = []
+    for n in sorted(wurzel[:], key=lambda n: huellen[n][0][0]):
+        lo, hi = huellen[n]
+        offen = [m for m in offen if huellen[m][1][0] + luecke_m >= lo[0]]
+        for m in offen:
+            if all(huellen[m][0][i] <= hi[i] + luecke_m and lo[i] <= huellen[m][1][i] + luecke_m for i in (1, 2)):
+                wurzel[finde(m)] = finde(n)
+        offen.append(n)
+    return [finde(n) for n in range(len(huellen))]
+
+
+def ist_himmel(huellen, n: int) -> bool:
+    """Umschliesst diese Hülle alle anderen und ist weit grösser, wie eine Himmelskugel (A1640)?
+
+    Was darin steht, muss selbst ein Haus sein können: Ein Zimmer umschliesst auch seine Möbel.
+    """
+    andere = [h for m, h in enumerate(huellen) if m != n]
+    if not andere:
+        return False
+    lo, hi = ([f(h[k][i] for h in andere) for i in range(3)] for k, f in ((0, min), (1, max)))
+    aussen = huellen[n]
+    if hi[2] - lo[2] < 2.5 or not all(aussen[0][i] <= lo[i] and hi[i] <= aussen[1][i] for i in (0, 1)) \
+            or aussen[1][2] < hi[2]:
+        return False
+    return math.prod(o - u for u, o in zip(*aussen)) > 20.0 * math.prod(max(o - u, 0.1) for u, o in zip(lo, hi))
+
+
+def eigenes_haus(huellen, nummern, flaechen, *, ohne=None) -> tuple:
+    """Welches Gebäude das eigene Haus ist: ``(haupt, moeglich)``, die Nummer des grössten und die Menge
+    aller, die es sein könnten (A1640).
+
+    Gross heisst: Oberfläche (``flaechen``, je Hülle in m²) mal Höhe. Am Volumen der Hülle gemessen, wäre
+    eine Mauer rund ums Grundstück das grösste Gebäude. Das Modell sagt es nicht. Sicher ist es darum nur,
+    wenn ``moeglich`` ein einziges Gebäude nennt.
+    ``ohne`` ist das Gebäude, in dessen Körper die Kamera steckt: Steht daneben noch eines, ist es nicht
+    das Haus. Ohne Gebäude kommt ``(None, set())``.
+    """
+    masse: dict = {}
+    for (lo, hi), nr, m2 in zip(huellen, nummern, flaechen):
+        unten, oben, summe = masse.get(nr, (lo[2], hi[2], 0.0))
+        masse[nr] = min(unten, lo[2]), max(oben, hi[2]), summe + m2
+    if ohne in masse and len(masse) > 1:
+        del masse[ohne]
+    inhalt = {nr: (oben - unten) * summe for nr, (unten, oben, summe) in masse.items()}
+    if not inhalt:
+        return None, set()
+    haupt = max(inhalt, key=inhalt.get)
+    return haupt, {nr for nr, v in inhalt.items() if v >= NEBENBAU_ANTEIL * inhalt[haupt]}
+
+
+def ausweichstellen(auge, blick_auf, shift_mm: float, bbox, *, brennweite_mm: float, seitenverhaeltnis: float,
+                    boden=None, abstand_fest: bool = False):
+    """Die Stellen neben der gerechneten Kamera, die nächste zuerst (A1640).
+
+    Die Kamera dreht um das Haus oder rückt auf ihrer Linie vor und zurück. Die Augenhöhe über dem Boden
+    bleibt, das Blickziel auch. Eine Stelle, die das Haus anschneidet oder kleiner als neun Zehntel zeigt,
+    kommt nicht vor. ``boden(x, y)`` ist die Höhe des Geländes dort oder ``None``.
+
+    Liefert ``{auge, blick_auf, shift_mm, abstand_m, grad, boden_z}``.
+    """
+    mitte = [(bbox[0][i] + bbox[1][i]) / 2.0 for i in range(2)]
+    masse = dict(brennweite_mm=brennweite_mm, seitenverhaeltnis=seitenverhaeltnis)
+    weit = math.dist(auge[:2], blick_auf[:2])
+    if weit <= 0.0:
+        return
+    ziel_z = blick_auf[2] + shift_mm / brennweite_mm * weit
+    vorher = flaechenanteil(auge, blick_auf, bbox, shift_mm=shift_mm, **masse)
+    ganz = ecken_im_bild(auge, blick_auf, bbox, shift_mm=shift_mm, **masse)["passt"]
+    waagrecht = abs(blick_auf[2] - auge[2]) < 1e-6
+    unten = boden(auge[0], auge[1]) if boden else None
+
+    def gedreht(p, grad):
+        s, c = math.sin(math.radians(grad)), math.cos(math.radians(grad))
+        x, y = p[0] - mitte[0], p[1] - mitte[1]
+        return mitte[0] + c * x - s * y, mitte[1] + s * x + c * y
+
+    stellen = []
+    for grad in AUSWEICHEN_GRAD:
+        for teil in (1.0,) if abstand_fest else AUSWEICHEN_ABSTAND:
+            for g in {grad, -grad}:
+                if g or teil != 1.0:
+                    ort = gedreht([blick_auf[i] + (auge[i] - blick_auf[i]) * teil for i in range(2)], g)
+                    stellen.append((round(math.dist(ort, auge[:2]), 6), g, teil, ort))
+    for _, g, teil, (x, y) in sorted(stellen):
+        zx, zy = gedreht(blick_auf, g)
+        hier = boden(x, y) if boden else None
+        z = auge[2] + (hier - unten if hier is not None and unten is not None else 0.0)
+        neu, blick = (x, y, z), (zx, zy, z if waagrecht else ziel_z)
+        schub = (ziel_z - z) / (weit * teil) * brennweite_mm if waagrecht else shift_mm
+        if ganz and not ecken_im_bild(neu, blick, bbox, shift_mm=schub, **masse)["passt"]:
+            continue
+        if flaechenanteil(neu, blick, bbox, shift_mm=schub, **masse) < 0.9 * vorher:
+            continue
+        yield {"auge": neu, "blick_auf": blick, "shift_mm": schub, "abstand_m": weit * teil, "grad": g,
+               "boden_z": hier}
+
+
+def _davor(name, abstand_m: float, anteil: float) -> str:
+    return f"«{name}» steht {_meter(abstand_m)} m vor der Kamera und verdeckt {round(100 * anteil)} % des Hauses"
+
+
+def satz_verstellt(name, abstand_m: float, anteil: float, gesetzt: bool) -> str:
+    """Das Haus ist verstellt, und das Bild wird trotzdem gerechnet (A1640)."""
+    return (_davor(name, abstand_m, anteil) + "." + (" Setze den Standpunkt daneben, dann ist es frei zu sehen."
+            if gesetzt else " Daneben fand sich keine freie Sicht. Setze den Standpunkt von Hand."))
+
+
+def satz_ausgewichen(name, abstand_m: float, anteil: float, weg_m: float) -> str:
+    """Die Vorgabe-Kamera steht neben ihrer gerechneten Stelle (A1640)."""
+    return (f"Die Kamera steht {_meter(weg_m)} m neben der Vorgabe: Dort stand «{name}» {_meter(abstand_m)} m vor ihr "
+            f"und verdeckte {round(100 * anteil)} % des Hauses.")
+
+
+def satz_ohne_haus(name=None) -> str:
+    """Kein Bild, weil das Haus nicht darauf wäre (A1640)."""
+    wo = f"hinter «{name}» und sähe das Haus nicht" if name else "so, dass das Haus nicht im Bild ist"
+    return f"{SATZ_STANDPUNKT_ANFANG}{wo}. Setze den Standpunkt mit freier Sicht auf das Haus, dann gibt es ein Bild."
+
+
+def warnung_haus_unklar() -> str:
+    return ("Im Bild ist das grösste Gebäude des Modells nicht zu sehen. Ob dein Haus darauf ist, kann die Visbox "
+            "nicht sicher sagen.")
+
+
 def _meter(wert: float) -> str:
     return f"{wert:.1f}".replace(".", ",")
 

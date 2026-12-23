@@ -68,6 +68,8 @@ Aufruf (immer über `aiimaging.seams`, nicht von Hand):
 """
 from __future__ import annotations
 
+import array
+import bisect
 import colorsys
 import errno
 import json
@@ -1462,6 +1464,295 @@ def _koerper_um(auge, gelaende_namen, bild) -> tuple:
             return name, None
         warnung = warnung or name
     return None, warnung
+
+
+class _Sicht:
+    """Was die Kamera vom eigenen Haus sieht (A1640).
+
+    Ein Gebäude ist, was sich berührt. Gelände, Pflanzen, Umgebung und Räume gehören zu keinem, ebenso
+    eine flache Platte am Boden: Über sie hinge der Schuppen sonst am Haus.
+    """
+
+    #: Bis so viele Flächen je Netz und in allen zusammen wird ein Netz in seine Teile zerlegt.
+    TEILBAR, TEILBAR_ALLE = 60_000, 300_000
+    #: Bis so viele Flächen in der Szene lohnt ein Suchbaum über alle Netze.
+    BAUM_HOECHSTENS = 1_500_000
+
+    def __init__(self, kameras, gelaende_namen, steckt_in=None):
+        import mathutils
+
+        self.kameras, self.steckt_in = kameras, steckt_in
+        self.gelaende = {obj.name for obj in _gelaende_objekte(gelaende_namen)}
+        maske = _maske_modul()
+        self.netze = [obj for obj in bpy.data.objects
+                      if getattr(obj, "type", None) == "MESH" and obj.data.polygons and obj.name not in self.gelaende
+                      and not _ist_kontext(obj) and not getattr(obj, "hide_render", False)
+                      and not kameras.ist_raumname(_ifc_name(obj)) and not (maske and maske.ist_umfeld(_ifc_name(obj)))]
+        bpy.context.view_layer.update()
+        self.tiefe = bpy.context.evaluated_depsgraph_get()
+        ecken = [[obj.matrix_world @ mathutils.Vector(e) for e in obj.bound_box] for obj in self.netze]
+        boxen = [tuple(tuple(f(e[i] for e in ee) for i in range(3)) for f in (min, max)) for ee in ecken]
+        gross = max(range(len(boxen)), key=lambda n: math.dist(*boxen[n]), default=None)
+        if gross is not None and kameras.ist_himmel(boxen, gross):
+            del self.netze[gross]
+        self._ordne(False)
+
+    def _ordne(self, fein: bool) -> None:
+        """Die Netze zu Gebäuden ordnen, ``fein`` nach den zusammenhängenden Teilen jedes Netzes."""
+        import mathutils
+
+        self.baum = self._baum() if fein else None
+        self.teil_von, huellen, groesse, frei = {}, [], [], self.TEILBAR_ALLE
+        for obj in self.netze:
+            zahl = len(obj.data.polygons)
+            m2 = array.array("f", bytes(4 * zahl))
+            obj.data.polygons.foreach_get("area", m2)
+            massstab = abs(obj.matrix_world.determinant()) ** (2 / 3)
+            if fein and zahl <= min(self.TEILBAR, frei):
+                frei -= zahl
+                teile = self._teile(obj)
+            else:
+                ecken = [obj.matrix_world @ mathutils.Vector(e) for e in obj.bound_box]
+                teile = [(None, ecken)]
+            for flaechen, ecken in teile:
+                for f in flaechen or (None,):
+                    self.teil_von[obj.name, f] = len(huellen)
+                groesse.append(massstab * (sum(m2) if flaechen is None else sum(m2[f] for f in flaechen)))
+                huellen.append(tuple(tuple(f(e[i] for e in ecken) for i in range(3)) for f in (min, max)))
+        grund = min((lo[2] for lo, _ in huellen), default=0.0)
+        platte = [hi[2] - lo[2] < 0.6 and hi[2] < grund + 0.6 for lo, hi in huellen]
+        if all(platte):
+            platte = [False] * len(huellen)
+        stehen = [n for n, p in enumerate(platte) if not p]
+        nummern = self.kameras.gebaeude([huellen[n] for n in stehen])
+        self.gebaeude = dict(zip(stehen, nummern))
+        ohne = None
+        if self.steckt_in is not None:
+            namen = {obj.name for obj in self.netze if _ifc_name(obj) == self.steckt_in}
+            ohne = next((self.gebaeude.get(t) for (name, _), t in self.teil_von.items() if name in namen), None)
+        self.steckt = ohne
+        self.haupt, self.moeglich = self.kameras.eigenes_haus(
+            [huellen[n] for n in stehen], nummern, [groesse[n] for n in stehen], ohne=ohne)
+
+    @staticmethod
+    def _teile(obj) -> list:
+        """Je zusammenhängendem Teil die Nummern seiner Flächen und seine Ecken in der Welt."""
+        orte: dict = {}
+        ecke = [orte.setdefault(tuple(round(v, 4) for v in obj.matrix_world @ e.co), len(orte))
+                for e in obj.data.vertices]
+        wurzel = list(range(len(orte)))
+
+        def finde(n):
+            while wurzel[n] != n:
+                wurzel[n] = n = wurzel[wurzel[n]]
+            return n
+
+        for f in obj.data.polygons:
+            erste, *andere = (ecke[v] for v in f.vertices)
+            for v in andere:
+                wurzel[finde(v)] = finde(erste)
+        teile: dict = {}
+        for f in obj.data.polygons:
+            teile.setdefault(finde(ecke[f.vertices[0]]), ([], []))[0].append(f.index)
+        for ort, n in orte.items():
+            if (teil := teile.get(finde(n))) is not None:
+                teil[1].append(ort)
+        return list(teile.values())
+
+    def _baum(self):
+        """Ein Suchbaum über alle sichtbaren Netze, dazu je Netz seine erste Fläche. ``scene.ray_cast`` fragt
+        für jeden Strahl jedes Netz einzeln, bei Tausenden Bauteilen über eine Millisekunde."""
+        from mathutils.bvhtree import BVHTree
+
+        netze = [obj for obj in bpy.context.view_layer.objects if obj.type == "MESH" and obj.visible_get()
+                 and not obj.hide_render and not self.kameras.ist_raumname(_ifc_name(obj))]
+        if sum(len(obj.data.polygons) for obj in netze) > self.BAUM_HOECHSTENS:
+            return None
+        ecken, flaechen, anfang = [], [], []
+        for obj in netze:
+            anfang.append(len(flaechen))
+            n = len(ecken)
+            ecken.extend(obj.matrix_world @ e.co for e in obj.data.vertices)
+            flaechen.extend([n + v for v in f.vertices] for f in obj.data.polygons)
+        return BVHTree.FromPolygons(ecken, flaechen), anfang, netze
+
+    def _naechster(self, von, strahl):
+        """Der erste Treffer: ``(ort, objekt, fläche)`` oder ``None``."""
+        if self.baum is None:
+            trifft, ort, _n, flaeche, obj, _m = bpy.context.scene.ray_cast(self.tiefe, von, strahl)
+            return (ort, obj, flaeche) if trifft else None
+        baum, anfang, netze = self.baum
+        ort, _n, flaeche, _weit = baum.ray_cast(von, strahl)
+        if ort is None:
+            return None
+        n = bisect.bisect_right(anfang, flaeche) - 1
+        return ort, netze[n], flaeche - anfang[n]
+
+    def _nummer(self, obj, flaeche):
+        teil = self.teil_von.get((obj.name, None), self.teil_von.get((obj.name, flaeche)))
+        return self.gebaeude.get(teil)
+
+    def _treffer(self, von, strahl):
+        """Alle Treffer auf dem Strahl der Reihe nach: Entfernung, Objekt, Gebäude oder ``None``."""
+        auge = von
+        for _ in range(64):
+            if (trifft := self._naechster(von + strahl * 1e-4, strahl)) is None:
+                return
+            ort, obj, flaeche = trifft
+            if not getattr(obj, "hide_render", False) and not self.kameras.ist_raumname(_ifc_name(obj)):
+                yield (ort - auge).length, obj, self._nummer(obj, flaeche)
+            von = ort
+
+    def miss(self, kam, breite: int, hoehe: int, spalten: int = 48) -> dict:
+        """Wie viel vom grössten Gebäude ein Körper dicht vor der Kamera verdeckt, und ob ein mögliches
+        Haus im Bild ist. ``kam`` ist ``{auge, blick_auf, brennweite_mm, sensor_mm, shift_y}``."""
+        import mathutils
+
+        auge, ziel = mathutils.Vector(kam["auge"]), mathutils.Vector(kam["blick_auf"])
+        drehung = (ziel - auge).to_track_quat("-Z", "Y").to_matrix()
+        faktor, verhaeltnis = kam["sensor_mm"] / kam["brennweite_mm"], hoehe / breite
+        zeilen = max(8, round(spalten * verhaeltnis))
+        haus = nah = fern = nebenbau = dicht = 0
+        davor: dict = {}
+        sichtbar: set = set()
+        for i in range(spalten):
+            for k in range(zeilen):
+                strahl = (drehung @ mathutils.Vector((
+                    ((i + 0.5) / spalten - 0.5) * faktor,
+                    (((k + 0.5) / zeilen - 0.5) * verhaeltnis + kam["shift_y"]) * faktor, -1.0))).normalized()
+                erster = None
+                for weit, obj, nr in self._treffer(auge, strahl):
+                    if erster is None:
+                        erster = (weit, obj, nr)
+                        dicht += weit < self.kameras.VERSTELLT_NAH_M and obj.name not in self.gelaende
+                        if nr is not None:
+                            sichtbar.add(nr)
+                    if nr is not None and nr == self.haupt:
+                        haus += 1
+                        if erster[2] != self.haupt:
+                            if erster[0] < self.kameras.VERSTELLT_NAH_M:
+                                nah += 1
+                                zahl, naechste = davor.get(erster[1].name, (0, math.inf))
+                                davor[erster[1].name] = zahl + 1, min(naechste, erster[0])
+                            else:
+                                fern += 1
+                        break
+                else:
+                    if erster is not None and erster[2] is not None and erster[2] not in {*self.moeglich, self.steckt}:
+                        nebenbau += 1
+        wer = max(davor, key=davor.get) if davor else None
+        if spalten >= 48 and not sichtbar & self.moeglich and self._trifft_haus(auge, drehung, faktor, verhaeltnis, kam["shift_y"]):
+            sichtbar |= self.moeglich
+        return {"dicht": dicht / (spalten * zeilen), "nah": nah / haus if haus else 0.0, "fern": fern / haus if haus else 0.0,
+                "wer": wer, "abstand_m": davor[wer][1] if wer else None,
+                "sieht_haus": bool(sichtbar & self.moeglich), "sieht_groesstes": self.haupt in sichtbar,
+                "sieht_nebenbau": bool(nebenbau)}
+
+    def _trifft_haus(self, auge, drehung, faktor, verhaeltnis, shift_y) -> bool:
+        """Ein fernes oder schmales Haus fällt durch das Raster: Hier zielen die Strahlen auf seine Flächen."""
+        zurueck = drehung.transposed()
+        flaechen = [(obj, n) for obj in self.netze for n in
+                    range(0, len(obj.data.polygons), max(1, len(obj.data.polygons) // 40))
+                    if self._nummer(obj, n) in self.moeglich]
+        for obj, n in flaechen[::max(1, len(flaechen) // 4000)]:
+            ort = obj.matrix_world @ obj.data.polygons[n].center
+            p = zurueck @ (ort - auge)
+            if p.z < 0.0 and abs(p.x / -p.z / faktor) <= 0.5 and abs(
+                    p.y / -p.z / faktor - shift_y) <= verhaeltnis / 2.0:
+                erster = next(self._treffer(auge, (ort - auge).normalized()), None)
+                if erster is not None and erster[2] in self.moeglich:
+                    return True
+        return False
+
+
+def _ohne_pfad(name: str) -> str:
+    """Ein Name kann ein Pfad sein, und in dem steht oft ein Benutzername."""
+    name = " ".join(str(name).split())
+    if _ohne_dateien(name) != name:
+        return "ein Bauteil"
+    return name if len(name) <= 60 else name[:59] + "…"
+
+
+def _freie_sicht(a, herkunft: dict, huelle, boden, gelaende_namen, steckt_in=None) -> dict:
+    """Verstellt ein Körper dicht vor der Kamera das Haus, weicht die Vorgabe-Kamera aus (A1640).
+
+    Gibt zurück, was sich an ``herkunft`` ändert, bei freier Sicht nichts. Einen gesetzten Standpunkt
+    verschiebt sie nie. ``satz`` steht am Bild. ``absage`` heisst: Sicher ist kein Haus im Bild.
+    """
+    kameras = _kameras_modul()
+    kam = bpy.context.scene.camera
+    if kameras is None:
+        return {}
+    sicht = _Sicht(kameras, gelaende_namen, steckt_in)
+    if sicht.haupt is None:
+        return {}
+    bild = (a.aufloesung, a.hoehe or a.aufloesung)
+    jetzt = {"auge": herkunft["auge"], "blick_auf": herkunft["blick_auf"], "shift_y": float(kam.data.shift_y),
+             "brennweite_mm": float(kam.data.lens), "sensor_mm": float(kam.data.sensor_width)}
+    da = sicht.miss(jetzt, *bild, spalten=24)
+    if da["nah"] <= kameras.VERSTELLT_AB / 2 and da["sieht_groesstes"] and da["dicht"] <= 0.1:
+        return {}
+    # Nur jetzt lohnt der genaue Blick: Ein Netz kann das Haus und den Schuppen zugleich tragen.
+    sicht._ordne(True)
+    da = sicht.miss(jetzt, *bild)
+    aus: dict = {}
+    if steckt_in is None and herkunft["weg"] == "abgeleitet" and da["nah"] > kameras.VERSTELLT_AB:
+        neu = _ausweichen(a, kameras, sicht, jetzt, da, herkunft, huelle, boden, gelaende_namen, bild)
+        if neu is not None:
+            return neu
+    if not da["sieht_haus"]:
+        if da["sieht_nebenbau"] and da["nah"] <= kameras.VERSTELLT_AB:
+            aus["satz"] = kameras.warnung_haus_unklar()
+        else:
+            aus["absage"] = kameras.satz_ohne_haus(
+                _ohne_pfad(_ifc_name(bpy.data.objects[da["wer"]])) if da["wer"] else None)
+    elif steckt_in is None and da["nah"] > kameras.VERSTELLT_AB:
+        aus["satz"] = kameras.satz_verstellt(_ohne_pfad(_ifc_name(bpy.data.objects[da["wer"]])), da["abstand_m"],
+                                             da["nah"], herkunft["weg"] == "vorgegeben")
+    elif not da["sieht_groesstes"]:
+        aus["satz"] = kameras.warnung_haus_unklar()
+    return aus
+
+
+def _ausweichen(a, kameras, sicht, jetzt, da, herkunft, huelle, boden, gelaende_namen, bild) -> dict | None:
+    """Die nächste Stelle mit freier Sicht, oder ``None``. Sie stellt die Kamera der Szene um."""
+    hoehe_am = None
+    if boden is not None and getattr(a, "gelaende_z", None) is None:
+        def hoehe_am(x, y):
+            b = kameras.boden_fuer_standpunkt(boden["dreiecke"], x, y, boden["haus"],
+                                              augenhoehe_m=herkunft.get("augenhoehe_m") or kameras.AUGENHOEHE_M)
+            return None if b is None else b["z"]
+    kam = bpy.context.scene.camera
+    alt = kam.location.copy(), kam.rotation_quaternion.copy(), kam.data.shift_y
+    shift_mm = kam.data.shift_y * kam.data.sensor_width
+    for s in kameras.ausweichstellen(
+            jetzt["auge"], jetzt["blick_auf"], shift_mm, huelle, brennweite_mm=jetzt["brennweite_mm"],
+            seitenverhaeltnis=bild[0] / bild[1], boden=hoehe_am,
+            abstand_fest=getattr(a, "abstand_fest", None) is not None):
+        shift_y = s["shift_mm"] / jetzt["sensor_mm"]
+        dort = sicht.miss({**jetzt, "auge": s["auge"], "blick_auf": s["blick_auf"], "shift_y": shift_y}, *bild)
+        if not dort["sieht_groesstes"] or dort["nah"] > kameras.VERSTELLT_FREI or dort["fern"] > da["fern"] + 0.05:
+            continue
+        import mathutils
+        kam.location = s["auge"]
+        kam.rotation_quaternion = (mathutils.Vector(s["blick_auf"]) - mathutils.Vector(s["auge"])).to_track_quat("-Z", "Y")
+        kam.data.shift_y = shift_y
+        if _koerper_um(s["auge"], gelaende_namen, bild) != (None, None):
+            kam.location, kam.rotation_quaternion, kam.data.shift_y = alt
+            continue
+        weg = math.dist(s["auge"][:2], jetzt["auge"][:2])
+        hoeher = s["auge"][2] - jetzt["auge"][2]
+        aus = {"auge": [round(v, 4) for v in s["auge"]], "blick_auf": [round(v, 4) for v in s["blick_auf"]],
+               "shift_y": round(shift_y, 6), "shift_mm": s["shift_mm"], "abstand_m": s["abstand_m"],
+               "azimut_grad": (herkunft["azimut_grad"] - s["grad"]) % 360.0,
+               "ausgewichen_m": round(weg, 2),
+               "satz": kameras.satz_ausgewichen(_ohne_pfad(_ifc_name(bpy.data.objects[da["wer"]])), da["abstand_m"],
+                                                da["nah"], weg)}
+        if hoeher:
+            aus["gelaende_z"] = herkunft["gelaende_z"] + hoeher
+            aus["gebaeudehoehe_m"] = round(herkunft["gebaeudehoehe_m"] - hoeher, 4)
+        return aus
+    return None
 
 
 def _gelaende_am_standpunkt(auge, gelaende_namen=()) -> dict:
@@ -5234,17 +5525,27 @@ def main() -> int:
     # A1596: Das Gelände wird VOR dem Stellen gelesen, die Augenhöhe zählt ab ihm.
     boden = _boden_der_szene(bau_form.get("gelaende_namen") or (), (bau_lo, bau_hi))
     _, _, _, kamera_herkunft = _kamera_setzen(kam_lo, kam_hi, a, boden)
+    gelaende_namen, bild = bau_form.get("gelaende_namen") or (), (a.aufloesung, a.hoehe or a.aufloesung)
+    # Vor den übrigen Prüfungen: Weicht die Kamera aus, gelten sie für den neuen Standpunkt.
+    teil, warnung = _koerper_um(kamera_herkunft["auge"], gelaende_namen, bild)
+    sicht_satz = absage = None
+    if teil is None:
+        sicht = _freie_sicht(a, kamera_herkunft, (kam_lo, kam_hi), boden, gelaende_namen, warnung)
+        sicht_satz, absage = sicht.pop("satz", None), sicht.pop("absage", None)
+        kamera_herkunft.update(sicht)
     # DAS GELAENDE AM STANDPUNKT, GEMESSEN (Ergebnis auf-20261022-341, a) — für den Bericht.
     kamera_herkunft.update(_gelaende_am_standpunkt(kamera_herkunft.get("auge"),
                                                    bau_form.get("gelaende_namen") or ()))
     kamera_herkunft.update(_standpunkt_pruefen(a, kamera_herkunft, boden))
-    # Ein Name kann ein Pfad sein, und in dem steht oft ein Benutzername.
-    teil, warnung = (n if n is None or _ohne_dateien(n) == n else "ein Bauteil" for n in _koerper_um(
-        kamera_herkunft["auge"], bau_form.get("gelaende_namen") or (), (a.aufloesung, a.hoehe or a.aufloesung)))
     if teil is not None:
-        raise StandpunktFehler(_kameras_modul().satz_im_koerper(teil))
-    if warnung is not None:
-        kamera_herkunft["im_koerper"] = _kameras_modul().warnung_im_koerper(warnung)
+        raise StandpunktFehler(_kameras_modul().satz_im_koerper(_ohne_pfad(teil)))
+    # Nach der Prüfung am Gelände: Wer darunter steht, liest dort die Höhe, die hilft.
+    if absage is not None:
+        raise StandpunktFehler(absage)
+    # Der Satz steht am Bild und im PDF, dort wo seit A1604 der zum Körper steht.
+    if warnung is not None or sicht_satz is not None:
+        kamera_herkunft["im_koerper"] = " ".join(filter(None, (
+            _kameras_modul().warnung_im_koerper(_ohne_pfad(warnung)) if warnung is not None else None, sicht_satz)))
         kamera_herkunft["warnungen"] = [*(kamera_herkunft.get("warnungen") or ()), kamera_herkunft["im_koerper"]]
     # DER KONTEXT KOMMT ERST JETZT — nach Hüllbox, Bauwerksbox und Kamera. Alles, was
     # gemessen und gerahmt wird, ist damit schon gerechnet, und zwar an der Szene ohne

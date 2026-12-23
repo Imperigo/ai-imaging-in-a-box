@@ -503,9 +503,10 @@ def test_echt_in_der_mauer_zaehlt_der_boden_darunter_nicht_als_sicht(tmp_path, b
 
 @echt
 def test_echt_wer_im_koerper_noch_etwas_sieht_bekommt_das_bild_und_einen_satz(tmp_path):
-    """Im Zweifel wird gerechnet und gewarnt. Die leere Krone zeigt nur sich selbst, dort bleibt die Absage."""
+    """Ragt das Haus in die Krone, wird gerechnet und gewarnt. Sonst zeigt sie nur sich selbst: Absage.
+    Seit A1640 genügt ein Ast in der Krone nicht mehr, das Haus muss zu sehen sein."""
     krone = {"Wand": _quader(*HAUS), "Baum_Krone": _quader((-3, -33, 0.5), (3, -27, 6))}
-    kamera = _rechne(_flaechen_glb(tmp_path / "a.glb", {**krone, "Ast": _quader((-2, -29, 2), (2, -28.8, 2.2))}),
+    kamera = _rechne(_flaechen_glb(tmp_path / "a.glb", {**krone, "Erker": _quader((-1, -28.5, 2), (1, -4, 4))}),
                      tmp_path / "aus", **VOR_DEM_HAUS)
     assert kamera["im_koerper"] == kameras.warnung_im_koerper("Baum_Krone") and kamera["im_koerper"] in kamera["warnungen"]
     with pytest.raises(seams.SeamError, match="mitten in «Baum_Krone»"):

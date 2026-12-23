@@ -56,13 +56,12 @@ def test_echt_ein_stueck_des_eigenen_hauses_genuegt(tmp_path):
 
 FREI = {
     "im Freien": (EIGENES, {}),
-    "im Freien, nur Gelände im Bild": (EIGENES, {"blick_auf": (0, -60, 0)}),
     "neben dem Block": ({**EIGENES, "Nachbar": _block(0.3)}, {"auge": (12, -30, 1.7)}),
     "im Zimmer": ({"Haus": _quader((-6, -5, 0), (6, 5, 3)) + [list(reversed(f)) for f in _quader((-5.8, -4.8, .2), (5.8, 4.8, 2.8))],
                    "gelaende": EBENE}, {"auge": (-3, -3, 1.6), "blick_auf": (4, 4, 1.5)}),
     "im Untergeschoss": ({"Haus": _quader((-6, -5, -3), (6, 5, 6)) + [list(reversed(f)) for f in _quader((-5.7, -4.7, -2.7), (5.7, 4.7, -.3))],
                           "gelaende": EBENE}, {"auge": (-3, -3, -1.1), "blick_auf": (4, 4, -1.2)}),
-    "unter dem Vordach": ({**EIGENES, "Vordach": _quader((-6, -9, 2.8), (6, -5, 3))}, {"auge": (0, -7, 1.7), "blick_auf": (0, -60, 1.7)}),
+    "unter dem Vordach": ({**EIGENES, "Vordach": _quader((-6, -9, 2.8), (6, -5, 3))}, {"auge": (0, -7, 1.7), "blick_auf": (0, 0, 1.7)}),
 }
 
 
