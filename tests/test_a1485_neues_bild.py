@@ -376,19 +376,23 @@ def test_ein_bild_das_nicht_kam_kommt_wieder(server_modul, mappe, tab, art):  # 
     datei = mappe / _namen(mappe)[1]
     echt = datei.read_bytes()
     with _Offen(server_modul, tab, mappe) as seite:
+        weg_damit, gestoert, stoert = threading.Lock(), threading.Event(), [True]
+
         def davor(weg):
-            if weg.startswith("/bild"):
-                _lege(datei, NEU) if art == "anderes" else datei.unlink(missing_ok=True)
+            with weg_damit:
+                if weg.startswith("/bild") and stoert[0]:
+                    _lege(datei, NEU) if art == "anderes" else datei.unlink(missing_ok=True)
+                    gestoert.set()
         seite.davor = davor
         tab.werte("(() => { const alt = document.querySelectorAll('#bilder > .bild')[1];"
                   "const k = bildkarte(gezeigteMappe, gezeigteMappe.bilder[1], false);"
                   "k.querySelectorAll('img').forEach((i) => { i.loading = 'eager'; i.src += '&frisch=1'; });"
                   "alt.replaceWith(k); })()")
-        ende = time.time() + 5
-        while (datei.read_bytes() if datei.exists() else None) == echt and time.time() < ende:
-            time.sleep(0.005)
-        seite.davor = None
-        datei.write_bytes(echt)
+        assert gestoert.wait(5)
+        with weg_damit:                              # eine Anfrage, die noch läuft, stört danach nicht mehr
+            stoert[0] = False
+            (mappe / "wieder.png").write_bytes(echt)
+            os.replace(mappe / "wieder.png", datei)  # am Stück: Niemand liest eine halbe Datei
         tab.warte_auf("/nicht laden/.test(document.querySelectorAll('#bilder > .bild')[1].innerText) || ohneBild.size === 0")
         tab.werte(NACHSEHEN)
         tab.warte_auf(f"(({BILD % 1}) || {{}}).naturalWidth === {ALT}")

@@ -1039,6 +1039,8 @@ async function einstellungenSchicken(werte, nachKonflikt) {
 let bildstaende = {};
 /** Zaehlt, wie oft die Mappe gezeichnet wurde: Was davor geholt wurde, gilt danach nicht mehr. */
 let bilderGezeichnet = 0;
+/** Je Mappe, was in ihrer Schlange begonnen ist (A1549). Es lebt nur in dieser Seite. */
+const begonnen = new Map();
 /** Breite und Hoehe eines ausgetauschten Bildes: Sein Platz steht, bevor es gezeichnet ist. */
 const bildmasse = {};
 /** Die Antwort des Servers, aus der die Seite gezeichnet ist, mit den Bildern von heute. */
@@ -1651,7 +1653,13 @@ async function laden(verlangt, gezeigt = [], nachLauf = false) {
     // DIESELBE MAPPE: Was hier getippt und geklickt ist, bleibt (A1353). In einer anderen
     // haette es nichts zu suchen.
     const dieselbe = offenerOrdner !== null && gleicheMappe(d);
-    const eingaben = dieselbe ? eingabenMerken() : [];
+    // DIE SCHLANGE GEHOERT ZU IHRER MAPPE (A1549): Eine begonnene Anweisung wartet dort, bis die Mappe
+    // wieder offen ist. Der Cursor bleibt, wo er ist.
+    if (!dieselbe && offenerOrdner !== null) {
+      begonnen.set(offeneKennung || offenerOrdner,
+                   eingabenMerken("#schlange ").filter((m) => m.geaendert).map((m) => ({...m, cursor: null})));
+    }
+    const eingaben = dieselbe ? eingabenMerken() : begonnen.get(d.mappe_kennung || d.ordner) || [];
     // OFFEN IST DER STANDPUNKT AB DEM ERSTEN GEFUELLTEN FELD (A1392), nicht erst mit dem Standort:
     // Wer mit dem Blickziel beginnt, ersetzte sonst still den Standpunkt eines anderen Fensters.
     const punkte = dieselbe && !riss.gespeichert &&
@@ -3107,11 +3115,14 @@ function ebenenRechnen() {
  *  stellt die zuletzt geoeffnete Mappe nicht um — das tut nur das Oeffnen. */
 async function nachsehen() {
   if (document.hidden || ersteSicht === null) return;
+  const runde = bilderGezeichnet;
   try {
     // Naht A0831/A0834: nur die offene Mappe (gleich wie zielMappe), ohne weiteren Aufruf.
     const d = await (await fetch("/api/warteschlange?ordner=" +
                                  encodeURIComponent(offeneMappe === null ? "" : offeneMappe))).json();
-    if (d.fehler) return;
+    // UEBERHOLT (A1549): Diese Abfrage laeuft beim Server neben der Reihe. Steht inzwischen eine andere
+    // Mappe da, gehoert die Antwort nicht mehr hierher.
+    if (d.fehler || runde !== bilderGezeichnet) return;
     if (!laufUhr && skizzenStand(d) !== schlangenStand) zeigeWarteschlange(d);
     return d;
   } catch (f) {
