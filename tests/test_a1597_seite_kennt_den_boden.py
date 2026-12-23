@@ -15,7 +15,7 @@ import urllib.request
 
 import pytest
 
-from aiimaging import arbeitsgang, glbbox, kameras, projekt, seams
+from aiimaging import arbeitsgang, gelaende, glbbox, kameras, projekt, seams
 from test_a0851_klick_zum_bild import _Flaeche, _Offen, server_modul  # noqa: F401
 from test_a1197_z_oben import _z_oben, _schreibe
 from test_a1291_varianten import browser  # noqa: F401
@@ -34,7 +34,8 @@ def _hang() -> list:
 SZENEN = {"hang": {"Wand": _quader(*HAUS), "gelaende": _hang()},
           "loch": {"Wand": _quader(*HAUS), "gelaende": _ring(12, 60, 1.5)},
           "ohne": {"Wand": _quader(*HAUS)},
-          "zimmer": {"Wand": _quader(*HAUS), "Decke": _quader((-6, -5, -2.3), (6, 5, -2)), "gelaende": _hang()}}
+          "zimmer": {"Wand": [f for lo, hi in (((-6, -5, -6), (-5.7, 5, 8)), ((5.7, -5, -6), (6, 5, 8)))
+                              for f in _quader(lo, hi)], "Decke": _quader((-6, -5, -2.3), (6, 5, -2)), "gelaende": _hang()}}
 
 
 @pytest.fixture
@@ -189,7 +190,7 @@ def test_die_absage_beim_rechnen_nennt_nur_was_die_seite_auch_bietet(
         browser, server_modul, mappe, monkeypatch, lage, handgriff):
     ordner = mappe("hang", **ALT | ({"auge": [0.0, 25.0, 6.7]} if lage == "schon verstellt" else {}))
     if lage == "unlesbar":
-        monkeypatch.setattr(server_modul, "GELAENDE_DREIECKE_HOECHSTENS", 1)
+        monkeypatch.setattr(gelaende, "DREIECKE_HOECHSTENS", 1)
     if lage == "Modell weg":
         (ordner.parent / "haus.glb").rename(ordner.parent / "fort.glb")
         for glb in ordner.rglob("*.glb"):
@@ -366,7 +367,7 @@ def test_gleichnamige_gelaendeteile_zaehlen_alle(server_modul, tmp_path):
 
 
 def test_unlesbares_gelaende_heisst_auch_so(server_modul, mappe, monkeypatch):
-    monkeypatch.setattr(server_modul, "GELAENDE_DREIECKE_HOECHSTENS", 1)
+    monkeypatch.setattr(gelaende, "DREIECKE_HOECHSTENS", 1)
     glb = projekt.loese_pfad(projekt.oeffne(ordner := mappe("loch"))["projekt"]["import"]["glb"], ordner)
     d = server_modul.boden_am_punkt(str(glb), "Y", 0, -30, augenhoehe=1.7, auge_z=-9.0)
     assert (d["gelaende"], d["z"], d["unter"]) == ("unlesbar", -6.0, None)

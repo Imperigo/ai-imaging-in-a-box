@@ -1340,56 +1340,9 @@ def _bauteil_ueber(auge, gelaende) -> float | None:
     return None
 
 
-def _satz_ueber_dem_boden(kameras, satz, huelle, boden, augenhoehe, fest) -> dict:
-    """Den Kamerasatz stellen, bis das Auge über dem Gelände steht, ab dem es zählt.
-
-    Mehr als einmal, weil der Standpunkt mit der Höhe leicht wandert und am Hang darum anderes
-    Gelände unter sich hat. Kommt die Suche so nicht an, weil der Hang zu steil ist, sucht sie noch
-    einmal mit dem Blickziel am Haus (``ziel_am_haus``); dann wandert der Standpunkt kaum.
-    """
-    def abstand(s):
-        return math.hypot(*(s["kameras"][0]["auge"][i] - s["mitte"][i] for i in range(2)))
-
-    def suche(satz, runden, am_haus=False):
-        """Der gefundene Satz und wie weit er danebenliegt, 0 heisst angekommen. Springt die Höhe an
-        einer Stufe hin und her, ist es der höhere."""
-        gestellt = []
-        for runde in range(runden + 1):
-            auge = satz["kameras"][0]["auge"]
-            b = kameras.boden_fuer_standpunkt(boden["dreiecke"], auge[0], auge[1], boden["haus"],
-                                              augenhoehe_m=augenhoehe)
-            if b is None or (runde == 0 and kameras.augenhoehe_bleibt(auge[2], b["z"], augenhoehe)):
-                return satz, 0.0
-            daneben = abs(auge[2] - b["z"] - augenhoehe)
-            if runde == runden == 0:
-                return satz, daneben
-            if runde:
-                if daneben <= (0.05 if runde == runden else 0.01):
-                    return satz, 0.0
-                gestellt.append((satz, daneben))
-            if runde < runden:
-                dazu = dict(ziel_am_haus=True, abstand_mindestens_m=abstand(satz)) if am_haus else {}
-                satz = kameras.kamerasatz(huelle, gelaende_z=b["z"], gelaende_bezug=b["bezug"], **fest, **dazu)
-        hoehen = [s["gelaende_z"] for s, _ in gestellt]
-        if any((b - a) * (c - b) < 0 for a, b, c in zip(hoehen, hoehen[1:], hoehen[2:])):
-            return max(gestellt, key=lambda g: g[0]["gelaende_z"])
-        return gestellt[-1]
-
-    def unter(s):
-        return kameras.steht_unter_gelaende(boden["dreiecke"], s["kameras"][0]["auge"], None) is not None
-
-    neu, daneben = suche(satz, 5)
-    # Auch wer ankommt, kann dabei vom Haus weggerückt sein; dann stünde es unnötig klein im Bild.
-    weit = abstand(neu) > 1.1 * abstand(satz)
-    if daneben or weit:
-        am_haus, rest = suche(kameras.kamerasatz(huelle, **fest, ziel_am_haus=True), 20, am_haus=True)
-        if rest < daneben or (weit and not rest and abstand(am_haus) < abstand(neu)):
-            neu, daneben = am_haus, rest
-    # Im Zweifel die Kamera wie ohne Geländesuche: wenn die neue unter Gelände läge oder weiter von
-    # der bestellten Höhe weg wäre. Steht die bisherige selbst unter Gelände, gilt immer die neue.
-    if (unter(neu) or daneben > suche(satz, 0)[1]) and not unter(satz):
-        return satz
-    return neu
+def _satz_ueber_dem_boden(kameras, *satz_huelle_boden_augenhoehe_fest) -> dict:
+    """:func:`aiimaging.kameras.satz_ueber_dem_boden`, seit A1604 dort: Die Vorschau rechnet dasselbe."""
+    return kameras.satz_ueber_dem_boden(*satz_huelle_boden_augenhoehe_fest)
 
 
 def _unterkante_der_flaeche(a) -> float | None:
@@ -1414,7 +1367,7 @@ def _standpunkt_pruefen(a, kamera, boden) -> dict:
     if kameras is not None and boden is not None and getattr(a, "gelaende_z", None) is None:
         b = kameras.boden_fuer_standpunkt(
             boden["dreiecke"], auge[0], auge[1], boden["haus"],
-            augenhoehe_m=kamera.get("augenhoehe_m") or kameras.AUGENHOEHE_M)
+            augenhoehe_m=kamera.get("augenhoehe_m") or kameras.AUGENHOEHE_M, gesetzt=kamera["weg"] == "vorgegeben")
         # Nur ein gesetzter Standpunkt wird abgelehnt. Eine Vorgabe-Kamera hat der Mensch nicht
         # gewählt, und ihr Satz im Bericht nennt die wahre Höhe.
         z = (kameras.steht_unter_gelaende(boden["dreiecke"], auge, b, _bauteil_ueber(auge, boden["namen"]))
@@ -1430,6 +1383,35 @@ def _standpunkt_pruefen(a, kamera, boden) -> dict:
                       "augenhoehe_ab": {"z": z, "abstand_m": weit, "bezug": b["bezug"],
                                         "satz": kameras.satz_augenhoehe_ab(auge[2], b)}}
     return befund
+
+
+class StandpunktFehler(RuntimeError):
+    """Kein Bild von diesem Standpunkt. Der Satz nennt das Teil beim Namen, den es im Modell hat."""
+
+
+def _koerper_um(auge, gelaende_namen=()) -> str | None:
+    """Der Name des Teils, in dessen Masse das Auge steckt, oder ``None`` (A1604).
+
+    Gelände, Umgebung, Ausgeblendetes und die Luft einer IFC-Datei zählen nicht. Gemessen wird in der
+    Welt und nicht am Objekt: Dort stört eine Skalierung von 0,001 nicht.
+    """
+    import mathutils
+
+    kameras = _kameras_modul()
+    if kameras is None:
+        return None
+    gelaende = {obj.name for obj in _gelaende_objekte(gelaende_namen)}
+    for obj in bpy.data.objects:
+        name = _ifc_name(obj) if getattr(obj, "type", None) == "MESH" else ""
+        if (not name or obj.name in gelaende or _ist_kontext(obj) or getattr(obj, "hide_render", False)
+                or name.startswith(("IfcSpace", "IfcOpeningElement"))):
+            continue
+        # Zuerst die Hüllbox: Ein grosses Modell hat Tausende Teile, und fast keines ist hier.
+        ecken = [obj.matrix_world @ mathutils.Vector(e) for e in obj.bound_box]
+        if (all(min(e[i] for e in ecken) <= auge[i] <= max(e[i] for e in ecken) for i in range(3))
+                and kameras.in_geschlossenem_koerper(kameras.gelaende_dreiecke(_weltflaechen(obj)), auge)):
+            return name
+    return None
 
 
 def _gelaende_am_standpunkt(auge, gelaende_namen=()) -> dict:
@@ -4931,6 +4913,9 @@ def main() -> int:
     kamera_herkunft.update(_gelaende_am_standpunkt(kamera_herkunft.get("auge"),
                                                    bau_form.get("gelaende_namen") or ()))
     kamera_herkunft.update(_standpunkt_pruefen(a, kamera_herkunft, boden))
+    if (teil := _koerper_um(kamera_herkunft["auge"], bau_form.get("gelaende_namen") or ())) is not None:
+        # Ein Name kann ein Pfad sein, und in dem steht oft ein Benutzername.
+        raise StandpunktFehler(_kameras_modul().satz_im_koerper(teil if _ohne_dateien(teil) == teil else "ein Bauteil"))
     # DER KONTEXT KOMMT ERST JETZT — nach Hüllbox, Bauwerksbox und Kamera. Alles, was
     # gemessen und gerahmt wird, ist damit schon gerechnet, und zwar an der Szene ohne
     # Splat. Siehe `_kontext_laden`.
@@ -5344,6 +5329,8 @@ def _satz_der_ausnahme(fehler: BaseException) -> str:
     Nur ein Satz von uns oder von Blender kommt durch. Ein Programmfehler (``KeyError``, kaputtes
     JSON) nennt allein seinen Typ; die Oberfläche sagt dann, dass Blender abgebrochen ist.
     """
+    if isinstance(fehler, StandpunktFehler):
+        return str(fehler)
     if isinstance(fehler, OSError):
         # Die volle Platte behält ihre Nummer: An ihr erkennt die Oberfläche sie.
         return (f"[Errno {fehler.errno}] {fehler.strerror}"

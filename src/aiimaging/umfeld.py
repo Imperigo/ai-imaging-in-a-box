@@ -2851,8 +2851,9 @@ def plane_fuer_glb(pfad, *, wunsch: dict, kameras=None, richtungen=("s", "sSE", 
             kameras = [{"kuerzel": k["kuerzel"], "auge": k["auge"], "blick_auf": k["blick_auf"],
                         "brennweite_mm": f, "seitenverhaeltnis": sv} for k in satz]
         else:
-            satz = _kameras.kamerasatz(haupt, kuerzel=list(richtungen), brennweite_mm=f,
-                                       seitenverhaeltnis=sv)
+            from . import gelaende as _gelaende              # A1604: dieselbe Kamera wie im Bild
+            satz = _gelaende.kamerasatz_ueber_dem_boden(pfad, up_axis, haupt, kuerzel=list(richtungen),
+                                                        brennweite_mm=f, seitenverhaeltnis=sv)
             kameras = [{"kuerzel": k["kuerzel"], "auge": k["auge"], "blick_auf": k.get("blick_auf"),
                         "brennweite_mm": f, "seitenverhaeltnis": sv,
                         "shift_mm": k.get("shift_mm")} for k in satz["kameras"]]
