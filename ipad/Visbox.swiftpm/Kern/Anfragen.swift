@@ -386,6 +386,12 @@ public enum Anfragen {
         try baue(Wege.verbinden, rumpf: ["pin": .text(zahl.ziffern)], anmeldung: nil)
     }
 
+    /// `POST /api/verbinden` mit dem Schlüssel aus einem Koppellink (A1529). Er steht nur im
+    /// Rumpf, nie in der Adresse: Adressen landen in Protokollen.
+    public static func verbinden(_ link: Koppellink) throws -> Anfrage {
+        try baue(Wege.verbinden, rumpf: ["schluessel": .text(link.schluessel)], anmeldung: nil)
+    }
+
     /// `POST /api/skizze` — eine Zeichnung als PNG.
     ///
     /// `ueber` fehlt, wenn auf leerem Grund gezeichnet wurde; `name` wird drüben **nicht**

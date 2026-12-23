@@ -1,3 +1,5 @@
+import AppKit
+import CoreImage
 import SwiftUI
 import VisboxKern
 
@@ -36,6 +38,9 @@ struct Koppeln: View {
     /// Einrichten › Claude über MCP (Blatt 30, Feld 3; KI-Bedienung Stufe 3).
     @State private var claude = false
     @State private var arbeitet = false
+    /// Der eingefügte Link vom Heim-PC (A1529), bis er gebraucht oder verworfen ist.
+    @State private var link: Koppellink?
+    @State private var linksatz: String?
 
     var body: some View {
         Group {
@@ -120,6 +125,8 @@ struct Koppeln: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            linkteil
+
             // A0269 (Geräteprobe 0.3.75 Teil 2): Verweise und Knöpfe in zwei Zeilen — in einer
             // Zeile kürzte das Blatt die Knöpfe auf «Neu suc…» und «Abbrech…».
             HStack {
@@ -146,6 +153,83 @@ struct Koppeln: View {
                     .disabled(gewaehlt == nil || arbeitet)
             }
         }
+    }
+
+    /// Der Weg ohne Zahl (A1529): Link oder Bild vom Heim-PC einfügen. Er geht auch, wenn ein anderes
+    /// Gerät die Zahlen verbraucht. Der Schlüssel selbst steht nirgends im Fenster.
+    @ViewBuilder
+    private var linkteil: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let link {
+                Text(link.kennung)
+                    .font(Macschriften.schrift(.text, 14, .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Steht am Heim-PC genau das Gleiche? Nur dann koppeln.")
+                    .font(Macschriften.schrift(.text, 12))
+                    .foregroundStyle(Startfarbe.leise)
+                HStack {
+                    Button("Mit Link koppeln") { Task { await koppeln(mit: link) } }
+                        .disabled(arbeitet)
+                    Button("Verwerfen") { self.link = nil }
+                        .disabled(arbeitet)
+                }
+            } else {
+                Text("Oder ohne Zahl: am Heim-PC «Gerät koppeln» öffnen, den Link kopieren oder das "
+                     + "Bild aufnehmen, und hier einfügen.")
+                    .font(Macschriften.schrift(.text, 12))
+                    .foregroundStyle(Startfarbe.leise)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Link oder Bild einfügen") { fuegeEin() }
+                    .disabled(arbeitet)
+            }
+            if let linksatz {
+                Text(linksatz)
+                    .font(Macschriften.schrift(.text, 13))
+                    .foregroundStyle(Startfarbe.rot)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func fuegeEin() {
+        let ablage = NSPasteboard.general
+        // DAS BILD ZUERST: Eine im Finder kopierte Bilddatei bringt auch ihren Namen als Text mit.
+        let texte = NSImage(pasteboard: ablage).map(Koppeln.qrTexte)
+            ?? [ablage.string(forType: .string) ?? ""]
+        linksatz = Koppellink.satzKeinLink
+        for text in texte {
+            switch Koppellink.lies(text) {
+            case .gut(let gelesen):
+                link = gelesen
+                linksatz = nil
+                return
+            case .schlecht(let satz):
+                linksatz = satz
+            }
+        }
+    }
+
+    /// Was die QR-Codes auf einem Bild sagen, mit CoreImage gelesen (Plattform).
+    private static func qrTexte(_ bild: NSImage) -> [String] {
+        guard let daten = bild.tiffRepresentation, let ci = CIImage(data: daten) else { return [] }
+        let leser = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                               options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        return (leser?.features(in: ci) ?? []).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+    }
+
+    @MainActor
+    private func koppeln(mit link: Koppellink) async {
+        arbeitet = true
+        var ergebnis = await sucher.verbinde(link)
+        arbeitet = false
+        if case .verbunden(let zugang, _) = ergebnis, let fehler = leitung.richteEin(zugang: zugang) {
+            ergebnis = .fehler(satz: fehler)
+        }
+        ablauf.mitLink(ergebnis)
+        linksatz = ablauf.satz
+        // KAM NICHTS AN, gilt der Link noch: Er bleibt für den zweiten Versuch stehen.
+        if case .fehler = ergebnis { return }
+        self.link = nil
     }
 
     private var gewaehlt: Heimkandidat? {
