@@ -123,6 +123,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import unicodedata
 import urllib.parse
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1153,6 +1154,15 @@ class BildnameUnlesbar(FlaechenError):
     """Der Name selbst taugt nicht: Er ist beschädigt oder zeigt aus der Mappe heraus (A1484)."""
 
 
+#: So lehnt das Dateisystem einen Namen ab. Jeder andere Fehler, etwa eine Freigabe, die nicht
+#: antwortet, sagt nichts über den Namen.
+_NAME_ABGELEHNT = (errno.ENAMETOOLONG, errno.EINVAL, errno.EILSEQ, errno.ELOOP)
+
+
+def _liegt_am_namen(fehler: Exception) -> bool:
+    return not isinstance(fehler, OSError) or fehler.errno in _NAME_ABGELEHNT
+
+
 def bildpfad(ordner, name: str) -> Path:
     """Den Pfad zu einem Bild **innerhalb** des Projektordners — oder eine Absage.
 
@@ -1207,38 +1217,50 @@ def bildpfad(ordner, name: str) -> Path:
     # NULLZEICHEN, HALBES ZEICHEN, 300 ZEICHEN: Solche Namen nimmt das Dateisystem gar nicht erst
     # an. Das ist ein kaputter Name und kein kaputter Dienst (A1484).
     kein_name = f"{str(name)[:60]!r} ist kein Name, den es als Datei geben kann."
+    if any("\ud800" <= z <= "\udfff" for z in str(name)):
+        raise BildnameUnlesbar(kein_name)            # Linux naehme es an, aber keine Antwort kann es nennen
+    fehlt = (f"{name!r} steht in der Mappe, die Datei gibt es nicht (mehr). Das Projekt "
+             f"nennt sie weiter — gelöscht wird hier nichts hinter dem Rücken.")
     try:
         ziel = (wurzel / roh).resolve()
-    except (ValueError, OSError, RuntimeError):
-        raise BildnameUnlesbar(kein_name) from None
+    except (ValueError, OSError, RuntimeError) as fehler:
+        if _liegt_am_namen(fehler):
+            raise BildnameUnlesbar(kein_name) from None
+        raise FlaechenError(fehlt) from None
     if ziel != wurzel and wurzel not in ziel.parents:
         raise BildnameUnlesbar(
             f"{name!r} liegt nicht im Projektordner. (Ein Verweis darin kann anderswohin "
             f"zeigen — darum wird der aufgelöste Pfad verglichen, nicht der Name.)")
+
+    # Erst hier, denn ausserhalb der Mappe wird nicht einmal nachgesehen, ob es etwas gibt. Und vor der
+    # Endung, denn einem abgeschnittenen überlangen Namen fehlt sie.
+    try:
+        da = stat.S_ISREG(ziel.stat().st_mode)
+    except (ValueError, OSError) as fehler:
+        if _liegt_am_namen(fehler):
+            raise BildnameUnlesbar(kein_name) from None
+        da = False
 
     if ziel.suffix.lower() not in BILDTYPEN:
         raise FlaechenError(
             f"{ziel.suffix or 'ohne Endung'} wird nicht als Bild ausgeliefert. "
             f"Erlaubt sind: {', '.join(sorted(BILDTYPEN))}.")
 
-    # Erst hier, denn ausserhalb der Mappe wird nicht einmal nachgesehen, ob es etwas gibt.
-    try:
-        da = stat.S_ISREG(ziel.stat().st_mode)
-    except (FileNotFoundError, NotADirectoryError, PermissionError):
-        da = False
-    except (ValueError, OSError):
-        raise BildnameUnlesbar(kein_name) from None
     if not da:
-        raise FlaechenError(
-            f"{name!r} steht in der Mappe, die Datei gibt es nicht (mehr). Das Projekt "
-            f"nennt sie weiter — gelöscht wird hier nichts hinter dem Rücken.")
+        raise FlaechenError(fehlt)
 
     return ziel
 
 
 def _zeigbar(name) -> str:
-    """Ein beschädigter Name, wie ihn jede Seite anzeigen kann: ohne Steuerzeichen, gekürzt."""
-    text = "".join(z if z.isprintable() else "\ufffd" for z in str(name))
+    """Ein beschädigter Name, wie ihn jede Seite anzeigen kann: ohne Steuerzeichen, gekürzt.
+
+    Der Name ist auch die Kennung, unter der die Seite das Bild benennt. Was sich zeigen lässt, bleibt
+    darum, wie es ist, auch ein langer ganzer Pfad.
+    """
+    text = "".join("\ufffd" if unicodedata.category(z) in ("Cc", "Cs", "Zl", "Zp") else z for z in str(name))
+    if text == str(name) and len(text) <= 1024 and all(len(t) <= 255 for t in re.split(r"[/\\]", text)):
+        return text
     return text if len(text) <= 80 else text[:79] + "…"
 
 
@@ -2192,11 +2214,6 @@ def sicht(ordner) -> dict:
     bilder = [{**_bild_fuer_die_flaeche(b, ordner, bilder_der_mappe=p.get("bilder") or []),
                **_fassung_fuer_die_flaeche(p, i)}
               for i, b in enumerate(p.get("bilder") or [])]
-    try:
-        json.dumps(bilder, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError:
-        # EIN HALBES ZEICHEN im Namen steht auch in Unterlage und Herkunft; so ginge die Antwort nie hinaus.
-        bilder = json.loads(json.dumps(bilder, ensure_ascii=False).encode("utf-8", "replace"))
     kaputt = [b for b in bilder if b.get("name_unlesbar")]
     n_unlesbar = len(kaputt)
     for b in kaputt:
@@ -2999,7 +3016,8 @@ class Flaeche(BaseHTTPRequestHandler):
 
     # -------------------------------------------------------------- kleine Handgriffe
     def _sende(self, nutzlast: dict, code: int = 200) -> None:
-        roh = json.dumps(nutzlast, ensure_ascii=False, indent=2).encode("utf-8")
+        # EIN HALBES ZEICHEN aus einer Mappe reisst keine Antwort ab, wo immer es steht (A1484).
+        roh = json.dumps(nutzlast, ensure_ascii=False, indent=2).encode("utf-8", "replace")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(roh)))
