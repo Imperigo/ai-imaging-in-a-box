@@ -45,3 +45,29 @@ it.each([
   await holeSkizzenBild('a.png');
   expect(geholt.length).toBe(anfragen); // unverändert: nichts wird noch einmal geholt
 });
+
+it('steht das neue Bild da, wenn schon während des ersten Holens getauscht wird', async () => {
+  let datei = 'alt';
+  let weiter = () => {};
+  let warte: Promise<void> | null = new Promise<void>((r) => (weiter = r));
+  let stand = '';
+  vi.stubGlobal('fetch', async () => {
+    const inhalt = datei;
+    await warte;
+    return { ok: true, headers: new Headers(), blob: async () => new Blob([inhalt]) };
+  });
+  registriereSkizzenQuelle({
+    liste: async () => {
+      stand = datei;
+      return [{ name: 'a.png' } as never];
+    },
+    bildUrl: (name) => `./skizze?name=${name}&stand=${stand}`,
+  });
+  await aktualisiereSkizzen();
+  void holeSkizzenBild('a.png');
+  datei = 'neu';
+  await aktualisiereSkizzen();
+  warte = null;
+  weiter();
+  await vi.waitFor(() => expect(atob(skizzenStand().bilder['a.png']?.split(',')[1] ?? '')).toBe('neu'));
+});

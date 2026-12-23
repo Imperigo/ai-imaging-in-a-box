@@ -217,7 +217,8 @@ export function holeSkizzenBild(name: string): Promise<string | null> {
       if (!antwort.ok) return null;
       const url = await alsDataUrl(await antwort.blob());
       if (stand.quelle !== quelle) return null;
-      if (quelle.bildUrl(name) !== adresse) return url; // inzwischen noch einmal ausgetauscht
+      // Inzwischen noch einmal ausgetauscht: Es gilt das neue. Ohne Nachholen bliebe die Flaeche beim ersten Bild leer.
+      if (quelle.bildUrl(name) !== adresse) return holeSkizzenBild(name);
       // Kam schon das Bild nach einem weiteren Austausch, gilt es nur, bis die Liste neu gelesen ist.
       if (antwort.headers?.get('X-Bild-Neuer')) geholtVon.delete(name);
       else geholtVon.set(name, adresse);
