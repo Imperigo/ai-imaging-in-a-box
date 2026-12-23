@@ -381,6 +381,47 @@ def test_danach_ist_der_zwischenstand_weg(frisch, dienst, wie):
         _bietet_nichts_an(tab)
 
 
+HAELT_ABLEGEN = """(() => { const echt = fetch; globalThis.los = null;
+  globalThis.fetch = (weg, o) => String(weg) !== "/api/skizze" ? echt(weg, o)
+    : new Promise((fertig) => { globalThis.los = () => fertig(echt(weg, o)); }); })()"""
+STAND_IST_TAFEL = """imSpeicher("readonly", (s) => s.getAll())
+  .then((e) => e.length === 1 && e[0].png === $("tafel").toDataURL("image/png"))"""
+
+
+@pytest.mark.parametrize("davor", ["frisch gezeichnet", "wieder angezeigt"])
+def test_neues_waehrend_des_ablegens_kommt_allein_zurueck(frisch, dienst, davor):
+    """Abgelegt ist abgelegt: Nach dem Absturz kommt nur, was danach dazukam."""
+    adresse, mappe = dienst
+    if davor == "wieder angezeigt":
+        _hinterlasse(frisch, adresse)
+    with _seite(frisch, adresse) as tab:
+        if davor == "wieder angezeigt":
+            tab.warte_auf(f"{ANGEBOTE} === 1")
+            _klicke(tab, ZEIGEN)
+            tab.warte_auf(f"{PUNKTE} > 0")
+        else:
+            _zeichne(tab, hoehe=.2)
+        _gespeichert(tab)
+        tab.werte(HAELT_ABLEGEN)
+        _klicke(tab, "#skizzeAblegen")
+        tab.warte_auf("!!globalThis.los")
+        vorher = tab.werte(PUNKTE)
+        _ziehe(tab, hoehe=.8)
+        beides = tab.werte(PUNKTE)
+        tab.werte("los(); 0")
+        tab.warte_auf(f"{PUNKTE} < {beides}")
+        neu = tab.werte(PUNKTE)
+        assert 0 < neu <= beides - vorher + 50
+        time.sleep(1)
+        assert len(_skizzen(mappe)) == 1
+        assert tab.werte(STAND_IST_TAFEL), "im Speicher steht noch, was schon abgelegt ist"
+        _stuerze_ab(tab)
+    with _seite(frisch, adresse) as tab:
+        tab.warte_auf(f"{ANGEBOTE} === 1")
+        _klicke(tab, ZEIGEN)
+        tab.warte_auf(f"{PUNKTE} === {neu}")
+
+
 def test_ablegen_waehrend_noch_gesichert_wird_hinterlaesst_nichts(frisch, dienst):
     """Das Sichern ist noch unterwegs, wenn die Tafel schon leer ist."""
     adresse, _ = dienst
@@ -573,6 +614,23 @@ def test_ein_voller_speicher_wird_einmal_gesagt(frisch, dienst, lage):
         _klicke(tab, "#skizzeAblegen")
         tab.warte_auf(f"{PUNKTE} === 0")
     assert len(_skizzen(mappe)) == 1
+
+
+def test_wieder_voll_wird_wieder_gesagt(frisch, dienst):
+    """Dazwischen war Platz, und es wurde gesichert: Dann ist «voll» eine neue Nachricht."""
+    adresse, _ = dienst
+    with _seite(frisch, adresse) as tab:
+        tab.werte("globalThis.echt = IDBObjectStore.prototype.put; 0")
+        tab.werte(VOLL["voll"] + "; 0")
+        _ziehe(tab, hoehe=.2)
+        tab.warte_auf(f"/voll oder gesperrt/.test({SPEICHERSATZ})")
+        tab.werte("IDBObjectStore.prototype.put = globalThis.echt; 0")
+        _ziehe(tab, hoehe=.5)
+        tab.warte_auf(f"{SPEICHERSATZ} === ''")
+        _gespeichert(tab)
+        tab.werte(VOLL["voll"] + "; 0")
+        _ziehe(tab, hoehe=.8)
+        tab.warte_auf(f"/voll oder gesperrt/.test({SPEICHERSATZ})")
 
 
 def test_die_warnung_bleibt_auch_wenn_gesichert_ist(frisch, dienst):
