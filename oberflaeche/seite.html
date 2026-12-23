@@ -2796,12 +2796,14 @@ function stricheFragen() {
   grund.hidden = true;
   sperre(false);
   return new Promise((fertig) => {
-    let darf = false;
     // `close` kommt verzoegert: Das der VORIGEN Frage kann erst eintreffen, wenn diese schon
     // offen ist, und beantwortet sie nicht.
-    frage.onclose = () => { if (!frage.open) fertig(darf); };
+    frage.onclose = () => { if (!frage.open) fertig(false); };
     $("frageBleiben").onclick = () => frage.close();
-    $("frageVerwerfen").onclick = () => { darf = true; frage.close(); };
+    // GEWECHSELT WIRD GLEICH, nicht erst mit `close` (A1561): Bis dahin war die Frage zu und die Tafel
+    // frei, und ein Strich aus dieser Luecke ging ohne Frage verloren.
+    const wechseln = () => { frage.close(); fertig(true); };
+    $("frageVerwerfen").onclick = wechseln;
     $("frageAblegen").onclick = async () => {
       sperre(true);
       const fehler = await skizzeAblegen();
@@ -2821,8 +2823,7 @@ function stricheFragen() {
         $("frageBleiben").focus();
         return;
       }
-      darf = true;
-      frage.close();
+      wechseln();
     };
     tafel.enterNeu = false;
     frage.showModal();
@@ -3088,6 +3089,8 @@ async function unterlageGewaehlt() {
     if (!await stricheFragen()) return;
     wahl.value = neu;
   }
+  // DER STRICH, DER NOCH LAEUFT, ENDET AUF DEM ALTEN BILD (A1561), wie beim Wechsel der Mappe.
+  if (neu !== alt) tafel.stift = tafel.strich = null;
   unterlageWechseln();
 }
 
