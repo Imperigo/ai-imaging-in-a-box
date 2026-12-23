@@ -1505,7 +1505,7 @@ def _wo_landet(einstellungen: dict, graph, glb: str | None) -> dict[str, tuple]:
     if graph is None or not glb:
         return {}
 
-    grund = dict(einstellungen)
+    grund = kette.trenne_einstellungen(einstellungen)[0]
     grund.pop("ifc_path", None)
 
     def bild(g) -> dict[str, dict]:
@@ -1991,6 +1991,10 @@ def _hinweise_zum_bild(eintrag: dict) -> dict:
         hinweise = hinweise + [unterlage]
     # DER SATZ SELBST GEHT MIT (`skizze_hinweis`), damit die Anzeige ihn nicht an seinem
     # Anfang wiedererkennen muss — der Anfang stuende sonst ein zweites Mal in der Seite.
+    # MIT UNBEKANNTER EINSTELLUNG GERECHNET (A1641): Das steht auch dann, wenn die Bildstufe nichts meldete.
+    fremd = herkunft.get("nicht_verstanden")
+    if isinstance(fremd, list) and fremd:
+        hinweise = [*(hinweise or ()), kette.satz_nicht_verstanden(fremd, am_bild=True)]
     return {"hinweise": hinweise, "skizze_nicht_angekommen": angekommen,
             "skizze_hinweis": satz, "unterlage_hinweis": unterlage}
 
@@ -2242,6 +2246,12 @@ def _mit_grenze(einfuhr: dict, glb) -> dict:
     return {**einfuhr, "hinweise": [*(einfuhr.get("hinweise") or ()), satz]} if satz else einfuhr
 
 
+def _mit_nicht_verstandenem(einfuhr: dict, p: dict) -> dict:
+    """Die Einstellungen der Mappe, die diese Fassung nicht kennt, als Hinweis (A1641). Nur in der Antwort."""
+    satz = kette.satz_nicht_verstanden(kette.trenne_einstellungen(p.get("einstellungen"))[1])
+    return {**einfuhr, "hinweise": [*(einfuhr.get("hinweise") or ()), satz]} if satz else einfuhr
+
+
 def _ohne_achsenhinweise(einfuhr: dict) -> dict:
     """Der Import ohne die zwei Sätze zur Achse, die :func:`oben` ersetzt.
 
@@ -2289,7 +2299,7 @@ def sicht(ordner) -> dict:
 
     baum, baum_fehler, graph = [], None, None
     if glb:
-        args = dict(p.get("einstellungen") or {})
+        args = kette.trenne_einstellungen(p.get("einstellungen"))[0]
         args.pop("ifc_path", None)
         if not args.get("up_axis") and einfuhr.get("hochachse_steht_fest"):
             args["up_axis"] = einfuhr["hochachse"]
@@ -2336,7 +2346,7 @@ def sicht(ordner) -> dict:
             "einlass": (p.get("modell") or {}).get("einlass") or {},
             "fassung": projekt.modellfassung(p),
         },
-        "import": _mit_grenze(_ohne_achsenhinweise(einfuhr), glb),
+        "import": _mit_nicht_verstandenem(_mit_grenze(_ohne_achsenhinweise(einfuhr), glb), p),
         # WAS IST OBEN? (A1198) Der Vorschlag vor dem ersten Rechnen, mit seinen Knoepfen.
         "oben": oben(glb, einfuhr, p.get("einstellungen") or {}),
         "einstellungen": p.get("einstellungen") or {},
@@ -3820,6 +3830,7 @@ class Flaeche(BaseHTTPRequestHandler):
                 # glb inzwischen ersetzt, gilt der Satz dazu und nicht mehr der vom Laden.
                 if antwort["glb"] and not antwort["glb_stand"]["satz"]:
                     antwort["glb_stand"]["satz"] = _fehlende_bauteile(ordner)
+                knotenweg.mit_mappe_hinweis(antwort)
                 # WELCHE MAPPE ES IST, ohne Pfad (A1423): Zwei an verschiedenen Orten können gleich
                 # heissen, und beim Laden muss die Antwort an diese gehen.
                 antwort["ort"] = self._ort_fuer(ordner)
@@ -4775,7 +4786,10 @@ class Flaeche(BaseHTTPRequestHandler):
                 gemischt[name] = wert
 
         if einfuhr.get("glb"):
-            probe = dict(gemischt)
+            # WAS SCHON IN DER MAPPE STAND UND HIER NIEMAND KENNT, HÄLT DAS SPEICHERN NICHT AUF (A1641).
+            # Neu Geschicktes wird weiter geprüft.
+            fremd = kette.trenne_einstellungen(p.get("einstellungen"))[1]
+            probe = {n: w for n, w in gemischt.items() if n not in fremd or n in neu_werte}
             probe.pop("ifc_path", None)
             if not probe.get("up_axis") and einfuhr.get("hochachse_steht_fest"):
                 probe["up_axis"] = einfuhr["hochachse"]

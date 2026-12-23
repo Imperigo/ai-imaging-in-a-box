@@ -311,6 +311,7 @@ def paket(ordner) -> dict:
     p = projekt.oeffne(ordner)["projekt"]
     knoten = knotenweg.mappe_fuer_knoten(ordner)
     knoten["glb"] = bool(knoten["glb"])
+    knotenweg.mit_mappe_hinweis(knoten)
     return {
         "format": FORMAT,
         "mappe": ordner.name,

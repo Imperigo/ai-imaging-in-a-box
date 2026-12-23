@@ -50,7 +50,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import bruecke, contracts, einlass, glbbox, kosmo_szene, projekt
+from . import bruecke, contracts, einlass, glbbox, kette, kosmo_szene, projekt
 
 #: Die Marke einer menschlichen Freigabe im Laufzettel. Die fremde Brücke schreibt sie nie;
 #: sie entsteht allein in :func:`freigeben`.
@@ -1427,6 +1427,23 @@ def glb_der_mappe(ordner) -> Path | None:
     return Path(glb) if glb is not None and Path(glb).is_file() else None
 
 
+#: Der Hinweis der Web-Seite in der Länge des Knotens: Er zeigt vier schmale Zeilen, darum die Handlung zuerst (A1641).
+SATZ_KNOTEN_NEU_LADEN = "Modell neu laden («Andere Datei …»): Ob es noch dasselbe ist, ist nicht geprüft."
+
+
+def mit_mappe_hinweis(antwort: dict) -> dict:
+    """``mappe_hinweis`` dorthin, wo die Knotenansicht liest: zum Satz am Modell-Knoten, sonst zum Grund (A1641).
+
+    Erst nach den übrigen Sätzen aufrufen, sonst verdrängte er sie.
+    """
+    hinweis = antwort.pop("mappe_hinweis", "")
+    if hinweis:
+        felder = [antwort["glb_stand"]] if antwort["glb"] else [antwort]
+        name = "satz" if antwort["glb"] else "grund"
+        felder[0][name] = " ".join(s for s in (felder[0][name], hinweis) if s)
+    return antwort
+
+
 def mappe_fuer_knoten(ordner) -> dict:
     """Was die Knotenansicht über das Modell der offenen Mappe wissen muss.
 
@@ -1465,6 +1482,10 @@ def mappe_fuer_knoten(ordner) -> dict:
                # A0004: wurde die glb der Mappe nach dem letzten Speichern von Hand ersetzt?
                # `satz` ist nur dann gefuellt; der Modell-Knoten zeigt ihn.
                "glb_stand": projekt.glb_stand(p, ordner),
+               # A1641: was die Web-Seite beim Öffnen sagt und die Knotenansicht bisher verschwieg.
+               "mappe_hinweis": " ".join(s for s in (
+                   SATZ_KNOTEN_NEU_LADEN if auf["modell_grund"] == projekt.SATZ_BESCHAEDIGT else "",
+                   kette.satz_nicht_verstanden(kette.trenne_einstellungen(p.get("einstellungen"))[1])) if s),
                # DER FINGERABDRUCK DER AUSKUNFT (A0063, Befund 7 des Demolaufs 31.10.2026):
                # die Grösse genau der glb, aus der Bauteile, Hüllbox und Standpunkte gelesen
                # sind. Die Mappe am Mac legt diese Antwort in `mappe.json` ab und liefert sie
