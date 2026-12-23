@@ -1344,25 +1344,52 @@ def _satz_ueber_dem_boden(kameras, satz, huelle, boden, augenhoehe, fest) -> dic
     """Den Kamerasatz stellen, bis das Auge über dem Gelände steht, ab dem es zählt.
 
     Mehr als einmal, weil der Standpunkt mit der Höhe leicht wandert und am Hang darum anderes
-    Gelände unter sich hat.
+    Gelände unter sich hat. Kommt die Suche so nicht an, weil der Hang zu steil ist, sucht sie noch
+    einmal mit dem Blickziel am Haus (``ziel_am_haus``); dann wandert der Standpunkt kaum.
     """
-    anfang, hoechster = satz, None
-    for runde in range(5):
-        auge = satz["kameras"][0]["auge"]
-        b = kameras.boden_fuer_standpunkt(boden["dreiecke"], auge[0], auge[1], boden["haus"],
-                                          augenhoehe_m=augenhoehe)
-        if b is None or (runde == 0 and kameras.augenhoehe_bleibt(auge[2], b["z"], augenhoehe)):
-            return satz
-        if runde and abs(auge[2] - b["z"] - augenhoehe) <= 0.01:
-            break
-        satz = kameras.kamerasatz(huelle, gelaende_z=b["z"], gelaende_bezug=b["bezug"], **fest)
-        if hoechster is None or satz["gelaende_z"] > hoechster["gelaende_z"]:
-            hoechster = satz
-    else:
-        satz = hoechster          # Hin und Her an einer Stufe: die höhere
-    if kameras.steht_unter_gelaende(boden["dreiecke"], satz["kameras"][0]["auge"], None) is not None:
-        return anfang             # im Zweifel die Kamera wie ohne Geländesuche
-    return satz
+    def abstand(s):
+        return math.hypot(*(s["kameras"][0]["auge"][i] - s["mitte"][i] for i in range(2)))
+
+    def suche(satz, runden, am_haus=False):
+        """Der gefundene Satz und wie weit er danebenliegt, 0 heisst angekommen. Springt die Höhe an
+        einer Stufe hin und her, ist es der höhere."""
+        gestellt = []
+        for runde in range(runden + 1):
+            auge = satz["kameras"][0]["auge"]
+            b = kameras.boden_fuer_standpunkt(boden["dreiecke"], auge[0], auge[1], boden["haus"],
+                                              augenhoehe_m=augenhoehe)
+            if b is None or (runde == 0 and kameras.augenhoehe_bleibt(auge[2], b["z"], augenhoehe)):
+                return satz, 0.0
+            daneben = abs(auge[2] - b["z"] - augenhoehe)
+            if runde == runden == 0:
+                return satz, daneben
+            if runde:
+                if daneben <= (0.05 if runde == runden else 0.01):
+                    return satz, 0.0
+                gestellt.append((satz, daneben))
+            if runde < runden:
+                dazu = dict(ziel_am_haus=True, abstand_mindestens_m=abstand(satz)) if am_haus else {}
+                satz = kameras.kamerasatz(huelle, gelaende_z=b["z"], gelaende_bezug=b["bezug"], **fest, **dazu)
+        hoehen = [s["gelaende_z"] for s, _ in gestellt]
+        if any((b - a) * (c - b) < 0 for a, b, c in zip(hoehen, hoehen[1:], hoehen[2:])):
+            return max(gestellt, key=lambda g: g[0]["gelaende_z"])
+        return gestellt[-1]
+
+    def unter(s):
+        return kameras.steht_unter_gelaende(boden["dreiecke"], s["kameras"][0]["auge"], None) is not None
+
+    neu, daneben = suche(satz, 5)
+    # Auch wer erst weit hinter dem Rand des Geländes ankommt, zeigt das Haus nur noch als Fleck.
+    weit = abstand(neu) > 1.5 * abstand(satz)
+    if daneben or weit:
+        am_haus, rest = suche(kameras.kamerasatz(huelle, **fest, ziel_am_haus=True), 20, am_haus=True)
+        if rest < daneben or (weit and not rest and abstand(am_haus) < abstand(neu)):
+            neu, daneben = am_haus, rest
+    # Im Zweifel die Kamera wie ohne Geländesuche: wenn die neue unter Gelände läge oder weiter von
+    # der bestellten Höhe weg wäre. Steht die bisherige selbst unter Gelände, gilt immer die neue.
+    if (unter(neu) or daneben > suche(satz, 0)[1]) and not unter(satz):
+        return satz
+    return neu
 
 
 def _unterkante_der_flaeche(a) -> float | None:

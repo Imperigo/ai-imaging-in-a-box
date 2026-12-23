@@ -726,16 +726,16 @@ def augenhoehe_bleibt(auge_z: float, boden_z: float, augenhoehe_m: float) -> boo
 def steht_unter_gelaende(dreiecke, auge, boden: dict | None, bauteil_z: float | None = None) -> float | None:
     """Steht das Auge unter dem Gelände? Dann die Höhe dieses Geländes, sonst ``None``.
 
-    1. Liegt 1 bis 2,5 m unter dem Auge Gelände, steht es darauf, auch unter einer Platte. Im Inneren
-       eines Geländekörpers gilt das nicht; dort liegt eine ungerade Zahl von Flächen darüber.
+    1. Liegt am Standpunkt Gelände, von dem aus man das Haus sieht (``boden``), und das Auge nicht
+       tiefer, steht es darüber, auch unter einem Vordach oder einer Platte.
     2. Kommt nach oben zuerst ein Bauteil (``bauteil_z``), ist es ein Innenraum.
     3. Kommt zuerst Gelände, steht das Auge darunter.
     4. Liegt keines darüber, gilt ``boden``, das nächste Gelände: mehr als 0,5 m darunter.
     """
     z = float(auge[2])
     lagen = [lage for lage, _ in _schichten(dreiecke, float(auge[0]), float(auge[1]))]
-    ueber, unter = [lage for lage in lagen if lage > z], [lage for lage in lagen if lage <= z]
-    if unter and 1.0 <= z - unter[-1] <= 2.5 and len(ueber) % 2 == 0:
+    ueber = [lage for lage in lagen if lage > z]
+    if boden is not None and z >= boden["z"]:
         return None
     if bauteil_z is not None and (not ueber or bauteil_z < ueber[0]):
         return None
@@ -3243,7 +3243,9 @@ def kamerasatz(bbox, *,
                kuerzel=None,
                ausschnitt: bool = False,
                abstand_fest_m: float | None = None,
-               sicht_frei=None) -> dict:
+               sicht_frei=None,
+               ziel_am_haus: bool = False,
+               abstand_mindestens_m: float = 0.0) -> dict:
     """Aus einer Hüllbox die zwölf Kameras — mit Begründung je Kamera.
 
     **Lange, flache Bauwerke** (Entscheid 75, 08.10.2026; ``ausschnitt=True``): Ist
@@ -3267,6 +3269,12 @@ def kamerasatz(bbox, *,
             Unterkante der Hüllbox. Angeben, wenn das Bauwerk ein **Untergeschoss** hat —
             sonst steht die Kamera im Keller. Nicht angeben heisst nicht „egal", sondern
             „die Unterkante ist die beste Schätzung, die die Daten hergeben".
+        ziel_am_haus: Für steile Hänge (A1609). Das Blickziel sitzt am Bauwerk statt über dem Auge.
+            Sonst sinkt es mit dem Boden unter das Haus, und die Kamera weicht je Meter rund vier
+            Meter zurück; ab etwa 24 % Gefälle gibt es dann keinen Standpunkt mehr. Der Shift bleibt
+            in dem, was ein wirkliches Objektiv leistet; den Rest holt der Eckentest.
+        abstand_mindestens_m: Untere Grenze für den gerechneten Abstand (A1609). Der Runner reicht
+            damit den schon gefundenen herein, damit die Suche am Hang nicht hin und her springt.
         modus: ``MODUS_SHIFT`` (Vorgabe seit 23.08.2026) oder ``MODUS_GEKIPPT``.
 
             Im Shift-Modus bleibt die Achse **waagrecht** und das Objektiv wird
@@ -3378,9 +3386,18 @@ def kamerasatz(bbox, *,
                       else gelaende_bezug or "gesetzt")
     auge_z = grund + augenhoehe_m
     # Das Blickziel liegt darüber, aber niemals über dem Bauwerk hinaus (ZIEL_HOECHSTANTEIL).
-    ziel_z = min(auge_z + masse[2] * ZIEL_ANTEIL_HOEHE,
+    ziel_z = min((fuss + augenhoehe_m if ziel_am_haus else auge_z) + masse[2] * ZIEL_ANTEIL_HOEHE,
                  fuss + masse[2] * ZIEL_HOECHSTANTEIL)
     hoehe_ueber_grund = ziel_z - fuss
+
+    def _schief(auge_, ziel_):
+        schief_ = shift_aus_ziel(auge_, ziel_, brennweite_mm=brennweite_mm)
+        if ziel_am_haus and modus == MODUS_SHIFT:
+            _, vfov = bildwinkel(brennweite_mm, seitenverhaeltnis=seitenverhaeltnis)
+            grenze = min(MAX_SHIFT_MM, 0.9 * brennweite_mm * math.tan(vfov / 2.0) * bildrand)
+            if abs(schief_["shift_mm"]) > grenze:
+                schief_ = dict(schief_, shift_mm=math.copysign(grenze, schief_["shift_mm"]), warnungen=())
+        return schief_
 
     kameras = []
     unvollstaendig = []
@@ -3401,6 +3418,8 @@ def kamerasatz(bbox, *,
         if fest:
             # DER BESTELLTE ABSTAND GILT — kein Bildwinkel, kein Rueckschub (20.10.2026).
             rechnung = dict(rechnung, abstand_m=float(abstand_fest_m), massgebend="fest")
+        elif rechnung["abstand_m"] < abstand_mindestens_m:
+            rechnung = dict(rechnung, abstand_m=float(abstand_mindestens_m))
 
         standort, _ = _achsen_aus_azimut(azimut)
         ziel = (mitte[0], mitte[1], ziel_z)
@@ -3417,7 +3436,7 @@ def kamerasatz(bbox, *,
         # Der Modus entscheidet nur, WIE gerahmt wird — nicht, WAS. Das Ziel oben ist in
         # beiden Fällen dasselbe; im Shift-Modus wird es auf Augenhöhe zurückgeholt und
         # der Höhenunterschied wandert in den Shift.
-        schief = shift_aus_ziel(auge, ziel, brennweite_mm=brennweite_mm)
+        schief = _schief(auge, ziel)
         # **Ein Shift, der die Blickachse aus dem Rahmen schiebt, ist keine Rahmung.**
         # Bei kleinen Körpern unter Augenhöhe steht die Kamera seit dem Wandabstand von
         # 3 m (24.09.2026) so nah, dass der Blick steil nach unten müsste — der Shift
@@ -3470,7 +3489,7 @@ def kamerasatz(bbox, *,
                 augen = (mitte[0] + standort[0] * abstand,
                          mitte[1] + standort[1] * abstand, auge_z)
                 if modus == MODUS_SHIFT:
-                    s = shift_aus_ziel(augen, ziel, brennweite_mm=brennweite_mm)
+                    s = _schief(augen, ziel)
                     return augen, s["waagrechtes_ziel"], s["shift_mm"]
                 return augen, ziel, 0.0
 

@@ -196,6 +196,12 @@ HANG = _hang(-60, 6, 60, -6)
     ("hoch über dem Boden", _platte(-60, -60, 60, 60, 0), (0, -30, 9), None, None),
     ("unter einer Platte", _platte(-60, -60, 60, 60, 0) + _quader((-20, -60, 3), (20, -10, 3.3)),
      (0, -20, 1.7), None, None),
+    ("3 m über dem Boden unter einer hohen Platte",
+     _platte(-60, -60, 60, 60, 0) + _quader((-20, -60, 5), (20, -10, 5.3)), (0, -25, 3), None, None),
+    ("3 m über dem Boden unter einem Vordach aus einer Fläche",
+     _platte(-60, -60, 60, 60, 0) + _platte(-20, -60, 20, -10, 5), (0, -25, 3), None, None),
+    ("im Geländekörper unter einer Rasenfläche",
+     _quader((-60, -60, -10), (60, 60, 0)) + _quader((-60, -60, 0), (60, 60, 0.1)), (0, -30, -8.3), None, 0.1),
     ("im Zimmer unten, Gelände ausgeschnitten", _ringkoerper(7, 60, -10, 0), (-3, -3, -1.4), -0.3, None),
     ("im Zimmer unten, Gelände läuft durch", _platte(-60, -60, 60, 60, 0), (-3, -3, -1.4), -0.3, None),
     ("unter dem Gelände, darüber ein Dach", _platte(-60, -60, 60, 60, 0), (0, -30, -3), 8.0, 0),
@@ -289,10 +295,10 @@ def runner(monkeypatch):
     return modul
 
 
-def _stelle(runner, flaechen, huelle, *, richtung="s", augenhoehe=AUGE):
+def _stelle(runner, flaechen, huelle, *, richtung="s", augenhoehe=AUGE, **dazu):
     runner.bpy.data.objects = [_mesh("Wand", _quader(*HAUS)), _mesh("gelaende neu", flaechen)]
     boden = runner._boden_der_szene((), HAUS)
-    fest = dict(kuerzel=[richtung], augenhoehe_m=augenhoehe)
+    fest = dict(kuerzel=[richtung], augenhoehe_m=augenhoehe, **dazu)
     alt = kameras.kamerasatz(huelle, **fest)
     neu = runner._satz_ueber_dem_boden(kameras, alt, huelle, boden, augenhoehe, fest)
     return alt, neu
@@ -331,8 +337,81 @@ def test_an_einer_stufe_gilt_die_hoehere(runner, kante):
     assert kameras.steht_unter_gelaende(dreiecke, (x, y, z), None) is None
 
 
+# ───────────────────────────────────────────────────────────── A1609 «Augenhöhe am Hang»
+
+#: Niedrig, wie im Beispiel der Leserin, eine lange Halle und ein Hochhaus.
+HAEUSER = {"Haus": HAUS, "flach": ((-6, -5, 0), (6, 5, 4)), "Halle": ((-33, -6, 0), (33, 6, 3.5)),
+           "Hochhaus": ((-6, -5, 0), (6, 5, 25))}
+
+
+@pytest.mark.parametrize("prozent", [5, 8, 10, 15, 20, 40])
+@pytest.mark.parametrize("richtung", ["s", "sSE", "n"])
+@pytest.mark.parametrize("haus", list(HAEUSER))
+@pytest.mark.parametrize("bild", [1.5, 1.0])
+def test_am_hang_steht_die_kamera_auf_der_bestellten_hoehe(runner, haus, richtung, prozent, bild):
+    """Talwärts (s) und bergwärts (n): 1,6 bis 1,8 m über dem Boden, das Haus bleibt ganz im Bild."""
+    huelle, n = [list(p) for p in HAEUSER[haus]], prozent / 100
+    runner.bpy.data.objects = [_mesh("Wand", _quader(*huelle)), _mesh("gelaende", [
+        [(-300, -300, -300 * n), (300, -300, -300 * n), (300, 300, 300 * n), (-300, 300, 300 * n)]])]
+    boden = runner._boden_der_szene((), huelle)
+    fest = dict(kuerzel=[richtung], seitenverhaeltnis=bild, ausschnitt=True)
+    alt = kameras.kamerasatz(huelle, **fest)
+    neu = runner._satz_ueber_dem_boden(kameras, alt, huelle, boden, AUGE, fest)
+    k = neu["kameras"][0]
+    assert 1.6 <= k["auge"][2] - n * k["auge"][1] <= 1.8
+    assert k["vollstaendig"] or k["ausschnitt"]
+    assert richtung == "n" or abs(k["shift_mm"]) <= kameras.MAX_SHIFT_MM
+    # Bei 40 % braucht es mehr Abstand, damit das ganze Haus im Bild bleibt.
+    assert abs(k["auge"][1]) <= (2.0 if prozent == 40 else 1.5) * abs(alt["kameras"][0]["auge"][1])
+
+
+def test_am_ende_eines_steilen_hangs_bleibt_das_haus_gross(runner):
+    """Ohne Ziel am Haus kommt die Suche hier erst hinter dem Rand des Geländes an, auf über 80 m."""
+    alt, neu = _stelle(runner, _hang(-60, -15, 60, 15), [list(HAUS[0]), list(HAUS[1])])
+    assert abs(neu["kameras"][0]["auge"][1]) <= 1.5 * abs(alt["kameras"][0]["auge"][1])
+
+
+@pytest.mark.parametrize("bild, auge", [(1.0, 1.7), (16 / 9, 4.7)])
+def test_unter_einem_vordach_steht_die_vorgabe_kamera_ueber_dem_unteren_boden(runner, bild, auge):
+    """Haus mit Untergeschoss: Die bisherige Kamera stünde 2,3 m unter dem Boden, das Bild wäre schwarz.
+    Verdeckt das Vordach von weiter hinten das Haus, steht sie darauf."""
+    alt, neu = _stelle(runner, _quader((-60, -60, -10), (60, 60, 0)) + _platte(-20, -60, 20, -10, 3),
+                       [[-6, -5, -4], [6, 5, 8]], seitenverhaeltnis=bild)
+    assert alt["kameras"][0]["auge"][2] == pytest.approx(-2.3)
+    assert neu["kameras"][0]["auge"][2] == pytest.approx(auge)
+
+
+@pytest.mark.parametrize("kante", [-26, -29, -32])
+def test_an_einer_stufe_steht_die_kamera_auf_der_bestellten_hoehe(runner, kante):
+    """Vor A1609 stand sie auf der Höhe der oberen Stufe über dem unteren Boden, 3,7 m hoch."""
+    stufe = _platte(-60, kante, 60, 60, -2) + _platte(-60, -120, 60, kante, 0)
+    _alt, neu = _stelle(runner, stufe, [[-6, -5, 0], [6, 5, 8]], seitenverhaeltnis=1.5)
+    x, y, z = neu["kameras"][0]["auge"]
+    assert 1.6 <= z - (0 if y < kante else -2) <= 1.8
+
+
+def _boden_nacheinander(monkeypatch, hoehen):
+    """Ein Boden, der bei jeder Frage woanders liegt: Die Suche kommt nie an."""
+    lagen = iter(hoehen)
+    monkeypatch.setattr(kameras, "boden_fuer_standpunkt", lambda *a, **k: {
+        "z": next(lagen), "abstand_m": 0.0, "bezug": "terrain_an_kamera"})
+
+
+def test_kommt_die_suche_am_haus_weniger_nah_heran_gilt_die_erste(runner, monkeypatch):
+    # sechs Fragen der ersten Suche (am Ende 0,5 m daneben), 21 der zweiten (je 2 m), eine zum Anfang (3 m)
+    _boden_nacheinander(monkeypatch, [-3, -5, -6, -7, -7.5, -8, *range(-10, -52, -2), -3])
+    _alt, neu = _stelle(runner, _platte(-900, -900, 900, 900, -60), [list(HAUS[0]), list(HAUS[1])])
+    assert neu["gelaende_z"] == -7.5
+
+
+def test_liegt_die_gefundene_kamera_weiter_daneben_bleibt_die_bisherige(runner, monkeypatch):
+    _boden_nacheinander(monkeypatch, [*range(-1, -136, -5), -1])
+    alt, neu = _stelle(runner, _platte(-900, -900, 900, 900, -160), [list(HAUS[0]), list(HAUS[1])])
+    assert neu is alt
+
+
 def test_springt_der_boden_hin_und_her_bleibt_die_hoehere_kamera(runner, monkeypatch):
-    lagen = iter([-2.0, 0.0] * 5)
+    lagen = iter([-2.0, 0.0] * 50)
     monkeypatch.setattr(kameras, "boden_fuer_standpunkt", lambda *a, **k: {
         "z": next(lagen), "abstand_m": 0.0, "bezug": "terrain_an_kamera"})
     _alt, neu = _stelle(runner, _platte(-60, -60, 60, 60, -2), [[-6, -5, 5], [6, 5, 8]])
@@ -479,6 +558,15 @@ def test_echt_die_genannte_zahl_eingetragen_steht_ueber_dem_boden(tmp_path):
     zahl = float(re.search(r"mindestens ([\d,]+) m", str(f.value))[1].replace(",", "."))
     kamera = _rechne(glb, tmp_path / "aus", auge=(0, -30, unterkante + zahl), blick_auf=(0, 0, 4))
     assert kamera["auge"][2] - 3 == pytest.approx(1.7, abs=0.05)
+
+
+@echt
+@pytest.mark.parametrize("prozent", [20, 40])
+def test_echt_am_hang_steht_die_kamera_auf_der_bestellten_hoehe(tmp_path, prozent):
+    n = prozent / 100
+    glb = _flaechen_glb(tmp_path / "m.glb", {"Wand": _quader(*HAUS), "gelaende": _hang(-150, -150 * n, 150, 150 * n)})
+    kamera = _rechne(glb, tmp_path / "aus", kamera="s", kamera_huellbox=[list(HAUS[0]), list(HAUS[1])])
+    assert 1.6 <= kamera["auge"][2] - kamera["gelaende_am_standpunkt_z"] <= 1.8
 
 
 @echt
