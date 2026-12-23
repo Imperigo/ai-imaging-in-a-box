@@ -4944,7 +4944,7 @@ class Flaeche(BaseHTTPRequestHandler):
         """Eine Bitte an den Assistenten → ``{antwort, vorschlag?}``. **Rechnet nie** —
         :func:`aiimaging.assistent.frage` kennt keinen Weg dorthin.
 
-        Mit ``werkzeuge`` (Stufe 5 «KI-Bedienung», 21.10.2026) → ``{antwort, schritte_offen?}``:
+        Mit ``werkzeuge`` (Stufe 5 «KI-Bedienung», 21.10.2026) → ``{antwort, schritte_offen? | stand}``:
         der Assistent ruft die Werkzeuge der Knotenansicht; ausgefuehrt werden sie in der
         Mac-App, die mit ``schritte`` weiterfragt (:func:`aiimaging.assistent.frage_mit_werkzeugen`).
 
@@ -4994,6 +4994,10 @@ class Flaeche(BaseHTTPRequestHandler):
         if ergebnis is None:
             self._fehler(satz, code)
             return
+        if wunsch.get("werkzeuge") is not None and not ergebnis.get("schritte_offen"):
+            # UNTER JEDER ANTWORT DER STAND (A1632): aus den Schritten, nie aus Frage oder Antwort. Ohne
+            # Werkzeuge fragt nur eine alte App; ihre Antwort behält die Form, die sie kennt.
+            ergebnis = {**ergebnis, "stand": assistent.stand_der_antwort(wunsch.get("schritte") or ())}
         self._sende(ergebnis)
 
     def _assistent_anwenden(self, wunsch: dict) -> None:

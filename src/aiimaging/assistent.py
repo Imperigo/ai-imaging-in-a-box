@@ -76,7 +76,7 @@ __all__ = [
     "Ollama",
     "ERLAUBTE_MODELLE", "AUSGESCHLOSSENE_MODELLE", "VORGABE_ADRESSE", "VORGABE_MODELL",
     "UMGEBUNG_ADRESSE", "UMGEBUNG_MODELL", "STANDPUNKT_FELDER", "WERKZEUGE",
-    "STAND_BEREIT", "STAND_LAEDT", "STAND_FEHLT", "STAND_AUS", "STAENDE",
+    "stand_der_antwort", "STAND_BEREIT", "STAND_LAEDT", "STAND_FEHLT", "STAND_AUS", "STAENDE",
     "RECHENZEIT_JE_VARIANTE_S", "FRIST_FRAGE_GESAMT_S",
     "SATZ_BILD_RECHNET", "SATZ_BILDMODELL_GELADEN", "SATZ_FRIST_ABGELAUFEN",
     "anwenden", "frage", "frage_mit_werkzeugen", "pruefe_werkzeugliste", "SYSTEMTEXT_KNOTEN",
@@ -2731,6 +2731,60 @@ def _pruefe_schritte(schritte, namen) -> list[dict]:
         raus.append({"werkzeug": sch["werkzeug"], "argumente": sch.get("argumente") or {},
                      "ergebnis": _kuerze(ergebnis, ERGEBNIS_HOECHSTENS), "lesung": lesung})
     return raus
+
+
+# ------------------------------------------------------- was wirklich geschah (A1632)
+
+STAND_NICHTS = "Nichts geändert"
+STAND_KARTE = "Vorschlag liegt bereit"
+STAND_ANGEWENDET = "Angewendet: "
+STAND_TEILWEISE = "ein Teil eines Schritts, dann brach er ab"
+#: Ein Ergebnis, das dieser Kern nicht kennt, ist kein Beleg für «nichts».
+STAND_UNKLAR = "Stand unklar, bitte im Graphen nachsehen"
+#: So viele angewendete Schritte nennt die Zeile, so lang darf jeder sein.
+STAND_SCHRITTE, STAND_ZEICHEN = 3, 120
+#: Die Ergebnisse der Knotenansicht (``ki-werkzeuge.ts``, ``schrittErgebnis``), nur an ihrem Anfang gelesen.
+_STAND_KARTE = re.compile(r"\s*VORSCHLAG\s+([A-Za-z]+-\d+) liegt als Karte")
+_STAND_GETAN = re.compile(r"\s*ANGEWENDET\b[^:]*:\s*(.*?)(?:\s+—\s+(?:NEUE |betroffene Kennungen).*)?\s*", re.S)
+_STAND_TEIL = re.compile(r"\s*FEHLGESCHLAGEN\b.*\bteilweise angewendet\b", re.S)
+_STAND_NICHTS = re.compile(r"\s*(?:FEHLER|FEHLGESCHLAGEN|VERWEIGERT|OHNE ÄNDERUNG|ABGELEHNT|VERWORFEN)\b")
+
+
+def stand_der_antwort(schritte) -> dict:
+    """Was aus einer Antwort wurde, für die Zeile darunter → ``{"satz", "fest", "karten"}``.
+
+    **Nur aus den Ergebnissen der Schritte.** Weder die Frage noch die Antwort kommen hier an: Zweimal
+    entschied der Wortlaut, ob der Satz des Kerns erscheint, und zweimal blieben Bitten unerkannt (A1551).
+
+    ``satz`` ist die Zeile. ``karten`` sind die Vorschläge, über die der Architekt noch entscheidet, und
+    ``fest``, was daneben schon feststeht: Damit führt die Knotenansicht die Zeile nach seinem Entscheid nach.
+    """
+    karten: list[str] = []
+    getan: list[str] = []
+    unklar = False
+    for sch in schritte:
+        ergebnis = sch["ergebnis"]
+        if sch["werkzeug"] in _NUR_LESEN or _STAND_NICHTS.match(ergebnis) and not _STAND_TEIL.match(ergebnis):
+            continue
+        if karte := _STAND_KARTE.match(ergebnis):
+            karten.append(karte.group(1))
+        elif _STAND_TEIL.match(ergebnis):
+            getan.append(STAND_TEILWEISE)
+        elif angewendet := _STAND_GETAN.fullmatch(ergebnis):
+            was = " ".join(fuer_den_architekten(angewendet.group(1)).split()) or "ein Schritt"
+            getan.append(was if len(was) <= STAND_ZEICHEN else f"{was[:STAND_ZEICHEN - 1].rstrip()}…")
+        else:
+            unklar = True
+    karten = list(dict.fromkeys(karten))
+    fest = []
+    if getan:
+        mehr = len(getan) - STAND_SCHRITTE
+        fest.append(STAND_ANGEWENDET + " · ".join(getan[:STAND_SCHRITTE])
+                    + (f" · und {mehr} weitere" if mehr > 0 else ""))
+    if unklar:
+        fest.append(STAND_UNKLAR)
+    liegt = [] if not karten else [STAND_KARTE if len(karten) == 1 else f"{len(karten)} Vorschläge liegen bereit"]
+    return {"satz": " · ".join(fest + liegt) or STAND_NICHTS, "fest": " · ".join(fest), "karten": karten}
 
 
 # ------------------------------------------------------- nach einer Abweisung (A1551)
