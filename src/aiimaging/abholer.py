@@ -7153,6 +7153,12 @@ def multipass_schluessel(einstellungen: dict, *, blender: str) -> str:
     params = {k: v for k, v in einstellungen.items()
               if k not in MULTIPASS_NICHT_IM_SCHLUESSEL}
     params["_blender"] = blender
+    # A1648 und A1654: Texturen liegen bei Z oben und bei IFC jetzt richtig, und mit Z steht ein Körper mit gespeicherter
+    # Bewegung gerade. Die Eingaben sind dieselben. Nur diese Aufträge verlieren ihren alten Eintrag;
+    # `kette.FASSUNGEN` hochzuzählen verwürfe jede Mappe, und deren Bilder haben keine Texturen.
+    if (params.get("materialien_json") or params.get("umfeld_json")
+            or str(params.get("up_axis") or "").upper().startswith("Z")):
+        params["_lage_der_texturen"] = 2
     knoten = _graph.Knoten(id="multipass", art="multipass", params=params)
     # Der Codestand kommt aus derselben Zeile wie im Zwischenspeicher der Mappe
     # (`kette.FASSUNGEN`): Wer den Multipass hochzählt, verwirft beide Speicher, nicht
