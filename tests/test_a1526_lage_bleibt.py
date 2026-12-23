@@ -141,6 +141,59 @@ def test_was_bleibt_steht_wie_im_original(tmp_path, weg, haengt_an):
     assert GEHEIM not in aus.read_text(encoding="ascii")
 
 
+#: Was sich das Schild (#{n+40} und folgende) mit seiner Wand (#{n+10} und folgende) teilt: Zeile, vorher, nachher.
+FORMEN = {
+    "die ganze Form": [(32, 48, 18)], "die Darstellung": [(48, 47, 17)], "den Körper": [(47, 46, 16)], "das Profil": [(46, 45, 15)],
+    "die Vorlage": [],
+}
+
+
+@mit_ifc
+@pytest.mark.parametrize("was", FORMEN)
+def test_die_wand_behaelt_ihre_form_und_farbe_auch_wenn_das_schild_sie_teilt(tmp_path, was):
+    zeilen = _haus().split("\n")
+    neu = []
+    for n in (100, 200, 300, 400):
+        for zeile, alt, statt in FORMEN[was]:
+            i = next(i for i, z in enumerate(zeilen) if z.startswith(f"#{n + zeile}="))
+            assert f"#{n + alt}" in zeilen[i]
+            zeilen[i] = zeilen[i].replace(f"#{n + alt}", f"#{n + statt}")
+        if was == "die Vorlage":
+            for basis in (n + 10, n + 40):
+                i = next(i for i, z in enumerate(zeilen) if z.startswith(f"#{basis + 7}="))
+                zeilen[i] = f"#{basis + 7}=IFCSHAPEREPRESENTATION(#6,'Body','MappedRepresentation',(#{basis + 9}));"
+                neu.append(f"#{basis + 9}=IFCMAPPEDITEM(#{n + 60},#{n + 62});")
+            neu += [f"#{n + 60}=IFCREPRESENTATIONMAP(#5,#{n + 61});", f"#{n + 61}=IFCSHAPEREPRESENTATION(#6,'Body','SweptSolid',(#{n + 16}));",
+                    f"#{n + 62}=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#3,$,$);"]
+        neu += [f"#{n + 70}=IFCCOLOURRGB($,0.5,0.4,0.3);", f"#{n + 71}=IFCSURFACESTYLESHADING(#{n + 70},$);",
+                f"#{n + 72}=IFCSURFACESTYLE($,.BOTH.,(#{n + 71}));", f"#{n + 73}=IFCSTYLEDITEM(#{n + 16},(#{n + 72}),$);",
+                f"#{n + 74}=IFCSTYLEDITEM(#{n + 46},(#{n + 72}),$);"]
+    ein, aus = _ein(tmp_path, "\n".join(zeilen).replace("ENDSEC;\nEND-ISO", "\n".join(neu) + "\nENDSEC;\nEND-ISO"))
+    seams.ifc_neutralisieren(ein, aus)
+    vorher, nachher, kopie = _teile(ein), _teile(aus), aus.read_text(encoding="ascii")
+    assert len(nachher) == 8 and nachher == {i: t for i, t in vorher.items() if i in nachher}
+    # Farbe der Wand bleibt; vom Schild bleibt nichts, auch sein Körper und seine Farbe nicht.
+    for n in (100, 200, 300, 400):
+        assert f"#{n + 73}=IFCSTYLEDITEM(#{n + 16},(#{n + 72})" in kopie
+        if was in ("die ganze Form", "die Darstellung", "den Körper", "die Vorlage"):
+            continue                                  # dort gehörte der eigene Körper schon im Original niemandem
+        assert not [k for k in (30, 31, 32, 46, 47, 48, 74) if f"\n#{n + k}=" in kopie]
+
+
+@mit_ifc
+def test_vom_schild_bleibt_keine_zeile_zurueck(tmp_path):
+    haus = _haus()
+    # Ein Darstellungsrahmen, den nur ein Schild benutzt, gehört zum Projekt und bleibt.
+    haus = haus.replace("#147=IFCSHAPEREPRESENTATION(#6,", "#14=IFCGEOMETRICREPRESENTATIONSUBCONTEXT("
+                        "'Body','Model',*,*,*,*,#6,$,.MODEL_VIEW.,$);\n#147=IFCSHAPEREPRESENTATION(#14,")
+    ein, aus = _ein(tmp_path, haus)
+    seams.ifc_neutralisieren(ein, aus)
+    kopie = aus.read_text(encoding="ascii")
+    assert "\n#14=IFCGEOMETRICREPRESENTATIONSUBCONTEXT(" in kopie
+    assert not [n + k for n in (100, 200, 300, 400) for k in (30, 31, 32, *range(40, 49)) if f"\n#{n + k}=" in kopie]
+    assert all(f"\n#{n + k}=" in kopie for n in (100, 200, 300, 400) for k in range(9))
+
+
 @mit_ifc
 def test_der_gemeinsame_versatz_ist_keine_abweichung(tmp_path):
     ein, aus = _ein(tmp_path, _haus(ort=(2_600_012.25, 1_200_034.5)))
@@ -161,6 +214,8 @@ FEHLER = {
     "Öffnung verschoben": ("m.by_id(105).Location = m.by_id(101)", "1 Teil", "IfcOpeningElement ×1"),
     "Wand kürzer": ("m.by_id(111).Coordinates = (4.99, 0.0)", "1 Teil", "IfcWall ×1"),
     "Wand niedriger": ("m.by_id(116).Depth = 2.4", "1 Teil", "IfcWall ×1"),
+    # Jeder Umriss trägt einen Namen, der getilgt wird; nur bei einem ändert sich auch die Form.
+    "Umriss vertauscht": ("m.by_id(215).OuterCurve = m.by_id(224)", "1 Teil", "IfcWall ×1"),
     "Form weg": ("m.by_id(104).Representation = None", "1 Teil", "IfcWall ×1"),
     "Lage weg": ("m.by_id(104).ObjectPlacement = None", "1 Teil", "IfcWall ×1"),
     "Körper aus der Darstellung": ("m.by_id(117).Items = [m.by_id(126)]", "1 Teil", "IfcWall ×1"),
