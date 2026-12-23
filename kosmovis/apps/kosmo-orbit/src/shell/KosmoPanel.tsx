@@ -33,13 +33,13 @@
  * Zeitleiste, Motor-Einstellungen) und was unten steht (Feedback, Anhang, Mikrofon, Zuruf), hat in
  * Visbox keinen Gegenstand — benannt in `kosmovis/UI_AUSNAHMEN.json`.
  */
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Hairline, KButton, KIcon, useBewegung } from '@kosmo/ui';
 import { KosmoKopfOrb } from './kosmo-fenster/KosmoKopfOrb';
 import { kosmoZustandAusStatus } from './kosmo-eck-orb/KosmoEckOrb';
 import { KosmoMarke } from './chat/KosmoMarke';
 import { useSeitenfensterBreit } from './chat/use-seitenfenster-breit';
-import { useKosmoGespraech, wuenscheGespraech } from './kosmo-gespraech';
+import { useKosmoGespraech, wuenscheGespraech, type Gespraechsbeitrag } from './kosmo-gespraech';
 import { useKosmoStatus } from '../state/kosmo-status';
 import { kosmoName } from '../state/kosmo-name';
 import { abonniere, entscheide, offeneVorschlaege, type KiVorschlag } from '../modules/vis/ki-werkzeuge';
@@ -57,6 +57,8 @@ export interface KosmoPanelProps {
   ort?: string;
   /** Wie der Wirt eine Antwort zeichnet (A1551); ohne: als blosser Text. Was der Mensch schrieb, bleibt, wie er es schrieb. */
   zeichneAntwort?: (text: string) => ReactNode;
+  /** Was aus einer Antwort wurde, als Zeile darunter (A1632): eine Tatsache, nie der Text der Antwort. */
+  statuszeile?: (beitrag: Gespraechsbeitrag) => string | null;
 }
 
 /** Die offenen Karten des Assistenten im Werkzeugsatz — neu gelesen bei «karte» und «entschieden». */
@@ -86,7 +88,7 @@ export function feldNachApp(jetzt: string, gesendet: string | null, vonApp: stri
   return null;
 }
 
-export function KosmoPanel({ sichtbar = true, onClose, ohneMotorSatz, ort = 'Heim-PC', zeichneAntwort }: KosmoPanelProps) {
+export function KosmoPanel({ sichtbar = true, onClose, ohneMotorSatz, ort = 'Heim-PC', zeichneAntwort, statuszeile }: KosmoPanelProps) {
   const g = useKosmoGespraech();
   const kiKarten = useAssistentenKarten();
   const zustand = useKosmoStatus((s) => s.zustand);
@@ -152,16 +154,25 @@ export function KosmoPanel({ sichtbar = true, onClose, ohneMotorSatz, ort = 'Hei
       </div>
       <Hairline />
       <div className="kp-verlauf" role="log" aria-live="polite" aria-relevant="additions" aria-label={`Gespräch mit ${name}`}>
-        {g.beitraege.map((b, i) => (
-          <div
-            key={i}
-            className={`k-einblenden kp-bubble ${b.von === 'mensch' ? 'kp-bubble--du' : 'kp-bubble--kosmo'}`}
-            data-testid="assistent-beitrag"
-            data-von={b.von}
-          >
-            {b.von === 'assistent' && zeichneAntwort ? zeichneAntwort(b.text) : b.text}
-          </div>
-        ))}
+        {g.beitraege.map((b, i) => {
+          const stand = b.von === 'assistent' ? (statuszeile?.(b) ?? null) : null;
+          return (
+            <Fragment key={i}>
+              <div
+                className={`k-einblenden kp-bubble ${b.von === 'mensch' ? 'kp-bubble--du' : 'kp-bubble--kosmo'}`}
+                data-testid="assistent-beitrag"
+                data-von={b.von}
+              >
+                {b.von === 'assistent' && zeichneAntwort ? zeichneAntwort(b.text) : b.text}
+              </div>
+              {stand !== null && (
+                <div className="k-einblenden kp-stand" data-testid="assistent-stand">
+                  {stand}
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
         {g.wartet && (
           <div className="kp-denkt" data-testid="kosmo-fortschritt">
             {name} antwortet …

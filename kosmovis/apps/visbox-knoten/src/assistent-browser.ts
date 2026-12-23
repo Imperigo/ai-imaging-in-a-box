@@ -23,7 +23,7 @@
  */
 import { modusAus } from '../../kosmo-orbit/src/state/kosmo-coop';
 import { useProject } from '../../kosmo-orbit/src/state/project-store';
-import { abonniere, type KiAntwort } from '../../kosmo-orbit/src/modules/vis/ki-werkzeuge';
+import { abonniere, offeneVorschlaege, type KiAntwort } from '../../kosmo-orbit/src/modules/vis/ki-werkzeuge';
 import {
   registriereGespraechWeg,
   setzeGespraechVonApp,
@@ -32,6 +32,7 @@ import {
   type Gespraechsbeitrag,
   type GespraechVonApp,
 } from '../../kosmo-orbit/src/shell/kosmo-gespraech';
+import { useKosmoStatus } from '../../kosmo-orbit/src/state/kosmo-status';
 import { graphMappe } from './graph-sichern';
 import { boteDerApp, MAPPE_GEWECHSELT, type VisboxKi } from './ki-wirt';
 import { aufDemVisboxServer, imEigenenSchema, offeneMappeName } from './mappe';
@@ -92,6 +93,61 @@ const kartenIn = (text: string): string[] =>
 
 /** Ein Zwischensatz steht im Hinweis als blosser Text: ohne die Zeichen für fett und Code. */
 const ohneAuszeichnung = (text: string): string => text.replace(/\*\*|`/g, '');
+
+// ------------------------------------------------------------------ was aus einer Antwort wurde (A1632)
+
+/** `assistent.stand_der_antwort` am Heim-PC: die Zeile unter der Antwort, und woraus sie sich nachführen lässt. */
+export interface Antwortstand {
+  satz: string;
+  /** Was unabhängig von den Karten feststeht («Angewendet: …»), sonst leer. */
+  fest: string;
+  /** Die Vorschläge dieser Antwort, über die der Architekt noch entscheidet. */
+  karten: string[];
+}
+type Antwortbeitrag = Gespraechsbeitrag & { stand?: Antwortstand };
+
+export const STAND_NICHTS = 'Nichts geändert';
+
+type Entscheid = 'angewendet' | 'abgelehnt' | 'ging nicht' | 'verworfen';
+/** Was aus den Karten dieser Seite wurde, je Kennung; was dort nicht steht, liegt noch offen. */
+const entschieden = new Map<string, Entscheid>();
+/** Was eine Karte vorschlug: Nach dem Entscheid ist sie weg. */
+const kartenSatz = new Map<string, string>();
+
+function liesStand(roh: unknown): Antwortstand | undefined {
+  const o = objekt(roh);
+  const satz = satzAus(o?.['satz']);
+  if (!o || !satz) return undefined;
+  const karten = Array.isArray(o['karten']) ? o['karten'].filter((k): k is string => typeof k === 'string') : [];
+  return { satz, fest: satzAus(o['fest']) ?? '', karten };
+}
+
+const zahlwort = (n: number, einer: string, mehrere: string): string => (n === 1 ? einer : `${n} ${mehrere}`);
+
+/**
+ * Die Zeile unter einer Antwort. Solange alle ihre Karten liegen, ist es der Satz des Heim-PC. Danach
+ * weiss nur diese Seite, was der Architekt entschied: Sie liest es am Werkzeugsatz ab, nie am Text.
+ */
+export function statuszeileVon(beitrag: Gespraechsbeitrag): string | null {
+  const stand = (beitrag as Antwortbeitrag).stand;
+  if (!stand) return null;
+  const liegt = new Set(offeneVorschlaege().map((v) => v.kennung));
+  const offen = stand.karten.filter((k) => liegt.has(k));
+  if (offen.length === stand.karten.length) return stand.satz;
+  const mit = (e: Entscheid): string[] => stand.karten.filter((k) => !liegt.has(k) && (entschieden.get(k) ?? 'verworfen') === e);
+  const teile = stand.fest ? [stand.fest] : [];
+  const angewendet = mit('angewendet');
+  if (angewendet.length > 0) teile.push(`Angewendet: ${angewendet.map((k) => kartenSatz.get(k) ?? k).join(' · ')}`);
+  if (offen.length > 0) teile.push(zahlwort(offen.length, 'Vorschlag liegt bereit', 'Vorschläge liegen bereit'));
+  if (teile.length === 0) teile.push(STAND_NICHTS);
+  const abgelehnt = mit('abgelehnt').length;
+  const gingNicht = mit('ging nicht').length;
+  const verworfen = mit('verworfen').length;
+  if (abgelehnt > 0) teile.push(zahlwort(abgelehnt, 'Vorschlag abgelehnt', 'Vorschläge abgelehnt'));
+  if (gingNicht > 0) teile.push(zahlwort(gingNicht, 'Vorschlag liess sich nicht anwenden', 'Vorschläge liessen sich nicht anwenden'));
+  if (verworfen > 0) teile.push(zahlwort(verworfen, 'Vorschlag verworfen', 'Vorschläge verworfen'));
+  return teile.join(' · ');
+}
 
 /** Wie Python die Länge zählt (`len(str)`): in Unicode-Zeichen, nicht in JavaScripts halben Zeichen. */
 export function laenge(text: string): number {
@@ -233,6 +289,7 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
     g = { ...g, ...neu };
     setzeGespraechVonApp(g);
   };
+  const offenesFeld = (): boolean => useKosmoGespraech.getState().ansicht === 'gross';
   const insFeld = (text: string): GespraechVonApp['feld'] => ({ nummer: (g.feld?.nummer ?? 0) + 1, text });
 
   /**
@@ -248,7 +305,7 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
       const karte = alle('assistent-ki-karte')[0];
       const ziele = karte
         ? [karte, karte.querySelector('[data-testid="assistent-ki-anwenden"]'), fehler ? alle('assistent-hinweis').at(-1) : null]
-        : [alle('assistent-beitrag').at(-1), g.hinweis ? alle('assistent-hinweis').at(-1) : null];
+        : [alle('assistent-beitrag').at(-1), g.wartet ? null : alle('assistent-stand').at(-1), g.hinweis ? alle('assistent-hinweis').at(-1) : null];
       for (const ziel of ziele) ziel?.scrollIntoView?.({ block: 'nearest' });
     }, 0);
   };
@@ -294,7 +351,9 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
         const text = satzAus(sicht['antwort']);
         const offen = liesSchritte(sicht['schritte_offen']);
         if (offen.length === 0) {
-          verlauf = [...verlauf, { von: 'mensch', text: nachricht }, { von: 'assistent', text: text ?? SATZ_OHNE_TEXT }];
+          const stand = liesStand(sicht['stand']);
+          const antwort: Antwortbeitrag = { von: 'assistent', text: text ?? SATZ_OHNE_TEXT, ...(stand ? { stand } : {}) };
+          verlauf = [...verlauf, { von: 'mensch', text: nachricht }, antwort];
           // DER ZWISCHENSATZ GEHT, WENN NICHTS AUS IHM WURDE (A1551): «Aus deiner Frage übernommen …» neben
           // einer Antwort ohne Karte läse sich wie getan.
           const offene = (ki()?.offene() ?? []).map((k) => k.kennung);
@@ -302,6 +361,10 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
           const weg = kartenIn(text ?? '').filter((k) => !offene.includes(k));
           const hinweis = [wurdeEtwas ? g.hinweis : null, weg.length > 0 ? satzKarteNichtOffen(weg) : null].filter(Boolean).join(' ');
           zeige({ beitraege: verlauf, wartet: false, hinweis: hinweis || null });
+          // BEI GESCHLOSSENEM FELD steht die Antwort als Blase an der Kugel: auch dort mit ihrem Stand.
+          const { antwortBlase, setzeAntwortBlase } = useKosmoStatus.getState();
+          const zeile = statuszeileVon(antwort);
+          if (antwortBlase && zeile && !offenesFeld()) setzeAntwortBlase({ ...antwortBlase, text: `${antwortBlase.text} · ${zeile}` });
           return insBild();
         }
         zeige({ hinweis: text && ohneAuszeichnung(text) });
@@ -338,7 +401,7 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
   // ------------------------------------------------------------------------------------ der Stand
   let uhr: ReturnType<typeof setTimeout> | null = null;
   let siehtNach = false;
-  const offen = (): boolean => !abgemeldet && useKosmoGespraech.getState().ansicht === 'gross';
+  const offen = (): boolean => !abgemeldet && offenesFeld();
   const siehNach = async (): Promise<void> => {
     if (siehtNach || !offen()) return;
     siehtNach = true;
@@ -368,6 +431,11 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
   const abMappe = useProject.subscribe(() => pruefeMappe());
   // «ANWENDEN», DAS NICHT GING, BLEIBT NICHT STILL (der Graph passt nicht mehr): in der App sagt es ihre Leiste.
   const abKarten = abonniere((e) => {
+    if (e.art === 'karte') kartenSatz.set(e.vorschlag.kennung, e.vorschlag.zusammenfassung);
+    if (e.art === 'entschieden') {
+      const wie = e.angewendet ? (e.ergebnis.ok ? 'angewendet' : 'ging nicht') : e.ergebnis.text.startsWith('ABGELEHNT') ? 'abgelehnt' : 'verworfen';
+      entschieden.set(e.kennung, wie);
+    }
     if (e.art === 'entschieden' && e.angewendet && !e.ergebnis.ok && e.kennung.startsWith('A-')) zeige({ hinweis: e.ergebnis.text });
   });
   void siehNach();

@@ -31,6 +31,7 @@
  * Was KosmoOrbit dort zeigt und Visbox nicht hat, steht mit Grund in `kosmovis/UI_AUSNAHMEN.json`;
  * die Probe `tests/test_kosmovis_ui_gleichheit.py` hält beides zusammen.
  */
+import { statuszeileVon } from './assistent-browser';
 import { Fragment, useLayoutEffect, type ReactNode } from 'react';
 import { KIcon } from '@kosmo/ui';
 import { WerkzeugPalette } from '../../kosmo-orbit/src/shell/werkzeug-palette/WerkzeugPalette';
@@ -431,5 +432,5 @@ const zeichneAntwort = (text: string): ReactNode => <LotText text={text} />;
 export function VisboxAssistent() {
   const offen = useKosmoGespraech((z) => z.ansicht === 'gross');
   if (!offen) return null;
-  return <KosmoPanel sichtbar station="vis" onClose={() => zeigeKosmo('zu')} ohneMotorSatz={OHNE_APP_ASSISTENT} zeichneAntwort={zeichneAntwort} />;
+  return <KosmoPanel sichtbar station="vis" onClose={() => zeigeKosmo('zu')} ohneMotorSatz={OHNE_APP_ASSISTENT} zeichneAntwort={zeichneAntwort} statuszeile={statuszeileVon} />;
 }
