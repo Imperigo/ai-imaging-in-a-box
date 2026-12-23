@@ -172,6 +172,16 @@ def test_auf_zwei_saetze_verteilt_bleibt_der_ort_auch_nicht(tmp_path, was):
 
 
 @mit_ifc
+@pytest.mark.parametrize("wert", ["IFCINTEGER(2600012)", "IFCREAL(600012.)"])
+def test_liegt_das_haus_dort_genuegt_eine_einzelne_zahl(tmp_path, wert):
+    """Für sich könnte sie eine Kennung sein. Das Original sagt aber, dass sein Haus genau dort steht."""
+    ein, aus = _ein(tmp_path, _haus(_satz(_wert("a", wert), _wert("d", "IFCREAL(0.31)")), ort=(OST, NORD)))
+    seams.ifc_neutralisieren(ein, aus)
+    text = aus.read_text(encoding="ascii")
+    assert "600012" not in text and "IFCREAL(0.31" in text
+
+
+@mit_ifc
 def test_meter_in_einer_millimeterdatei_nennen_den_ort_auch(tmp_path):
     """Manche Programme schreiben die Lage in Meter, obwohl die Datei in Millimeter steht."""
     ein, aus = _ein(tmp_path, _haus(_satz(*EIGENSCHAFTEN["laenge"]), mm=True))
