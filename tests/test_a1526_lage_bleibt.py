@@ -204,6 +204,132 @@ def test_der_gemeinsame_versatz_ist_keine_abweichung(tmp_path):
     assert len(unterschied) == 1 and max(next(iter(unterschied))) > 2_000_000
 
 
+LAND = (2_600_012.25, 1_200_034.5)
+
+
+def _nur_versatz(vorher: dict, nachher: dict) -> bool:
+    """Jeder Eckpunkt ist um denselben Betrag gewandert, und zwar weit."""
+    unterschied = {tuple(round(a[2][j + k] - b[2][j + k], 2) for k in range(3))
+                   for i, b in nachher.items() for a in [vorher[i]] for j in range(0, len(b[2]), 3)}
+    return len(unterschied) == 1 and max(next(iter(unterschied))) > 1_000_000
+
+
+@mit_ifc
+@pytest.mark.parametrize("richtung", ["$", "#16", "#17"])
+def test_die_oberste_lage_in_2d_behaelt_ihre_richtung(tmp_path, richtung):
+    """Gegenlesung R1, M1a: Beim Verschieben ging sie verloren, und das ganze Haus stand verdreht."""
+    haus = _haus(ort=LAND).replace("#4=IFCAXIS2PLACEMENT3D(#1,$,$);", (
+        f"#4=IFCAXIS2PLACEMENT2D(#15,{richtung});\n#15=IFCCARTESIANPOINT(({LAND[0]},{LAND[1]}));\n"
+        "#16=IFCDIRECTION((0.6,0.8));\n#17=IFCDIRECTION((-3.,4.));"))
+    ein, aus = _ein(tmp_path, haus)
+    assert seams.ifc_neutralisieren(ein, aus)["ursprung"]["verschoben"] is True
+    assert _nur_versatz(_teile(ein), _teile(aus))
+    assert "2600012" in ein.read_text(encoding="ascii") and "2600012" not in aus.read_text(encoding="ascii")    # auch #1 nicht, das niemand braucht
+
+
+@mit_ifc
+def test_eine_hoehe_die_in_2d_keinen_platz_hat_gibt_keine_kopie(tmp_path):
+    """Der Versatz der ersten Datei trägt auch Höhe: Eine Lage in 2D könnte nur ohne ihre Richtung folgen."""
+    ein, aus = _ein(tmp_path, _haus(ort=LAND).replace("#4=IFCAXIS2PLACEMENT3D(#1,$,$);", (
+        f"#4=IFCAXIS2PLACEMENT2D(#15,#16);\n#15=IFCCARTESIANPOINT(({LAND[0]},{LAND[1]}));\n#16=IFCDIRECTION((0.6,0.8));")))
+    versatz = tmp_path / "v.json"
+    seams.ifc_neutralisieren(ein, aus, versatz_schreiben=versatz)
+    werte = json.loads(versatz.read_text(encoding="utf-8"))
+    werte["versatz_m"][2] = 500.0
+    versatz.write_text(json.dumps(werte), encoding="utf-8")
+    aus.unlink()
+    with pytest.raises(seams.SeamError, match="anders als im Original .*Darum wurde keine Kopie geschrieben"):
+        seams.ifc_neutralisieren(ein, aus, versatz_lesen=versatz)
+    assert not aus.exists()
+
+
+@mit_ifc
+@pytest.mark.parametrize("lage", ["keine", "am Raster", "unter dem Raster"])
+def test_was_sich_nicht_mitverschieben_laesst_gibt_keine_kopie(tmp_path, lage):
+    """Gegenlesung R1, M1b: Ein Teil ohne eigene Lage blieb stehen, während das Haus wanderte."""
+    haus = _haus(ort=LAND).replace("$,$,#103,#118", "$,$,$,#118") if lage == "keine" else _haus(ort=LAND).replace(
+        "#103=IFCLOCALPLACEMENT(#10,#102);", "#103=IFCGRIDPLACEMENT(#19,$);\n#19=IFCVIRTUALGRIDINTERSECTION((#20,#21),(0.,0.));\n"
+        "#20=IFCGRIDAXIS('1',#22,.T.);\n#21=IFCGRIDAXIS('A',#23,.T.);\n#22=IFCPOLYLINE((#24,#25));\n#23=IFCPOLYLINE((#24,#26));\n"
+        "#24=IFCCARTESIANPOINT((0.,0.));\n#25=IFCCARTESIANPOINT((9.,0.));\n#26=IFCCARTESIANPOINT((0.,9.));")
+    if lage == "unter dem Raster":
+        haus = haus.replace("$,$,#103,#118", "$,$,#27,#118").replace("#24=", "#27=IFCLOCALPLACEMENT(#103,#5);\n#24=")
+    ein, aus = _ein(tmp_path, haus)
+    with pytest.raises(seams.SeamError, match=r"IfcWall ×1.*Darum wurde keine Kopie geschrieben") as f:
+        seams.ifc_neutralisieren(ein, aus)
+    assert "2600" not in str(f.value) and [p.name for p in tmp_path.iterdir()] == ["ein.ifc"]
+
+
+@mit_ifc
+@pytest.mark.parametrize("wo", ["die Lage", "die Form"])
+def test_platzierungen_im_kreis_halten_den_lauf_nicht_auf(tmp_path, wo):
+    """Eine fehlerhafte Datei: Eine Platzierung bezieht sich auf sich selbst. Auch dann endet der Lauf mit einem Satz."""
+    haus = _haus(ort=LAND).replace("#103=IFCLOCALPLACEMENT(#10,", "#103=IFCLOCALPLACEMENT(#103,")
+    if wo == "die Form":
+        haus = haus.replace("IFCCARTESIANPOINT((5.0,0.0));", f"IFCCARTESIANPOINT(({LAND[0]},0.0));")
+    ein, aus = _ein(tmp_path, haus)
+    with pytest.raises(seams.SeamError, match="Darum wurde keine Kopie geschrieben"):
+        seams.ifc_neutralisieren(ein, aus, timeout=60)
+    assert not aus.exists()
+
+
+@mit_ifc
+def test_ohne_landeskoordinaten_darf_ein_teil_ohne_lage_bleiben(tmp_path):
+    ein, aus = _ein(tmp_path, _haus().replace("$,$,#103,#118", "$,$,$,#118"))
+    seams.ifc_neutralisieren(ein, aus)
+    vorher, nachher = _teile(ein), _teile(aus)
+    assert nachher == {i: t for i, t in vorher.items() if i in nachher}
+
+
+#: Wo Landeskoordinaten stehen können, ohne mitzuwandern, und was der Satz dazu sagt.
+RESTE = {
+    "in der Form": "8 Teile tragen Landeskoordinaten in der eigenen Form oder Lage ("
+                   "IfcOpeningElement ×4, IfcWall ×4)",
+    "ein Teil weit weg": "2 Teile tragen Landeskoordinaten in der eigenen Form oder Lage (IfcOpeningElement ×1, IfcWall ×1)",
+    "im Rahmen": "Die Datei trägt Landeskoordinaten ausserhalb der Bauteile",
+}
+
+
+@mit_ifc
+@pytest.mark.parametrize("wo", RESTE)
+def test_landeskoordinaten_stehen_in_keiner_kopie(tmp_path, monkeypatch, capsys, wo):
+    """Was nicht mitwandert, verriete den Ort: keine Kopie, und der Satz nennt Klasse, Zahl und nächsten Schritt."""
+    haus = _haus(ort=LAND)
+    if wo == "in der Form":
+        for x, y in ((0.0, 0.0), (5.0, 0.0), (5.0, 0.2), (0.0, 0.2)):
+            haus = haus.replace(f"IFCCARTESIANPOINT(({x},{y}));", f"IFCCARTESIANPOINT(({x + LAND[0]},{y + LAND[1]}));")
+    elif wo == "ein Teil weit weg":                   # das Haus liegt lokal, nur eine Wand in Landeskoordinaten
+        haus = _haus().replace("#103=IFCLOCALPLACEMENT(#10,#102);", "#103=IFCLOCALPLACEMENT($,#15);\n"
+                               f"#15=IFCAXIS2PLACEMENT3D(#16,$,$);\n#16=IFCCARTESIANPOINT(({LAND[0]},{LAND[1]},0.));")
+    else:
+        haus = haus.replace("#6=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#5,$);",
+                            f"#6=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#15,$);\n#15=IFCAXIS2PLACEMENT3D(#16,$,$);\n"
+                            f"#16=IFCCARTESIANPOINT(({LAND[0]},{LAND[1]},0.));")
+    ein, aus = _ein(tmp_path, haus)
+    werkzeug = _werkzeug(monkeypatch)
+    assert werkzeug.main([str(ein), str(aus)]) == werkzeug.GESCHEITERT == 1
+    satz = capsys.readouterr().err
+    assert RESTE[wo] + ", das verriete den Ort. Darum wurde keine Kopie geschrieben. Im CAD " in satz
+    assert satz.endswith("ohne Landeskoordinaten ausgeben.\n") and "2600" not in satz
+    assert ("diese Teile weglassen oder" in satz) is (wo != "im Rahmen")
+    assert [p.name for p in tmp_path.iterdir()] == ["ein.ifc"]
+    # Die bewusste Ausnahme: Die Kopie entsteht, und die Ausgabe sagt, was sie ist.
+    assert werkzeug.main([str(ein), str(aus), "--ohne-ursprung"]) == werkzeug.OK
+    ausgabe = capsys.readouterr()
+    assert "Die Kopie ist NICHT anonym" in ausgabe.err and "Die Kopie ist NICHT anonym" in ausgabe.out and aus.exists()
+
+
+@mit_ifc
+def test_eigene_namen_an_form_und_darstellung_weisen_die_kopie_nicht_ab(tmp_path):
+    """Gegenlesung R1, M2: Getilgter Text in einer Unterzeile galt als andere Form."""
+    haus = _haus().replace("IFCSHAPEREPRESENTATION(#6,'Body'", f"IFCSHAPEREPRESENTATION(#6,'{GEHEIM}'").replace(
+        "IFCPRODUCTDEFINITIONSHAPE($,$", f"IFCPRODUCTDEFINITIONSHAPE('{GEHEIM}','{GEHEIM}'")
+    ein, aus = _ein(tmp_path, haus)
+    seams.ifc_neutralisieren(ein, aus)
+    vorher, nachher = _teile(ein), _teile(aus)
+    assert len(nachher) == 8 and nachher == {i: t for i, t in vorher.items() if i in nachher}
+    assert GEHEIM not in aus.read_text(encoding="ascii")
+
+
 # ============================================================ der eigene Vergleich vor dem Schreiben
 
 #: Was in der Kopie schiefgehen könnte, als Eingriff kurz vor dem Schreiben, und wen der Satz nennt.
@@ -216,6 +342,8 @@ FEHLER = {
     "Wand niedriger": ("m.by_id(116).Depth = 2.4", "1 Teil", "IfcWall ×1"),
     # Jeder Umriss trägt einen Namen, der getilgt wird; nur bei einem ändert sich auch die Form.
     "Umriss vertauscht": ("m.by_id(215).OuterCurve = m.by_id(224)", "1 Teil", "IfcWall ×1"),
+    # Aufzählungen bestimmen die Form mit (Gegenlesung R1, B1).
+    "Abziehen wird Vereinen": ("m.by_id(127).Items[0].Operator = 'UNION'", "1 Teil", "IfcOpeningElement ×1"),
     "Form weg": ("m.by_id(104).Representation = None", "1 Teil", "IfcWall ×1"),
     "Lage weg": ("m.by_id(104).ObjectPlacement = None", "1 Teil", "IfcWall ×1"),
     "Körper aus der Darstellung": ("m.by_id(117).Items = [m.by_id(126)]", "1 Teil", "IfcWall ×1"),
@@ -244,7 +372,10 @@ def _mit_eingriff(eingriff: str):
 @pytest.mark.parametrize("fall", FEHLER)
 def test_steht_etwas_anders_gibt_es_keine_kopie(tmp_path, fall):
     eingriff, wieviel, wer = FEHLER[fall]
-    ein, aus = _ein(tmp_path, _haus())
+    haus = _haus()
+    if fall == "Abziehen wird Vereinen":
+        haus = haus.replace("'SweptSolid',(#126));", "'CSG',(#29));\n#29=IFCBOOLEANRESULT(.DIFFERENCE.,#126,#116);")
+    ein, aus = _ein(tmp_path, haus)
     with pytest.raises(seams.SeamError) as f:
         seams.ifc_neutralisieren(ein, aus, _starte=_mit_eingriff(eingriff))
     satz = str(f.value)
@@ -259,6 +390,9 @@ def test_eine_andere_einheit_sagt_der_satz_ohne_bauteil(tmp_path):
     ein, aus = _ein(tmp_path, _haus())
     with pytest.raises(seams.SeamError, match="Einheiten oder Achsen der Kopie weichen vom Original ab"):
         seams.ifc_neutralisieren(ein, aus, _starte=_mit_eingriff("m.by_id(7).Prefix = 'MILLI'"))
+    ein.write_text(_haus().replace("$,.METRE.", ".MILLI.,.METRE."), encoding="ascii")
+    with pytest.raises(seams.SeamError, match="Einheiten oder Achsen"):
+        seams.ifc_neutralisieren(ein, aus, _starte=_mit_eingriff("m.by_id(7).Prefix = 'CENTI'"))
     assert not aus.exists()
 
 
