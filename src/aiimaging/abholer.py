@@ -1927,6 +1927,9 @@ def befund_kurz(befund: dict | None) -> tuple[str, ...]:
             f"kein Bild erzeugt: Bei 30 % Bildbreite ist das Ergebnis gemessen "
             f"schlechter als bei 17,5 %. Abhilfe ist eine naehere Kamera")
 
+    zeilen += [_satz_ohne_bild("standpunkt", str(k.get("kamera")), [k["standpunkt"].get("satz")])
+               for k in kameras if _art_ohne_bild(k) == "standpunkt"]
+
     # DER MASKENWEG — die Zeile, die seit dem 26.08.2026 hier fehlte.
     #
     # Gemeldet von der HomeStation: In allen vier Laeufen jenes Tages standen `rho_maske`,
@@ -2020,7 +2023,7 @@ def befund_kurz(befund: dict | None) -> tuple[str, ...]:
              and not (k.get("rahmung") or {}).get("abbruch")
              and not (k.get("komposition") or {}).get("abbruch")
              # Ein nicht rechenbares Bildmodell erklaert den fehlenden Lauf schon selbst.
-             and _art_ohne_bild(k) != "umgebung"]
+             and _art_ohne_bild(k) not in ("umgebung", "standpunkt")]
     if stumm:
         # OB `bestanden` HIER RICHTIG STEHT — gemessen und nicht behauptet.
         #
@@ -5309,7 +5312,24 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                 bericht["zwischenspeicher"] = {"treffer": True, "schluessel": schluessel,
                                                "gerechnet_unter": bericht.get("blender")}
             else:
-                bericht = multipass(einstellungen.pop("glb_path"), aus, **einstellungen)
+                try:
+                    bericht = multipass(einstellungen.pop("glb_path"), aus, **einstellungen)
+                except _seams.SeamError as fehler:
+                    # DER STANDPUNKT LIEGT UNTER DEM GELAENDE ODER IN EINEM BAUTEIL (A1596):
+                    # kein Bild fuer DIESE Kamera, die uebrigen des Auftrags werden gerechnet.
+                    # Jeder andere Fehler haelt den Auftrag an wie bisher.
+                    satz = _kameras_modul.satz_zum_standpunkt(fehler)
+                    if satz is None:
+                        raise
+                    urteile.append(dict(
+                        _uebersprungenes_urteil(kuerzel, {"abbruch": True, "abbruch_grund": satz}),
+                        rahmung=None, komposition=None, blickfeld=None,
+                        standpunkt={"abbruch": True, "satz": satz},
+                        modellstand=modellstand, **innen))
+                    _urteil_ablegen(aus, urteile[-1])
+                    zeiten[str(kuerzel)] = round(time.monotonic() - beginn, 1)
+                    fort.kamera_fertig(gerechnet=False)
+                    continue
                 # DER WEG DER UMGEBUNG REIST MIT (Entscheid 81, 13.10.2026): Am Weg prueft
                 # `kette._cache_maengel`, ob ein Eintrag nach dem Ein- oder Ausschalten von
                 # RealityScan noch ein Treffer ist — derselbe Vermerk wie im Kettenknoten.
@@ -7270,15 +7290,19 @@ def _nicht_gerendert_kurz(kameras) -> tuple[str, ...]:
                 anteile.setdefault(art, []).append(wert)
         if art == "umgebung":
             anteile.setdefault(art, []).append(str(eintrag["umgebung"].get("satz") or ""))
+        if art == "standpunkt":
+            # Die Zahl im Satz gilt nur fuer diese Kamera: je Kamera ein Satz, keine Gruppe.
+            art = f"standpunkt {eintrag.get('kamera')}"
+            anteile[art] = [eintrag["standpunkt"].get("satz")]
         nach_art.setdefault(art, []).append(str(eintrag.get("kamera")))
 
-    return tuple(_satz_ohne_bild(art, ", ".join(kuerzel), anteile.get(art))
+    return tuple(_satz_ohne_bild(art.split()[0], ", ".join(kuerzel), anteile.get(art))
                  for art, kuerzel in nach_art.items())
 
 
 def _art_ohne_bild(eintrag: dict) -> str | None:
-    """WARUM eine Kamera kein eigenes Bild hat: ``doppelt``, ``blickfeld``, ``rahmung``,
-    ``kamerahoehe`` — oder ``None``, wenn das Urteil keinen dieser Gruende traegt.
+    """WARUM eine Kamera kein eigenes Bild hat: ``doppelt``, ``standpunkt``, ``blickfeld``,
+    ``rahmung``, ``kamerahoehe`` — oder ``None``, wenn das Urteil keinen dieser Gruende traegt.
 
     Herausgeloest am 23.09.2026, damit der Vertragsgrund (:func:`_nicht_gerendert_kurz`)
     und der Lieferstatus je Kamera (:func:`_lieferung_der_kamera`) dieselbe Einteilung
@@ -7291,6 +7315,8 @@ def _art_ohne_bild(eintrag: dict) -> str | None:
         return "umgebung"
     if eintrag.get("doppelt_von"):
         return "doppelt"
+    if (eintrag.get("standpunkt") or {}).get("abbruch"):
+        return "standpunkt"
     if (eintrag.get("blickfeld") or {}).get("abbruch"):
         # ZUERST GEFRAGT. Eine Kamera, die an der Szene vorbeischaut, ist kein
         # Rahmungsfall — bei ihr gibt es gar nichts zu rahmen. Stuende die Frage
@@ -7314,6 +7340,8 @@ def _satz_ohne_bild(art: str, namen: str, werte=None) -> str:
     if art == "umgebung":
         satz = (werte or ["Das Bildmodell ist in dieser Render-Umgebung nicht rechenbar."])[0]
         return f"NICHT GERECHNET (Bildmodell), {namen}: {satz}"
+    if art == "standpunkt":
+        return f"NICHT GERENDERT (Standpunkt), {namen}: {(werte or [''])[0]}"
     if art == "rahmung":
         werte = werte or []
         spanne = (f"{min(werte):.1%}" if len(set(round(w, 3) for w in werte)) <= 1
@@ -7986,7 +8014,7 @@ def _lieferung_der_kamera(urteil: dict) -> dict:
     * **Zwilling** (``doppelt_von``): ``uebersprungen``, 0 von 1. Die Ansicht ist
       geliefert — als Bild der anderen Kamera —, und niemand muss etwas tun. Ein
       eigenes Bild gibt es nicht; ``bilder_ist`` zaehlt Bilder, nicht Ansichten.
-    * **Abbruch vor dem Render** (Blickfeld, Rahmung; bis zum 01.10.2026 auch die
+    * **Abbruch vor dem Render** (Standpunkt, Blickfeld, Rahmung; bis zum 01.10.2026 auch die
       Kamerahoehe, seit E67 gerechnet): ``fehlgeschlagen``, 0 von 1. Absichtlich von
       UNS, aber nicht von der Bestellung: Wer das Bild will, muss die Kamera aendern.
       Unter ``uebersprungen`` saehe das aus wie ein Zustand, in dem nichts zu tun ist.
@@ -8019,6 +8047,8 @@ def _lieferung_der_kamera(urteil: dict) -> dict:
                 "lieferstatus_grund": "", "bilder_soll": soll, "bilder_ist": soll}
     if art == "umgebung":
         grund = _satz_ohne_bild(art, str(name), [urteil["umgebung"].get("satz")])
+    elif art == "standpunkt":
+        grund = _satz_ohne_bild(art, str(name), [urteil["standpunkt"].get("satz")])
     elif art is not None:
         breite = (urteil.get("rahmung") or {}).get("wirksame_bildbreite")
         grund = _satz_ohne_bild(art, str(name),

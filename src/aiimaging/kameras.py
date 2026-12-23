@@ -696,6 +696,16 @@ def _meter(wert: float) -> str:
     return f"{wert:.1f}".replace(".", ",")
 
 
+#: So beginnt jeder Satz, mit dem der Runner einen Standpunkt ablehnt (A1596).
+SATZ_STANDPUNKT_ANFANG = "Die Kamera stünde "
+
+
+def satz_zum_standpunkt(text) -> str | None:
+    """Der Satz des Runners zum Standpunkt aus einer Fehlermeldung, oder ``None``: ein anderer Fehler."""
+    return next((z.strip() for z in str(text).splitlines()
+                 if z.strip().startswith(SATZ_STANDPUNKT_ANFANG)), None)
+
+
 def satz_unter_gelaende(auge_z: float, boden_z: float, unterkante: float | None) -> str:
     """Warum es kein Bild gibt und welche Zahl die Kamera auf den Boden stellt.
 
@@ -703,7 +713,7 @@ def satz_unter_gelaende(auge_z: float, boden_z: float, unterkante: float | None)
     eingetragene Augenhöhe; ``unterkante`` ist darum die aus ``glbbox.grundrissbox``.
     """
     tief = max(0.1, float(boden_z) - float(auge_z))
-    anfang = f"Die Kamera stünde {_meter(tief)} m unter dem Gelände. "
+    anfang = f"{SATZ_STANDPUNKT_ANFANG}{_meter(tief)} m unter dem Gelände. "
     if unterkante is None:
         return anfang + "Setze den Standpunkt auf die Geländefläche oder trage eine grössere Augenhöhe ein."
     zahl = math.ceil((float(boden_z) + AUGENHOEHE_M - float(unterkante)) * 10 - 1e-3) / 10
