@@ -182,3 +182,37 @@ def test_nicht_geprueft_sieht_nicht_aus_wie_gut(tmp_path, stoere):
     b = _lade(tmp_path, "heil", stoere=stoere)
     assert b["status"] == "ok" and b["ohne_oeffnungen"] == {} and b["oeffnungen_ungeprueft"] is True
     assert any("Öffnungen nicht geprüft" in w for w in b["warnungen"])
+
+
+#: 200 geschlossene Kästen in einer Reihe, 40 Felder zu 5 x 5 Strahlen: gross genug zum Teilen.
+NETZ = '''
+import sys, os, numpy as np
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import ifc_to_glb_runner as r
+ecken = np.array([(x, y, z) for x in (0, .5) for y in (0, .3) for z in (0, 3)], dtype=float)
+flaechen = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
+            (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+netz = np.concatenate([ecken[np.array(flaechen)] + (i, 0, 0) for i in range(200)])
+starts = np.array([(5 * o + .05 + .08 * i, -1, .2 + .5 * j) for o in range(40) for i in range(5) for j in range(5)])
+richtung = np.array((0.0, 1.0, 0.0))
+mal = []
+class Zaehlt(np.ndarray):
+    def __matmul__(self, b):
+        if self.shape == netz.shape:
+            mal.append(1)
+        return np.asarray(self) @ b
+geteilt = r._strecken(netz.view(Zaehlt), starts, richtung)
+r.GROSS_AB = 10 ** 12
+am_stueck = r._strecken(netz, starts, richtung)
+print(len(mal), geteilt == am_stueck, sum(bool(s) for s in geteilt))
+'''
+
+
+@mit_ifc
+def test_viele_bohrungen_rechnen_das_netz_nur_einmal_um(tmp_path):
+    """Gegenlesung R1 (M1): Je Öffnung das ganze Netz umrechnen kostete bei 2500 Bohrungen das Sechsfache."""
+    lauf = subprocess.run([_ifc_python(), "-c", NETZ, str(seams.IFC_RUNNER)], capture_output=True, text=True,
+                          check=True, timeout=120)
+    mal, gleich, mit_treffer = lauf.stdout.split()
+    assert mal == "1"
+    assert gleich == "True" and int(mit_treffer) > 0
