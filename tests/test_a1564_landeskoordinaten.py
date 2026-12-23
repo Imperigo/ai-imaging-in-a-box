@@ -60,6 +60,10 @@ def form3(l, b, h, d):
     elif form == "rechteck": prof, ort = c("IfcRectangleProfileDef", "AREA", None, c("IfcAxis2Placement2D", P(*plus(d, (l / 2, b / 2, 0))[:2])), l, b), (0, 0, 0)
     else: prof, ort = c("IfcArbitraryClosedProfileDef", "AREA", None, zug(z)), d
     s = c("IfcExtrudedAreaSolid", prof, A(ort), Z, float(h))
+    if form == "begrenzt":           # die Zahlen stehen im Vieleck der Begrenzung, nicht in seinem Rahmen
+        rand = c("IfcPolygonalBoundedHalfSpace", c("IfcPlane", A(plus(d, (0, 0, h / 2)))), False, A(),
+                 zug([plus(d, p) for p in ((-k, -k, 0), (l / 2, -k, 0), (l / 2, 2 * k, 0), (-k, 2 * k, 0))]))
+        return "Clipping", c("IfcBooleanClippingResult", "DIFFERENCE", s, rand)
     if form == "schnitt":
         ebene = c("IfcPlane", A(plus(d, (0, 0, h / 2))))
         rand = c("IfcPolygonalBoundedHalfSpace", ebene, False, A(d), zug([(-k, -k), (l / 2, -k), (l / 2, 2 * k), (-k, 2 * k)]))
@@ -262,3 +266,187 @@ def test_zwei_dateien_auf_verschiedener_stufe_liegen_aufeinander(tmp_path):
         paare.append([x - y for x, y in zip(*ecken, strict=True)])
         _steht_gleich(ein, aus)
     assert paare[0] == pytest.approx(paare[1], abs=0.002) and max(paare[0]) > 1_000_000
+
+
+# ============================================================ in der Form
+
+
+FORMEN = ["netz", "brep", "flaechen", "koerper", "profil", "rechteck", "schnitt", "begrenzt", "abgebildet"]
+
+
+@pytest.mark.parametrize("dreh", [False, True])
+@pytest.mark.parametrize("form", FORMEN)
+def test_landeskoordinaten_in_der_form(tmp_path, form, dreh):
+    ein, aus = _haus(tmp_path, wo="form", form=form, dreh=dreh, achse=True, gitter=True)
+    bericht = seams.ifc_neutralisieren(ein, aus)
+    assert bericht["ursprung"]["verschoben"] is True
+    _steht_gleich(ein, aus)
+    _keine_ortszahl(aus)
+
+
+@pytest.mark.parametrize("form, klasse", [("gefuehrt", "IfcFixedReferenceSweptAreaSolid"), ("rohr", "IfcSweptDiskSolid")])
+def test_eine_form_die_nicht_geht_nennt_der_satz(tmp_path, form, klasse):
+    """Ein Rohr rechnet ifcopenshell so weit draussen falsch, dann lässt sich die Kopie nicht prüfen."""
+    ein, aus = _haus(tmp_path, wo="form", form=form)
+    with pytest.raises(seams.SeamError, match=r"5 Teile .*\(IfcOpeningElement ×1, IfcWall ×4\).*Darum wurde keine Kopie geschrieben") as f:
+        seams.ifc_neutralisieren(ein, aus)
+    assert f"Nicht mitverschieben liess sich: {klasse} ×5." in str(f.value) and "2600" not in str(f.value)
+    assert [p.name for p in tmp_path.iterdir()] == ["ein.ifc"]
+
+
+BEIGABE = "r = w.Representation; r.Representations = [*r.Representations, c('IfcShapeRepresentation', r.Representations[0].ContextOfItems, %s)]"
+
+
+@pytest.mark.parametrize("beigabe", [
+    "'Box', 'BoundingBox', [c('IfcBoundingBox', P(2600012.25, 1200034.5, 0), 5., 0.3, 2.5)]",
+    "'FootPrint', 'GeometricSet', [c('IfcGeometricSet', [P(2600012.25, 1200034.5, 0), P(2600017.25, 1200034.5, 0)])]",
+])
+def test_huellboxen_und_punkte_halten_die_kopie_nicht_auf(tmp_path, beigabe):
+    """Viele Exporte legen jedem Teil eine Hüllbox bei. Sie hat keine Ecken zum Zeichnen, ihre Lage muss trotzdem stimmen."""
+    ein, aus = _haus(tmp_path, wo="form", form="netz")
+    _geaendert(ein, BEIGABE % beigabe)
+    falsch = "p = m.by_type('IfcBoundingBox')[0].Corner if m.by_type('IfcBoundingBox') else m.by_type('IfcGeometricSet')[0].Elements[1]; p.Coordinates = (p[0][0] + 0.05, *p[0][1:])"
+    with pytest.raises(seams.SeamError, match=r"IfcWall ×1\).*Darum wurde keine Kopie geschrieben"):
+        seams.ifc_neutralisieren(ein, aus, _starte=_mit_eingriff(falsch))
+    seams.ifc_neutralisieren(ein, aus)
+    _steht_gleich(ein, aus)
+    _keine_ortszahl(aus)
+
+
+def test_was_sich_nicht_nachrechnen_laesst_gibt_keine_kopie(tmp_path):
+    """Ein Körper ohne Höhe hat keine Ecken. Niemand kann prüfen, ob er richtig steht."""
+    ein, aus = _haus(tmp_path, wo="form", form="netz")
+    _geaendert(ein, BEIGABE % ("'Clearance', 'SweptSolid', [c('IfcExtrudedAreaSolid', c('IfcRectangleProfileDef', 'AREA', None, None, 1., 1.), "
+                               "c('IfcAxis2Placement3D', P(2600012.25, 1200034.5, 0)), c('IfcDirection', (0., 0., 1.)), 1e-12)]"))
+    with pytest.raises(seams.SeamError, match=r"IfcWall ×1\).*Darum wurde keine Kopie geschrieben"):
+        seams.ifc_neutralisieren(ein, aus)
+    assert not aus.exists()
+
+
+@pytest.mark.parametrize("dreh", [False, True])
+@pytest.mark.parametrize("wo", ["grundstueck", "gebaeude", "bauteil", "form"])
+def test_haus_und_gelaende_tragen_die_zahlen_an_verschiedenen_stellen(tmp_path, wo, dreh):
+    """Der häufige Fall: Das Haus steht über seine Platzierung in Landeskoordinaten, das Netz des Geländes in der Form."""
+    ein, aus = _haus(tmp_path, wo=wo, dreh=dreh)
+    _geaendert(ein, "q = c('IfcCartesianPointList3D', [[2600012.25 + x, 1200034.5 + y, z] for x, y, z in ((-60., -50., 0.), (70., -50., 1.), (70., 60., 3.), (-60., 60., 2.))]); "
+                    "r = c('IfcShapeRepresentation', w.Representation.Representations[0].ContextOfItems, 'Body', 'Tessellation', "
+                    "[c('IfcTriangulatedFaceSet', q, None, None, [(1, 2, 3), (1, 3, 4)])]); "
+                    "t = c('IfcGeographicElement', 'z' * 22, None, 'T', None, None, neu(None, 0, 0, 0), c('IfcProductDefinitionShape', None, None, [r])); "
+                    "b = f.by_type('IfcRelContainedInSpatialStructure')[0]; b.RelatedElements = [*b.RelatedElements, t]")
+    seams.ifc_neutralisieren(ein, aus)
+    _steht_gleich(ein, aus)
+    _keine_ortszahl(aus)
+
+
+def test_eine_beruehrungsflaeche_faellt_nie_still_weg(tmp_path):
+    """Sie steht in den Koordinaten eines Teils. Wandert dessen Form, fehlt sie in der Kopie, und der Bericht zählt sie."""
+    ein, aus = _haus(tmp_path, wo="form", form="netz")
+    _geaendert(ein, "w = f.by_type('IfcWall'); q = [P(2600012.25 + x, 1200034.5 + y, 0) for x, y in ((0, 0), (1, 0), (1, 1))]; "
+                    "c('IfcRelConnectsPathElements', 'y' * 22, None, None, None, c('IfcConnectionCurveGeometry', c('IfcPolyline', q)), "
+                    "w[0], w[1], [], [], 'ATEND', 'ATSTART')")
+    bericht = seams.ifc_neutralisieren(ein, aus)
+    assert any("Berührungsflächen" in w and "(1)" in w for w in bericht["warnungen"])
+    _steht_gleich(ein, aus)
+    _keine_ortszahl(aus)
+
+
+def test_landeskoordinaten_im_rahmen(tmp_path):
+    ein, aus = _haus(tmp_path, wo="rahmen")
+    bericht = seams.ifc_neutralisieren(ein, aus)
+    assert not any("NICHT" in w for w in bericht["warnungen"])
+    _steht_gleich(ein, aus)
+    _keine_ortszahl(aus)
+
+
+@pytest.mark.parametrize("mm", [False, True])
+@pytest.mark.parametrize("wo", ["grundstueck", "form"])
+def test_eigenschaften_nennen_den_ort_nicht(tmp_path, wo, mm):
+    ein, aus = _haus(tmp_path, wo=wo, mm=mm, eigenschaften=True)
+    seams.ifc_neutralisieren(ein, aus)
+    text = aus.read_text(encoding="ascii")
+    assert not re.search(r"26000\d\d|6000\d\d\.|12000[0-3]\d\d*\.(?!\),\$\);)", re.sub(r"IFCAREAMEASURE\([^)]*\)", "", text))
+    assert "IFCAREAMEASURE(1200034.)" in text and "IFCREAL(0.29" in text      # was den Ort nicht nennt, bleibt
+    assert len(re.findall("=IFCQUANTITYLENGTH", text)) == 1
+    _steht_gleich(ein, aus)
+
+
+@pytest.mark.parametrize("wo, fern", [("gebaeude", "nullpunkt"), ("form", "nullpunkt"), ("nirgends", "land")])
+def test_ein_teil_weit_weg_nennt_der_satz_mit_abstand(tmp_path, wo, fern):
+    """Das Haus liegt richtig, ein Teil steht am Nullpunkt oder umgekehrt: nie still weggelassen, nie eine falsche Kopie."""
+    ein, aus = _haus(tmp_path, wo=wo, fern=fern)
+    with pytest.raises(seams.SeamError, match=r"1 Teil .*\(IfcColumn ×1\).*Darum wurde keine Kopie geschrieben") as f:
+        seams.ifc_neutralisieren(ein, aus)
+    assert "1000 bis 10000 km" in str(f.value) and "2600" not in str(f.value) and "2863" not in str(f.value)
+    assert not aus.exists()
+
+
+@pytest.mark.parametrize("ort, richtung", [((5000000., 0., 0.), (-1., 0., 0.)),            # verkehrt herum
+                                           ((2600012.25, 1200034.5, 0.), (1., 0., 0.))])      # dieser Ort braucht keine andere Form
+def test_eine_form_an_zwei_orten_gibt_nie_eine_falsche_kopie(tmp_path, ort, richtung):
+    """Zwei Teile teilen dieselbe Form, brauchen sie aber verschieden verschoben: keine Kopie, und der Satz sagt, woran es liegt."""
+    ein, aus = _haus(tmp_path, wo="form", form="koerper")
+    _python("import sys, ifcopenshell\nfrom ifcopenshell.util.element import remove_deep2\n"
+            "f = ifcopenshell.open(sys.argv[1]); a, b = f.by_type('IfcWall')[:2]; alt = b.Representation; b.Representation = a.Representation; remove_deep2(f, alt)\n"
+            "b.ObjectPlacement.RelativePlacement = f.create_entity('IfcAxis2Placement3D', f.create_entity('IfcCartesianPoint', " + str(ort) + "), "
+            "None, f.create_entity('IfcDirection', " + str(richtung) + "))\nf.write(sys.argv[1])", ein)
+    with pytest.raises(seams.SeamError, match=r"Nicht mitverschieben liess sich: IfcExtrudedAreaSolid ×1\..*Darum wurde keine Kopie geschrieben"):
+        seams.ifc_neutralisieren(ein, aus)
+    assert not aus.exists()
+
+
+@pytest.mark.parametrize("eingriff", [
+    "p = m.by_type('IfcCartesianPointList3D')[0]; l = [list(x) for x in p.CoordList]; l[3][0] += 0.05; p.CoordList = l",
+    "p = m.by_type('IfcSite')[0].ObjectPlacement; p.RelativePlacement.RefDirection = m.create_entity('IfcDirection', (0.8, 0.6, 0.))",
+    "p = m.by_type('IfcTriangulatedFaceSet')[1]; p.CoordIndex = p.CoordIndex[:-2]",
+    "m.by_type('IfcSIUnit')[0].Prefix = 'MILLI'",
+    "m.remove(m.by_type('IfcRelVoidsElement')[0])",                    # die Öffnung schneidet die Wand nicht mehr
+])
+def test_auch_tief_verschoben_faellt_ein_fehler_auf(tmp_path, eingriff):
+    ein, aus = _haus(tmp_path, wo="form", form="netz", dreh=True)
+    with pytest.raises(seams.SeamError, match="Darum wurde keine Kopie geschrieben"):
+        seams.ifc_neutralisieren(ein, aus, _starte=_mit_eingriff(eingriff))
+    assert not aus.exists()
+
+
+@pytest.mark.parametrize("wo", ["form", "rahmen"])
+@pytest.mark.parametrize("ort, richtung", [((5., 0., 0.), None), ((0., 0., 0.), (0.6, 0.8, 0.))])
+def test_ein_falscher_darstellungsrahmen_faellt_auf(tmp_path, wo, ort, richtung):
+    """ifcopenshell rechnet den Rahmen nicht ein, andere Programme schon. Erlaubt ist nur: gleich wie vorher, oder auf null."""
+    ein, aus = _haus(tmp_path, wo=wo, form="koerper")
+    eingriff = (f"d = {richtung}; m.by_type('IfcGeometricRepresentationContext')[0].WorldCoordinateSystem = m.create_entity('IfcAxis2Placement3D', "
+                f"m.create_entity('IfcCartesianPoint', {ort}), None, d and m.create_entity('IfcDirection', d))")
+    with pytest.raises(seams.SeamError, match="Darum wurde keine Kopie geschrieben"):
+        seams.ifc_neutralisieren(ein, aus, _starte=_mit_eingriff(eingriff))
+    assert not aus.exists()
+
+
+def test_ein_rahmen_der_nicht_auf_null_steht_faellt_auf(tmp_path):
+    ein, aus = _haus(tmp_path, wo="rahmen")
+    eingriff = "m.by_type('IfcGeometricRepresentationContext')[0].WorldCoordinateSystem.Location.Coordinates = (5., 0., 0.)"
+    with pytest.raises(seams.SeamError, match="Darum wurde keine Kopie geschrieben"):
+        seams.ifc_neutralisieren(ein, aus, _starte=_mit_eingriff(eingriff))
+    assert not aus.exists()
+
+
+@pytest.mark.parametrize("was", ["m.create_entity('IfcPropertySingleValue', 'x', None, m.create_entity('IfcReal', 2600012.25), None)",
+                                 "m.create_entity('IfcDirection', (2600012.25, 1., 0.))"])
+def test_der_fertige_text_wird_auf_ortszahlen_geprueft(tmp_path, was):
+    ein, aus = _haus(tmp_path, wo="gebaeude")
+    with pytest.raises(seams.SeamError, match="Darum wurde keine Kopie geschrieben") as f:
+        seams.ifc_neutralisieren(ein, aus, _starte=_mit_eingriff(was))
+    assert "2600" not in str(f.value) and not aus.exists()
+
+
+def test_zwei_dateien_mit_einem_versatz_liegen_aufeinander(tmp_path):
+    """Die eine trägt die Zahlen in der Platzierung, die andere in der Form."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    ein, aus = _haus(tmp_path / "a", wo="gebaeude")
+    ein2, aus2 = _haus(tmp_path / "b", wo="form", form="netz")
+    versatz = tmp_path / "v.json"
+    seams.ifc_neutralisieren(ein, aus, versatz_schreiben=versatz)
+    seams.ifc_neutralisieren(ein2, aus2, versatz_lesen=versatz)
+    ecken = [json.loads(_python(LESE, d)) for d in (ein, aus, ein2, aus2)]
+    a, b, c, d = (next(t[1][:3] for t in e.values() if t[0] == "IfcWall") for e in ecken)
+    assert [x - y for x, y in zip(a, b, strict=True)] == pytest.approx([x - y for x, y in zip(c, d, strict=True)], abs=0.002)
+    _steht_gleich(ein2, aus2)

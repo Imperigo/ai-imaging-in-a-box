@@ -285,7 +285,6 @@ RESTE = {
     "in der Form": "8 Teile tragen Landeskoordinaten in der eigenen Form oder Lage ("
                    "IfcOpeningElement ×4, IfcWall ×4)",
     "ein Teil weit weg": "2 Teile tragen Landeskoordinaten in der eigenen Form oder Lage (IfcOpeningElement ×1, IfcWall ×1)",
-    "im Rahmen": "Die Datei trägt Landeskoordinaten ausserhalb der Bauteile",
 }
 
 
@@ -300,22 +299,43 @@ def test_landeskoordinaten_stehen_in_keiner_kopie(tmp_path, monkeypatch, capsys,
     elif wo == "ein Teil weit weg":                   # das Haus liegt lokal, nur eine Wand in Landeskoordinaten
         haus = _haus().replace("#103=IFCLOCALPLACEMENT(#10,#102);", "#103=IFCLOCALPLACEMENT($,#15);\n"
                                f"#15=IFCAXIS2PLACEMENT3D(#16,$,$);\n#16=IFCCARTESIANPOINT(({LAND[0]},{LAND[1]},0.));")
-    else:
-        haus = haus.replace("#6=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#5,$);",
-                            f"#6=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#15,$);\n#15=IFCAXIS2PLACEMENT3D(#16,$,$);\n"
-                            f"#16=IFCCARTESIANPOINT(({LAND[0]},{LAND[1]},0.));")
     ein, aus = _ein(tmp_path, haus)
     werkzeug = _werkzeug(monkeypatch)
     assert werkzeug.main([str(ein), str(aus)]) == werkzeug.GESCHEITERT == 1
     satz = capsys.readouterr().err
     assert RESTE[wo] + ", das verriete den Ort. Darum wurde keine Kopie geschrieben. Im CAD " in satz
     assert satz.endswith("ohne Landeskoordinaten ausgeben.\n") and "2600" not in satz
-    assert ("diese Teile weglassen oder" in satz) is (wo != "im Rahmen")
+    assert "diese Teile weglassen oder" in satz
     assert [p.name for p in tmp_path.iterdir()] == ["ein.ifc"]
     # Die bewusste Ausnahme: Die Kopie entsteht, und die Ausgabe sagt, was sie ist.
     assert werkzeug.main([str(ein), str(aus), "--ohne-ursprung"]) == werkzeug.OK
     ausgabe = capsys.readouterr()
     assert "Die Kopie ist NICHT anonym" in ausgabe.err and "Die Kopie ist NICHT anonym" in ausgabe.out and aus.exists()
+
+
+@mit_ifc
+def test_landeskoordinaten_im_rahmen_gehen_dort_weg(tmp_path, monkeypatch, capsys):
+    """Der Darstellungsrahmen steht danach auf null, und das Haus bleibt in sich gleich (A1564, vorher keine Kopie)."""
+    haus = _haus(ort=LAND).replace(
+        "#6=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#5,$);",
+        f"#6=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#15,$);\n#15=IFCAXIS2PLACEMENT3D(#16,$,$);\n"
+        f"#16=IFCCARTESIANPOINT(({LAND[0]},{LAND[1]},0.));")
+    ein, aus = _ein(tmp_path, haus)
+    bericht = seams.ifc_neutralisieren(ein, aus)
+    assert any("Darstellungsrahmen" in w and "auf null" in w for w in bericht["warnungen"])
+    assert _nur_versatz(_teile(ein), _teile(aus)) and len(_teile(aus)) == 8       # nur das Schild geht, wie sonst auch
+    assert "2600012" not in aus.read_text(encoding="ascii") and "1200034" not in aus.read_text(encoding="ascii")
+    # Die bewusste Ausnahme bleibt: ohne Verschieben steht der Rahmen noch da, und die Ausgabe sagt, was die Kopie ist.
+    werkzeug = _werkzeug(monkeypatch)
+    assert werkzeug.main([str(ein), str(tmp_path / "ohne.ifc"), "--ohne-ursprung"]) == werkzeug.OK
+    ausgabe = capsys.readouterr()
+    assert "Die Kopie ist NICHT anonym" in ausgabe.err and "Die Kopie ist NICHT anonym" in ausgabe.out
+    # Trägt nur der Rahmen die Zahlen und nicht das Haus, gilt dasselbe.
+    nur_rahmen = haus.replace(f"#1=IFCCARTESIANPOINT(({LAND[0]},{LAND[1]},0.));", "#1=IFCCARTESIANPOINT((0.,0.,0.));")
+    assert nur_rahmen != haus
+    ein.write_text(nur_rahmen, encoding="ascii")
+    assert werkzeug.main([str(ein), str(tmp_path / "ohne2.ifc"), "--ohne-ursprung"]) == werkzeug.OK
+    assert "Die Kopie ist NICHT anonym" in capsys.readouterr().err
 
 
 @mit_ifc
