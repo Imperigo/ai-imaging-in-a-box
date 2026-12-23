@@ -138,9 +138,9 @@ export function skizzeFuehrtZeile(opts: {
   const satz = [
     `${welche} führt das Bild; gerechnet wird mit ${name}.`,
     ankunft.lage === 'nein'
-      ? `Auf diesem Modell kommt die Skizze gemessen nicht an (${ankunft.beleg}) — das Bild entsteht aus Tiefenkarte und Text, und am Ergebnis steht «SKIZZE NICHT ANGEKOMMEN». Ein anderes Bildwerkzeug wählen; ein Modell, auf dem sie gemessen ankommt, gibt es noch nicht.`
+      ? `Auf diesem Modell kommt die Skizze gemessen nicht an — das Bild entsteht aus Tiefenkarte und Text, und am Ergebnis steht «SKIZZE NICHT ANGEKOMMEN». Ein anderes Bildwerkzeug wählen; ein Modell, auf dem sie gemessen ankommt, gibt es noch nicht.`
       : ankunft.lage === 'startbild'
-        ? `Die Skizze auf ihrer Unterlage ist das Startbild (eigener Start), die Tiefe der Unterlage hält die Form — dass das Bild so ankommt, ist gemessen (${ankunft.beleg}); ob die Striche zu Bauteilen werden, noch nicht. Am Ergebnis steht «SKIZZE ALS STARTBILD».`
+        ? `Die Skizze auf ihrer Unterlage ist das Startbild (eigener Start), die Tiefe der Unterlage hält die Form — dass das Bild so ankommt, ist gemessen; ob die Striche zu Bauteilen werden, noch nicht. Am Ergebnis steht «SKIZZE ALS STARTBILD».`
         : 'Ob die Skizze auf diesem Modell ankommt, ist noch nicht gemessen.',
     standpunkt,
     gewaehlt && skizzeHatBemerkung(gewaehlt) === false

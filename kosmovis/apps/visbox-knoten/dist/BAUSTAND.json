@@ -4,7 +4,7 @@
   "fester_stand": "77b01a3fb066f3290892e12da90b20c4ea9a4e6c"
  },
  "quelle": {
-  "kosmovis/HERKUNFT.json": "4914083dee53d879b3124ef2a6a285a149c6528e28ee49955862c7d39b4ed469",
+  "kosmovis/HERKUNFT.json": "9e26622a6540eb6f8530511f75d83e3a92b55986e1d2d1d6298ad98167ef21df",
   "kosmovis/apps/kosmo-orbit/package.json": "8a07c2db899a76c6e49f9470e2b82f70dd629e0359b67be7bd587c24e7e31ab8",
   "kosmovis/apps/kosmo-orbit/src/modules/design/island/inhalte/ansicht.tsx": "8071f85b7a38cd1224a19d0fc18dc343a726c4dba2d0796f88fbcf69b7160461",
   "kosmovis/apps/kosmo-orbit/src/modules/design/island/inhalte/austausch.tsx": "c9412a458f6afd6586c7a1d457fd623d93902908a41ced65a7665b388271eb96",
@@ -56,7 +56,7 @@
   "kosmovis/packages/kosmo-kernel/package.json": "2d4cee49a6d241cd86bbdd150940b749905458f953b7c9e84d5acdf8a12499d3",
   "kosmovis/packages/kosmo-kernel/src/commands/publish.ts": "27108b9332be2a88d00571661b502f310a2986f556724abb48cc8c59447642fc",
   "kosmovis/packages/kosmo-kernel/src/derive/begruenung.ts": "4557bd7866950c517af946b89a54ef3752b2d0f2be665a7422c91615d6bc4926",
-  "kosmovis/packages/kosmo-kernel/src/derive/gltf.ts": "cedc2b0be5f64cd095d9dc257110a5f911ade7e8172edd4239be48d8412c15a2",
+  "kosmovis/packages/kosmo-kernel/src/derive/gltf.ts": "dacd3c58185f5e4de6932729c465cf2a914e8b45cd815ffee9cdfdff22100b06",
   "kosmovis/packages/kosmo-kernel/src/derive/kamera.ts": "035af86661622ce04c9409164f1e80e90fac6301ecb748fe7eec78b234c372c1",
   "kosmovis/packages/kosmo-kernel/src/derive/sheet.ts": "9a08dae51d2ae9280e056efa0eb7e9baaa1912b3f4f5c70942577da0cf0d6624",
   "kosmovis/packages/kosmo-kernel/src/ifc/export.ts": "65c6ebddfae9baabdfdfe0cb11a7e0e7d2d4e3fa109fce2b65ab8df7ad3f661f",

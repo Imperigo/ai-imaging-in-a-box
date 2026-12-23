@@ -392,17 +392,17 @@ export const BILDWERKZEUG_BEAUTY_EINGANG: Readonly<
   },
   qwen: {
     status: 'gesperrt',
-    grund: 'sein einziger Bildeingang ist die Tiefenkarte, das Beauty-Render kommt nicht an',
+    grund: 'es nimmt als Bild nur die Tiefenkarte an, das Grundbild kommt nicht an',
     beleg: 'Visbox auf-20260818-09',
   },
   'qwen-image-2.1': {
     status: 'gesperrt',
-    grund: 'ob es vom Beauty-Render startet, ist ungemessen',
+    grund: 'ob es vom Grundbild ausgeht, ist noch nicht gemessen',
     beleg: 'keine Messung (ROADMAP 1632 misst nur: keine Tiefenfuehrung)',
   },
-  sdxl: { status: 'gesperrt', grund: 'ob es vom Beauty-Render startet, ist ungemessen', beleg: 'keine Messung' },
-  'flux2-klein': { status: 'gesperrt', grund: 'ob es vom Beauty-Render startet, ist ungemessen', beleg: 'keine Messung' },
-  'flux-krea': { status: 'gesperrt', grund: 'ob es vom Beauty-Render startet, ist ungemessen', beleg: 'keine Messung' },
+  sdxl: { status: 'gesperrt', grund: 'ob es vom Grundbild ausgeht, ist noch nicht gemessen', beleg: 'keine Messung' },
+  'flux2-klein': { status: 'gesperrt', grund: 'ob es vom Grundbild ausgeht, ist noch nicht gemessen', beleg: 'keine Messung' },
+  'flux-krea': { status: 'gesperrt', grund: 'ob es vom Grundbild ausgeht, ist noch nicht gemessen', beleg: 'keine Messung' },
 };
 
 /**
@@ -410,9 +410,10 @@ export const BILDWERKZEUG_BEAUTY_EINGANG: Readonly<
  * VISBOX (A0093): Stand nach A0051b. In der Visbox startet die Vorschau an der Bruecke seit A0051b selbst vom
  * Grundbild; ob das Beauty-Render dabei ankommt, ist am Heim-PC nicht gemessen. Darum gesperrt bis zur Messung —
  * dieselbe Sperre wie in KosmoOrbit (A0061), nur ohne den dort richtigen, hier veralteten Grund «ohne Bildeingang».
+ * A1631: der Satz steht auf dem Schirm, darum ohne Auftragsnummer, Datum und internen Entscheid; der Beleg steht hier.
  */
 export const VORSCHAU_ABSAGE =
-  'Keine Vorschau: gesperrt bis Messung. Seit A0051b startet die Vorschau an der Brücke vom Grundbild (immer Z-Image Turbo, weniger Schritte); ob das Beauty-Render dabei ankommt, ist am Heim-PC noch nicht gemessen (Owner-Entscheid «Immer vom Render», 31.10.2026). Jedes KI-Bild startet vom Beauty-Render derselben Kamera — «Voll» wählen. Nichts wurde bestellt.';
+  'Keine Vorschau: gesperrt bis Messung. Ob das schnelle Bild wirklich vom Grundbild ausgeht und dein Gebäude richtig übernimmt, ist noch nicht gemessen. Bitte «Voll» wählen. Nichts wurde bestellt.';
 
 /** Ist dieses Bildwerkzeug bestellbar? Nur mit belegtem Beauty-Eingang; unbekannte Werte sind es nicht. */
 export function bildwerkzeugVomRender(bw: string): boolean {
@@ -424,8 +425,8 @@ export function bildwerkzeugAbsage(bw: unknown): string | null {
   if (typeof bw !== 'string' || bw === '' || bildwerkzeugVomRender(bw)) return null;
   const e = Object.prototype.hasOwnProperty.call(BILDWERKZEUG_BEAUTY_EINGANG, bw) ? BILDWERKZEUG_BEAUTY_EINGANG[bw as VisBildwerkzeugId] : undefined;
   return (
-    `Bildwerkzeug «${bw}» ist gesperrt: ${e ? e.grund : 'unbekannt, kein belegter Beauty-Eingang'}. Jedes KI-Bild startet vom Beauty-Render derselben Kamera ` +
-    '(Owner-Entscheid «Immer vom Render», 31.10.2026); frei wird es erst mit einer Messung am Heim-PC. Nichts wurde bestellt — ohne Wahl rechnet Z-Image Turbo.'
+    `Bildwerkzeug «${bw}» ist gesperrt: ${e ? e.grund : 'unbekannt, und dass es vom Grundbild ausgeht, ist nicht belegt'}. Jedes KI-Bild muss vom Grundbild derselben Kamera ausgehen, ` +
+    'damit das Gebäude stimmt; frei wird das Werkzeug erst nach einer Messung am Heim-PC. Nichts wurde bestellt. Ohne Wahl rechnet Z-Image Turbo.'
   );
 }
 
@@ -453,7 +454,7 @@ function pruefeVomRenderParams(typ: string, params: Record<string, unknown> | un
  * `freies_bild: true` abgewiesen, BEVOR ein Patch entsteht (wie `FREIES_BILD_ABSAGE` in KosmoOrbit A0049 Runde 2).
  */
 export const FREIES_BILD_ABSAGE =
-  'Kein KI-Bild ohne Grundlage: «Freies Bild» gibt es nicht mehr (Owner-Entscheid Masstreue, 30.10.2026). Jedes KI-Bild rechnet auf einem Blender-Render mit Multipässen derselben Kamera. Nichts wurde bestellt.';
+  'Kein KI-Bild ohne Grundlage: «Freies Bild» gibt es nicht mehr, weil das Gebäude im Bild immer dem Modell entsprechen muss. Jedes KI-Bild rechnet auf einem Blender-Bild derselben Kamera samt dessen Ebenen, etwa der Tiefe. Nichts wurde bestellt.';
 
 /** Die Sperre vor dem Schema: `z.preprocess` sieht die ROHEN Argumente (ein `z.object` wirft unbekannte Felder still weg). */
 function ohneFreiesBild<T extends z.ZodType>(ziel: T) {

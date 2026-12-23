@@ -349,11 +349,11 @@ export function KuratierFlaeche({
         <span
           data-testid="vis-kuratier-bildweg-offen"
           className="vis-kuratier-statuszeile-text"
-          title={BILDWEG_OFFEN.map((o) => `Zeile ${o.zeile} — ${o.was}: ${o.warum}`).join('\n\n')}
+          title={BILDWEG_OFFEN.map((o) => `${o.was}: ${o.warum}`).join('\n\n')}
         >
           {' · '}
           {BILDWEG_OFFEN.length} Bildwünsche heute nicht bestellbar (Maske, Einsetzen, Flächensuche,
-          Ebenen, Stilvorlage) — die Bildseite nimmt sie nicht entgegen, gemessen 17.09.2026
+          Ebenen, Stilvorlage) — die Bildseite nimmt sie nicht entgegen
         </span>
       </div>
     </div>

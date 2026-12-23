@@ -163,7 +163,8 @@ describe('A0093 (e) — Kurzhilfe der Vorschau nach A0051b', () => {
     expect(kurzhilfe).not.toContain('ohne das Grundbild als Bildeingang');
     expect(kurzhilfe).not.toContain('ohne das Beauty-Render als Bildeingang');
     expect(kurzhilfe).toContain('gesperrt bis Messung');
-    expect(kurzhilfe).toContain('A0051b');
+    // Umgestellt (A1631): bis dahin stand «A0051b» im Satz; auf dem Schirm steht keine Auftragsnummer mehr.
+    expect(kurzhilfe).not.toMatch(/\bA\d{4}/);
     expect(kurzhilfe).toContain('vom Grundbild');
     expect(kurzhilfe).toContain('nicht gemessen');
     expect(kurzhilfe).toContain('«Voll» wählen');

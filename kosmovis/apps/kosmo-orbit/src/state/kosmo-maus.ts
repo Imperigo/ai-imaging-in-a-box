@@ -481,10 +481,10 @@ export function sperrGrund(el: Element, nurKennung = false): string | null {
     return 'Bestätigungen (z.B. Projekt löschen) gibt nur der Architekt. «Abbrechen» ist erlaubt.';
   }
   const kennung = `${el.closest('[data-testid]')?.getAttribute('data-testid') ?? ''} ${el.getAttribute('aria-label') ?? ''} ${nurKennung ? '' : beschriftung(el)}`;
-  if (MUSTER_VEROEFFENTLICHEN.test(kennung)) return 'Veröffentlichen bleibt beim Architekten (E158).';
+  if (MUSTER_VEROEFFENTLICHEN.test(kennung)) return 'Veröffentlichen bleibt beim Architekten.';
   if (MUSTER_ZURUECK.test(kennung)) return 'Rückgängig und Wiederholen bleiben beim Architekten.';
   if (/löschen|loeschen/i.test(el.getAttribute('aria-label') ?? '') && el.closest('.app-projekt-liste, [data-testid*="projekt"]')) {
-    return 'Projekte löschen bleibt beim Architekten (E158).';
+    return 'Projekte löschen bleibt beim Architekten.';
   }
   for (const pruefer of weitereSperrzonen) {
     const grund = pruefer(el);
@@ -847,7 +847,7 @@ function pruefeHerkunft(urheber: Urheber, herkunft: Herkunft): string | null {
   if (urheber === 'kosmo') return null;
   return herkunft === 'lokal'
     ? null
-    : 'Mitschauen und Bedienen gibt es nur auf diesem Rechner, nicht über den Weg aus dem Internet (Owner-Entscheid E157).';
+    : 'Mitschauen und Bedienen gibt es nur auf diesem Rechner, nicht über den Weg aus dem Internet.';
 }
 
 function naechsterTakt(): Promise<void> {
