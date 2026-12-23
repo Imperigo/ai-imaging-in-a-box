@@ -268,11 +268,87 @@ def test_auch_ein_behaupteter_zustand_und_ein_ruf_nach_anwenden_fallen_weg(satz)
 
 @pytest.mark.parametrize("satz", [
     "Das geht nicht: Der Graph hat keinen freien Eingang.", "Welchen neuen Knoten meinst du?",
+    "Neben welchen Knoten soll ich ihn setzen?",
     "Dazu fehlt mir die Angabe, wohin er soll.",
 ])
 def test_ein_ehrlicher_grund_des_modells_bleibt_neben_dem_satz_des_kerns(satz):
     antwort = _Seite(_immer(None), _Drehbuch({"content": satz})).frage()
-    assert antwort.startswith(satz) and (satz.endswith("?") or NICHTS_GETAN in antwort), antwort
+    assert antwort.startswith(satz) and NICHTS_GETAN in antwort, antwort
+
+
+# ---- Runde 2: Bitten ohne Tatwort. Nicht der Wortlaut entscheidet, sondern ob eine Karte da ist.
+
+BITTEN = [
+    # die zwanzig aus dem Gegenlesen
+    "Abendstimmung bitte.", "Kamera tiefer, auf Augenhöhe.", "Mehr Licht von links.", "Noch ein Render-Knoten daneben.",
+    "Die Kamera bitte an den Render-Knoten.", "Weg mit dem Render-Knoten.", "Weg mit dem Kamera-Knoten.",
+    "Bitte Augenhöhe 1.6 m.", "Statt Morgen lieber Abend.", "Den Render bitte in 4K.",
+    "Das Gleiche nochmals, aber von Süden.", "Ein Vorschau-Knoten, bitte.", "Kamera auf die Strasse.",
+    "Die Fassade aus Holz statt Putz.", "Zwei Varianten davon.", "Ja, gerne.", "Ja bitte.", "Setz einen Render-Knoten.",
+    "Lösch die Kamera.", "Mach es heller.",
+    # zwanzig eigene ohne Tatwort, auch als Frage, in Mundart und an einer Lesebitte hängend
+    "Nebel.", "Etwas wärmer", "Alles eine Spur dunkler, danke.", "Winter statt Sommer!", "Die beiden Knoten zusammen.",
+    "Kamera 2 nach oben links", "Ohne Bäume, bitte.", "Hochformat.", "Beton, sichtbar, rau.", "Und noch einer.",
+    "Kann die Kamera tiefer?", "Geht das auch bei Nacht?", "Wie wäre es mit Schnee?", "Darf es etwas heller sein?",
+    "Chönd mer d Kamera tüüfer ha?", "Lies den Graph und dann weg mit der Kamera.",
+    "Was steht hier? Die Kamera tiefer.", "Zeig die Fassade von Süden.", "Lower camera, please.", "Nein, die andere.",
+    "Wie machst du das heller?", "Hast du Zeit für einen Render?", "Was meinst du, Kamera tiefer?",
+]
+#: Was sich keinem Muster fügt: Kein Wort daraus steht in einer Liste des Kerns.
+SCHLEICHEND = "Schau rechts, da hängt er am Modell."
+
+
+@pytest.mark.parametrize("satz", [
+    "Die Kamera steht jetzt auf Augenhöhe.", "Der Kamera-Knoten ist weg.", SCHLEICHEND,
+    "Klicke auf «Anwenden», um die Abendstimmung zu übernehmen.", "Er sitzt, was noch?",
+])
+@pytest.mark.parametrize("bitte", BITTEN)
+def test_auf_eine_bitte_ohne_tatwort_steht_der_satz_des_kerns_immer_da(bitte, satz):
+    seite = _Seite(_immer(None), _Drehbuch({"content": satz}))
+    antwort = seite.frage(bitte)
+    assert not seite.karten and (NICHTS_GETAN in antwort or KEIN_AUFTRAG in antwort), antwort
+    assert "«Anwenden»" not in antwort and "jetzt auf Augenhöhe" not in antwort
+
+
+LESEFRAGEN = [
+    "Was steht im Graph?", "Wie viele Knoten hat der Graph?", "Welche Stimmung ist eingestellt?", "Wo steht die Kamera?",
+    "Ist der Render schon gerechnet?", "Warum ist der Render leer?", "Hat der Graph eine Kamera?", "Wozu dient die Stimmung?",
+    "Wer rechnet das Bild?", "Wann ist ein Render fertig?", "Hast du alle Knoten gelesen?", "Siehst du die Kamera?",
+    "Erkläre mir, was der Render-Knoten macht.", "Beschreibe den Graph.", "Vergleiche die beiden Knoten.", "Lies.",
+    "Kannst du mir erklären, wie die Güte wirkt?", "Zähl die Knoten.", "Sag mir, welche Kamera gilt.",
+    "Gibt es einen Stimmungs-Knoten?", "Was kannst du?", "Hallo", "Und jetzt?",
+]
+
+
+@pytest.mark.parametrize("frage", LESEFRAGEN)
+def test_auf_eine_lesefrage_stoert_der_satz_nicht_ausser_die_antwort_klingt_nach_einer_tat(frage):
+    wahr = "Der Graph hat zwei Knoten, das Modell und den Render."
+    assert _Seite(_immer(None), _Drehbuch({"content": wahr})).frage(frage) == wahr
+    for getan in ("Die Kamera steht jetzt auf Augenhöhe.", "Drücke «Anwenden», dann gilt es.", "Ich habe sie verschoben.",
+                  "Hat geklappt.", "Ohne Umwege angelegt.", "Render-Knoten: ✔", "Der Auftrag ist raus.", "Node added"):
+        antwort = _Seite(_immer(None), _Drehbuch({"content": getan})).frage(frage)
+        assert NICHTS_GETAN in antwort, antwort
+
+
+def test_ein_blosses_gut_auf_eine_zustimmung_bleibt_alles_andere_nicht():
+    antwort = _Seite(_immer(None), _Drehbuch({"content": SCHLEICHEND})).frage("Ja, mach das.")
+    assert antwort == f"{SCHLEICHEND} {assistent.SATZ_NICHTS_GETAN}"
+
+
+def test_nach_drei_abweisungen_im_kern_steht_ein_grund_und_kein_widerspruch():
+    """Vorher: «Dazu fand ich kein passendes Werkzeug … Grund: Den gemeinten Knoten fand ich im Graph nicht.»"""
+    m = _Drehbuch(_ruf("vis_nodeEntfernen", graphId="g1", nodeId="n9"))
+    antwort = _Seite(_immer(None), m).frage("Lösch die Kamera.")
+    assert len(m.gesehen) == assistent.RUNDEN_HOECHSTENS == 3
+    assert "Werkzeug" not in antwort and NICHTS_GETAN in antwort
+    assert antwort.startswith("Das ging nicht:") and "Den gemeinten Knoten fand ich im Graph nicht." in antwort
+
+
+def test_im_kern_hoechstens_drei_versuche_und_einer_nach_der_knotenansicht():
+    falsch = _ruf("vis_nodeEntfernen", graphId="g1", nodeId="n9")
+    m = _Drehbuch(falsch, falsch, _setze(), _setze())
+    antwort = _Seite(_immer("FEHLER: Der Platz ist schon besetzt."), m).frage()
+    assert len(m.gesehen) == 4 and "Der Platz ist schon besetzt." in antwort
 
 
 @pytest.mark.parametrize("satz", ["Ich habe den Knoten gelöscht.", "Erledigt.", "Der Knoten wurde **verschoben**.",
@@ -287,10 +363,9 @@ def test_auch_auf_eine_wissensfrage_und_eine_zustimmung_meldet_lot_nichts_als_ge
     ("Was steht im Graph?", "Der Graph hat zwei Knoten: ein Modell und einen Render."),
     ("Ist der Render mit dem Modell verbunden?", "Nein, der Render-Knoten ist noch nicht verbunden."),
     ("Womit ist der Render verbunden?", "Der Render-Knoten hängt an der Kamera."),
-    (BITTE, "Neben welchen Knoten soll ich ihn setzen?"),
     ("Wie setze ich einen Knoten?", "Über die Palette (z. B. Render) kannst du ihn setzen."),
 ])
-def test_wahre_saetze_und_rueckfragen_bleiben_stehen(nachricht, satz):
+def test_wahre_saetze_bleiben_auf_eine_wissensfrage_allein_stehen(nachricht, satz):
     assert _Seite(_immer(None), _Drehbuch({"content": satz})).frage(nachricht) == satz
 
 
@@ -430,6 +505,20 @@ def test_browser_eine_abgelehnte_karte_gilt_nicht_mehr_als_offen(browser, server
         assert "A-2" in k.beitraege()[-1][1], k.beitraege()
         assert k.text("assistent-hinweis") == "Die Karte A-2 ist nicht mehr offen."
         assert k.graph() == vorher
+
+
+@pytest.mark.parametrize("bitte, satz", [
+    ("Kamera tiefer, auf Augenhöhe.", "Die Kamera steht jetzt auf Augenhöhe."),
+    ("Abendstimmung bitte.", "Klicke auf «Anwenden», um die Abendstimmung zu übernehmen."),
+])
+def test_browser_eine_bitte_ohne_tatwort_bleibt_nicht_unwidersprochen(
+        browser, server_modul, tmp_path, bitte, satz):  # noqa: F811
+    with _Ollama(lambda _: {"content": satz}) as o, _Knoten(browser, server_modul, tmp_path, o.adresse) as k:
+        vorher = k.graph()
+        k.frage(bitte)
+        k.tab.warte_auf(_ZWEI)
+        assert k.beitraege()[-1][1] == assistent.SATZ_NICHTS_GETAN
+        assert not k.tab.werte(_da("assistent-ki-karte")) and k.graph() == vorher
 
 
 MARKDOWN = "Im Graph:\n\n- **Modell** links\n- Render rechts\n\nMehr steht nicht da."

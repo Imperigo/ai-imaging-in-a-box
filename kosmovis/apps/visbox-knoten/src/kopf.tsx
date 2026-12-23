@@ -315,20 +315,21 @@ export function VisboxClaude() {
 
 // ------------------------------------------------------------------ die Antwort von Lot, lesbar (A1551)
 
-/** Fett, kursiv und Code in einer Zeile. Ein Zeichen ohne Gegenstück bleibt stehen, wie es ist. */
+/** Fett, kursiv, beides und Code in einem Absatz; Fett darf über einen Zeilenumbruch gehen. Ohne Gegenstück bleibt ein Zeichen stehen. */
 const AUSZEICHNUNG =
-  /`([^`\n]+)`|\*\*(?=\S)([^*\n]*[^*\s])\*\*|(?<!\w)__(?=\S)([^_\n]*[^_\s])__(?!\w)|(?<![\w*])\*(?=[^\s*])([^*\n]*[^*\s])\*(?![\w*])|(?<!\w)_(?=[^\s_])([^_\n]*[^_\s])_(?!\w)/g;
+  /`([^`\n]+)`|\*\*\*(?=[^\s*])([^*]*[^*\s])\*\*\*|\*\*(?=[^\s*])([^*]*[^*\s])\*\*|(?<!\w)__(?=[^\s_])([^_]*[^_\s])__(?!\w)|(?<![\w*])\*(?=[^\s*])([^*]*[^*\s])\*(?![\w*])|(?<!\w)_(?=[^\s_])([^_]*[^_\s])_(?!\w)/g;
 
 function zeile(text: string): ReactNode[] {
   const raus: ReactNode[] = [];
   let ab = 0;
   for (const m of text.matchAll(AUSZEICHNUNG)) {
     if (m.index > ab) raus.push(text.slice(ab, m.index));
-    const fett = m[2] ?? m[3];
+    const fett = m[3] ?? m[4];
     raus.push(
       m[1] !== undefined ? <code key={m.index}>{m[1]}</code>
+      : m[2] !== undefined ? <strong key={m.index}><em>{m[2]}</em></strong>
       : fett !== undefined ? <strong key={m.index}>{fett}</strong>
-      : <em key={m.index}>{m[4] ?? m[5]}</em>,
+      : <em key={m.index}>{m[5] ?? m[6]}</em>,
     );
     ab = m.index + m[0].length;
   }
@@ -350,24 +351,26 @@ function liste(zeilen: readonly string[], ab: number, tiefe = 0): [ReactNode, nu
   while (i < zeilen.length) {
     const m = PUNKT.exec(zeilen[i]!);
     if (!m || m[1]!.length < einzug || (m[2] !== undefined) !== gezaehlt) break;
-    const inhalt: ReactNode[] = zeile(m[3]!);
+    let text = m[3]!;
+    const unter: ReactNode[] = [];
     const nr = i;
     i += 1;
     while (i < zeilen.length) {
       const innen = PUNKT.exec(zeilen[i]!);
       // Höchstens vier Stufen tief: Danach stehen die Punkte nebeneinander.
       if (innen && innen[1]!.length > einzug && tiefe < 3) {
-        const [unter, weiter] = liste(zeilen, i, tiefe + 1);
-        inhalt.push(<Fragment key={`l${i}`}>{unter}</Fragment>);
+        const [innere, weiter] = liste(zeilen, i, tiefe + 1);
+        unter.push(<Fragment key={`l${i}`}>{innere}</Fragment>);
         i = weiter;
       } else if (!innen && /^\s+\S/.test(zeilen[i]!)) {
-        inhalt.push(<Fragment key={`z${i}`}>{'\n'}{zeile(zeilen[i]!.trim())}</Fragment>);
+        if (unter.length > 0) unter.push(<Fragment key={`z${i}`}>{'\n'}{zeile(zeilen[i]!.trim())}</Fragment>);
+        else text += `\n${zeilen[i]!.trim()}`;
         i += 1;
       } else if (zeilen[i]!.trim() === '' && PUNKT.test(zeilen[i + 1] ?? '')) {
         i += 1; // eine Leerzeile zwischen zwei Punkten trennt die Liste nicht
       } else break;
     }
-    punkte.push(<li key={nr} {...(gezaehlt ? { value: Number(m[2]) } : {})}>{inhalt}</li>);
+    punkte.push(<li key={nr} {...(gezaehlt ? { value: Number(m[2]) } : {})}>{zeile(text)}{unter}</li>);
   }
   return [gezaehlt ? <ol key={ab}>{punkte}</ol> : <ul key={ab}>{punkte}</ul>, i];
 }
@@ -385,7 +388,7 @@ export function LotText({ text }: { text: string }) {
   const raus: ReactNode[] = [];
   let absatz: string[] = [];
   const schliesse = (): void => {
-    if (absatz.length > 0) raus.push(<p key={`p${raus.length}`}>{absatz.flatMap((z, i) => (i > 0 ? ['\n', <Fragment key={i}>{zeile(z)}</Fragment>] : [<Fragment key={i}>{zeile(z)}</Fragment>]))}</p>);
+    if (absatz.length > 0) raus.push(<p key={`p${raus.length}`}>{zeile(absatz.join('\n'))}</p>);
     absatz = [];
   };
   for (let i = 0; i < zeilen.length; ) {
@@ -402,7 +405,7 @@ export function LotText({ text }: { text: string }) {
       i += 1;
     } else if (titel) {
       schliesse();
-      raus.push(<p key={`t${i}`}><strong>{titel[1]!.trimEnd().replace(/\s#+$/, '').replace(/\*\*/g, '')}</strong></p>);
+      raus.push(<p key={`t${i}`}><strong>{titel[1]!.trimEnd().replace(/\s#+$/, '').replace(/\*\*\*?/g, '')}</strong></p>);
       i += 1;
     } else if (PUNKT.test(z)) {
       schliesse();
