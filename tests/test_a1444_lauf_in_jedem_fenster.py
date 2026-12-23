@@ -380,16 +380,20 @@ def test_im_hintergrund_fragt_es_nicht_und_vorn_sofort(browser, server_modul, we
 
 
 def test_nach_dem_lauf_ruht_das_fenster_wieder(browser, server_modul, werk, tmp_path):
+    """Gewartet wird auf das, was geschieht, nicht auf eine feste Zeit (A1533): Die Seite hält ihre Uhr an und lädt danach die
+    Mappe ein letztes Mal. Erst wenn das da ist, ruht sie; auf einem beschäftigten Rechner kam es später und zählte mit."""
     werk()
     with _zwei(browser, server_modul, r._mappe(tmp_path)) as (adresse, a, b):
+        b.werte("window.geladen = 0; { const alt = zeigeStand; zeigeStand = (d) => { alt(d); geladen += 1; }; }")
         r._starte(a, 1)
         r._bis_zum_ende(a, adresse)
-        b.warte_auf("!document.getElementById('lauf').hidden && !laufUhr", frist=10)
+        b.warte_auf("geladen > 0 && !document.getElementById('lauf').hidden && !laufUhr", frist=30)
+        b.werte("geladen = 0")
         _mitschrift(b)
-        b.werte("window.geladen = 0; { const alt = zeigeStand; zeigeStand = (d) => { geladen += 1; alt(d); }; }")
-        time.sleep(8.0)
+        b.warte_auf("gefragt.length >= 3", frist=30)
         zeiten = b.werte("gefragt")
-        assert len(zeiten) in (2, 3) and b.werte("geladen") == 0, zeiten
+        abstaende = [y - x for x, y in zip(zeiten, zeiten[1:])]
+        assert min(abstaende) >= 2999 and b.werte("geladen") == 0, (abstaende, b.werte("geladen"))
 
 
 def test_ein_kurzer_ausfall_beendet_das_nachfragen_nicht(browser, server_modul, werk, tmp_path):
