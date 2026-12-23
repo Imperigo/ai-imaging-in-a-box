@@ -1047,13 +1047,81 @@ def hole_blender(lauf: Lauf) -> None:
         regel._entferne(roh)
 
 
+@contextlib.contextmanager
+def _ifc_sperre(ordner: Path):
+    """Nur ein Lauf zugleich richtet die IFC-Umgebung ein (A1518). ``False``, wenn dieses Laufwerk nicht sperren kann.
+
+    Gesperrt ist der Ordner der Bausteine selbst. Die Sperre hängt am offenen Ordner und nicht an einer Prozessnummer:
+    Sie endet mit dem Prozess, auch nach KILL oder Stromausfall, und eine neu vergebene Nummer täuscht sie nicht."""
+    fd = os.open(ordner, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        frei = True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Fehler("ein anderer Lauf von Visbox richtet die IFC-Umgebung gerade ein", "Nächster Schritt: warten, bis "
+                         "er fertig ist, und «visbox --nur-bausteine» erneut starten.") from None
+        except OSError:            # etwa ein Netzlaufwerk; dann räumt auch kein anderer Lauf
+            frei = False
+        yield frei
+    finally:
+        os.close(fd)
+
+
+def _ifc_rest_weg(roh: Path, eben: bool = False) -> bool:
+    """Den halben Bau der IFC-Umgebung in ``roh`` entfernen; ``False``, wenn dort etwas liegen bleibt (A1518).
+
+    Entfernt wird nur, was Visbox mit ihrem Kennzeichen angelegt hat und worin nichts Fremdes liegt. Leer ist der Ordner
+    nur, wenn der Lauf vor dem Kennzeichen endete. ``eben``: Dieser Lauf hat ihn selbst angelegt, da ist nichts zu prüfen."""
+    from aiimaging import gewichte_abruf as regel
+    venv, datei, marke = roh / "ifc-venv", roh / RHINO_MARKE, ""
+    try:
+        namen = set(os.listdir(roh))
+        if namen and not eben:
+            fd = os.open(datei, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with open(fd, "rb") as f:
+                marke = f.read(64).decode("ascii")
+            if namen - {RHINO_MARKE, venv.name} or not re.fullmatch(r"[0-9a-f]{32}", marke) and namen != {RHINO_MARKE}:
+                return False
+            if venv.name in namen and (venv.is_symlink() or not RHINO_EIGENES.issuperset(os.listdir(venv))):
+                return False
+        _bau_anhalten(marke)       # die Einrichtung von pip überlebt den Lauf, der sie gestartet hat
+        if venv.name in namen:
+            regel._entferne(venv)
+        if not os.path.lexists(venv):
+            _weg(datei)            # DAS KENNZEICHEN ZULETZT: sonst erkennt der nächste Lauf den Rest nicht mehr
+        os.rmdir(roh)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def ifc_aufraeumen(ordner: Path) -> str:
+    """Halbe Bauten der IFC-Umgebung nach einem harten Ende entfernen (A1518); ein Satz, wenn etwas liegen bleibt.
+
+    A1406 baut sie in «.entpackt-…» im Ordner der Bausteine. Richtet gerade ein anderer Lauf ein, geschieht nichts."""
+    bleibt = []
+    try:
+        with _gesperrt(), _ifc_sperre(ordner) as frei:
+            for p in sorted(ordner.iterdir()) if frei else ():
+                if re.fullmatch(r"\.entpackt-[a-z0-9_]{8}", p.name) and _betretbar(ordner, p) and p.is_dir():   # wie mkdtemp
+                    if not _ifc_rest_weg(p):
+                        bleibt.append(f"«{p.name}»")
+    except (OSError, Fehler):
+        return ""
+    if not bleibt:
+        return ""
+    return (f"Im Ordner der Bausteine liegt {' und '.join(bleibt)}, vielleicht der Rest eines früheren Abbruchs. Nachweislich "
+            f"von Visbox stammt das nicht; gelöscht wird dort nichts. Der Ordner ist {ordner}.")
+
+
 def hole_ifc(lauf: Lauf) -> None:
     """Die IFC-Umgebung ``ifc-venv``. Hierher führt nur, was ``da`` als unbrauchbar kennt; sie entsteht darum immer
     neu (A1406), denn pip hielte ein Paket mit gelöschten Dateien für eingerichtet. Sie entsteht nebenan und kommt
     erst an ihren Ort, wenn sie lädt; die bisherige bleibt unter anderem Namen liegen."""
     venv = lauf.ordner / "ifc-venv"
     v = lauf.b("ifc").fassung.split()[-1]
-    with tempfile.TemporaryDirectory(prefix="visbox-ifc-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="visbox-ifc-") as tmp, contextlib.ExitStack() as halt:
         anf = Path(tmp) / "anforderungen-ifc.txt"
         anf.write_text(lauf.ifc_anforderungen, encoding="utf-8")
         if not lauf.ifc_anforderungen.strip():
@@ -1062,22 +1130,27 @@ def hole_ifc(lauf: Lauf) -> None:
                 or "--find-links" in lauf.ifc_anforderungen or "://" in lauf.ifc_anforderungen:
             raise Fehler("die Anforderungsliste der IFC-Umgebung nennt eine Adresse")
         lauf.ordner.mkdir(parents=True, exist_ok=True)
+        sperre = halt.enter_context(_ifc_sperre(lauf.ordner))
+        if sperre and da(lauf, "ifc"):   # ein anderer Lauf war eben fertig
+            return
         roh = Path(tempfile.mkdtemp(prefix=".entpackt-", dir=lauf.ordner))
         neu = roh / "ifc-venv"
         py = neu / "bin" / "python"
         try:
+            _kennzeichnen(roh, secrets.token_hex(16))
+            eingabe = halt.enter_context(open(roh / RHINO_MARKE, "rb"))   # daran erkennt ``_bau_anhalten``, was dieser Lauf startet
             r = lauf.ausfuehren([lauf.python, "-I", "-m", "venv", str(neu)], capture_output=True,
-                                text=True, env=_sauber_env(), timeout=600)
+                                text=True, env=_sauber_env(), timeout=600, stdin=eingabe)
             if r.returncode == 0:
                 r = lauf.ausfuehren([str(py), "-I", "-m", "pip", "--version"], capture_output=True, text=True,
-                                    env=pip_umgebung(), timeout=120)
+                                    env=pip_umgebung(), timeout=120, stdin=eingabe)
             if r.returncode != 0:
                 rest = " ".join((r.stderr or "").strip().splitlines()[-2:])
                 raise Fehler(f"die Umgebung ifc-venv liess sich nicht anlegen (Paket python3-venv fehlt?): {rest}")
             r = lauf.ausfuehren([str(py), "-I", "-m", "pip", "install", "--isolated", "--no-input",
                                  "--disable-pip-version-check", "--require-hashes", "--only-binary=:all:",
                                  "--index-url", PIP_INDEX, "-r", str(anf)],
-                                capture_output=True, text=True, env=pip_umgebung(), timeout=3600)
+                                capture_output=True, text=True, env=pip_umgebung(), timeout=3600, stdin=eingabe)
             if r.returncode != 0:
                 rest = " ".join((r.stderr or r.stdout or "").strip().splitlines()[-3:])
                 raise Fehler(f"pip hat die IFC-Umgebung nicht installiert (Prüfsumme, Netz oder zu wenig Platz): {rest}")
@@ -1101,7 +1174,7 @@ def hole_ifc(lauf: Lauf) -> None:
                       f"«{alt.name}» und wird nicht mehr gebraucht.", flush=True)
         finally:
             with _gesperrt():
-                shutil.rmtree(roh, ignore_errors=True)     # nur, was dieser Lauf eben angelegt hat
+                _ifc_rest_weg(roh, eben=True)     # nur, was dieser Lauf eben angelegt hat
 
 
 def hole_himmel(lauf: Lauf) -> None:
@@ -1761,8 +1834,9 @@ def holen(lauf: Lauf, *, fragen: bool = False) -> int:
     d = lauf.ordner
     while not d.exists():
         d = d.parent
-    if satz := rhino_aufraeumen(lauf.ordner):
-        print(satz, flush=True)
+    for aufraeumen in (rhino_aufraeumen, ifc_aufraeumen):
+        if satz := aufraeumen(lauf.ordner):
+            print(satz, flush=True)
     offen = fehlt(lauf)
     if "blender" in offen and shutil.disk_usage(d).free < MIN_FREI:   # wer nur Kleines holt, braucht keine 2 GB
         raise Abgewiesen(f"in {lauf.ordner} ist weniger als 2 GB frei; Blender und die übrigen Bausteine "
