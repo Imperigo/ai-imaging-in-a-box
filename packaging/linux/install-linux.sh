@@ -83,7 +83,7 @@ if [ -z "$python" ]; then
     fi
   done
 fi
-[ -n "$python" ] || abweisen "kein Python 3.11 oder 3.12 gefunden. Nächster Schritt: Python 3.12 über die Paketverwaltung des Systems installieren (Paket python3.12 und python3.12-venv) und das Skript erneut starten, oder mit --python <pfad> eines angeben."
+[ -n "$python" ] || abweisen "kein Python 3.11 oder 3.12 gefunden. Nächster Schritt: Kennt die Paketverwaltung python3.12, dieses und python3.12-venv installieren und das Skript erneut starten. Kennt sie es nicht (z. B. Ubuntu 26.04): uv installieren (Anleitung auf docs.astral.sh/uv), dann «uv python install 3.12». «uv python find 3.12» nennt den Pfad; damit ./install-linux.sh --python <pfad> starten."
 f="$(fassung_von "$python")"
 case "$f" in 3.11|3.12) ;; *) abweisen "Python $f gefunden, gebraucht wird 3.11 oder 3.12. Nächster Schritt: Python 3.12 installieren oder mit --python <pfad> angeben." ;; esac
 

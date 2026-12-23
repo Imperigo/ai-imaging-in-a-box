@@ -6,10 +6,31 @@ In drei Schritten:
   1. Entpacken:      tar xzf visbox-<fassung>-linux-x86_64.tar.gz
                      cd visbox-<fassung>-linux-x86_64
   2. Installieren:   ./install-linux.sh
-  3. Starten:        visbox
+  3. Holen, starten: visbox --gewichte        (Modelle; bei der Frage «1, 2, 7, 10» eingeben)
+                     visbox --nur-bausteine   (Blender, IFC, Himmel, Texturen, rund 1 GB)
+                     visbox
+
+Ohne die beiden Abrufe in Schritt 3 gibt es kein Bild. Beide zeigen zuerst Quelle, Grösse und
+Lizenz und fragen dann. Für den Anfang genügen die Modelle 1, 2, 7 und 10, zusammen rund 38 GB.
+Achtung: «ja» holt alle, rund 119 GB. Mit Visbox und Bausteinen brauchst du rund 50 GB freien Platz.
 
 Danach ist die Fläche unter http://127.0.0.1:8731 im Browser erreichbar.
 «visbox --selbsttest» zeigt, welche Bausteine da sind und welche fehlen.
+
+«visbox: Befehl nicht gefunden»? Dann liegt ~/.local/bin nicht im Suchpfad. Im selben Terminal
+      export PATH="$HOME/.local/bin:$PATH"
+eingeben, oder den Befehl mit vollem Pfad starten: ~/.local/bin/visbox
+
+Kein Python 3.11 oder 3.12
+--------------------------
+Neue Systeme wie Ubuntu 26.04 bringen nur ein neueres Python mit, und die Paketverwaltung kennt
+kein python3.12. Dann:
+
+  1. uv installieren, Anleitung auf https://docs.astral.sh/uv
+  2. uv python install 3.12
+  3. ./install-linux.sh --python "$(uv python find 3.12)"
+
+Auch jeder spätere Lauf des Skripts braucht dann diese Angabe hinter --python.
 
 Voraussetzungen
 ---------------
@@ -25,8 +46,8 @@ Voraussetzungen
 
 Nicht im Paket
 --------------
-- Die Modellgewichte (rund 10 GB). Sie gehören in den Modellordner, den
-  «visbox --selbsttest» nennt; ein Abruf beim ersten Start folgt in einer späteren Fassung.
+- Die Modellgewichte (für den Anfang rund 38 GB, alle rund 119 GB). Sie gehören in den Modellordner, den
+  «visbox --selbsttest» nennt; «visbox --gewichte» holt sie dorthin.
 - Blender, die IFC-Umgebung, die Himmelsbilder, die Texturen und den Rhino-Leser (öffnet .3dm
   direkt, 4 MB) holt auf Wunsch Visbox selbst:
   ./install-linux.sh --bausteine   (das Skript ruft dafür nur «python -I -m aiimaging.bausteine»

@@ -10,7 +10,7 @@ Dies ist eine technische Aufstellung, keine Rechtsberatung.
 - Visbox (Wheel mit Fläche, Abholer und Knotenansicht), install-linux.sh,
   anforderungen-linux.txt, LIESMICH-LINUX.txt und dieser Hinweis.
   Lizenz: Visbox steht unter Apache-2.0 (LICENSE und NOTICE im Wheel).
-- Keine Modellgewichte. Die Modellgewichte (rund 10 GB) sind nicht enthalten; sie
+- Keine Modellgewichte. Die Modellgewichte (für den Anfang rund 38 GB) sind nicht enthalten; sie
   gehören in den Modellordner, den «visbox --selbsttest» nennt, und haben eigene
   Lizenzen.
 - Fremdkomponenten im Visbox-Wheel (gebündelt, nicht vom Paketindex): Das Wheel trägt
