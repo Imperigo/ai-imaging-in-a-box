@@ -60,11 +60,11 @@ Stand 23.12.2026, auf einem Linux-Rechner mit NVIDIA-Grafikkarte, mit drei echte
 
 - Die Kamera wurde zuletzt an allen drei Projekten nachgemessen. 25 Bilder ohne Bildmodell gerechnet: Das Auge steht über dem Boden. Sechs Standpunkte unter dem Gelände wurden richtig abgelehnt, und mit der genannten Zahl kam jedes Mal ein Bild mit dem Haus.
 - Davor stand die Kamera bei zwei der drei Projekte 4,6 bis 8,7 m unter dem Gelände. 18 fertige Bilder zeigten das Haus darum nicht. Das ist der Hauptfund der Probe und in dieser Fassung behoben.
-- Danach kam noch eine Verbesserung für Hänge und Vordächer dazu. Sie ist an erfundenen Häusern an Hängen bis 40 % gemessen, an den drei Projekten noch nicht.
+- Danach kam noch eine Verbesserung für Hänge und Vordächer dazu. Mit ihr sind alle 25 Bilder an den drei Projekten neu gerechnet, wieder ohne Bildmodell. Sie sind Punkt für Punkt gleich wie ohne sie. Was sie an Hängen bis 40 % bringt, ist nur an erfundenen Häusern gemessen.
 - Fertige Bilder dieser zwei Projekte vom neuen Standpunkt aus gibt es noch nicht. Beim dritten Projekt stimmen Form und Dach, Fenster und Türen sind teils erfunden.
-- Volle Probensammlung vor dieser letzten Verbesserung: 20544 Fälle, 20372 grün, 169 übersprungen, 3 rot. Die drei roten waren vor den letzten Änderungen gleich rot.
+- Volle Probensammlung mit dieser Verbesserung, auf GitHub: 20705 Fälle, 20330 grün, 375 übersprungen, keiner rot. Auf einem zweiten Rechner waren drei davon rot. Sie sind bekannt und waren dort schon vorher rot.
 - Vom Laden bis zum PDF einmal ganz gefahren, mit nachgestelltem Bildmodell.
-- Das Paket liess sich in einem leeren Ordner für Benutzerdaten in rund drei Minuten installieren. Mit einem Nutzer am Gerät ist das nicht geprobt.
+- Das Paket liess sich in einem leeren Ordner für Benutzerdaten installieren. Beim Installieren werden rund 2,8 GB geladen. Am Gerät dauerte das je nach Netz 3 bis 23 Minuten und brauchte 7,6 GB Platz. Mit einem Nutzer am Gerät ist das nicht geprobt.
 - Zurück zu 0.3.77: Mappen wanderten zwischen beiden Fassungen hin und her, ohne Verlust, mit nachgestelltem Bildmodell und ohne Mappen aus IFC. In 0.3.77 fehlt danach der Knopf für den Prüfbericht, und die Kamera steht wieder wie früher. Kopiere deine Mappen trotzdem, bevor du wechselst.
 
 ## Bekannte Grenzen
@@ -76,7 +76,7 @@ Stand 23.12.2026, auf einem Linux-Rechner mit NVIDIA-Grafikkarte, mit drei echte
 - **Setze den Standpunkt von Hand nahe ans Haus.** Bei verstreuten Bauteilen oder grossem Gelände steht das Haus sonst zu klein oder gar nicht im Bild und bekommt kein Urteil.
 - **Die Augenhöhe zählt ab der Unterkante des Hauses.** Bei Keller oder Hang ist das nicht der Boden, auf dem du stehst. Die Visbox lehnt dann ab und nennt die Zahl, die einzutragen ist. Sie kann mehrere Meter betragen.
 - **Der Rand des Geländes** kann im Bild zu sehen sein und das Haus teils verdecken.
-- **Am steilen Hang:** Ab rund 30 % Neigung talwärts kann das Haus im Vorgabebild klein sein. Setze den Standpunkt dann von Hand. Quer zum Hang kann die Augenhöhe bei 20 % um 0,2 m abweichen.
+- **Am steilen Hang:** Ab rund 30 % Neigung talwärts kann das Haus im Vorgabebild klein sein. Setze den Standpunkt dann von Hand. Quer zum Hang kann die Augenhöhe bis zu einem halben Meter abweichen, auch am sanften Hang. Diese Zahl stammt aus erfundenen Szenen, nicht von den drei Projekten.
 - **Ist das Gelände im Modell nicht erkennbar,** kann die Kamera weiter zu tief stehen. Dasselbe gilt, wenn du die Geländehöhe von Hand setzt.
 - **Alte Mappen rechnen nach dem Wechsel einmal neu.**
 - **Tausche geprüfte Bilder nicht von Hand aus.** Das alte Urteil bleibt sonst stehen.
@@ -107,7 +107,7 @@ Stand 23.12.2026, auf einem Linux-Rechner mit NVIDIA-Grafikkarte, mit drei echte
 **Geräte**
 
 - **Gerechnet wird nur unter Linux (x86_64) mit NVIDIA-Grafikkarte.** Die Bildmodelle liegen nicht im Paket.
-- **Am Mac** kannst du mit dem Vorabpaket, wenn es beiliegt, Mappen und Berichte ansehen, aber nicht rechnen. Es lief zuletzt mit Python 3.15 durch, der Lauf mit 3.11 kam nicht zustande.
+- **Am Mac** kannst du mit dem Vorabpaket, wenn es beiliegt, Mappen und Berichte ansehen, aber nicht rechnen. Seine Proben sind mit Python 3.11 und 3.15 grün.
 - **Das Bildmodell Qwen** rechnet im Linux-Paket noch nicht.
 
 **Kommt in 0.4.1:** das Haus gross im Bild ohne eigenen Standpunkt, eine strengere Prüfung, die Rückfrage vor
