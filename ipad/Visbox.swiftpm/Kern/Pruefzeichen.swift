@@ -528,6 +528,10 @@ public struct Mappenbild: Equatable, Sendable {
     /// nichts. Ein leerer Satz gilt wie keiner. **Eine Auskunft, kein Vorbehalt:** Sie geht
     /// nicht in `pruefzeichen(_:)` und nicht aufs geteilte Bild.
     public let standpunktVorgabe: String?
+    /// **Ab welcher Höhe die Augenhöhe zählt** (`augenhoehe_satz`, A1597 und A1624), fertig vom Server und
+    /// wortgleich mit der Web-Seite. `nil`: ein älteres Bild, eines ohne erkanntes Gelände, oder kein Text.
+    /// Eine Auskunft wie `standpunktVorgabe`, kein Vorbehalt.
+    public let augenhoeheSatz: String?
 
     public init(_ o: [String: JSONWert]) {
         bild = o["bild"]?.alsText
@@ -558,6 +562,9 @@ public struct Mappenbild: Equatable, Sendable {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
         }
         standpunktVorgabe = o["standpunkt_vorgabe"]?.alsText.flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        }
+        augenhoeheSatz = o["augenhoehe_satz"]?.alsText.flatMap {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
         }
     }

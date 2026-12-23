@@ -82,7 +82,7 @@ MAPPENDATEI = "vorfuehrmappe.json"
 FELDER_DER_FLAECHE = (
     "bild", "schicht", "zeichen", "satz", "erzeugt", "score", "schwelle", "titel",
     "entwurf", "variantengruppe", "hinweise", "skizze_nicht_angekommen", "skizze_hinweis",
-    "vorher", "unterlage_hinweis", "standpunkt_vorgabe",
+    "vorher", "unterlage_hinweis", "standpunkt_vorgabe", "augenhoehe_satz",
 )
 
 #: Was die Fläche zeigt, aber **nicht** in die Mappe geht — mit Grund:
@@ -91,8 +91,7 @@ FELDER_DER_FLAECHE = (
 #: ``vorhanden`` gilt für den Projektordner und nicht für die Mappe — ob die Datei in der
 #: Mappe liegt, sieht die App dort selbst nach. ``zuletzt_vermerkt`` ist die Vermerkzeit, nach
 #: der die Seite das jüngste Bild wählt (A0851); die App liest sie nicht, die Mappe braucht sie nicht.
-#: ``augenhoehe_satz`` zeigen die Seite und das PDF (A1597); die App liest ihn noch nicht.
-NICHT_IN_DIE_MAPPE = ("herkunft", "basis", "vorhanden", "zuletzt_vermerkt", "augenhoehe_satz")
+NICHT_IN_DIE_MAPPE = ("herkunft", "basis", "vorhanden", "zuletzt_vermerkt")
 
 #: Ein Dateiname in der Mappe: ein Name, kein Weg.
 DATEINAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png")
