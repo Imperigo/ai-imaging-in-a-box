@@ -31,6 +31,9 @@ und nie ein Pfad. Rückgabewert:
 * 4 — Lage passt nicht zur Versatzdatei (eine Datei lokal, die andere in Landeskoordinaten): nichts
   geschrieben — die Lage beider prüfen
 
+Ob eine fertige Datei noch einen Ort nennt, sagt ``python3 src/aiimaging/runners/ort_pruefen.py DATEI``, auch auf
+einem Rechner ohne die Visbox: Es ist eine einzelne Datei ohne Abhängigkeit.
+
 Die schlechte Nachricht steht auch hier: Neutralisieren tilgt Texte, nicht die Form. Ein
 echtes Grundstück bleibt an seiner Gestalt erkennbar.
 """
