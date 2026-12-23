@@ -232,10 +232,6 @@ function HochachseHinweis({ oben, waehlbar, vonSelbst = true }: { oben: Hochachs
               {fehler ? (
                 <p role="alert" style={{ margin: '0 0 16px', overflowWrap: 'anywhere', color: 'var(--k-danger)' }} data-testid="modell-oben-fehler">{fehler}</p>
               ) : null}
-              <p style={{ margin: 0, overflowWrap: 'anywhere', color: 'var(--k-ink-soft)' }}>
-                Die Wahl gilt für Bilder, die du auf der Web-Seite rechnest, und für Bilder aus Skizzen. Andere Aufträge der
-                Knotenansicht rechnen immer mit Y oben.
-              </p>
             </KDialog>,
             document.body,
           )

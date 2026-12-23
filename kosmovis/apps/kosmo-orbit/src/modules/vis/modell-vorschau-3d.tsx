@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import type {
   Ansicht,
   Blickvorschau,
   ModellVorschau3d as KernFenster,
   VorschauKamera,
 } from './modell-vorschau-3d-kern';
+import { abonniereModellLaden, rechnetMitZOben } from './modell-laden';
 import './modell-vorschau-3d.css';
 
 /**
@@ -328,6 +329,7 @@ export function ModellVorschau3d({
   const [kernNr, setKernNr] = useState(0);
 
   const hatGlb = glb !== null;
+  const zOben = useSyncExternalStore(abonniereModellLaden, rechnetMitZOben, rechnetMitZOben);
   const zeichnet = hatGlb && platz && !keinWebgl.current;
 
   // Neueste Werte ohne Effekt-Neustart.
@@ -418,7 +420,7 @@ export function ModellVorschau3d({
     geladen.current = false;
     setStand('laedt');
     holeBytes(bytesMerk, glb)
-      .then((bytes) => (abgebrochen ? undefined : k.ladeGlb(bytes)))
+      .then((bytes) => (abgebrochen ? undefined : zOben ? k.ladeGlb(bytes, true) : k.ladeGlb(bytes)))
       .then(() => {
         if (abgebrochen || kern.current !== k) return;
         const merk = ansichtMerk.current;
@@ -436,7 +438,7 @@ export function ModellVorschau3d({
     return () => {
       abgebrochen = true;
     };
-  }, [glb, kernNr]);
+  }, [glb, kernNr, zOben]);
 
   // Kameras als Kegel.
   useEffect(() => {

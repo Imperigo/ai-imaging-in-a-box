@@ -47,6 +47,7 @@ import { useProject } from '../../state/project-store';
 import { useSplatEbene } from '../../state/splat-ebene';
 import { splatRenderKontext, szeneMitSplatKontext } from '../design/splat-render-kontext';
 import { researchProfilAktiv } from '../../state/research-profil';
+import { rechenHochachse } from './modell-laden';
 import { memoKey, useVisRuntime, type NodeLaufStatus } from './vis-runtime';
 // P-BESCHEID (v0.9.33, B43 Teil 2 §10): der Urteilsspruch selbst ist eine
 // reine Funktion in `bridge-bescheid.ts` — hier laeuft nur die Messung, die
@@ -1755,9 +1756,12 @@ export async function postRenderJob(params: {
   const mimeTyp = interiorMoeglich ? 'application/x-step' : 'model/gltf-binary';
   // Die Skizze reist mit, wo der Wirt es will (Visbox: Mappe am Mac) — sonst `null`, wie bisher.
   const anlage = await skizzenAnlage(params.skizze?.name);
+  // A1617: gerechnet wird, was die Vorschau zeigt; ohne Wirt (KosmoOrbit) steht nichts da.
+  const achse = rechenHochachse()?.jetzt;
   const sende = (mitModell: boolean): Promise<Response> => {
     const form = new FormData();
     form.append('scene', JSON.stringify(gesendet));
+    if (achse) form.append('hochachse', achse);
     if (mitModell) {
       modell ??= baueModell();
       form.append('model', new Blob([modell], { type: mimeTyp }), dateiname);

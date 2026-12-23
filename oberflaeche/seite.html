@@ -853,6 +853,7 @@ function zeigeBaum(d) {
 // Jede Aenderung nennt dem Server, welchen Wert sie ersetzen will; steht dort inzwischen ein
 // anderer, sagt er es, statt ihn zu ueberschreiben.
 let geseheneEinstellungen = {};
+let gezeigtesModell = null;
 
 /** Die Eingabefelder, die sich seit dem Laden geaendert haben. */
 function geaenderteFelder() {
@@ -998,7 +999,8 @@ async function einstellungenSchicken(werte, nachKonflikt) {
   try {
     const antwort = await fetch("/api/einstellungen", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ordner: zielMappe(), einstellungen: werte, gesehen}),
+      body: JSON.stringify({ordner: zielMappe(), einstellungen: werte, gesehen,
+        modell: gezeigtesModell}),
     });
     const d = await antwort.json();
     if (d.geaendert) {
@@ -1611,6 +1613,7 @@ async function laden(verlangt, gezeigt = [], nachLauf = false) {
       .concat(punkte ? ["auge", "blick_auf"] : []).filter((name) => !gezeigt.includes(name));
     const damals = geseheneEinstellungen;
     geseheneEinstellungen = {...d.einstellungen};
+    gezeigtesModell = d.glb_abdruck || null;     // die Achse gilt nur ihm (A1617)
     for (const name of offen) geseheneEinstellungen[name] = damals[name];
     heutigeFassung = d.modell.fassung || null;
     // Der Satz zum letzten Lauf nennt seine Mappe, sobald eine andere offen ist (A1291).

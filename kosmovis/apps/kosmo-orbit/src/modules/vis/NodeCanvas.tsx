@@ -67,7 +67,7 @@ import {
   letzterFertigerLauf,
   letzterVersuchSatz,
   laufZugehoerigkeit,
-  memoKey,
+  giltNoch,
   type Aufnahme,
   type NodeLauf,
   OFFENE_LAUF_STATUS,
@@ -2539,7 +2539,7 @@ export function NodeCanvas({
         const veraltet =
           lauf?.stufe === 'grundlage'
             ? lauf.grundlageStand !== grundlageStandJetzt
-            : lauf && veraltetAuftrag && lauf.memoKey !== memoKey(veraltetAuftrag);
+            : lauf && veraltetAuftrag && !giltNoch(lauf.memoKey, veraltetAuftrag);
         const koerperY = KOPF_H + 8 + Math.max(sichtbareEingaenge(n.typ).length, kat.outputs.length) * PORT_ABSTAND;
         // Entscheid 119: Breite je Knotenart (der Render-Knoten ist breiter, `nodeBreite`).
         const nb = nodeBreite(n.typ);

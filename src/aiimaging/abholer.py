@@ -705,6 +705,11 @@ def materialwahl_ablegen(ordner, szene: dict) -> Path:
 DATEI_UMFELD = "umfeld.json"
 
 
+#: Statt Bäumen und Autos bei einem Modell mit Z oben (A1617).
+SATZ_UMFELD_Z_OBEN = ("Umfeld nicht gestellt: Bei einem Modell mit Z oben kann die Visbox Bäume und Autos noch "
+                      "nicht setzen. Das Bild rechnet ohne sie.")
+
+
 def umfeld_vorbereiten(ordner, szene: dict, modell, *, hochachse="Y", aufgaben=(),
                        richtungen=("s", "sSE", "nNW"), oeffner=None, umgebung=None) -> dict:
     """Das bestellte Umfeld planen, laden und als JSON fuer den Runner ablegen (Knoten «Umfeld»).
@@ -735,6 +740,10 @@ def umfeld_vorbereiten(ordner, szene: dict, modell, *, hochachse="Y", aufgaben=(
                for a in aufgaben if isinstance(a, dict) and a.get("auge") is not None]
     brennweite = next((a.get("brennweite_mm") for a in aufgaben
                        if isinstance(a, dict) and a.get("brennweite_mm")), None)
+    if _glb_hochachse(hochachse) == "Z":                          # A1617: die Planung kennt nur Y oben
+        bericht = _umfeld.bericht_fuer_ergebnis(wunsch, None, None, freigeschaltet_jetzt=an)
+        bericht["saetze"].append(SATZ_UMFELD_Z_OBEN)
+        return {"datei": None, "bericht": bericht}
     try:
         plan = _umfeld.plane_fuer_glb(modell, wunsch=wunsch, kameras=kameras or None,
                                       richtungen=tuple(richtungen) or ("s",),
@@ -2512,6 +2521,14 @@ def _glb_hochachse(hochachse) -> str:
         return str(hochachse or "Y")
 
 
+def _hochachse_der_bestellung(auftrag: dict) -> str | None:
+    """Die Hochachse, die der Auftrag selbst nennt: im Vertrag oder vermerkt beim Annehmen (A1617)."""
+    from . import knotenweg  # spät, wie überall hier
+    ordner = auftrag.get("verzeichnis")
+    return auftrag.get("hochachse") or (
+        knotenweg.hochachse_des_auftrags(ordner, nur_gesagt=True) if ordner else None)
+
+
 def _rahmung_fuer(kamera_huellbox, modell, hochachse, richtung):
     """Die Box für die Kamera — gegeben, nach dem Bauwerk (wenn eingeschaltet), oder None."""
     if (kamera_huellbox is not None or not RAHMUNG_NACH_BAUWERK or richtung is None
@@ -2556,7 +2573,7 @@ def vogelschau_der_auto_kameras(modell, hochachse, richtungen, *, brennweite_mm=
     try:
         box = glbbox.rahmungsbox(modell, up_axis=_glb_hochachse(hochachse)).get("box")
         if box is None:
-            box = szene_box or glbbox.bauwerksbox(
+            box = szene_box or glbbox.grundrissbox(
                 modell, up_axis=_glb_hochachse(hochachse)).get("bbox_szene")
     except Exception:                                   # noqa: BLE001 — dann wie bisher
         box = None
@@ -2596,7 +2613,7 @@ def situation_des_modells(modell, hochachse, berichte_der_grundlage=None) -> dic
         try:
             box = glbbox.rahmungsbox(modell, up_axis=_glb_hochachse(hochachse)).get("box")
             if box is None:
-                box = glbbox.bauwerksbox(modell, up_axis=_glb_hochachse(hochachse)).get("bbox_szene")
+                box = glbbox.grundrissbox(modell, up_axis=_glb_hochachse(hochachse)).get("bbox_szene")
         except Exception:                                   # noqa: BLE001 — dann das Haus
             box = None
         if box is not None:
@@ -4451,8 +4468,9 @@ def skizzenlauf(auftrag: dict, *, rechne=None, ausfuehrer=None, _lege_an=None, w
     # DIE HOCHACHSE DES AUFTRAGS, NORMALISIERT (Generalprobe 373, S11): wie im Lauf ohne Skizze
     # (`verarbeiter`), dort roh und erst in der Kette normalisiert — hier geht sie auch in eine
     # Mappe, und die liest sie roh (Fehlerklasse 08.10.2026, `_glb_hochachse`).
-    hochachse = _glb_hochachse(auftrag.get("hochachse") or up_axis)
-    hochachse_quelle = "auftrag" if auftrag.get("hochachse") else "annahme"
+    bestellt = _hochachse_der_bestellung(auftrag)
+    hochachse = _glb_hochachse(bestellt or up_axis)
+    hochachse_quelle = "auftrag" if bestellt else "annahme"
     aus_anlage = mappe is None
     if mappe is None:
         # DIE SKIZZE REIST MIT (Demobefund 25.10.2026): aus einer Mappe am Mac kam sie im Auftrag
@@ -4495,7 +4513,10 @@ def skizzenlauf(auftrag: dict, *, rechne=None, ausfuehrer=None, _lege_an=None, w
     # nicht, und `arbeitsgang` raet nicht — der Lauf brach nach 10 s ab, obwohl das Grundbild
     # desselben Modells unter der Hochachse des Auftrags gerechnet war. Dann gilt diese.
     achse_der_mappe, achse_woher = skizzen_eintrag.get("_hochachse_der_mappe") or (None, None)
-    if achse_der_mappe:
+    # SEIT A1617 gilt, was beim Bestellen galt: Hat inzwischen jemand die Achse gewechselt, meint
+    # dieser Auftrag die alte, und das Bild steht danach als veraltet.
+    vermerkt = knotenweg.hochachse_des_auftrags(auftrag["verzeichnis"]) if auftrag.get("verzeichnis") else None
+    if achse_der_mappe and vermerkt in (None, _glb_hochachse(achse_der_mappe)):
         hochachse = _glb_hochachse(achse_der_mappe)
         if not (aus_anlage and achse_woher == "mappe"):
             # Eine im Auftrag gebaute Mappe traegt die Achse des Auftrags — deren Quelle bleibt.
@@ -4615,7 +4636,7 @@ def skizze_fuer_frische_grundlage(auftrag: dict, *, _lege_an=None, wurzel=None,
         try:
             mappe = knotenweg.mappe_aus_anlage(
                 auftrag["verzeichnis"], _lege_an=_lege_an, wurzel=wurzel,
-                up_axis=_glb_hochachse(auftrag.get("hochachse") or up_axis))
+                up_axis=_glb_hochachse(_hochachse_der_bestellung(auftrag) or up_axis))
         except (knotenweg.KnotenwegError, arbeitsgang.ArbeitsgangError,
                 knotenweg.projekt.ProjektError) as fehler:
             raise AbholerError(f"Die mitgereiste Skizze liess sich nicht ablegen: {fehler}") \
@@ -5205,8 +5226,12 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
         # `eigene_quelle.lies_auftrag` reicht sie als `hochachse` heraus. Fehlt sie —
         # jeder Auftrag der Bruecke —, bleibt es bei der Annahme, und die steht als
         # solche im Bericht.
-        hochachse = auftrag.get("hochachse") or up_axis
-        hochachse_quelle = "auftrag" if auftrag.get("hochachse") else "annahme"
+        #
+        # SEIT A1617 NENNT SIE AUCH DIE KNOTENANSICHT: Der Heim-PC vermerkt beim Annehmen, womit sie
+        # das Modell zeigt (`knotenweg.DATEI_HOCHACHSE`).
+        bestellt = _hochachse_der_bestellung(auftrag)
+        hochachse = bestellt or up_axis
+        hochachse_quelle = "auftrag" if bestellt else "annahme"
         ziel = ausgabeort(auftrag, out_wurzel)
         # Ohne `--out-wurzel` liegt der Ort im Auftrag, den hat `hole_einen` geprüft, oder die eigene
         # Warteschlange bestellt ihn mit `out_dir`; dann ist er gewollt.

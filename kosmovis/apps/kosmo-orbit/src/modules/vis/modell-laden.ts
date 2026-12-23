@@ -120,9 +120,17 @@ export interface ModellLadeWirt {
   achseWaehlen?(frage: HochachseFrage, achse: string): Promise<ModellLadeZustand>;
 }
 
+/** A1617: `zuerst` galt vor dem ersten Wechsel, also für Bilder, die ihre Achse noch nicht nennen. */
+export interface Hochachse {
+  jetzt: 'Y' | 'Z';
+  zuerst: 'Y' | 'Z';
+}
+
 interface Stand {
   wirt: ModellLadeWirt | null;
   zustand: ModellLadeZustand;
+  /** A1617: Welche Hochachse der Wirt für das gezeigte Modell nimmt. Fehlt in KosmoOrbit. */
+  hochachse?: Hochachse;
 }
 
 let stand: Stand = { wirt: null, zustand: { stand: 'leer' } };
@@ -153,6 +161,20 @@ export function setzeModellLadeZustand(zustand: ModellLadeZustand): void {
 
 export function modellLadeStand(): Stand {
   return stand;
+}
+
+/** A1617: Der Wirt sagt es zusammen mit den Bytes des Modells (`setzeModellGlb`): Beides gilt gleich lang. */
+export function setzeHochachse(hochachse: Hochachse): void {
+  setze({ hochachse });
+}
+
+export function rechenHochachse(): Hochachse | undefined {
+  return stand.hochachse;
+}
+
+/** Ob der Wirt das gezeigte Modell mit Z oben rechnet; dann dreht die Vorschau es ebenso. */
+export function rechnetMitZOben(): boolean {
+  return stand.hochachse?.jetzt === 'Z';
 }
 
 export function abonniereModellLaden(h: () => void): () => void {

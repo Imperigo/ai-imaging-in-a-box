@@ -352,8 +352,8 @@ export interface ModellVorschau3dOptionen {
 }
 
 export interface ModellVorschau3d {
-  /** Liest die glb-Bytes, ersetzt das vorige Modell und rahmt neu. */
-  ladeGlb(bytes: ArrayBuffer): Promise<void>;
+  /** Liest die glb-Bytes, ersetzt das vorige Modell und rahmt neu. `zOben` (A1617): Die Datei hat Z oben. */
+  ladeGlb(bytes: ArrayBuffer, zOben?: boolean): Promise<void>;
   setzeKameras(kameras: readonly VorschauKamera[]): void;
   setzeGroesse(breite: number, hoehe: number): void;
   setzePixeldichte(dichte: number): void;
@@ -584,7 +584,7 @@ export function erzeugeModellVorschau3d(opt: ModellVorschau3dOptionen): ModellVo
   const lader = new GLTFLoader();
 
   return {
-    ladeGlb(bytes) {
+    ladeGlb(bytes, zOben = false) {
       return new Promise<void>((ok, fehler) => {
         lader.parse(
           bytes,
@@ -595,6 +595,8 @@ export function erzeugeModellVorschau3d(opt: ModellVorschau3dOptionen): ModellVo
               return;
             }
             leere(modellGruppe);
+            // glTF hat Y oben: (x, y, z) der Datei wird (x, z, −y), wie beim Heim-PC.
+            if (zOben) gltf.scene.rotation.x = -Math.PI / 2;
             bereiteModell(gltf.scene);
             modellGruppe.add(gltf.scene);
             const b3 = new THREE.Box3().setFromObject(gltf.scene);

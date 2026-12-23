@@ -34,6 +34,7 @@ keine Oberfläche (Regel 4).
 """
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import hmac
 import json
@@ -78,6 +79,12 @@ ENDZUSTAENDE = (bruecke.STATUS_DONE, bruecke.STATUS_ERROR, bruecke.STATUS_CANCEL
 #: Anfang ist die Sperre: :func:`artefakt` liefert keinen Namen aus, der mit einem Punkt
 #: beginnt — die Datei bleibt auf dem Heim-PC.
 DATEI_MAPPE = ".mappe.json"
+#: Welche Hochachse für das Modell dieses Auftrags gilt (A1617). Fehlt sie, nimmt der Abholer Y.
+DATEI_HOCHACHSE = ".hochachse.json"
+#: Der Satz, wenn die Grundlage noch mit der anderen Hochachse gerechnet ist (A1617).
+SATZ_GRUNDLAGE_ANDERE_ACHSE = (
+    "Die Grundlage {kennung} ist mit {alt} oben gerechnet, jetzt gilt {neu} oben. Bitte zuerst "
+    "«Grundlage rendern», dann die Variante.")
 
 
 class KnotenwegError(ValueError):
@@ -364,7 +371,7 @@ SATZ_VOLL_SKIZZE_LIZENZ_OFFEN = (
 def lege_an(ablage, szene: dict, modell, dateiname: str | None = None,
             *, kennung: str | None = None, mappe: str | None = None,
             mappe_pfad=None, am_mac: str | None = None, ohne_klick: bool = False,
-            skizze_anlage: dict | None = None, _uhr=None) -> dict:
+            skizze_anlage: dict | None = None, hochachse: str | None = None, _uhr=None) -> dict:
     """Einen Auftrag annehmen: drei Dateien in einen neuen Ordner, Status wartet auf Freigabe.
 
     Args:
@@ -405,6 +412,8 @@ def lege_an(ablage, szene: dict, modell, dateiname: str | None = None,
             Demobefund 25.10.2026) — nur mit ``am_mac`` gelesen. Hat der Zwilling hier die
             Skizze nicht, wird sie geprüft (:func:`_anlage_statt_zwilling`) und in den Auftrag
             gelegt; der Abholer baut daraus die Mappe (:func:`mappe_aus_anlage`).
+        hochachse: ``"Y"`` oder ``"Z"``, womit die Ansicht das Modell zeigt (A1617). ``None``: Die
+            Ansicht nennt nichts.
 
     Returns:
         Der Laufzettel, wie er in ``job.json`` steht — mit ``approval_token``, den nur der
@@ -447,6 +456,17 @@ def lege_an(ablage, szene: dict, modell, dateiname: str | None = None,
                                           ordner=Path(ablage) / "auftrag")
     if fremde:
         raise KnotenwegError(f"{fremde} {einlass.NEU_MIT_BILDERN}")
+    # WAS IST OBEN? (A1617) Es gilt, was die Ansicht zeigt. Nennt sie nichts, weiss es die Mappe.
+    if hochachse not in (None, "Y", "Z"):
+        raise KnotenwegError("Die Hochachse der Bestellung ist weder Y noch Z.")
+    aus_mappe = _hochachse_der_bestellung(aus_grundlage or modell, mappe_pfad)
+    achse = hochachse or aus_mappe
+    angenommen = hochachse == "Y" and aus_mappe is None          # Niemand hat es gesagt; der Bericht sagt es
+    if achse is None and aus_grundlage is not None:
+        achse = hochachse_des_auftrags(aus_grundlage.parent)
+    unpassend = _grundlage_andere_achse(ablage, szene, achse)
+    if unpassend:
+        raise KnotenwegError(unpassend, 409)
     # DIE SKIZZE REIST MIT (Demobefund 25.10.2026): aus einer Mappe am Mac, deren Zwilling hier sie
     # nicht hat. Ohne Mappe am Mac zaehlt eine Anlage nicht — dann gilt der Weg wie bisher.
     anlage = None
@@ -459,18 +479,21 @@ def lege_an(ablage, szene: dict, modell, dateiname: str | None = None,
         raise KnotenwegError(f"Keine Auftragskennung: {job_id!r}.")
     if not ohne_klick:
         return _lege_an_ordner(ablage, szene, job_id, modell, aus_grundlage, fmt, skizze,
-                               mappe, mappe_pfad, None, _uhr, anlage=anlage)
+                               mappe, mappe_pfad, None, _uhr, anlage=anlage, achse=achse,
+                               angenommen=angenommen)
     # ZAEHLEN UND ANLEGEN UNTER EINER SPERRE: Zwei Geraete, die zugleich den fuenften Lauf
     # bestellen, saehen sonst beide «4 von 5» und bekaemen beide einen.
     Path(ablage).mkdir(parents=True, exist_ok=True)
     with _VOLL_SPERRE, bruecke.laufzettel_sperre(Path(ablage) / _VOLL_SPERRDATEI):
         ja, vermerk = _voll_entscheid(ablage, szene, _uhr)
         return _lege_an_ordner(ablage, szene, job_id, modell, aus_grundlage, fmt, skizze,
-                               mappe, mappe_pfad, (ja, vermerk), _uhr, anlage=anlage)
+                               mappe, mappe_pfad, (ja, vermerk), _uhr, anlage=anlage, achse=achse,
+                               angenommen=angenommen)
 
 
 def _lege_an_ordner(ablage, szene, job_id, modell, aus_grundlage, fmt, skizze, mappe,
-                    mappe_pfad, voll, _uhr, *, anlage: dict | None = None) -> dict:
+                    mappe_pfad, voll, _uhr, *, anlage: dict | None = None,
+                    achse: str | None = None, angenommen: bool = False) -> dict:
     """Der Ordner des Auftrags mit seinen drei Dateien — ``voll``: ``(ohne Klick?, vermerk)``."""
     ordner = Path(ablage) / job_id
     ordner.mkdir(parents=True, exist_ok=False)
@@ -494,6 +517,8 @@ def _lege_an_ordner(ablage, szene, job_id, modell, aus_grundlage, fmt, skizze, m
                             else {}), "path": str(modellpfad), "format": fmt}
     szene["out"] = str(ordner / "out")
     _schreibe(ordner / bruecke.DATEI_SZENE, szene)
+    if achse:
+        _schreibe(ordner / DATEI_HOCHACHSE, {"hochachse": achse, "angenommen": angenommen})
     if anlage is not None:
         # DIE SKIZZE KAM MIT: kein Mappenpfad — die Mappe baut der Abholer im Auftrag.
         _schreibe_anlage(ordner, anlage)
@@ -560,6 +585,34 @@ SATZ_GRUNDLAGE_FEHLT = (
     "Die Variante kam ohne Modell, und die Grundlage {kennung} ist hier nicht bekannt (kein "
     "Auftrag auf diesem Heim-PC hat sie gerechnet, oder sein Modell ist weg). Bitte zuerst "
     "«Grundlage rendern» — oder die Variante mit Modell schicken.")
+
+
+def abdruck_fuer_ansicht(glb, vermerkt=None) -> dict | None:
+    """``{art, groesse_byte, summe}`` des Modells, wie es daliegt, oder ``None``: was auf jedem Rechner
+    gleich ist. Beide Ansichten schicken ihn mit der Wahl der Hochachse zurück (A1617).
+
+    ``vermerkt``: der Abdruck in der Mappe. Stimmen Grösse und Zeit noch, gilt er, und die Datei wird
+    nicht noch einmal gelesen (wie :func:`aiimaging.projekt.glb_stand`)."""
+    abdruck = vermerkt if isinstance(vermerkt, dict) else {}
+    try:
+        st = Path(glb).stat()
+    except OSError:
+        return None
+    if (st.st_size, st.st_mtime_ns) != (abdruck.get("groesse_byte"), abdruck.get("geaendert_ns")) \
+            or not abdruck.get("art"):
+        abdruck = projekt.glb_abdruck(glb)
+    return ({feld: abdruck[feld] for feld in ("art", "groesse_byte", "summe")}
+            if abdruck.get("summe") else None)
+
+
+def ist_modell_der_mappe(ordner, abdruck) -> bool:
+    """Ist ``abdruck`` (``glb_abdruck`` aus :func:`mappe_fuer_knoten`) der des Modells, das jetzt in der
+    Mappe liegt? (A1617) Ein fehlender oder unlesbarer Abdruck ist es nicht."""
+    glb = glb_der_mappe(ordner)
+    if glb is None or not isinstance(abdruck, dict) or not abdruck.get("summe"):
+        return False
+    jetzt = abdruck_fuer_ansicht(glb)
+    return jetzt is not None and all(abdruck.get(feld) == wert for feld, wert in jetzt.items())
 
 
 def _modell_fuer_variante(ablage, szene: dict) -> Path:
@@ -1034,6 +1087,66 @@ def mappe_des_auftrags(ordner) -> Path | None:
     return Path(pfad) if isinstance(pfad, str) and pfad else None
 
 
+def _gedeutete_achse(angabe) -> str | None:
+    """``"Y"``, ``"Z"`` oder ``None`` ohne Angabe und bei einer, die niemand deuten kann."""
+    try:
+        return contracts.normalize_up_axis(angabe) if isinstance(angabe, str) and angabe else None
+    except contracts.ContractError:
+        return None
+
+
+def hochachse_der_mappe(p: dict) -> str | None:
+    """Womit das Modell dieser Mappe gerechnet wird, oder ``None``: Niemand hat es gesagt (A1617).
+
+    Die Angabe des Architekten geht vor, sonst gilt die feststehende aus der Umwandlung, wie in
+    :func:`aiimaging.arbeitsgang.rechne`.
+    """
+    einfuhr = p.get("import") or {}
+    angabe = (p.get("einstellungen") or {}).get("up_axis")
+    if angabe:
+        return _gedeutete_achse(angabe)
+    return _gedeutete_achse(einfuhr.get("hochachse")) if einfuhr.get("hochachse_steht_fest") else None
+
+
+def hochachse_des_auftrags(ordner, *, nur_gesagt: bool = False) -> str | None:
+    """Die Hochachse, die :func:`lege_an` beim Annehmen vermerkt hat, oder ``None`` (A1617).
+    ``nur_gesagt``: nicht das Y, das ohne jede Angabe gilt."""
+    try:
+        vermerk = json.loads((Path(ordner) / DATEI_HOCHACHSE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(vermerk, dict) or (nur_gesagt and vermerk.get("angenommen")):
+        return None
+    return _gedeutete_achse(vermerk.get("hochachse"))
+
+
+def _hochachse_der_bestellung(modell, mappe) -> str | None:
+    """Die Hochachse dieser Mappe, wenn ihre glb genau das bestellte Modell ist (A1617).
+
+    Verglichen wird der Inhalt: Ein anderes Modell bekommt eine Angabe nie, die ihm nicht gilt.
+    """
+    try:
+        glb = glb_der_mappe(mappe) if mappe else None
+        if glb is None:
+            return None
+        gleich = (filecmp.cmp(modell, glb, shallow=False) if isinstance(modell, Path)
+                  else glb.read_bytes() == modell)
+        return hochachse_der_mappe(projekt.oeffne(mappe)["projekt"]) if gleich else None
+    except (OSError, projekt.ProjektError):
+        return None
+
+
+def _grundlage_andere_achse(ablage, szene: dict, achse: str | None) -> str | None:
+    """Der Satz, wenn die bestellte Grundlage mit der anderen Hochachse gerechnet ist (A1617)."""
+    vis = szene.get("vis") if isinstance(szene.get("vis"), dict) else {}
+    kennung = vis.get("grundlage")
+    d = auftrag_der_grundlage(ablage, kennung, mit_modell=False) if isinstance(kennung, str) else None
+    if d is None:
+        return None
+    alt, neu = hochachse_des_auftrags(d) or "Y", achse or "Y"
+    return None if alt == neu else SATZ_GRUNDLAGE_ANDERE_ACHSE.format(kennung=kennung, alt=alt, neu=neu)
+
+
 def lies(ablage, job_id: str) -> dict:
     """Laufzettel, und das Ergebnis dazu, sobald es daliegt — wie ``GET /jobs/{id}``."""
     ordner = auftragsordner(ablage, job_id)
@@ -1336,8 +1449,10 @@ def mappe_fuer_knoten(ordner) -> dict:
     einfuhr = p.get("import") or {}
     glb = projekt.loese_pfad(einfuhr.get("glb"), ordner) if einfuhr.get("glb") else None
     antwort = {"name": p.get("name"), "glb": str(glb) if glb else None,
-               "huellbox_m": None, "hochachse": einfuhr.get("hochachse"), "grund": "",
+               "huellbox_m": None, "hochachse": hochachse_der_mappe(p), "grund": "",
                "huellbox_vermerk": "",
+               # Womit die Mappe vor dem ersten Wechsel rechnete (A1617), `None` ohne Wechsel.
+               "hochachse_zuerst": p.get("hochachse_zuerst"),
                # FUER DEN MODELL-KNOTEN (Entscheid 90, Blatt 21): «Szene: N Bauteile (aus
                # IFC)», die Mappe und ihre Fassung. `bauteile` ist die Zahl der Teile mit
                # Geometrie in der glb (ein IFC-Bauteil ist dort ein Teil) — `None`, solange
@@ -1378,14 +1493,11 @@ def mappe_fuer_knoten(ordner) -> dict:
             f"Die Mappe «{Path(ordner).name}» hat noch kein Modell — "
             "«Datei laden …» holt eines herein.")
         return antwort
-    achse = einfuhr.get("hochachse") if einfuhr.get("hochachse_steht_fest") else "Y"
+    achse = antwort["hochachse"] or "Y"
     antwort["glb_bytes"] = Path(glb).stat().st_size
-    abdruck = projekt.glb_abdruck(glb)
-    if abdruck.get("summe"):
-        antwort["glb_abdruck"] = {"art": abdruck["art"], "groesse_byte": abdruck["groesse_byte"],
-                                  "summe": abdruck["summe"]}
+    antwort["glb_abdruck"] = abdruck_fuer_ansicht(glb)
     try:
-        box = glbbox.bauwerksbox(glb, up_axis=achse or "Y")
+        box = glbbox.grundrissbox(glb, up_axis=achse)
     except glbbox.GlbError as fehler:
         antwort["grund"] = f"Die Hüllbox liess sich nicht lesen: {fehler}"
         return antwort
@@ -1394,7 +1506,7 @@ def mappe_fuer_knoten(ordner) -> dict:
     # DER VERMERK DER BOX IST FACHSPRACHE (welche Regel das Gelaende getrennt hat) — er
     # geht mit, aber nicht in `grund`, den die Seite einem Menschen zeigt.
     antwort["huellbox_vermerk"] = box.get("note") or ""
-    antwort["standpunkte"] = heim_standpunkte(glb, achse or "Y", szene_box=box.get("bbox_szene"))
+    antwort["standpunkte"] = heim_standpunkte(glb, achse, szene_box=box.get("bbox_szene"))
     return antwort
 
 
@@ -1466,7 +1578,7 @@ def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=No
         # OHNE BAUWERKSBOX rahmt der Vorlauf nach allen Netzen der Szene — hier dieselbe Box
         # aus der glb, ohne Blender.
         try:
-            box = glbbox.bauwerksbox(glb, up_axis=up_axis).get("bbox_szene")
+            box = glbbox.grundrissbox(glb, up_axis=up_axis).get("bbox_szene")
         except (glbbox.GlbError, OSError, ValueError):
             box = None
     if box is None:
@@ -1590,13 +1702,11 @@ def standpunkte_abfrage(ordner, frage: dict) -> dict:
     if maengel:
         raise KnotenwegError(" ".join(maengel), 400)
     verhaeltnis = _seitenverhaeltnis_der_frage(wert, zahl)
-    auf = projekt.oeffne(ordner)["projekt"]
-    einfuhr = auf.get("import") or {}
     glb = glb_der_mappe(ordner)
     if glb is None:
         raise KnotenwegError(f"Die Mappe «{Path(ordner).name}» hat noch kein Modell.", 404)
-    achse = einfuhr.get("hochachse") if einfuhr.get("hochachse_steht_fest") else "Y"
-    antwort = heim_standpunkte(glb, achse or "Y", kameras_auto=gelesen,
+    achse = hochachse_der_mappe(projekt.oeffne(ordner)["projekt"]) or "Y"
+    antwort = heim_standpunkte(glb, achse, kameras_auto=gelesen,
                                seitenverhaeltnis=verhaeltnis)
     antwort["kameras_auto"] = gelesen
     return antwort
