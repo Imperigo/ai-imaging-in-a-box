@@ -101,6 +101,7 @@ heraus ohne jede Oberfläche aufrufbar (Regel 4).
 """
 from __future__ import annotations
 
+import bisect
 import functools
 import itertools
 import math
@@ -5077,6 +5078,10 @@ HAUS_ANTEIL_ZIEL = 0.27
 #: sagt, dass das Haus zu klein steht. Zwischen hier und 25 % genügt die beste ganze Ansicht.
 HAUS_ANTEIL_URTEIL = 0.20
 
+#: So viel grösser muss das Haus mindestens stehen, damit eine andere Kamera gilt als die gewöhnliche.
+#: Gezählte Strahlen und Kennfarbenbild lagen bis 0,012 auseinander; weniger ist kein Gewinn.
+HAUS_ANTEIL_VORSPRUNG = 0.02
+
 #: Darunter gilt das Haus als nicht im Bild, und die Vorgabe versucht die nächste Richtung.
 HAUS_ANTEIL_LEER = 0.02
 
@@ -5086,6 +5091,9 @@ HAUS_HOEHE_MINDESTENS = 2.5
 
 #: Ab dieser Länge in Zellen gilt etwas, das nur eine oder zwei Zellen breit ist, als Mauer.
 MAUER_LAENGE = 8
+
+#: Ein geschlossener Ring ab dieser Höhe ist keine Hofmauer mehr, auch wenn darin etwas steht.
+HOFMAUER_HOEHE = 4.0
 
 #: Kantenlänge der Zellen im Grundriss, in denen die Höhe gemessen wird, in Metern.
 HAUS_ZELLE_M = 1.0
@@ -5159,20 +5167,28 @@ def _zerlege(huellen, nummern, luecke: float) -> list[list[int]]:
 
 
 def hauszellen(teile, *, boden=None, zelle: float = HAUS_ZELLE_M) -> dict:
-    """Wo im Grundriss ein Haus steht und nicht Zaun, Vorplatz oder Zufahrt (A1588).
+    """Die Zellen aus :func:`hauptkoerper`, ohne die Auskunft, ob er klar ist."""
+    return hauptkoerper(teile, boden=boden, zelle=zelle)[0]
+
+
+def hauptkoerper(teile, *, boden=None, zelle: float = HAUS_ZELLE_M) -> tuple[dict, bool]:
+    """Wo im Grundriss ein Haus steht und nicht Zaun, Vorplatz oder Zufahrt (A1588, A1595).
 
     Der Name eines Bauteils sagt es oft nicht, und ein Vorplatz kann mit dem Haus ein Netz sein.
     Darum zählt die Höhe an der Stelle: was über dem Boden mindestens
-    :data:`HAUS_HOEHE_MINDESTENS` aufragt. Eine frei stehende Stützmauer zählt nicht. Dazu kommt, was davon umschlossen ist (ein Dach ohne
-    Boden darunter), und was bis :data:`HAUS_AUSKRAGUNG` Zellen weit in dieser Höhe auskragt.
+    :data:`HAUS_HOEHE_MINDESTENS` aufragt. Dazu kommt das Dach zwischen solchen Stellen, was davon
+    umschlossen ist, und was bis :data:`HAUS_AUSKRAGUNG` Zellen weit in dieser Höhe auskragt.
+
+    Eine frei stehende Mauer zählt nicht (:func:`_mauern`).
 
     Args:
         teile: Je Bauteil ``{(ix, iy): (z_unten, z_oben)}``, die Zellen, die es berührt.
         boden: ``(x, y) -> Höhe`` des Geländes oder ``None``. Was darunter liegt, zählt nicht.
 
     Returns:
-        ``{zelle: fuss}``, die Zellen des Hauses und die Höhe, auf der es dort steht. Ragt nirgends
-        etwas so hoch auf, sind es alle Zellen.
+        ``({zelle: fuss}, klar)``: die Zellen des Hauses mit der Höhe, auf der es dort steht. Ragt
+        nirgends etwas so hoch auf, sind es alle Zellen. Nicht ``klar`` ist es dann, und auch, wenn
+        neben den Mauern nur ein kleiner Rest bliebe; die Mauern zählen dann mit.
     """
     hoehen: dict = {}
     for teil in teile:
@@ -5189,19 +5205,25 @@ def hauszellen(teile, *, boden=None, zelle: float = HAUS_ZELLE_M) -> dict:
                     hoehen[z] = (g, oben)
     fuss = {z: u for z, (u, o) in hoehen.items() if o - u >= HAUS_HOEHE_MINDESTENS}
     if not fuss:
-        return {z: -math.inf for teil in teile for z in teil}
+        return {z: -math.inf for teil in teile for z in teil}, False
+    # DAS DACH ZUERST, dann die Mauern: Ohne Bodenplatte ist nur der Ring der Aussenwände hoch, und
+    # der ist im Grundriss so lang und dünn wie eine Gartenmauer.
+    fuss.update(_dach_dazwischen(hoehen, fuss))
+
+    def masse(zellen):
+        return sum(hoehen[z][1] - fuss[z] for z in zellen)
+
+    lose, hof = _mauern(hoehen, fuss)
+    weg = {z for f in (*lose, *hof) for z in f}
+    rest = masse(z for z in fuss if z not in weg)
+    # Eine Hofmauer umschliesst das Haus, da ist kein Zweifel. Sonst muss mehr übrig bleiben als wegfällt.
+    klar = rest > 0.0 and rest >= masse(z for f in lose for z in f)
+    if klar:
+        for z in weg:
+            del fuss[z], hoehen[z]
 
     def daneben(z):
         return (z[0] + 1, z[1]), (z[0] - 1, z[1]), (z[0], z[1] + 1), (z[0], z[1] - 1)
-
-    def ist_mauer(fleck):
-        laenge = [max(z[i] for z in fleck) - min(z[i] for z in fleck) + 1 for i in range(2)]
-        return max(laenge) >= MAUER_LAENGE and len(fleck) <= 2 * sum(laenge)
-
-    mauern = [f for f in _flecken(fuss) if ist_mauer(f)]
-    if sum(map(len, mauern)) < len(fuss):
-        for z in (z for f in mauern for z in f):
-            del fuss[z], hoehen[z]
 
     rand = list(fuss)
     for _ in range(HAUS_AUSKRAGUNG):
@@ -5237,7 +5259,81 @@ def hauszellen(teile, *, boden=None, zelle: float = HAUS_ZELLE_M) -> dict:
             for z in drin:
                 if teil[z][0] <= fuss[z] < teil[z][1]:
                     fuss[z] = teil[z][1]
-    return fuss
+    return fuss, klar
+
+
+def _dach_dazwischen(hoehen: dict, fuss: dict) -> dict:
+    """``{zelle: fuss}`` für das Dach oder den Sturz zwischen zwei hohen Stellen derselben Reihe.
+
+    Oben zählt über dem höheren der beiden Füsse: Das Gelände hinter einer Stützmauer liegt so hoch
+    wie das Haus darauf steht und ist darum keines.
+    """
+    aus: dict = {}
+    for i in range(2):
+        reihen: dict = {}
+        for z in fuss:
+            reihen.setdefault(z[1 - i], []).append(z[i])
+        for reihe in reihen.values():
+            reihe.sort()
+        for z, (_unten, oben) in hoehen.items():
+            reihe = reihen.get(z[1 - i], ())
+            n = bisect.bisect(reihe, z[i])
+            if z in fuss or z in aus or not 0 < n < len(reihe):
+                continue
+            grund = max(fuss[(w, z[1]) if i == 0 else (z[0], w)] for w in (reihe[n - 1], reihe[n]))
+            if oben - grund >= HAUS_HOEHE_MINDESTENS:
+                aus[z] = grund
+    return aus
+
+
+def _mauern(hoehen: dict, fuss: dict) -> tuple[list, list]:
+    """``(lose, hof)``: Flecken, die frei stehende Mauern sind, und solche, die als Hofmauer etwas umschliessen.
+
+    Eine Mauer ist lang und dünn und nicht gedeckt. Umschliesst sie eine Fläche, in der nichts
+    Hohes steht, sind es die Aussenwände eines Hauses ohne Dach. Steht darin etwas, ist es eine
+    Hofmauer, solange sie niedriger ist als :data:`HOFMAUER_HOEHE`.
+    """
+    lose, hof = [], []
+    for fleck in _flecken(fuss):
+        # ANGEBAUT: Was vom breiten Teil als lange, dünne und niedrige Zeile wegläuft, ist auch eine Mauer.
+        breit = _breit(set(fleck))
+        if breit:
+            lose += [f for f in _flecken(set(fleck) - breit)
+                     if max(max(z[i] for z in f) - min(z[i] for z in f) + 1 for i in range(2)) >= MAUER_LAENGE
+                     and max(hoehen[z][1] - fuss[z] for z in f) < HOFMAUER_HOEHE]
+            continue
+        lo, hi = ([f(z[i] for z in fleck) for i in range(2)] for f in (min, max))
+        laenge = [hi[i] - lo[i] + 1 for i in range(2)]
+        if max(laenge) < MAUER_LAENGE or len(fleck) > 2 * sum(laenge):
+            continue
+        innen = _umschlossen(set(fleck), lo, hi) if min(laenge) > 2 else set()
+        if not innen:
+            lose.append(fleck)
+        elif not innen.isdisjoint(fuss) and max(hoehen[z][1] - fuss[z] for z in fleck) < HOFMAUER_HOEHE:
+            hof.append(fleck)
+    return lose, hof
+
+
+def _breit(fleck: set) -> set:
+    """Die Zellen, die in einem vollen Feld von drei mal drei Zellen liegen."""
+    feld = [(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+    mitten = [z for z in fleck if all((z[0] + i, z[1] + j) in fleck for i, j in feld)]
+    return {(x + i, y + j) for x, y in mitten for i, j in feld}
+
+
+def _umschlossen(fleck: set, lo, hi) -> set:
+    """Die Zellen zwischen ``lo`` und ``hi``, die von aussen nur über ``fleck`` zu erreichen sind."""
+    draussen = {(x, y) for x in range(lo[0] - 1, hi[0] + 2) for y in (lo[1] - 1, hi[1] + 1)}
+    draussen |= {(x, y) for y in range(lo[1] - 1, hi[1] + 2) for x in (lo[0] - 1, hi[0] + 1)}
+    frei = {(x, y) for x in range(lo[0], hi[0] + 1) for y in range(lo[1], hi[1] + 1)} - fleck
+    stapel = list(draussen)
+    while stapel:
+        x, y = stapel.pop()
+        for n in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if n in frei:
+                frei.discard(n)
+                stapel.append(n)
+    return frei
 
 
 def _flecken(zellen) -> list[list]:
@@ -5320,9 +5416,10 @@ def hausgruppen(boxen) -> list[dict]:
     return stufen
 
 
-def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, boden=None, gelaende_z: float | None = None,
-                  bias_grad: float = BIAS_GRAD, augenhoehe_m: float = AUGENHOEHE_M,
-                  bildrand: float = BILDRAND, nur_messen: bool = False) -> dict:
+def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, boden=None,
+                  gelaende_z: float | None = None, bias_grad: float = BIAS_GRAD, augenhoehe_m: float = AUGENHOEHE_M,
+                  bildrand: float = BILDRAND, nur_messen: bool = False, klar: bool = True,
+                  messen_alle=None) -> dict:
     """Die Vorgabe-Kamera nachstellen, bis das Haus gross genug im Bild steht (A1588).
 
     Gemessen wird am Modell und nicht an der Hüllbox: Eine Box ist auch dort voll, wo zwischen den
@@ -5348,6 +5445,10 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
             nachgestellte Kamera darauf und nicht darunter.
         gelaende_z: Ein bestellter Geländestand, wie in :func:`kamerasatz`.
         nur_messen: Die Richtung hat jemand gewählt. Die Kamera bleibt, nur der Satz kommt dazu.
+        messen_alle: Wie ``messen``, aber mit jedem Haus im Modell. ``messen`` zählt dann nur das
+            eine, nach dem sich das Bild richtet: Eine Kamera in der Garage daneben sieht sonst
+            lauter Haus (A1595). Zeigt die gewöhnliche Kamera alle zusammen gross genug, bleibt sie.
+        klar: Aus :func:`hauptkoerper`. ``False``: Die Kamera bleibt, und der Satz sagt es (A1595).
 
     Returns:
         ``{kamera, box, haus_im_bild}``. ``kamera`` ist dieselbe wie bestellt, wenn nichts zu
@@ -5357,6 +5458,15 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
     """
     vorher = float(messen(kamera["auge"], kamera["blick_auf"], kamera["shift_mm"]))
     bestellt = kamera["kuerzel"]
+    if messen_alle is not None:
+        alle = float(messen_alle(kamera["auge"], kamera["blick_auf"], kamera["shift_mm"]))
+        if not klar or (alle >= HAUS_ANTEIL_MINDESTENS
+                        and (2.0 * vorher >= alle or any(g["aehnliche"] for g in gruppen))):
+            vorher = alle
+    if not klar:
+        befund = _haus_befund(vorher, vorher, bestellt, nur_gemessen=True)
+        return {"kamera": kamera, "box": box,
+                "haus_im_bild": {**befund, "satz": f"{SATZ_KEIN_KLARES_HAUS} {befund['satz']}".strip()}}
     if nur_messen or vorher >= HAUS_ANTEIL_MINDESTENS:
         return {"kamera": kamera, "box": box,
                 "haus_im_bild": _haus_befund(vorher, vorher, bestellt, nur_gemessen=nur_messen)}
@@ -5420,6 +5530,9 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
         # Die erste Stufe aus der bestellten Richtung ist ``kamera`` selbst, die ist schon gemessen.
         for stufe in stufen[kuerzel == bestellt:] if gewoehnlich else ():
             k = gewoehnlich(stufe["box"], kuerzel)
+            # Ein langes Ganzes darf angeschnitten sein, das Haus darin nicht (A1595).
+            if stufe is not stufen[-1] and not ganz_im_bild(k, stufen[-1]):
+                continue
             if miss({**{n: k[n] for n in ("auge", "blick_auf", "shift_mm")}, "fertig": k}, stufe) \
                     >= HAUS_ANTEIL_MINDESTENS:
                 return bestes, True
@@ -5455,7 +5568,7 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
             # Reicht keine Richtung, bleibt die bestellte, solange dort überhaupt etwas zu sehen ist.
             if neu is not None and hier < HAUS_ANTEIL_LEER and (bestes is None or neu["anteil"] > bestes["anteil"]):
                 bestes = neu
-    if bestes is None or bestes["anteil"] <= vorher:
+    if bestes is None or bestes["anteil"] - vorher < HAUS_ANTEIL_VORSPRUNG - 1e-9:
         return {"kamera": kamera, "box": box, "haus_im_bild": _haus_befund(vorher, vorher, bestellt)}
 
     stufe, befund = bestes["stufe"], _haus_befund(bestes["anteil"], vorher, bestellt, bestes)
@@ -5498,6 +5611,10 @@ def naeher_heran(auge, blick_auf, anteil) -> dict | None:
         return None
     return {"auge": [round(z[i] + (a[i] - z[i]) * teil, 2) for i in range(2)], "ziel": z}
 
+
+#: Wenn die Regeln im Grundriss kein Haus finden, dem die Kamera folgen dürfte (A1595).
+SATZ_KEIN_KLARES_HAUS = ("Im Modell ist kein einzelnes Haus klar zu erkennen, darum richtet sich das Bild nach allem, "
+                         "was gebaut ist.")
 
 #: Die Richtung, aus der ein Kürzel blickt, wie sie in einem Satz steht.
 VON_RICHTUNG = {

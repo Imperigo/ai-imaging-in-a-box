@@ -242,6 +242,16 @@ def test_eine_kamera_die_genuegt_wird_nicht_noch_groesser_gestellt():
     assert kameras.haus_ins_bild(kamera, box, messen)["kamera"] is kamera
 
 
+@pytest.mark.parametrize("neu, gilt", [(0.15, False), (0.169, False), (0.171, True)])
+def test_die_neue_kamera_braucht_einen_klaren_vorsprung(neu, gilt):
+    """Entscheid der Steuerung: mindestens 0,02 mehr Anteil, sonst bleibt die alte."""
+    kamera, box = _satz(LAGEN["teil_500m"], "s")
+    aus = kameras.haus_ins_bild(kamera, box, lambda auge, *_: 0.15 if auge == kamera["auge"] else neu,
+                                gruppen=kameras.hausgruppen(_boxen(LAGEN["teil_500m"], "")))
+    assert (aus["kamera"] is not kamera) == gilt
+    assert aus["haus_im_bild"]["anteil"] == (neu if gilt else 0.15)
+
+
 @pytest.mark.parametrize("richtung", RICHTUNGEN)
 def test_der_turm_bleibt_ganz_im_bild_und_reicht_fuer_ein_urteil(richtung):
     turm = _boxen(FORMEN["turm"])
@@ -466,8 +476,9 @@ def test_ein_bild_mit_urteil_und_ein_entwurf_brauchen_keinen_grund():
 
 
 def test_ein_unbekannter_grund_wird_gekuerzt_und_ein_fehlender_benannt():
-    satz = bericht_pdf.kurzer_grund(_eintrag("Ein neuer Grund. Und noch viel mehr dazu.", anwendbar=None))
-    assert satz == "Ein neuer Grund."
+    kurz = "Ein neuer Grund. Und noch einer."
+    assert bericht_pdf.kurzer_grund(_eintrag(kurz, anwendbar=None)) == kurz
+    assert bericht_pdf.kurzer_grund(_eintrag(kurz + " Und mehr." * 20, anwendbar=None)) == "Ein neuer Grund."
     assert len(bericht_pdf.kurzer_grund(_eintrag("wort " * 90, anwendbar=None))) <= 160
     assert bericht_pdf.kurzer_grund({"bild": "a.png", "herkunft": None}) == "In der Mappe steht kein Grund."
 
@@ -502,6 +513,19 @@ def test_der_grund_steht_im_bericht(mappe):  # noqa: F811
     text = " ".join(" ".join(textauszug(bericht_pdf.baue(p, mappe))).split())
     assert "Warum: " + KURZ_KLEIN in text and "Standpunkt: Ein Teil liegt weit weg." in text
     assert "Urteil: nicht beurteilbar" in text
+    assert text.index("Urteil: ") < text.index("Begründung: ") < text.index("Warum: ") < text.index("Standpunkt: ")
+
+
+def test_ein_langer_grund_verdraengt_die_kurzen_saetze_im_bericht_nicht(mappe):  # noqa: F811
+    from test_a1210_bericht_pdf import textauszug
+    from test_a0846_verborgen import _png
+    (mappe / "a.png").write_bytes(_png())
+    p = projekt.oeffne(mappe)["projekt"]
+    p["bilder"] = [_eintrag(haus_im_bild={"satz": "Ein Teil liegt weit weg."})]
+    p["bilder"][0]["herkunft"]["grund"] += " Noch ein Messwert steht hier." * 300
+    text = " ".join(" ".join(textauszug(bericht_pdf.baue(p, mappe))).split())
+    assert "Warum: " + KURZ_KLEIN in text and "Standpunkt: Ein Teil liegt weit weg." in text
+    assert "Herkunft Modell: " in text and "Marke: " in text
 
 
 def test_die_mappe_haelt_fest_wo_die_kamera_stand_und_was_sie_tat(monkeypatch, mappe):  # noqa: F811

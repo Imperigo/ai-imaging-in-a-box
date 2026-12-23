@@ -747,6 +747,8 @@ def kurzer_grund(eintrag: dict) -> str | None:
             return satz
     if not grund:
         return "In der Mappe steht kein Grund."
+    if len(grund) <= 160:
+        return grund
     erster = re.split(r"(?<=[.!?]) ", grund)[0]
     return erster if len(erster) <= 160 else erster[:157].rsplit(" ", 1)[0] + " …"
 
@@ -1099,16 +1101,17 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     for satz in _von_damals(projekt, index, eintrag, wurzel):
         seite.absatz(satz)                       # direkt unter dem Urteil, das er einschränkt
     kurz = None if seite.ohne else kurzer_grund(eintrag)
+    haus = herkunft.get("haus_im_bild")
+    standpunkt = haus.get("satz") if isinstance(haus, dict) else None
+    kamera = satz_augenhoehe(herkunft)
+    # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen, mit der Kamera 7),
+    # der Marke und der zwei Sätze danach.
+    frei = int((seite.platz() - (8 if kamera else 6) * _ZEILE - 30) // _ZEILE) - 2 * bool(kurz) - 3 * bool(standpunkt)
+    seite.absatz(f"Begründung: {_ohne_weg(grund)}", hoechstens=max(1, frei))
     if kurz:
         seite.absatz(f"Warum: {_ohne_weg(kurz)}", hoechstens=2)
-    haus = herkunft.get("haus_im_bild")
-    if isinstance(haus, dict) and haus.get("satz"):
-        seite.absatz(f"Standpunkt: {_ohne_weg(haus['satz'])}", hoechstens=3)
-    kamera = satz_augenhoehe(herkunft)
-    # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen, mit der Kamera 7)
-    # und Marke.
-    frei = int((seite.platz() - (8 if kamera else 6) * _ZEILE - 30) // _ZEILE)
-    seite.absatz(f"Begründung: {_ohne_weg(grund)}", hoechstens=max(1, frei))
+    if standpunkt:
+        seite.absatz(f"Standpunkt: {_ohne_weg(standpunkt)}", hoechstens=3)
     seite.luecke(6)
     seite.zeile(_kodiere("Herkunft"), fett=True)
     seite.absatz(f"Modell: {_angabe(herkunft.get('backbone'))}", hoechstens=1)

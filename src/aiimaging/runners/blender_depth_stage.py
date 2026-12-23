@@ -1250,6 +1250,10 @@ def _kamera_setzen(lo, hi, a=None, boden=None):
 #: So viele Strahlen je Bildbreite zählen, wie viel des Bildes das Haus füllt.
 HAUS_STRAHLEN = 64
 
+#: Hat jemand die Richtung gewählt, ändert das Messen kein Bild. Bei so vielen Dreiecken im Modell
+#: entfällt es dann (A1595): Bei 5 Millionen kostete es 6 bis 10 Sekunden je Bild.
+MESSEN_HOECHSTENS_DREIECKE = 500_000
+
 
 def _haus_ins_bild(kameras, kamera: dict, box, a, gewoehnlich) -> dict | None:
     """Wie gross steht das Haus im Bild? Mit ``--haus-gross`` wird nachgestellt, sonst nur gemessen (A1588).
@@ -1305,6 +1309,11 @@ def _grundrisszellen(np, netze, zelle: float) -> list[dict]:
     return aus
 
 
+def _dreiecke() -> int:
+    """Wie viele Dreiecke das Modell hat, aus den Zählern der Netze und ohne sie zu zerlegen."""
+    return sum(len(o.data.loops) - 2 * len(o.data.polygons) for o in bpy.data.objects if o.type == "MESH")
+
+
 def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, *, nur_messen: bool) -> dict | None:
     """Die Richtungskamera am Modell nachmessen und nachstellen.
 
@@ -1316,7 +1325,7 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, *, nur_messen: bool
     from mathutils.bvhtree import BVHTree
 
     maske = _maske_modul()
-    if maske is None:
+    if maske is None or (nur_messen and _dreiecke() > MESSEN_HOECHSTENS_DREIECKE):
         return None
     rollen, namen = _gelaende_rollen(maske), set(_bbox_bauwerk()[4]["gelaende_namen"])
     # EIN Netz für alle Strahlen: `scene.ray_cast` fragt je Strahl jedes Objekt, und ein IFC hat Tausende.
@@ -1367,14 +1376,17 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, *, nur_messen: bool
     weite = max(max(b[1][i] for b in boxen) - min(b[0][i] for b in boxen) for i in range(2))
     zelle = max(kameras.HAUS_ZELLE_M, float(weite) / 1000.0)
     teile = _grundrisszellen(np, netze, zelle)
-    zellen = kameras.hauszellen(teile, boden=boden if "boden" in art else None, zelle=zelle)
+    zellen, klar = kameras.hauptkoerper(teile, boden=boden if "boden" in art else None, zelle=zelle)
     haus = kameras.hausboxen(teile, [(lo.tolist(), hi.tolist()) for lo, hi in boxen], zellen, zelle=zelle)
 
     halbe_b = kameras.SENSOR_BREITE_MM / 2.0 / float(kamera["brennweite_mm"])
     halbe_h = halbe_b / float(kamera["seitenverhaeltnis"])
     zeilen = max(1, round(HAUS_STRAHLEN / float(kamera["seitenverhaeltnis"])))
 
-    def messen(auge, blick_auf, shift_mm) -> float:
+    gruppen = kameras.hausgruppen(haus)
+    ziel = gruppen[-1]["box"] if gruppen else [[-math.inf] * 3, [math.inf] * 3]
+
+    def messen(auge, blick_auf, shift_mm, box=ziel) -> float:
         start = mathutils.Vector(auge)
         vor = (mathutils.Vector(blick_auf) - start).normalized()
         rechts = vor.cross(mathutils.Vector((0.0, 0.0, 1.0))).normalized()
@@ -1385,19 +1397,20 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, *, nur_messen: bool
                 u = (2.0 * (s + 0.5) / HAUS_STRAHLEN - 1.0) * halbe_b
                 ort, _n, treffer, _a = baum.ray_cast(start, vor + rechts * u + hoch * v)
                 # Ein Hauch hinein: Eine Wand genau auf der Zellengrenze gehört zur Zelle hinter ihr.
-                n += (treffer is not None and art[treffer] == "haus" and any(
+                n += (treffer is not None and art[treffer] == "haus"
+                      and all(box[0][i] - 0.01 <= ort[i] <= box[1][i] + 0.01 for i in range(3)) and any(
                     ort.z > zellen.get((math.floor((ort.x + vor.x * t) / zelle),
                                         math.floor((ort.y + vor.y * t) / zelle)), math.inf) + 0.01
                     for t in (0.01, -0.01)))
         return n / (zeilen * HAUS_STRAHLEN)
 
-    gruppen = [] if nur_messen else kameras.hausgruppen(haus)
     allein = [[f(b[k][i] for b in haus) for i in range(3)] for k, f in ((0, min), (1, max))]
     if umfeld or any(abs(allein[k][i] - box[k][i]) > 0.01 for k in range(2) for i in range(3)):
         gruppen = [{"box": allein, "luecke_m": None, "weggelassen": 0, "aehnliche": 0}, *gruppen]
     return kameras.haus_ins_bild(
         kamera, [list(box[0]), list(box[1])], messen, gruppen=gruppen, gewoehnlich=gewoehnlich,
-        boden=boden, nur_messen=nur_messen,
+        boden=boden, nur_messen=nur_messen, klar=klar,
+        messen_alle=lambda *k: messen(*k, box=[[-math.inf] * 3, [math.inf] * 3]),
         gelaende_z=getattr(a, "gelaende_z", None), bias_grad=_vorgabe(a, "bias", kameras.BIAS_GRAD),
         augenhoehe_m=_vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M))
 
