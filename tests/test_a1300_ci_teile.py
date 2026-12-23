@@ -1,4 +1,4 @@
-"""A1300 «Prüflauf kommt durch»: Die vier Teile der Prüfung ergeben zusammen die ganze Sammlung.
+"""A1300 «Prüflauf kommt durch»: Die Teile der Prüfung ergeben zusammen die ganze Sammlung.
 
 Geprüft wird zweierlei. Erstens die Aufteilung aus ``tools/proben_teil.py``: Jede Probendatei
 unter ``tests/`` steht in genau einem Teil, auch eine neue, die niemand irgendwo eingetragen hat.
@@ -23,7 +23,7 @@ import yaml
 WURZEL = Path(__file__).resolve().parents[1]
 WERKZEUG = WURZEL / "tools" / "proben_teil.py"
 ABLAUF = WURZEL / ".github" / "workflows" / "pruefung.yml"
-VON = 4
+VON = 8
 
 
 def _werkzeug():
@@ -175,21 +175,21 @@ def _schritt(job: dict, name: str) -> dict:
 def test_der_probenlauf_ist_in_vier_teile_geteilt_und_keiner_bricht_die_anderen_ab():
     job = _jobs()["proben"]
     assert job["strategy"]["fail-fast"] is False
-    assert job["strategy"]["matrix"] == {"teil": [1, 2, 3, 4]}
+    assert job["strategy"]["matrix"] == {"teil": [1, 2, 3, 4, 5, 6, 7, 8]}
     assert "max-parallel" not in job["strategy"]
     assert job["timeout-minutes"] == 15
     assert "if" not in job and "continue-on-error" not in job
     schritt = _schritt(job, "Die Proben")
     assert schritt["env"] == {"AIIMAGING_STILPROBE_PFLICHT": "1"}
     assert "if" not in schritt and "continue-on-error" not in schritt
-    assert "python tools/proben_teil.py ${{ matrix.teil }} 4" in schritt["run"]
+    assert "python tools/proben_teil.py ${{ matrix.teil }} ${{ strategy.job-total }}" in schritt["run"]
     assert not re.search(r"--deselect|--ignore| -k | -m ['\"]|-x\b", schritt["run"].split("pytest", 1)[1])
 
 
 def _probenschritt_fahren(tmp_path: Path, werkzeug_ausgang: int, werkzeug_druckt: str,
                           pytest_ausgang: int = 0) -> tuple[int, list[str], str]:
     """Der Befehl «Die Proben» mit einer Attrappe als ``python``. (Ausgang, pytest-Aufrufe, Ausgabe)."""
-    text = _schritt(_jobs()["proben"], "Die Proben")["run"].replace("${{ matrix.teil }}", "2")
+    text = _schritt(_jobs()["proben"], "Die Proben")["run"].replace("${{ matrix.teil }}", "2").replace("${{ strategy.job-total }}", str(VON))
     attrappe = tmp_path / "bin" / "python"
     attrappe.parent.mkdir()
     attrappe.write_text(
