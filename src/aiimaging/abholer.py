@@ -705,11 +705,6 @@ def materialwahl_ablegen(ordner, szene: dict) -> Path:
 DATEI_UMFELD = "umfeld.json"
 
 
-#: Statt Bäumen und Autos bei einem Modell mit Z oben (A1617).
-SATZ_UMFELD_Z_OBEN = ("Umfeld nicht gestellt: Bei einem Modell mit Z oben kann die Visbox Bäume und Autos noch "
-                      "nicht setzen. Das Bild rechnet ohne sie.")
-
-
 def umfeld_vorbereiten(ordner, szene: dict, modell, *, hochachse="Y", aufgaben=(),
                        richtungen=("s", "sSE", "nNW"), oeffner=None, umgebung=None) -> dict:
     """Das bestellte Umfeld planen, laden und als JSON fuer den Runner ablegen (Knoten «Umfeld»).
@@ -740,10 +735,6 @@ def umfeld_vorbereiten(ordner, szene: dict, modell, *, hochachse="Y", aufgaben=(
                for a in aufgaben if isinstance(a, dict) and a.get("auge") is not None]
     brennweite = next((a.get("brennweite_mm") for a in aufgaben
                        if isinstance(a, dict) and a.get("brennweite_mm")), None)
-    if _glb_hochachse(hochachse) == "Z":                          # A1617: die Planung kennt nur Y oben
-        bericht = _umfeld.bericht_fuer_ergebnis(wunsch, None, None, freigeschaltet_jetzt=an)
-        bericht["saetze"].append(SATZ_UMFELD_Z_OBEN)
-        return {"datei": None, "bericht": bericht}
     try:
         plan = _umfeld.plane_fuer_glb(modell, wunsch=wunsch, kameras=kameras or None,
                                       richtungen=tuple(richtungen) or ("s",),

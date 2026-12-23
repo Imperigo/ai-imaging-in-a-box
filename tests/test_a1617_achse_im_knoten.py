@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from aiimaging import abholer, arbeitsgang, knotenweg, projekt, seams
+from aiimaging import abholer, arbeitsgang, knotenweg, projekt, seams, umfeld
 from test_a0851_klick_zum_bild import server_modul  # noqa: F401
 from test_a1285_bericht_knopf import _chromium
 from test_a1197_z_oben import SZENE_Y_OBEN, _schreibe, _z_oben
@@ -212,10 +212,16 @@ def test_vogelschau_und_situation_messen_auch_mit_z_oben(tmp_path):
     assert von_oben["aufgaben"] and abholer.vogelschau_der_auto_kameras(z, "Z", ["s"]) == von_oben
 
 
-def test_das_umfeld_sagt_dass_es_bei_z_oben_fehlt(tmp_path, glb):
-    datei = tmp_path / "z.glb"
-    aus = abholer.umfeld_vorbereiten(tmp_path, {"umfeld": {"kategorien": ["baum"]}}, datei, hochachse="Z")
-    assert aus["datei"] is None and abholer.SATZ_UMFELD_Z_OBEN in aus["bericht"]["saetze"]
+def test_das_umfeld_steht_auch_mit_z_oben(tmp_path):
+    """Seit A1629. Vorher rechnete das Bild ohne Bäume und Autos und sagte es."""
+    berichte = []
+    for achse, szene in (("Y", SZENE_Y_OBEN), ("Z", _z_oben(SZENE_Y_OBEN))):
+        berichte.append(abholer.umfeld_vorbereiten(
+            tmp_path, {"umfeld": {"kategorien": ["baeume"], "dichte": "mittel", "seed": 1}},
+            _schreibe(tmp_path / f"{achse}.glb", szene), hochachse=achse,
+            umgebung={umfeld.SCHALTER_ENV: "0", umfeld.ORDNER_ENV: str(tmp_path / "leer")})["bericht"])
+    assert berichte[0]["geplant"]["baeume"] > 0 and berichte[1] == berichte[0]
+    assert not any("Z oben" in satz or "nicht geplant" in satz for satz in berichte[1]["saetze"])
 
 
 def test_ein_fremdes_modell_bekommt_die_angabe_der_mappe_nicht(lage, glb):
