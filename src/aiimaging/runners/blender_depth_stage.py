@@ -1348,7 +1348,7 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
         return None
     rollen, namen = _gelaende_rollen(maske), set(_bbox_bauwerk()[4]["gelaende_namen"])
     # EIN Netz für alle Strahlen: `scene.ray_cast` fragt je Strahl jedes Objekt, und ein IFC hat Tausende.
-    ecken, flaechen, art, haus, umfeld, netze = [], [], [], [], False, []
+    ecken, flaechen, art, umfeld, netze, flach = [], [], [], False, [], []
     tiefe = bpy.context.evaluated_depsgraph_get()
     for obj in [o for o in bpy.data.objects if o.type == "MESH" and not _ist_kontext(o)]:
         # Nachbarn, Bäume und Bestand sind Teil des Bildes und nicht das Haus; dieselbe Regel wie in der
@@ -1372,11 +1372,24 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
         umfeld = umfeld or was == "umfeld"
         if was == "haus":
             netze.append((punkte, drei))
+        elif was == "boden" and rolle not in rollen and not maske.ist_gelaende(obj.name):
+            flach.append((len(art), punkte, drei))               # Gelände nur nach der Gestalt
         ecken += punkte.tolist()
         flaechen += (drei + ab).tolist()
         art += [was] * len(drei)
     if not netze:
         return None
+
+    def box_von(punkte, drei):
+        p = punkte[np.unique(drei)]
+        return p.min(axis=0).tolist(), p.max(axis=0).tolist()
+
+    boxen = [box_von(*n) for n in netze]
+    for ab, *netz in flach:
+        if kameras.ist_decke(box_von(*netz), boxen):
+            netze.append(tuple(netz))
+            art[ab:ab + len(netz[1])] = ["haus"] * len(netz[1])
+    boxen = [box_von(*n) for n in netze]
     baum = BVHTree.FromPolygons(ecken, flaechen, all_triangles=True)
 
     def boden(x, y):
@@ -1391,53 +1404,132 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
         return None
 
     # WAS HAUS IST, SAGT DIE HÖHE AN DER STELLE (Gegenlesen M1): Zaun, Vorplatz und Zufahrt sind es nicht.
-    boxen = [(p[np.unique(d)].min(axis=0), p[np.unique(d)].max(axis=0)) for p, d in netze]
     weite = max(max(b[1][i] for b in boxen) - min(b[0][i] for b in boxen) for i in range(2))
     zelle = max(kameras.HAUS_ZELLE_M, float(weite) / 1000.0)
     teile = _grundrisszellen(np, netze, zelle)
-    zellen, klar = kameras.hauptkoerper(teile, boden=boden if "boden" in art else None, zelle=zelle)
-    haus = kameras.hausboxen(teile, [(lo.tolist(), hi.tolist()) for lo, hi in boxen], zellen, zelle=zelle)
+    ab = mathutils.Vector((0.0, 0.0, -1.0))
+
+    def stelle(z, fuss):
+        """Wie viel dieser Zelle gebaut ist, und ob dort ein Dach mit Raum darunter liegt."""
+        voll = dach = 0
+        for i in range(16):
+            x, y = ((z[0] + (i % 4 + 0.5) / 4) * zelle, (z[1] + (i // 4 + 0.5) / 4) * zelle)
+            start, treffer = mathutils.Vector((x, y, 1e5)), []
+            while len(treffer) < 20 and (not treffer or treffer[-1][0] > fuss + 0.05):
+                ort, normale, nr, _a = baum.ray_cast(start, ab)
+                if nr is None:
+                    break
+                if art[nr] == "haus":
+                    treffer.append((ort.z, normale.z))
+                start = ort + ab * 1e-3
+            voll += bool(treffer) and treffer[0][0] > fuss + 1.5
+            # Zwischen zwei Flächen ist Luft, ausser die untere schliesst den Körper der oberen ab.
+            innen = False
+            for (hoch, n), (tief, m) in zip(treffer, [*treffer[1:], (fuss, 0.0)]):
+                innen = not innen and n * m < 0.0
+                if not innen and hoch - max(tief, fuss) >= kameras.DACH_FREI_M:
+                    dach += 1
+                    break
+        # Mehr als die Hälfte: Eine Mauer ohne Unterseite sieht von oben aus wie ein schmales Dach.
+        return voll / 16.0, dach > 8
 
     halbe_b = kameras.SENSOR_BREITE_MM / 2.0 / float(kamera["brennweite_mm"])
     halbe_h = halbe_b / float(kamera["seitenverhaeltnis"])
     zeilen = max(1, round(HAUS_STRAHLEN / float(kamera["seitenverhaeltnis"])))
 
-    gruppen = kameras.hausgruppen(haus)
-    ziel = gruppen[-1]["box"] if gruppen else [[-math.inf] * 3, [math.inf] * 3]
+    def nachstellen(alles) -> tuple[dict, dict]:
+        """``(Ergebnis, Prüfung)`` mit dieser Aufteilung in Haus und Mauern."""
+        zellen, neben = alles["zellen"], {**alles["mauern"], **alles["zweifel"]}
+        haus = kameras.hausboxen(teile, boxen, zellen, zelle=zelle)
+        gruppen = kameras.hausgruppen(haus)
+        ziel = gruppen[-1]["box"] if gruppen else [[-math.inf] * 3, [math.inf] * 3]
 
-    def messen(auge, blick_auf, shift_mm, box=ziel) -> float:
-        start = mathutils.Vector(auge)
-        vor = (mathutils.Vector(blick_auf) - start).normalized()
-        rechts = vor.cross(mathutils.Vector((0.0, 0.0, 1.0))).normalized()
-        hoch, versatz, n = rechts.cross(vor), float(shift_mm) / float(kamera["brennweite_mm"]), 0
-        for z in range(zeilen):
-            v = (2.0 * (z + 0.5) / zeilen - 1.0) * halbe_h + versatz
-            for s in range(HAUS_STRAHLEN):
-                u = (2.0 * (s + 0.5) / HAUS_STRAHLEN - 1.0) * halbe_b
-                ort, _n, treffer, _a = baum.ray_cast(start, vor + rechts * u + hoch * v)
-                # Ein Hauch hinein: Eine Wand genau auf der Zellengrenze gehört zur Zelle hinter ihr.
-                n += (treffer is not None and art[treffer] == "haus"
-                      and all(box[0][i] - 0.01 <= ort[i] <= box[1][i] + 0.01 for i in range(3)) and any(
-                    ort.z > zellen.get((math.floor((ort.x + vor.x * t) / zelle),
-                                        math.floor((ort.y + vor.y * t) / zelle)), math.inf) + 0.01
-                    for t in (0.01, -0.01)))
-        return n / (zeilen * HAUS_STRAHLEN)
+        def zaehlen(auge, blick_auf, shift_mm, box=ziel) -> tuple[float, float]:
+            """Welchen Anteil des Bildes das Haus füllt, und welchen die Mauern daneben."""
+            start = mathutils.Vector(auge)
+            vor = (mathutils.Vector(blick_auf) - start).normalized()
+            rechts = vor.cross(mathutils.Vector((0.0, 0.0, 1.0))).normalized()
+            hoch, versatz, n, m = rechts.cross(vor), float(shift_mm) / float(kamera["brennweite_mm"]), 0, 0
+            for z in range(zeilen):
+                v = (2.0 * (z + 0.5) / zeilen - 1.0) * halbe_h + versatz
+                for s in range(HAUS_STRAHLEN):
+                    u = (2.0 * (s + 0.5) / HAUS_STRAHLEN - 1.0) * halbe_b
+                    ort, _n, treffer, _a = baum.ray_cast(start, vor + rechts * u + hoch * v)
+                    if treffer is None or art[treffer] != "haus":
+                        continue
+                    # Ein Hauch hinein: Eine Wand genau auf der Zellengrenze gehört zur Zelle hinter ihr.
+                    orte = [(math.floor((ort.x + vor.x * t) / zelle), math.floor((ort.y + vor.y * t) / zelle))
+                            for t in (0.01, -0.01)]
+                    if (all(box[0][i] - 0.01 <= ort[i] <= box[1][i] + 0.01 for i in range(3))
+                            and any(ort.z > zellen.get(o, math.inf) + 0.01 for o in orte)):
+                        n += 1
+                    elif any(o in neben for o in orte):
+                        m += 1
+            return n / (zeilen * HAUS_STRAHLEN), m / (zeilen * HAUS_STRAHLEN)
 
-    allein = [[f(b[k][i] for b in haus) for i in range(3)] for k, f in ((0, min), (1, max))]
-    if umfeld or any(abs(allein[k][i] - box[k][i]) > 0.01 for k in range(2) for i in range(3)):
-        gruppen = [{"box": allein, "luecke_m": None, "weggelassen": 0, "aehnliche": 0}, *gruppen]
-    augenhoehe = _vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M)
+        def messen(*k, **box) -> float:
+            return zaehlen(*k, **box)[0]
 
-    def boden_am_stand(x, y):
-        b = _boden_am_stand(kameras, boden_der_szene, x, y, gruppen[-1]["box"] if gruppen else allein, augenhoehe)
-        return b and b["z"]
+        def nahe(auswahl, weit):
+            """Die Boxen der Mauern, die höchstens so weit vom gewählten Haus stehen, je Flecken."""
+            aus = []
+            for f in kameras._flecken(auswahl):
+                teil = kameras.hausboxen(teile, boxen, {z: auswahl[z] for z in f}, zelle=zelle)
+                aus += [b for b in ([kameras._box_um(teil)] if teil else ()) if kameras._luecke(b, ziel) <= weit]
+            return aus
 
-    return kameras.haus_ins_bild(
-        kamera, [list(box[0]), list(box[1])], messen, gruppen=gruppen, gewoehnlich=gewoehnlich,
-        boden=boden_am_stand if boden_der_szene else None, nur_messen=nur_messen, klar=klar,
-        messen_alle=lambda *k: messen(*k, box=[[-math.inf] * 3, [math.inf] * 3]),
-        gelaende_z=getattr(a, "gelaende_z", None), bias_grad=_vorgabe(a, "bias", kameras.BIAS_GRAD),
-        augenhoehe_m=augenhoehe)
+        # Was ein Anbau sein könnte, gehört ganz ins Bild, auch wenn es beim Anteil nicht mitzählt.
+        dazu = nahe(alles["zweifel"], 3.0) if gruppen or haus else []
+        if dazu and gruppen:
+            for g in gruppen:
+                g["kern"] = g["box"]
+                g["box"] = [list(b) for b in kameras._box_um([g["box"], *dazu])]
+        allein = [[f(b[k][i] for b in (*haus, *dazu)) for i in range(3)] for k, f in ((0, min), (1, max))]
+        if umfeld or dazu and not gruppen or any(abs(allein[k][i] - box[k][i]) > 0.01 for k in range(2) for i in range(3)):
+            gruppen = [{"box": allein, "luecke_m": None, "weggelassen": 0, "aehnliche": 0,
+                        **({"kern": kameras._box_um(haus)} if dazu else {})}, *gruppen]
+        augenhoehe = _vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M)
+
+        def boden_am_stand(x, y):
+            b = _boden_am_stand(kameras, boden_der_szene, x, y, gruppen[-1]["box"] if gruppen else allein, augenhoehe)
+            return b and b["z"]
+
+        aus = kameras.haus_ins_bild(
+            kamera, [list(box[0]), list(box[1])], messen, gruppen=gruppen, gewoehnlich=gewoehnlich,
+            boden=boden_am_stand if boden_der_szene else None, nur_messen=nur_messen, klar=alles["klar"],
+            messen_alle=lambda *k: messen(*k, box=[[-math.inf] * 3, [math.inf] * 3]),
+            gelaende_z=getattr(a, "gelaende_z", None), bias_grad=_vorgabe(a, "bias", kameras.BIAS_GRAD),
+            augenhoehe_m=augenhoehe)
+        return aus, {"ziel": gruppen[-1]["box"] if gruppen else allein, "zaehlen": zaehlen, "nahe": nahe}
+
+    alles = kameras.haus_und_mauern(teile, boden=boden if "boden" in art else None, zelle=zelle, stelle=stelle)
+    aus, probe = nachstellen(alles)
+    if not aus["haus_im_bild"]["nachgestellt"] or not alles["mauern"]:
+        return aus
+    # DAS NETZ (Entscheid zu Runde 2): Was als Mauer wegfiel, wird am fertigen Bild nachgeprüft.
+    k = aus["kamera"]
+    haus_anteil, mauer_anteil = probe["zaehlen"](k["auge"], k["blick_auf"], k["shift_mm"])
+    ring = {z for r in alles["hof"] for z in r}
+
+    def nicht_ganz(auswahl, weit):
+        return [b for b in probe["nahe"](auswahl, weit) if not kameras.ecken_im_bild(
+            k["auge"], k["blick_auf"], b, shift_mm=k["shift_mm"], brennweite_mm=k["brennweite_mm"],
+            seitenverhaeltnis=k["seitenverhaeltnis"])["passt"]]
+
+    fehlt = nicht_ganz(alles["mauern"], 12.0)
+    angebaut = nicht_ganz({z: h for z, h in alles["mauern"].items() if z not in ring}, zelle)
+    # Was am Haus hängt, das halbe Bild füllt und angeschnitten ist, war wohl doch ein Teil davon.
+    if angebaut and 2.0 * mauer_anteil > haus_anteil:
+        alle, _ = nachstellen(kameras.haus_und_mauern(teile, boden=boden if "boden" in art else None, zelle=zelle,
+                                                      mauern_zaehlen=True))
+        # Auch dann zählt nur das Haus und nicht die Mauer, sonst gälte ein Bild der Mauer als gut.
+        n, wert = alle["kamera"], alle["haus_im_bild"]
+        haus = probe["zaehlen"](n["auge"], n["blick_auf"], n["shift_mm"])[0]
+        if haus >= (kameras.HAUS_ANTEIL_MINDESTENS if wert["genuegt"] else haus_anteil):
+            return {**alle, "haus_im_bild": {**wert, "anteil": round(haus, 4)}}
+    if fehlt:
+        aus["haus_im_bild"]["satz"] = f"{aus['haus_im_bild']['satz']} {kameras.SATZ_MAUER_FEHLT}".strip()
+    return aus
 
 
 def _sichtweite_setzen(herkunft: dict) -> dict:
