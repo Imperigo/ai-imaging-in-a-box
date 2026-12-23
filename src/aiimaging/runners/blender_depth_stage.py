@@ -1389,11 +1389,13 @@ class StandpunktFehler(RuntimeError):
     """Kein Bild von diesem Standpunkt. Der Satz nennt das Teil beim Namen, den es im Modell hat."""
 
 
-def _zeigt_anderes(koerper, breite: int, hoehe: int) -> bool:
+def _zeigt_anderes(koerper, gelaende: set, breite: int, hoehe: int) -> bool:
     """Sieht die gestellte Kamera irgendwo zuerst etwas anderes als diesen Körper (A1604)?
 
     Geschossen werden 40 mal 40 Strahlen über das ganze Bild. Was bis auf einen Millimeter auf der
-    Innenseite des Körpers liegt, zählt nicht: Eine Wand steht auf ihrem Boden.
+    Innenseite des Körpers liegt, zählt nicht: Eine Wand steht auf ihrem Boden. Auch das Gelände
+    zählt nicht (A1651): Ein Nachbarhaus steckt meist darin, und der Boden im Block zeigt nichts vom Haus.
+    ``gelaende`` sind die Namen der erkannten Geländeobjekte.
     """
     import mathutils
 
@@ -1411,7 +1413,7 @@ def _zeigt_anderes(koerper, breite: int, hoehe: int) -> bool:
             von = auge + strahl * 1e-4
             for _ in range(20):
                 treffer, ort, _n, _i, obj, _m = szene.ray_cast(tiefe, von, strahl)
-                if not treffer or obj.name == koerper.name:
+                if not treffer or obj.name == koerper.name or obj.name in gelaende:
                     break
                 if not getattr(obj, "hide_render", False):
                     da, nah, _n, _i = koerper.closest_point_on_mesh(zurueck @ ort)
@@ -1456,7 +1458,7 @@ def _koerper_um(auge, gelaende_namen, bild) -> tuple:
         if kameras.ist_huelle(dreiecke, [(k, lambda o=o: [o.matrix_world @ v.co for v in o.data.vertices])
                                          for o, k in teile if o is not obj]):
             continue
-        if not _zeigt_anderes(obj, *bild):
+        if not _zeigt_anderes(obj, gelaende, *bild):
             return name, None
         warnung = warnung or name
     return None, warnung
