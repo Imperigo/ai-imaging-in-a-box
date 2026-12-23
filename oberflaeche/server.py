@@ -2648,6 +2648,8 @@ def sicht(ordner) -> dict:
         "import": _mit_nicht_verstandenem(_mit_grenze(_ohne_achsenhinweise(einfuhr), glb), p),
         # WAS IST OBEN? (A1198) Der Vorschlag vor dem ersten Rechnen, mit seinen Knoepfen.
         "oben": oben(glb, einfuhr, p.get("einstellungen") or {}),
+        # Geht mit der Wahl der Hochachse zurueck (A1617).
+        "glb_abdruck": knotenweg.abdruck_fuer_ansicht(glb, einfuhr.get("glb_abdruck")) if glb else None,
         "einstellungen": p.get("einstellungen") or {},
         "knotenbaum": baum,
         "knotenbaum_fehler": baum_fehler,
@@ -4658,6 +4660,8 @@ class Flaeche(BaseHTTPRequestHandler):
             # DIE SKIZZE REIST MIT (Demobefund 25.10.2026): nur gelesen; ob sie gilt, entscheidet
             # `lege_an` — und nur mit Mappe am Mac.
             anlage = knotenweg.lies_skizzen_anlage(felder)
+            # DIE HOCHACHSE, DIE DIE ANSICHT ZEIGT (A1617): Mit ihr wird gerechnet.
+            achse = felder["hochachse"][1].decode("utf-8", "replace") if "hochachse" in felder else None
             with Flaeche.reihe:
                 # DIE EINE ABLAGE, UND DER AUFTRAG NENNT SEINE MAPPE (14.10.2026): die
                 # Ablage bleibt die vom Start, die der Abholer liest — auch fuer eine Mappe,
@@ -4688,7 +4692,8 @@ class Flaeche(BaseHTTPRequestHandler):
                     ablage, szene, modell, dateiname,
                     mappe=am_mac or (Path(aus_mappe).name if aus_mappe else None),
                     mappe_pfad=aus_mappe or None, am_mac=am_mac, ohne_klick=ohne_klick,
-                    skizze_anlage=anlage if am_mac else None)
+                    skizze_anlage=anlage if am_mac else None,
+                    hochachse=achse)
         finally:
             knotenweg.raeume_formular(felder)
         self._sende(zettel)
@@ -5236,6 +5241,13 @@ class Flaeche(BaseHTTPRequestHandler):
 
         p = auf["projekt"]
         einfuhr = p.get("import") or {}
+        # DIE ACHSE GILT DEM MODELL, DAS DIE ANSICHT ZEIGT (A1617, M1): Wurde es inzwischen ersetzt,
+        # setzt sie nichts. Fehlt `modell` ganz (ein eigenes Skript), wie bisher.
+        if "up_axis" in neu_werte and "modell" in wunsch \
+                and not knotenweg.ist_modell_der_mappe(ordner, wunsch.get("modell")):
+            self._fehler("Das Modell dieser Mappe ist inzwischen ein anderes oder fehlt. Nichts ist geändert."
+                         + ("" if "ort" in wunsch else " Lade die Seite neu."), 409)     # der Knoten sagt es selbst
+            return
         # WAS AUF `None` GESETZT WIRD, WIRD ENTFERNT und nicht als `None` gespeichert.
         # Der Unterschied ist derselbe wie ueberall in diesem Projekt: «nicht gesetzt»
         # heisst «es gilt die Vorgabe», `None` hiesse «ausdruecklich nichts».
@@ -5294,7 +5306,10 @@ class Flaeche(BaseHTTPRequestHandler):
                 self._fehler(f"Diese Einstellung kennt das Programm nicht: {fehler}")
                 return
 
+        achse_vorher = knotenweg.hochachse_der_mappe(p) or "Y"
         p["einstellungen"] = gemischt
+        if (knotenweg.hochachse_der_mappe(p) or "Y") != achse_vorher:
+            p.setdefault("hochachse_zuerst", achse_vorher)        # für die Bilder von vorher (A1617)
         if "up_axis" in neu_werte:
             einfuhr.pop("hochachse_vorher", None)            # beantwortet (A1481)
         try:

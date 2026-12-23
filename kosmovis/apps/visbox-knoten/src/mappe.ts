@@ -51,6 +51,8 @@ import {
   geltendesModell,
   modellLadeStand,
   setzeModellLadeZustand,
+  setzeHochachse,
+  type Hochachse,
   type HochachseFrage,
   type ModellLadeWirt,
   type ModellLadeZustand,
@@ -68,6 +70,7 @@ import {
 } from './graph-sichern';
 import {
   registriereHeimStandpunkte,
+  registriereStandpunkteAbfrage,
   registriereStandpunkteNachgezogen,
   standpunkteSuchteil,
   type HeimStandpunkte,
@@ -88,7 +91,12 @@ export interface MappeAntwort {
   glb: boolean;
   /** Welt, Meter, Z oben: [[xmin, ymin, zmin], [xmax, ymax, zmax]]. */
   huellbox_m: [[number, number, number], [number, number, number]] | null;
+  /** A1617: womit dieses Modell gerechnet wird; `null`: Niemand hat es gesagt, dann gilt Y. */
   hochachse: string | null;
+  /** A1617: womit sie vor dem ersten Wechsel gerechnet hat; fehlt, wenn es nie einen gab. */
+  hochachse_zuerst?: 'Y' | 'Z' | null;
+  /** A1617: der Abdruck des Modells; geht mit der Wahl der Hochachse zurück. */
+  glb_abdruck?: { art: string; groesse_byte: number; summe: string } | null;
   /** Warum etwas fehlt — für einen Menschen; leer, wenn nichts fehlt. */
   grund: string;
   /** Fachvermerk der Hüllbox (welche Regel das Gelände getrennt hat) — nicht zum Anzeigen. */
@@ -285,6 +293,7 @@ let modellVon: { mappe: MappeAntwort; glb: ArrayBuffer | null } | null = null;
 function legeModell(mappe: MappeAntwort, glb: ArrayBuffer | null): void {
   modellVon = { mappe, glb };
   setzeModellGlb(glb);
+  setzeHochachse(achsenDerMappe(mappe));                       // A1617: Beides gilt gleich lang.
 }
 
 export const SATZ_NOCH_NICHT_GELESEN = 'Nichts bestellt: Die Mappe ist hier noch nicht gelesen. Warte, bis ihr Modell da ist.';
@@ -401,6 +410,12 @@ function raeumeGelegtes(): void {
     { id: gelegt.geschoss.id, before: gelegt.geschoss, after: null },
   ]);
   gelegt = null;
+}
+
+/** A1617: Ohne Angabe rechnet der Heim-PC mit Y. */
+function achsenDerMappe(mappe: MappeAntwort): Hochachse {
+  const jetzt = mappe.hochachse === 'Z' ? 'Z' : 'Y';
+  return { jetzt, zuerst: mappe.hochachse_zuerst ?? jetzt };
 }
 
 /** Der Zustand des Modell-Knotens aus der Antwort von `./mappe` (Entscheid 90). */
@@ -808,7 +823,10 @@ export function ladeWirt(sicht?: Pick<LadeSicht, 'formate' | 'annehmen'>): Model
   };
 }
 
-/** A1481: Die Wahl geht an dieselbe Stelle wie auf der Web-Seite, danach gilt, was die Mappe sagt. */
+/**
+ * A1481: Die Wahl geht an dieselbe Stelle wie auf der Web-Seite, danach gilt, was die Mappe sagt. A1617: Sie
+ * nennt das Modell, das hier zu sehen ist, und legt es danach neu an (Hüllbox, Standpunkte, Vorschau).
+ */
 async function waehleAchse(frage: HochachseFrage, achse: string): Promise<ModellLadeZustand> {
   const ort = offeneAntwort?.ort ?? '';
   const rufe = async (weg: string, wie?: RequestInit): Promise<Response> => {
@@ -826,15 +844,29 @@ async function waehleAchse(frage: HochachseFrage, achse: string): Promise<Modell
   await rufe('../api/einstellungen', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ort, einstellungen: { up_axis: achse }, gesehen: { up_axis: frage.angabe } }),
+    body: JSON.stringify({
+      ort,
+      einstellungen: { up_axis: achse },
+      gesehen: { up_axis: frage.angabe },
+      modell: offeneAntwort?.glb_abdruck ?? null,
+    }),
   });
   let mappe: MappeAntwort;
+  let modell: ArrayBuffer | null;
   try {
     mappe = (await (await rufe(`./mappe?ort=${encodeURIComponent(ort)}`)).json()) as MappeAntwort;
+    modell = mappe.glb ? await (await rufe(`./modell.glb?ort=${encodeURIComponent(ort)}`)).arrayBuffer() : null;
   } catch {
     throw new Error(`Gespeichert: ${achse} oben. Die Ansicht liess sich danach nicht erneuern. Lade sie neu.`);
   }
-  if (offeneAntwort?.ort === ort) offeneAntwort = mappe;
+  if (offeneAntwort?.ort === ort && achsenDerMappe(offeneAntwort).jetzt === achsenDerMappe(mappe).jetzt) {
+    offeneAntwort = mappe; // «behalten»: Das Modell bleibt gelegt, sonst gälte die Grundlage als alt.
+  } else if (offeneAntwort?.ort === ort) {
+    // Die Standpunkte der vorigen Achse gelten nicht mehr.
+    registriereStandpunkteAbfrage(standpunkteAbfrageDerMappe());
+    vorgeholt = { mappe, glb: modell };
+    await ladeMappe();
+  }
   return zustandAusMappe(mappe);
 }
 

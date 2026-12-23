@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { JobLieferstatus, JobQa } from './vis-jobs';
 import type { RenderJob } from '@kosmo/contracts';
 import type { LaufModus } from './modus';
+import { rechenHochachse } from './modell-laden';
 import type { LaufAnweisung } from './skizze-quelle';
 
 /**
@@ -1127,8 +1128,33 @@ export function memoKey(a: {
   samples: number;
   nurCycles?: boolean;
   presetId?: string;
+  skizze?: unknown;
 }): string {
+  return ohneAchse(a) + achsenZusatz(a);
+}
+
+function ohneAchse(a: Parameters<typeof memoKey>[0]): string {
   return `${a.faithful}|${a.samples}|${a.nurCycles ? 'cycles' : 'ki'}|${a.presetId ?? 'kein-preset'}|${a.prompt}`;
+}
+
+/**
+ * A1617: Mit welcher Hochachse das Bild gerechnet wird. Mit Y steht nichts da, wie in jedem Schlüssel von
+ * vorher; so gilt ein altes Bild nach dem Aktualisieren weiter. Nur ein Bild aus einer Skizze nennt auch Y,
+ * denn dort galt die Achse der Mappe schon immer. In KosmoOrbit steht nie etwas da.
+ */
+function achsenZusatz(a: { skizze?: unknown }): string {
+  const achse = rechenHochachse()?.jetzt;
+  return achse === 'Z' || (achse && a.skizze) ? `|${achse} oben` : '';
+}
+
+/** Ob ein Bild mit diesem Schlüssel noch zu dem passt, was jetzt bestellt würde (A1617). */
+export function giltNoch(schluessel: string, a: Parameters<typeof memoKey>[0]): boolean {
+  if (schluessel === memoKey(a)) return true;
+  const achse = rechenHochachse();
+  if (!achse) return false;
+  const grund = ohneAchse(a);
+  if (schluessel === grund) return achse.jetzt === (a.skizze ? achse.zuerst : 'Y');
+  return schluessel === `${grund}|${achse.jetzt} oben`;
 }
 
 /**
