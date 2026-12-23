@@ -1543,19 +1543,32 @@ async function oeffnen() {
   if (ordner !== zielMappe() && !await stricheFragen()) return;
   berichtMappe = null;            // gelingt es, gilt der alte Satz neben dem Bericht nicht mehr
   tafel.wechselt = ordner !== zielMappe();
-  try { await laden(ordner); } finally { tafel.wechselt = false; }
+  if (tafel.wechselt) tafel.stift = null;       // auch der Strich, der gerade angesetzt ist, endet
+  const lauf = laden(ordner), nr = letzteWahl;
+  // Wird inzwischen eine dritte Mappe geoeffnet, gibt erst deren Antwort die Tafel frei.
+  try { await lauf; } finally { if (nr === letzteWahl) tafel.wechselt = false; }
 }
+
+/** Die Nummer der letzten Anfrage, der letzten mit gewaehlter Mappe und der zuletzt gezeigten. */
+let ladeNummer = 0, letzteWahl = 0, gezeigteNummer = 0;
 
 /** Die Mappe laden und zeigen. Ohne Angabe die offene (neu laden nach einer Aenderung),
  *  mit Angabe die verlangte — scheitert sie, bleibt die bisherige mit ihrem Kopf stehen. */
 /** `gezeigt`: Felder, deren neuen Wert der Satz dazu gerade nennt (A1338). */
 /** `nachLauf`: Niemand hat hier geklickt, darum bleibt auch, was zu sehen ist (A1444). */
 async function laden(verlangt, gezeigt = [], nachLauf = false) {
-  const ordner = typeof verlangt === "string" ? verlangt : zielMappe();
+  const gewaehlt = typeof verlangt === "string", ordner = gewaehlt ? verlangt : zielMappe();
+  const nr = ++ladeNummer, vorher = offeneMappe;
+  if (gewaehlt) letzteWahl = nr;
+  // EINE UEBERHOLTE ANTWORT GILT NICHT (A1483, Runde 2): Kam die einer alten Mappe erst nach dem
+  // Wechsel, sprang die Seite zu ihr zurueck, und die neuen Striche waren weg.
+  const ueberholt = () => (gewaehlt ? nr !== letzteWahl : offeneMappe !== vorher)
+    || (offeneMappe === ordner && nr < gezeigteNummer);
   if (!nachLauf) $("stand").textContent = "lädt …";
   try {
     const antwort = await fetch("/api/projekt?ordner=" + encodeURIComponent(ordner));
     const d = await antwort.json();
+    if (ueberholt()) return;
     // DER LEERE START (A0848): Ohne Eintrag und ohne offene Mappe hat der Dienst keine zu
     // zeigen. Sein Satz ist fuer den, der ihn startet (mit Programmtext); hier steht statt
     // dessen der Satz am Kopf mit den zwei Wegen. Nur dieser eine Fall zaehlt: Jeder andere
@@ -1579,6 +1592,7 @@ async function laden(verlangt, gezeigt = [], nachLauf = false) {
     const punkte = dieselbe && !riss.gespeichert &&
       Object.values(RISSFELDER).flat().some((id) => $(id).value.trim() !== "");
     offeneMappe = ordner || d.ordner || "";
+    gezeigteNummer = nr;
     offenerOrdner = d.ordner || null;
     offeneKennung = d.mappe_kennung || null;
     // UND ZU EINER EINGABE, DIE STEHEN BLEIBT, GEHOERT, WAS BEIM TIPPEN DASTAND: Hat inzwischen
@@ -1607,7 +1621,7 @@ async function laden(verlangt, gezeigt = [], nachLauf = false) {
     if (ansicht) ansicht();
     return true;
   } catch (f) {
-    $("stand").textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + f;
+    if (!ueberholt()) $("stand").textContent = "Die Oberfläche erreicht ihren eigenen Dienst nicht: " + f;
   }
 }
 
@@ -2271,9 +2285,6 @@ const tafel = {
   /** Was seit dem letzten Leeren gezogen wurde, Stueck um Stueck, und ab wo davon noch nichts
    *  in der Mappe liegt. So bleibt, was waehrend des Ablegens dazukommt (A1353). */
   zuege: {liste: [], ab: 0},
-  /** Ob der Stift seit dem Aufsetzen schon eine Linie gezogen hat — erst dann ist es ein
-   *  Strich und die Zeichnung eine neue (siehe `zeichenZug`). */
-  neuerStrich: false,
   /** Der Weg des Bildes, das gerade unter der Tafel liegt — `null`, solange keines. */
   unterlagenWeg: null,
   /** Sein Name, wie er in der Auswahl steht. */
@@ -2358,7 +2369,6 @@ function zeichenStart(e) {
   // 22.09.2026): Bis dahin wurde der Schluessel schon beim Aufsetzen verworfen — ein Tipp
   // ohne Strich aenderte nichts an der Zeichnung und gab ihr trotzdem einen neuen, und ein
   // zweites «In die Mappe legen» legte eine zweite Datei an. Siehe `zeichenZug`.
-  tafel.neuerStrich = true;
   tafel.stift = e.pointerId;
   tafel.letzte = aufTafel(e);
   tafel.arten.add(e.pointerType || "unbekannt");
@@ -2369,10 +2379,9 @@ function zeichenStart(e) {
 
 function zeichenZug(e) {
   if (tafel.stift !== e.pointerId) return;
-  if (tafel.neuerStrich) {
-    tafel.neuerStrich = false;
-    tafel.schluessel = null;                       // ein neuer Strich: neue Zeichnung
-  }
+  // JEDER ZUG MACHT EINE NEUE ZEICHNUNG, nicht nur der erste eines Strichs (A1483, Runde 2):
+  // Laeuft er beim Ablegen noch weiter, liegt sein Rest nicht in der Mappe.
+  tafel.schluessel = null;
   const jetzt = aufTafel(e);
   const breite = strichbreite(Number($("stift").value), e.pressure, e.pointerType);
 
@@ -2409,7 +2418,6 @@ function zeichenEnde(e) {
   if (tafel.stift !== e.pointerId) return;
   tafel.stift = null;
   tafel.letzte = null;
-  tafel.neuerStrich = false;
 }
 
 /** Was das Geraet gemeldet hat — und was NICHT.
@@ -2498,6 +2506,13 @@ function stricheFragen() {
       // GESCHEITERT: Die Tafel bleibt, die Frage auch, und der Grund steht dabei.
       if (fehler) {
         grund.textContent = "Nicht abgelegt, deine Striche stehen noch da. " + fehler;
+        grund.hidden = false;
+        sperre(false);
+        $("frageBleiben").focus();
+        return;
+      }
+      if (stricheOffen()) {                        // ein Strich lief beim Ablegen noch weiter
+        grund.textContent = "Abgelegt. Seither ist noch etwas dazugekommen, das nicht in der Mappe liegt.";
         grund.hidden = false;
         sperre(false);
         $("frageBleiben").focus();
