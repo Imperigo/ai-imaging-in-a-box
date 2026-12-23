@@ -381,6 +381,8 @@ def test_das_alte_bild_steht_nicht_als_urteil_unter_dem_neuen_modell(
         assert "GEHÖRT ZU FASSUNG 1" in alt["auflage"] and "0.95" in alt["auflage"]
         assert "Geladen ist Fassung 2" in alt["auflage"]
         assert "Für Fassung 1: Grobprüfung bestanden." in alt["auflage"]
+        # A1593: Der Rat zum Vergleich gilt dem geladenen Modell, und das ist hier ein anderes.
+        assert "mit deinem Modell" not in alt["auflage"] and "mit deinem Modell" in neu["auflage"]
         assert "GROB GEPRÜFT" in neu["auflage"] and neu["gruen"]
         assert "Gehört zu Fassung 2 des Modells, sie ist geladen." in neu["text"]
         assert tab.werte("document.documentElement.scrollWidth - window.innerWidth") <= 0

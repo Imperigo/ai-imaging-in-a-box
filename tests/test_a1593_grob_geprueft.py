@@ -121,7 +121,8 @@ def test_am_bild_ist_nichts_abgeschnitten(server_modul, fall, tab, breite, schem
         tab.gehe(adresse)
         tab.warte_auf(FERTIG)
         # Kopf und Werkzeugzeile der Skizze brechen nicht um und machen die ganze Seite
-        # breit, schon vor A1593. Ohne sie wird das Bild so schmal wie das Fenster.
+        # breit, schon vor A1593. Ohne sie wird das Bild so schmal wie das Fenster. Das Ausblenden
+        # fällt mit A1508 weg; bis dahin passt die ganze Seite erst ab rund 940 Punkten ins Fenster.
         tab.werte("document.querySelectorAll('header, main > *').forEach(e => { "
                   "if (!e.querySelector('#bilder')) e.style.display = 'none'; })")
         assert tab.werte("document.documentElement.scrollWidth <= innerWidth")
