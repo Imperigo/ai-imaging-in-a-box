@@ -70,7 +70,7 @@
   .satz { color: var(--leise); font-size: 13px; margin-top: 4px; }
   /* DIE LEISTE UEBER DER TAFEL BRICHT UM (A1483): In einer Zeile machte sie die Seite am Telefon
      so breit, dass Tafel und Knoepfe nur mit waagrechtem Rollen zu erreichen waren. */
-  #skizzenblock .knopfzeile { flex-wrap: wrap; }
+  #skizzenblock .knopfzeile, #zwischenstaende .knopfzeile { flex-wrap: wrap; }
   #unterlage { max-width: calc(100vw - 76px); }
   /* DIE FRAGE VOR DEM VERLUST (A1483). Drei grosse Knoepfe untereinander: mit dem Finger zu
      treffen, und auch am Telefon ohne waagrechtes Rollen. */
@@ -473,8 +473,13 @@
         <canvas id="tafel"></canvas>
       </div>
       <div id="stiftlage" class="satz">Noch kein Strich gezeichnet.</div>
+      <!-- UNTER DER TAFEL, nicht darueber (A1523): Beides kommt, waehrend jemand schon zeichnen
+           kann, und duerfte ihm die Tafel nicht unter dem Stift wegschieben. -->
+      <div id="speichersatz" class="meldung" role="alert" hidden></div>
       <div id="skizzen" class="leise">—</div>
     </div>
+    <!-- NICHT ABGELEGTE STRICHE VON FRUEHER (A1523): angeboten, nie von selbst gezeigt. -->
+    <div id="zwischenstaende" role="status" aria-live="polite"></div>
     <dialog id="strichfrage" aria-labelledby="strichfragetext">
       <p id="strichfragetext">Deine Striche liegen noch nicht in der Mappe. Beim Wechseln gehen sie verloren.</p>
       <p id="strichfragegrund" class="meldung" role="alert" hidden></p>
@@ -1547,6 +1552,7 @@ async function oeffnen() {
   const lauf = laden(ordner), nr = letzteWahl;
   // Wird inzwischen eine dritte Mappe geoeffnet, gibt erst deren Antwort die Tafel frei.
   try { await lauf; } finally { if (nr === letzteWahl) tafel.wechselt = false; }
+  if (tafel.gezeichnet) zwischenstandSichern();     // nicht gewechselt: auch der Rest zaehlt (A1523)
 }
 
 /** Die Nummer der letzten Anfrage, der letzten mit gewaehlter Mappe und der zuletzt gezeigten. */
@@ -2342,12 +2348,17 @@ function tafelGroesse() {
   // geladen wird (nach jedem Lauf): Ohne diese Pruefung loeschte das Ende eines Laufs
   // still, was waehrend des Wartens gezeichnet wurde (Durchsicht der Welle 2, 22.09.2026).
   if (leinwand.width === bild.naturalWidth && leinwand.height === bild.naturalHeight) return;
+  // KOMMT DASSELBE BILD IN ANDERER GROESSE, leert das die Tafel ungefragt. Was im Speicher liegt,
+  // bleibt dann dort und wird angeboten (A1523).
+  const verloren = tafel.gezeichnet;
+  if (verloren) zwischen.id = neuerSchluessel();
   leinwand.width = bild.naturalWidth;
   leinwand.height = bild.naturalHeight;
   // UND WAS DIE LEINWAND DABEI VERLOR, WEISS AUCH DIE SEITE (derselbe Befund): Bis dahin
   // blieb `gezeichnet` wahr und der Schluessel stehen — «In die Mappe legen» schickte
   // dann eine LEERE Tafel unter dem Schluessel der verlorenen Zeichnung.
   tafelVergessen();                                // die Leinwand ist jetzt leer
+  if (verloren) zwischenstaendeZeigen();
 }
 
 /** Bildschirmpunkt → Bildpunkt. Ohne diese Umrechnung sitzt der Strich dort, wo geklickt
@@ -2422,6 +2433,7 @@ function zeichenEnde(e) {
   if (tafel.stift !== e.pointerId) return;
   tafel.stift = tafel.strich = null;
   tafel.letzte = null;
+  if (tafel.gezeichnet) zwischenstandSichern();
 }
 
 /** Was das Geraet gemeldet hat — und was NICHT.
@@ -2469,7 +2481,235 @@ function tafelVergessen() {
   tafel.zuege = {liste: [], ab: 0};
   // EINE NEUE ZEICHNUNG BEKOMMT EINEN NEUEN SCHLUESSEL — siehe `skizzeAblegen`.
   tafel.schluessel = null;
+  zwischenstandWeg();
   zeigeStiftlage();
+}
+
+// ── Der Zwischenstand der Striche (A1523) ─────────────────────────────────────────────
+//
+// Eine Warnung beim Schliessen schuetzt nicht vor einem Absturz, und nicht jedes Geraet zeigt
+// sie. Darum liegt jeder fertige Strich auch im Speicher DIESES Browsers, auf diesem Geraet.
+// Hinaus geht davon nichts; erst «In die Mappe legen» schickt die Zeichnung zum Dienst.
+//
+// JEDES FENSTER SCHREIBT NUR SEINEN EIGENEN EINTRAG (`zwischen.id`, neu bei jedem Laden). So
+// ueberschreiben zwei Fenster auf derselben Mappe einander nicht.
+
+const zwischen = {
+  id: neuerSchluessel(),
+  schreibt: false, nochmal: false, geschrieben: false,
+  /** Ob schon gesagt wurde, dass sich nichts speichern laesst. */
+  gemeldet: false,
+  /** Welches Angebot zuletzt zusammengestellt wurde; ein aelteres zeigt sich nicht mehr. */
+  angebot: 0,
+  /** Ob ein Zwischenstand noch einem anderen Fenster gehoert. */
+  nachfragen: false,
+  /** Der Abdruck des Bildes unter der Tafel, je Weg einmal gerechnet. */
+  bildVon: null, bildstand: null,
+};
+
+/** Ein Handgriff im Speicher des Browsers. Scheitert er oder antwortet niemand, wirft er. */
+function imSpeicher(art, tun) {
+  return new Promise((fertig, gescheitert) => {
+    setTimeout(() => gescheitert(new Error("keine Antwort")), 5000);
+    const auf = indexedDB.open("visbox-skizzen", 1);
+    auf.onupgradeneeded = () => auf.result.createObjectStore("striche", {keyPath: "id"});
+    auf.onerror = () => gescheitert(auf.error);
+    auf.onsuccess = () => {
+      const db = auf.result;
+      try {
+        const gang = db.transaction("striche", art), frage = tun(gang.objectStore("striche"));
+        gang.oncomplete = () => { db.close(); fertig(frage.result); };
+        gang.onabort = () => { db.close(); gescheitert(gang.error || frage.error); };
+      } catch (f) { db.close(); gescheitert(f); }
+    };
+  });
+}
+
+/** Der Abdruck dessen, was unter der Tafel zu sehen ist: Groesse und Bildpunkte. Am Namen allein
+ *  waere nicht zu merken, dass darunter inzwischen ein anderes Bild liegt. */
+function bildAbdruck(bild) {
+  const t = document.createElement("canvas");
+  t.width = bild.naturalWidth; t.height = bild.naturalHeight;
+  const c = t.getContext("2d");
+  c.drawImage(bild, 0, 0);
+  let summe = 2166136261;
+  for (const punkt of new Uint32Array(c.getImageData(0, 0, t.width, t.height).data.buffer)) {
+    summe = Math.imul(summe ^ punkt, 16777619);
+    summe ^= summe >>> 15;
+  }
+  return t.width + "x" + t.height + ":" + (summe >>> 0).toString(16);
+}
+
+/** Die Tafel in den Speicher legen. Laeuft schon einer, folgt danach noch einer. Gibt zurueck, ob
+ *  sie jetzt dort liegt. */
+async function zwischenstandSichern() {
+  if (zwischen.schreibt) { zwischen.nochmal = true; return false; }
+  if (!stricheOffen()) { zwischenstandWeg(); return false; }        // alles wieder ausradiert
+  zwischen.schreibt = true;
+  zwischen.nochmal = false;
+  const t = $("tafel");
+  try {
+    if (zwischen.bildVon !== tafel.unterlagenWeg) {
+      zwischen.bildstand = bildAbdruck($("unterlagenbild"));
+      zwischen.bildVon = tafel.unterlagenWeg;
+    }
+    // SOFORT, NICHT MIT `toBlob`: Das wartet auf einer beschaeftigten Seite eine ganze Sekunde auf
+    // eine Pause (Chromium, gemessen), und beim Schliessen kaeme es gar nicht mehr dran.
+    const eintrag = {id: zwischen.id, mappe: offenerOrdner, bild: tafel.unterlagenName, bildstand: zwischen.bildstand,
+                     breite: t.width, hoehe: t.height, zeit: Date.now(),
+                     png: t.toDataURL("image/png")};
+    zwischen.geschrieben = true;
+    await imSpeicher("readwrite", (s) => s.put(eintrag));
+    $("speichersatz").hidden = true;
+    return true;
+  } catch (f) {
+    if (!zwischen.gemeldet) {
+      zwischen.gemeldet = true;
+      $("speichersatz").textContent = "Dieser Browser kann deine Striche nicht zwischenspeichern: Sein "
+        + "Speicher ist voll oder gesperrt. Lege sie in die Mappe, bevor du das Fenster schliesst.";
+      $("speichersatz").hidden = false;
+    }
+    return false;
+  } finally {
+    zwischen.schreibt = false;
+    if (zwischen.nochmal) zwischenstandSichern();
+  }
+}
+
+/** Abgelegt, geleert oder verworfen: Der eigene Zwischenstand gilt nicht mehr. */
+async function zwischenstandWeg() {
+  if (!zwischen.geschrieben) return;
+  zwischen.geschrieben = false;
+  const id = zwischen.id;
+  try { await imSpeicher("readwrite", (s) => s.delete(id)); } catch (f) { /* er wird wieder angeboten */ }
+}
+
+// LEBT DAS FENSTER NOCH, GEHOEREN SEINE STRICHE IHM: Es antwortet auf die Frage, und ein anderes
+// bietet sie nicht an. Ein geschlossenes oder abgestuerztes antwortet nicht.
+const fensterruf = typeof BroadcastChannel === "undefined" || typeof indexedDB === "undefined"
+  ? null : new BroadcastChannel("visbox-skizzen");
+const lebende = new Set();
+if (fensterruf) {
+  fensterruf.onmessage = (e) => {
+    if (e.data.frage) fensterruf.postMessage({hier: zwischen.id});
+    else lebende.add(e.data.hier);
+  };
+}
+
+/** Die Zwischenstaende dieser Mappe, zu denen kein offenes Fenster mehr gehoert. */
+async function verwaisteStriche(mappe) {
+  zwischen.nachfragen = false;
+  if (typeof indexedDB === "undefined" || !mappe) return [];
+  const alle = (await imSpeicher("readonly", (s) => s.getAll()))
+    .filter((e) => e.mappe === mappe && e.id !== zwischen.id);
+  if (!alle.length || !fensterruf) return alle.sort((a, b) => b.zeit - a.zeit);
+  lebende.clear();
+  fensterruf.postMessage({frage: true});
+  await new Promise((fertig) => setTimeout(fertig, 300));
+  zwischen.nachfragen = alle.some((e) => lebende.has(e.id));
+  return alle.filter((e) => !lebende.has(e.id)).sort((a, b) => b.zeit - a.zeit);
+}
+
+/** Was zum Bild unter den alten Strichen zu sagen ist; leer, wenn es noch dasselbe ist. */
+async function satzZumBild(e) {
+  if (![...$("unterlage").options].some((o) => o.value === e.bild)) {
+    return "Das Bild «" + e.bild + "» darunter gibt es in dieser Mappe nicht mehr. Die Striche "
+      + "erscheinen über dem Bild, das gerade gewählt ist.";
+  }
+  // LIEGT ES SCHON UNTER DER TAFEL, zaehlt, was dort zu sehen ist: Neu geholt kaeme es unter
+  // demselben Weg aus dem Zwischenspeicher, also womoeglich das alte.
+  const gezeigt = $("unterlagenbild");
+  const liegt = tafel.unterlagenName === e.bild && gezeigt.complete && gezeigt.naturalWidth > 0;
+  const bild = liegt ? gezeigt : new Image();
+  const da = liegt || await new Promise((fertig) => {
+    bild.onload = () => fertig(true);
+    bild.onerror = () => fertig(false);
+    setTimeout(() => fertig(false), 5000);
+    bild.src = bildweg(zielMappe(), e.bild);
+  });
+  if (!da) return "Über «" + e.bild + "» gezeichnet. Das Bild lässt sich gerade nicht laden.";
+  return bildAbdruck(bild) === e.bildstand ? "Über «" + e.bild + "» gezeichnet."
+    : "Das Bild «" + e.bild + "» darunter ist nicht mehr dasselbe wie beim Zeichnen.";
+}
+
+/** Das Angebot zusammenstellen: je verlassener Zeichnung ein Satz und zwei Knoepfe.
+ *
+ *  EIN FENSTER, DAS GERADE STIRBT, antwortet manchmal noch. Darum wird dann noch dreimal
+ *  nachgefragt, ebenso, wenn sich der Speicher nicht lesen liess. */
+async function zwischenstaendeZeigen(vorsatz, versuch = 0) {
+  const nr = ++zwischen.angebot, mappe = offenerOrdner, zeilen = [];
+  try {
+    for (const e of await verwaisteStriche(mappe)) {
+      const satz = $("skizzenblock").hidden
+        ? "In dieser Mappe liegt gerade kein Bild, über dem sie erscheinen können." : await satzZumBild(e);
+      const zeile = feld("div", "knopfzeile zwischenstand");
+      zeile.dataset.id = e.id;
+      const wann = new Date(e.zeit).toLocaleString("de-CH",
+        {day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit"});
+      const zeigen = feld("button", null, "Nicht abgelegte Striche von " + wann + " wieder anzeigen");
+      const weg = feld("button", null, "Verwerfen");
+      weg.setAttribute("aria-label", "Striche von " + wann + " verwerfen");
+      zeigen.type = weg.type = "button";
+      zeigen.disabled = $("skizzenblock").hidden;
+      zeigen.onclick = () => zwischenstandHolen(e.id, mappe);
+      weg.onclick = async () => {
+        try { await imSpeicher("readwrite", (s) => s.delete(e.id)); } catch (f) { /* bleibt stehen */ }
+        zwischenstaendeZeigen();
+      };
+      zeile.append(zeigen, weg, feld("span", "satz", satz));
+      zeilen.push(zeile);
+    }
+  } catch (f) { zwischen.nachfragen = true; }
+  if (nr !== zwischen.angebot || mappe !== offenerOrdner) return;     // inzwischen eine andere Mappe
+  if (zwischen.nachfragen && versuch < 3) {
+    setTimeout(() => { if (nr === zwischen.angebot) zwischenstaendeZeigen(vorsatz, versuch + 1); }, 2000);
+  }
+  // DIREKT UNTER DER TAFEL, vor der Liste der Skizzen; ist die Tafel verborgen, dahinter.
+  const platz = $($("skizzenblock").hidden ? "skizzenblock" : "speichersatz");
+  if (zeilen.length && platz.nextElementSibling !== $("zwischenstaende")) platz.after($("zwischenstaende"));
+  const neu = feld("div");
+  neu.append(...(vorsatz ? [feld("div", "satz", vorsatz)] : []), ...zeilen);
+  // STEHT ES SCHON SO DA, bleibt es: Neu gesetzt verloere der Knopf seinen Fokus.
+  if (neu.innerHTML !== $("zwischenstaende").innerHTML) $("zwischenstaende").replaceChildren(...neu.childNodes);
+}
+
+/** Auf die Tafel damit. Der alte Eintrag geht erst, wenn der eigene geschrieben ist. */
+async function zwischenstandHolen(id, mappe) {
+  if (!await stricheFragen()) return;
+  let e;
+  try { e = await imSpeicher("readonly", (s) => s.get(id)); } catch (f) { /* wie weg */ }
+  if (mappe !== offenerOrdner) return;
+  if (!e) { zwischenstaendeZeigen("Diese Striche sind nicht mehr da. Vielleicht zeigt sie ein anderes Fenster."); return; }
+  const bild = new Image();
+  try {
+    bild.src = e.png;
+    await bild.decode();
+  } catch (f) {
+    zwischenstaendeZeigen("Diese Striche lassen sich nicht mehr lesen.");
+    return;
+  }
+  if (mappe !== offenerOrdner) return;
+  if ([...$("unterlage").options].some((o) => o.value === e.bild)) $("unterlage").value = e.bild;
+  tafelLeeren();
+  unterlageWechseln();
+  // DIE TAFEL HAT IHRE GROESSE ERST, WENN DAS BILD DA IST; bis dahin nimmt sie keinen Strich an.
+  const weg = tafel.unterlagenWeg;
+  while ($("tafel").style.pointerEvents === "none" && !tafel.unterlageFehlt) {
+    await new Promise((fertig) => setTimeout(fertig, 50));
+    if (weg !== tafel.unterlagenWeg || mappe !== offenerOrdner) return;
+  }
+  if (tafel.unterlageFehlt) { zwischenstaendeZeigen("Das Bild darunter liess sich nicht laden. Die Striche bleiben aufbewahrt."); return; }
+  const t = $("tafel"), c = t.getContext("2d");
+  c.globalCompositeOperation = "source-over";
+  c.drawImage(bild, 0, 0, t.width, t.height);
+  tafel.gezeichnet = true;
+  tafel.schluessel = null;
+  zeigeStiftlage();
+  while (zwischen.schreibt) await new Promise((fertig) => setTimeout(fertig, 20));
+  if (await zwischenstandSichern()) {
+    try { await imSpeicher("readwrite", (s) => s.delete(id)); } catch (f) { /* wird noch einmal angeboten */ }
+  }
+  zwischenstaendeZeigen();
 }
 
 /** Ob etwas auf der Tafel steht, das nicht in der Mappe liegt. `gezeichnet` allein genuegt
@@ -2559,6 +2799,7 @@ function zeigeSkizzenteil(d) {
     // DIE TAFEL IST DANN VERBORGEN UND LEER, sonst laegen Striche der vorigen Mappe darauf.
     tafelLeeren();
     tafel.unterlagenWeg = null;
+    zwischenstaendeZeigen();
     return;
   }
 
@@ -2573,6 +2814,7 @@ function zeigeSkizzenteil(d) {
   if (hat.some((b) => b.bild === vorher)) wahl.value = vorher;
   tafel.masse = d.bildmasse || {};
   unterlageWechseln();
+  zwischenstaendeZeigen();
 
   const liste2 = $("skizzen");
   liste2.replaceChildren();
@@ -2883,6 +3125,9 @@ async function skizzeAblegen() {
 // SCHLIESSEN UND NEULADEN kann nur der Browser aufhalten, mit seinem eigenen Satz.
 globalThis.onbeforeunload = (e) => { if (!tafel.geht && stricheOffen()) e.preventDefault(); };
 globalThis.onpageshow = () => { tafel.geht = false; };
+// WER WEGWISCHT, WAEHREND EIN STRICH LAEUFT, hat ihn nicht beendet; er liegt trotzdem im Speicher.
+globalThis.onpagehide = () => { if (tafel.gezeichnet && !tafel.geht) zwischenstandSichern(); };
+document.onvisibilitychange = () => { if (document.hidden) globalThis.onpagehide(); };
 // DAS ENTER, DAS DIE FRAGE AUSLOESTE, BEANTWORTET SIE NICHT: Der Browser liefert denselben
 // Tastendruck noch an den Knopf, der inzwischen den Fokus hat. Es zaehlt erst ein Druck, der in
 // der Frage beginnt; eine gehaltene Taste auch nicht.
@@ -2940,6 +3185,7 @@ $("knoten").addEventListener("click", async (e) => {
   if (ordner || offen) e.preventDefault();
   if (offen) {
     if (!await stricheFragen()) return;
+    await zwischenstandWeg();                       // hier heisst «Verwerfen» wirklich verwerfen
     tafel.geht = true;
   }
   if (ordner || offen) {
