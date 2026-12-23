@@ -793,6 +793,14 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
         for e in _klassen(modell, klasse):
             weg.produkt(e)
 
+    # Der Platzhalter für Beschläge aus KosmoOrbit (A1509). Hier und nicht erst im Bild: Danach
+    # nennt die Kopie KosmoOrbit nicht mehr, und niemand erkennt ihn wieder.
+    from ifc_to_glb_runner import beschlag_platzhalter  # noqa: PLC0415 — liegt im selben Ordner
+    platzhalter = beschlag_platzhalter(modell)
+    n_platzhalter = len(platzhalter)
+    for e in platzhalter:
+        weg.produkt(e)
+
     # ── 2 · Georeferenz. Die Geometrie bleibt, wo sie ist.
     georef = False
     for site in _klassen(modell, "IfcSite"):
@@ -1003,6 +1011,11 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
     if beschriftung:
         warnungen.append(f"{len(beschriftung)} Bauteil(e) als Beschriftung entfernt "
                          "(Name oder Objekttyp nannte Schild, Logo, Text o. ä.).")
+
+    if n_platzhalter:
+        warnungen.append(("1 Beschlag steht" if n_platzhalter == 1 else f"{n_platzhalter} Beschläge stehen")
+                         + " in der Datei nur als Angabe, ohne eigene Form. "
+                         + ("Er ist" if n_platzhalter == 1 else "Sie sind") + " in der Kopie weggelassen.")
 
     modell.write(aus)
 

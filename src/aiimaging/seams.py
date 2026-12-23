@@ -1456,7 +1456,18 @@ def ifc_zu_glb(ifc_path, glb_path, *, timeout: float = OBERGRENZE_IFC_S,
     offen = satz_weggeschnitten(bericht.get("weggeschnitten_ohne_fuellung")) if isinstance(bericht, dict) else ""
     if satz or offen:                     # zuvorderst: Es wiegt schwerer als eine fehlende Farbe
         bericht["warnungen"] = [*filter(None, (satz, offen)), *(bericht.get("warnungen") or ())]
+    satz = satz_beschlag_platzhalter(bericht.get("n_beschlag_platzhalter")) if isinstance(bericht, dict) else ""
+    if satz:                              # zuletzt: Es fehlt nichts, was eine Form hätte
+        bericht["warnungen"] = [*(bericht.get("warnungen") or ()), satz]
     return bericht
+
+
+def satz_beschlag_platzhalter(zahl) -> str:
+    """Wie viele Beschläge nur als Angabe in der Datei stehen (A1509), ``""`` wenn keiner."""
+    if type(zahl) is not int or zahl < 1:
+        return ""
+    wer, folge = ("1 Beschlag steht", "Er ist") if zahl == 1 else (f"{zahl} Beschläge stehen", "Sie sind")
+    return f"{wer} in der IFC nur als Angabe, ohne eigene Form. {folge} darum nicht im Bild."
 
 
 #: So beginnt der Satz zu fehlenden Bauteilen. Daran erkennt ihn die Fläche in der Mappe wieder.
