@@ -139,9 +139,9 @@ import inspect                                                  # noqa: E402
 
 import aiimaging                                                # noqa: E402
 from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts,  # noqa: E402
-                       geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur,
-                       kameras, kette, knotenweg, kopplung, kosmo_szene, mappenpaket, maske, modellladen,
-                       projekt, render, seams, umfeld)
+                       gelaende, geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur,
+                       kameras, kette, knotenweg, kopplung, kosmo_szene, mappenpaket, modellladen,
+                       projekt, render, seams)
 
 #: Nur die eigene Maschine. Siehe Modulkopf.
 VORGABE_ADRESSE = "127.0.0.1"
@@ -748,8 +748,8 @@ def _satz_standpunkt(satz: str | None, ordner=None) -> str | None:
     Gelände: Dieselbe Zahl hier eingetragen stellte das Auge weit über den Boden. Nur wo die Seite das
     Gelände nicht lesen kann, zählt sie wie der Runner. Dann gilt seine Zahl, und der Knopf fehlt.
     """
-    if not satz:
-        return None
+    if not satz or " unter dem Gelände. " not in satz:
+        return satz                       # A1604: mitten in einem Teil, der Satz gilt auch hier
     lage, boden = satz.split(". ")[0], None
     try:
         auge = _einstellungen_der_mappe(ordner).get("auge") if ordner else None
@@ -2385,53 +2385,6 @@ def grundriss(glb, up_axis) -> dict:
     }
 
 
-#: Das zuletzt gelesene Gelände: ein Eintrag, denn gefragt wird bei jedem Punkt nach demselben Modell.
-_GELAENDE_ZULETZT: list = [None, None]              # Schlüssel und Inhalt
-_GELAENDE_SPERRE = threading.Lock()
-#: Mehr Dreiecke liest die Seite nicht. Darüber sagt sie, dass sich das Gelände nicht lesen lässt.
-GELAENDE_DREIECKE_HOECHSTENS = 1_000_000
-
-
-def _dreiecke_der_knoten(glb, namen, achse) -> list | None:
-    """Die Dreiecke dieser Knoten in Weltmetern mit Z oben, ``None``, wenn eines nicht lesbar ist."""
-    js, binaer = umfeld._glb_teile(glb)
-    if any(glbbox.EXT_INSTANZEN in (k.get("extensions") or {}) for k in js.get("nodes") or ()
-           if str(k.get("name") or "") in namen):
-        return None
-    try:
-        dreiecke = umfeld._dreiecke(js, binaer, namen, hoechstens=GELAENDE_DREIECKE_HOECHSTENS)
-    except (KeyError, ValueError, IndexError, TypeError, struct.error):
-        return None
-    if dreiecke is not None and achse == "Z":       # gelesen wird wie mit Y oben, das geht hier zurück
-        dreiecke = [tuple((x, z, -y) for x, y, z in d) for d in dreiecke]
-    return dreiecke
-
-
-def _gelaende(glb, achse: str) -> dict:
-    """Haus und Gelände des Modells, nach denselben Regeln wie der Runner: Name, Form, ``extras.role``.
-
-    ``dreiecke`` ist leer, wenn kein Gelände erkannt ist, und ``None``, wenn es sich nicht lesen lässt.
-    """
-    stand = os.stat(glb)
-    schluessel = (str(glb), stand.st_mtime_ns, stand.st_size, achse)
-    with _GELAENDE_SPERRE:
-        if _GELAENDE_ZULETZT[0] == schluessel:
-            return _GELAENDE_ZULETZT[1]
-        riss = glbbox.grundrissbox(glb, up_axis=achse)
-        knoten = [(name, *(glbbox.nach_welt(lo, hi, up_axis="Y") if achse == "Y" else (lo, hi)))
-                  for name, lo, hi in glbbox.knotenboxen(*glbbox.lies_gltf_json(glb, mit_bin=True))["knoten"]]
-        rolle = (kosmo_szene.gelaende_in_glb(glb) or {}).get("knoten") or ()
-        namen = {name for name, _, _ in knoten
-                 if name in riss["gelaende_namen"] or name in rolle or maske.ist_gelaende(name)}
-        haus = [k for k in knoten if k[0] not in namen]
-        box = [[f(k[i][a] for k in haus) for a in range(3)] for i, f in ((1, min), (2, max))] if haus else None
-        inhalt = {"glb": glb, "achse": achse, "haus": haus, "box": box,
-                  "unterkante": riss["bbox_bauwerk"][0][2] if riss["bbox_bauwerk"] else None,
-                  "dreiecke": _dreiecke_der_knoten(glb, namen, achse) if namen and haus else []}
-        _GELAENDE_ZULETZT[:] = [schluessel, inhalt]
-        return inhalt
-
-
 def _unter_dem_gelaende(g: dict, auge, boden: dict) -> float | None:
     """Wie :func:`aiimaging.kameras.steht_unter_gelaende`. Ein Bauteil über dem Auge macht es zum Zimmer."""
     unter = kameras.steht_unter_gelaende(g["dreiecke"], auge, boden)
@@ -2442,7 +2395,7 @@ def _unter_dem_gelaende(g: dict, auge, boden: dict) -> float | None:
                 if lo[0] <= x <= hi[0] and lo[1] <= y <= hi[1] and hi[2] > z}
     if not darueber:
         return unter
-    bauteile = _dreiecke_der_knoten(g["glb"], darueber, g["achse"])
+    bauteile = gelaende.dreiecke_der_knoten(g["glb"], darueber, g["achse"])
     if bauteile is None:
         return None                       # nicht zu klären, also kein Vorschlag; der Lauf prüft selbst
     decke = next((lage for lage, _ in kameras._schichten(bauteile, x, y) if lage > z), None)
@@ -2479,11 +2432,12 @@ def boden_am_punkt(glb, achse, x: float, y: float, *, augenhoehe: float, auge_z:
         ``naechster`` nennt neben dem Gelände den nächsten Punkt darauf, ``unter`` die Höhe des
         Geländes über einem gespeicherten Auge.
     """
-    g = _gelaende(glb, achse)
+    g = gelaende.lies(glb, achse)
     ohne = {"z": g["unterkante"], "darauf": False, "abstand_m": None, "naechster": None, "unter": None}
     if g["dreiecke"] is None:
         return {"gelaende": "unlesbar", **ohne}
-    boden = (kameras.boden_fuer_standpunkt(g["dreiecke"], x, y, g["box"], augenhoehe_m=augenhoehe)
+    boden = (kameras.boden_fuer_standpunkt(g["dreiecke"], x, y, g["box"], augenhoehe_m=augenhoehe,
+                                          gesetzt=True)
              if g["dreiecke"] else None)
     if boden is None:
         return {"gelaende": "keines", **ohne}

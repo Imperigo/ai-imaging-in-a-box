@@ -1674,6 +1674,8 @@ def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=No
     sonst die Szene), der Ausschnitt wie ``abholer._ausschnitt_ohne_box``, und
     :func:`aiimaging.kameras.kamerasatz` — genau der Aufruf des Blender-Vorlaufs.
 
+    **Seit A1604 über dem Gelände** wie im Bild (:func:`aiimaging.gelaende.kamerasatz_ueber_dem_boden`).
+
     **Was der Heim-PC danach noch tut** und hier nicht geht: Er zieht eine verdeckte Kamera
     zurück (``kameras.ziehe_bis_frei``, braucht die Szene in Blender). Der Abstand kann dort
     also grösser werden; Richtung und Blickziel bleiben.
@@ -1699,7 +1701,7 @@ def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=No
         sich keine Box lesen liess. Nie eine Ausnahme: Ein Knoten ohne Vorschau ist kein Grund,
         die Mappe nicht zu zeigen.
     """
-    from . import abholer, kameras  # spät: nur, wer die Mappe fragt, braucht sie
+    from . import abholer, gelaende, kameras  # spät: nur, wer die Mappe fragt, braucht sie
 
     rahmung = glbbox.rahmungsbox(glb, up_axis=up_axis)
     box = rahmung.get("box") or szene_box
@@ -1745,8 +1747,8 @@ def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=No
                              "Vogelschau. Vorschau."),
                     "seitenverhaeltnis": round(verhaeltnis, 6)}
     try:
-        satz = kameras.kamerasatz(
-            box, kuerzel=list(werte["richtungen"]),
+        satz = gelaende.kamerasatz_ueber_dem_boden(
+            glb, up_axis, box, kuerzel=list(werte["richtungen"]),
             seitenverhaeltnis=verhaeltnis,
             ausschnitt=bool(rahmung.get("box") or rahmung.get("szene_ist_bauwerk")),
             **zusatz)
@@ -1765,7 +1767,9 @@ def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=No
                     "begruendung": str(k.get("begruendung") or "")})
     nach = "dem Bauwerk" if rahmung.get("box") else "der ganzen Szene"
     return {"standpunkte": aus,
-            "satz": f"Rechnet der Heim-PC aus der Hüllbox ({nach}) — Vorschau.",
+            "satz": f"Rechnet der Heim-PC aus der Hüllbox ({nach}) — Vorschau." + (
+                " Das Gelände lässt sich hier nicht lesen, die Höhe der Kamera kann im Bild abweichen."
+                if satz["gelaende"] == "unlesbar" else ""),
             "seitenverhaeltnis": round(verhaeltnis, 6)}
 
 

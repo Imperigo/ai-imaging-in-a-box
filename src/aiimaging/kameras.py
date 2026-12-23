@@ -508,7 +508,6 @@ AUGENHOEHE_MINDESTENS_M = 1.0
 GELAENDE_STEIL = 1.0
 
 _SPIEL_BODENLINIE_M = 0.1
-_SPIEL_NAEHE_M = 5.0
 _UEBER_DEM_HAUSFUSS_M = 0.5
 _HAUS_MINDESTENS_M = 0.5
 _UNTER_DEM_DACH_M = 2.5
@@ -647,8 +646,68 @@ def _hausmitte(dreiecke, haus) -> tuple:
     return ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (fuss + hi[2]) / 2.0)
 
 
-def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *,
-                          augenhoehe_m: float = AUGENHOEHE_M) -> dict | None:
+def _folge(dreiecke, punkte, z: float) -> list:
+    """Dem Boden von der Höhe ``z`` aus über ``punkte`` nachgehen: je Punkt ``(z, liegt zuoberst)``.
+
+    ``None``, wo keine Fläche in Reichweite eines Schritts liegt. ``punkte`` liegen höchstens 0,5 m
+    auseinander, ein Schritt steigt höchstens 1 m.
+    """
+    aus = []
+    for nach in punkte[1:]:
+        lagen = [lage for lage, _ in _schichten(dreiecke, *nach)]
+        neu = min(lagen, key=lambda lage: abs(lage - z), default=None)
+        if neu is None or abs(neu - z) > 1.0:
+            aus.append(None)
+            continue
+        z = neu
+        aus.append((z, neu == lagen[-1]))
+    return aus
+
+
+def _teile(von, nach) -> list:
+    """Die Strecke in Schritten von höchstens 0,5 m, mit beiden Enden."""
+    n = max(1, math.ceil(math.hypot(nach[0] - von[0], nach[1] - von[1]) / 0.5))
+    return [tuple(von[i] + k / n * (nach[i] - von[i]) for i in range(2)) for k in range(n + 1)]
+
+
+def _ist_boden_ums_haus(dreiecke, von, z: float, haus) -> bool:
+    """Ist die Fläche auf der Höhe ``z`` bei ``von`` der Boden rund ums Haus?
+
+    So unterscheidet sich der Boden unter einem Vordach von einer Schicht unter der Erde: Geht man auf
+    ihm ums Haus, liegt er meist unter freiem Himmel, die Schicht nie. Gegangen wird 5, 10 und 20 m
+    vor der Hauskante, also ausserhalb des Lochs, das im Gelände oft um das Haus ausgespart ist.
+    """
+    mitte = [(float(haus[0][i]) + float(haus[1][i])) / 2.0 for i in range(2)]
+    gegangen = False
+    for weite in (5.0, 10.0, 20.0):
+        (x0, y0), (x1, y1) = ([float(haus[k][i]) + s * weite for i in range(2)] for k, s in ((0, -1), (1, 1)))
+        r = [von[0] - mitte[0], von[1] - mitte[1]]
+        if math.hypot(*r) < 1e-9:
+            return False
+        t = min(h / abs(v) for h, v in ((mitte[0] - x0, r[0]), (mitte[1] - y0, r[1])) if abs(v) > 1e-9)
+        start = (mitte[0] + t * r[0], mitte[1] + t * r[1])
+        weg = _folge(_entlang(dreiecke, von, start), _teile(von, start), z)
+        z_hier = next((w[0] for w in reversed(weg) if w), z)
+        # Einmal herum, ab der Seite, auf der man ankommt.
+        ecken = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        seite = min(range(4), key=lambda k: abs((ecken[k][1] if k % 2 == 0 else ecken[k][0])
+                                                - (start[1] if k % 2 == 0 else start[0])))
+        runde = [start, *(ecken[(seite + 1 + k) % 4] for k in range(4)), start]
+        oben = belegt = 0
+        for a, b in zip(runde, runde[1:]):
+            streifen, punkte = _entlang(dreiecke, a, b), _teile(a, b)
+            gefolgt = _folge(streifen, punkte, z_hier)
+            z_hier = next((w[0] for w in reversed(gefolgt) if w), z_hier)
+            belegt += sum(bool(_schichten(streifen, *p)) for p in punkte[1:])
+            oben += sum(bool(w and w[1]) for w in gefolgt)
+        if belegt and oben < 0.5 * belegt:
+            return False
+        gegangen = gegangen or belegt > 0
+    return gegangen
+
+
+def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *, augenhoehe_m: float = AUGENHOEHE_M,
+                          gesetzt: bool = False) -> dict | None:
     """Das Gelände, ab dem die Augenhöhe an diesem Standpunkt zählt (A1596).
 
     1. **Gelände am Standpunkt.** Liegen dort mehrere Flächen übereinander, gilt die unterste, von
@@ -661,6 +720,8 @@ def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *,
     Args:
         dreiecke: aus :func:`gelaende_dreiecke`.
         haus: ``[lo, hi]`` des Bauwerks ohne Gelände.
+        gesetzt: Ein Mensch hat den Standpunkt gewählt. Dann zählt der Boden unter einem Vordach auch,
+            wo das Vordach den Blick zur Hausmitte verdeckt (A1604).
 
     Returns:
         ``{z, abstand_m, bezug}`` oder ``None`` ohne Geländefläche. ``bezug`` ist
@@ -672,7 +733,9 @@ def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *,
         # Unter einer Fläche, die näher als die Augenhöhe darüber liegt, steht niemand: Es ist die
         # Unterseite einer dünnen Platte.
         z = next((z for (z, _), (darueber, _) in zip(hier, hier[1:])
-                  if darueber > z + augenhoehe_m and _sieht(dreiecke, (*ort, z + augenhoehe_m), mitte)), hier[-1][0])
+                  if darueber > z + augenhoehe_m and (_sieht(dreiecke, (*ort, z + augenhoehe_m), mitte)
+                                                      or (gesetzt and _ist_boden_ums_haus(dreiecke, ort, z, haus)))),
+                 hier[-1][0])
         return {"z": z, "abstand_m": 0.0, "bezug": "terrain_an_kamera"}
     # Ein Dachgarten liegt auf jeder Blicklinie zum Haus und ist kein Boden für die Kamera.
     dreiecke = [d for d in dreiecke
@@ -710,10 +773,61 @@ def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *,
     raender = [n for d in dreiecke if not _steil(d) and (n := gelaende_naechster_punkt((d,), *ort))]
     if not raender:
         return None
-    grenze = min(n["abstand_m"] for n in raender) + _SPIEL_NAEHE_M
-    bester = max((n for n in raender if n["abstand_m"] <= grenze),
-                 key=lambda n: (round(n["z"], 3), -n["abstand_m"]))
+    bester = min(raender, key=lambda n: (round(n["abstand_m"], 2), -n["z"]))
     return {"z": bester["z"], "abstand_m": bester["abstand_m"], "bezug": "gelaende_in_der_naehe"}
+
+
+def satz_ueber_dem_boden(satz, huelle, boden, augenhoehe, fest) -> dict:
+    """Den Kamerasatz stellen, bis das Auge über dem Gelände steht, ab dem es zählt.
+
+    Mehr als einmal, weil der Standpunkt mit der Höhe leicht wandert und am Hang darum anderes
+    Gelände unter sich hat. Kommt die Suche so nicht an, weil der Hang zu steil ist, sucht sie noch
+    einmal mit dem Blickziel am Haus (``ziel_am_haus``); dann wandert der Standpunkt kaum.
+
+    ``boden`` ist ``{dreiecke, haus}``, ``fest`` sind die übrigen Angaben des :func:`kamerasatz`.
+    """
+    def abstand(s):
+        return math.hypot(*(s["kameras"][0]["auge"][i] - s["mitte"][i] for i in range(2)))
+
+    def suche(satz, runden, am_haus=False):
+        """Der gefundene Satz und wie weit er danebenliegt, 0 heisst angekommen. Springt die Höhe an
+        einer Stufe hin und her, ist es der höhere."""
+        gestellt = []
+        for runde in range(runden + 1):
+            auge = satz["kameras"][0]["auge"]
+            b = boden_fuer_standpunkt(boden["dreiecke"], auge[0], auge[1], boden["haus"], augenhoehe_m=augenhoehe)
+            if b is None or (runde == 0 and augenhoehe_bleibt(auge[2], b["z"], augenhoehe)):
+                return satz, 0.0
+            daneben = abs(auge[2] - b["z"] - augenhoehe)
+            if runde == runden == 0:
+                return satz, daneben
+            if runde:
+                if daneben <= (0.05 if runde == runden else 0.01):
+                    return satz, 0.0
+                gestellt.append((satz, daneben))
+            if runde < runden:
+                dazu = dict(ziel_am_haus=True, abstand_mindestens_m=abstand(satz)) if am_haus else {}
+                satz = kamerasatz(huelle, gelaende_z=b["z"], gelaende_bezug=b["bezug"], **fest, **dazu)
+        hoehen = [s["gelaende_z"] for s, _ in gestellt]
+        if any((b - a) * (c - b) < 0 for a, b, c in zip(hoehen, hoehen[1:], hoehen[2:])):
+            return max(gestellt, key=lambda g: g[0]["gelaende_z"])
+        return gestellt[-1]
+
+    def unter(s):
+        return steht_unter_gelaende(boden["dreiecke"], s["kameras"][0]["auge"], None) is not None
+
+    neu, daneben = suche(satz, 5)
+    # Auch wer ankommt, kann dabei vom Haus weggerückt sein; dann stünde es unnötig klein im Bild.
+    weit = abstand(neu) > 1.1 * abstand(satz)
+    if daneben or weit:
+        am_haus, rest = suche(kamerasatz(huelle, **fest, ziel_am_haus=True), 20, am_haus=True)
+        if rest < daneben or (weit and not rest and abstand(am_haus) < abstand(neu)):
+            neu, daneben = am_haus, rest
+    # Im Zweifel die Kamera wie ohne Geländesuche: wenn die neue unter Gelände läge oder weiter von
+    # der bestellten Höhe weg wäre. Steht die bisherige selbst unter Gelände, gilt immer die neue.
+    if (unter(neu) or daneben > suche(satz, 0)[1]) and not unter(satz):
+        return satz
+    return neu
 
 
 def augenhoehe_bleibt(auge_z: float, boden_z: float, augenhoehe_m: float) -> bool:
@@ -744,6 +858,93 @@ def steht_unter_gelaende(dreiecke, auge, boden: dict | None, bauteil_z: float | 
     if boden is None or boden["z"] - z <= 0.5:
         return None
     return boden["z"]
+
+
+def _raumwinkel(d, p) -> float:
+    """Wie viel dieses Dreieck von ``p`` aus vom ganzen Umkreis deckt, mit Vorzeichen (van Oosterom)."""
+    a, b, c = ([e[i] - p[i] for i in range(3)] for e in d)
+    la, lb, lc = (math.hypot(*v) for v in (a, b, c))
+    unten = la * lb * lc + _punkt(a, b) * lc + _punkt(b, c) * la + _punkt(c, a) * lb
+    return math.atan2(_punkt(a, _kreuz(b, c)), unten) / (2.0 * math.pi)
+
+
+def in_geschlossenem_koerper(dreiecke, punkt) -> bool:
+    """Steckt ``punkt`` in der Masse eines geschlossenen Körpers (A1604)?
+
+    ``dreiecke`` sind die eines Objekts, in Weltmetern. Ein geschlossener Körper umgibt den Punkt ganz,
+    eine offene Fläche nie, und ein Hohlraum hebt seine Hülle auf: Wer im Zimmer steht, steht frei. Wo
+    die Seiten nicht stimmen oder jede Fläche doppelt liegt, zählt, wie oft ein Strahl die Hülle trifft.
+    """
+    p = [float(v) for v in punkt]
+    dreiecke = [d for d in dreiecke if any(v > 0.0 for v in map(abs, _kreuz(_minus(d[1], d[0]), _minus(d[2], d[0]))))]
+    ueber = [d for d in dreiecke if max(e[2] for e in d) > p[2]
+             and all(min(e[i] for e in d) <= p[i] <= max(e[i] for e in d) for i in range(2))]
+    if not ueber:
+        return False
+    ecken: dict = {}
+    wurzel: list[int] = []
+
+    def finde(n):
+        while wurzel[n] != n:
+            wurzel[n] = n = wurzel[wurzel[n]]
+        return n
+
+    nummern = []
+    for d in dreiecke:
+        drei = [ecken.setdefault(tuple(round(v, 4) for v in e), len(ecken)) for e in d]
+        wurzel.extend(range(len(wurzel), len(ecken)))
+        for n in drei[1:]:
+            wurzel[finde(n)] = finde(drei[0])
+        nummern.append(drei)
+    teile: dict = {}
+    for d, drei in zip(dreiecke, nummern):
+        teile.setdefault(finde(drei[0]), []).append((d, drei))
+    umgeben, treffer = 0, [0] * len(_STRAHLEN)
+    for teil in teile.values():
+        kanten: dict = {}
+        for _, (a, b, c) in teil:
+            for von, nach in ((a, b), (b, c), (c, a)):
+                kanten.setdefault(frozenset((von, nach)), [0, 0])[von < nach] += 1
+        volumen = sum(_punkt(_minus(d[0], p), _kreuz(_minus(d[1], p), _minus(d[2], p))) for d, _ in teil) / 6.0
+        flaeche = sum(_laenge(_kreuz(_minus(d[1], d[0]), _minus(d[2], d[0]))) for d, _ in teil) / 2.0
+        leer = abs(volumen) <= KOERPER_DUENN_M / 2.0 * flaeche
+        umgibt = sum(_raumwinkel(d, p) for d, _ in teil)
+        if round(umgibt) and abs(umgibt - round(umgibt)) < 1e-3:
+            umgeben += round(umgibt)
+            continue
+        # Stimmen die Seiten überall und es bleibt Inhalt, liegt der Punkt draussen, ohne weitere
+        # Rechnung. Sonst zählen die Strahlen, sofern die Hülle geschlossen ist: Dann hat jede Kante eine gerade Zahl von Dreiecken.
+        richtig = all(hin == her for hin, her in kanten.values())
+        if (richtig and not leer) or any((hin + her) % 2 for hin, her in kanten.values()):
+            continue
+        # Nur so lang wie nötig: `_trifft` übergeht den Anfang der Strecke.
+        lang = 1.0 + max(math.dist(p, e) for d, _ in teil for e in d)
+        for n, r in enumerate(_STRAHLEN):
+            ende = [p[i] + lang * r[i] for i in range(3)]
+            weiten = []
+            for d, _ in teil:
+                if _trifft(d, p, ende):
+                    quer = _kreuz(_minus(d[1], d[0]), _minus(d[2], d[0]))
+                    weiten.append(_punkt(quer, _minus(d[0], p)) / _punkt(quer, r))
+            # Ohne Inhalt liegt jede Fläche doppelt, von beiden Seiten.
+            weiten.sort()
+            treffer[n] += (sum(b - a > 0.001 for a, b in zip([-1.0, *weiten], weiten)) if richtig else len(weiten))
+    return umgeben != 0 or all(n % 2 for n in treffer)
+
+
+#: Schräg, damit keiner die Kante eines achsenparallelen Körpers trifft, und nach allen Seiten: Aus einer
+#: offenen Schale findet einer hinaus.
+_STRAHLEN = tuple((v * a, v * b, v * c) for v in (1, -1)
+                  for a, b, c in ((0.1207, 0.2293, 0.9658), (0.9511, -0.1873, 0.2461), (-0.2217, 0.9419, 0.2525)))
+#: Dünner als das ist ein Teil auf null gedrückt und kein Körper.
+KOERPER_DUENN_M = 0.001
+
+
+def satz_im_koerper(name) -> str:
+    """Warum es kein Bild gibt, wenn das Auge in einem Teil des Modells steckt (A1604)."""
+    name = " ".join(str(name).split())
+    name = name if len(name) <= 60 else name[:59] + "…"
+    return f"{SATZ_STANDPUNKT_ANFANG}mitten in «{name}». Setze den Standpunkt daneben, dann gibt es ein Bild."
 
 
 def _meter(wert: float) -> str:
