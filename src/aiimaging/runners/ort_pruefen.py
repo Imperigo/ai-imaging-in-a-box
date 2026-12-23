@@ -167,29 +167,30 @@ def im_landesnetz(ost: float, nord: float) -> bool:
 
 
 def _paare(werte: list, skala: float) -> set[int]:
-    """Welche der Werte ``(Nummer, Art, Zahl)`` EINES Satzes zusammen einen Ort nennen."""
+    """Welche der Werte ``(Nummer, Art, Zahl)`` eines Bauteils zusammen einen Ort nennen, manche schon allein."""
     treffer: set[int] = set()
 
     def suche(ost, nord):
         if ost and nord:
             treffer.update(ost, nord)
 
-    ganz = [w for w in werte if w[1] == "INTEGER" and abs(w[2]) >= 100_000]
+    for nr, art, zahl in werte:                       # so gross ist kein Bauteil: Hier genügt eine Zahl allein
+        einheiten = {skala} if art.endswith("LENGTHMEASURE") else {1.0, skala}
+        if art != "INTEGER" and any(von <= abs(zahl) * k <= bis for k in einheiten for von, bis in (LV95[:2], LV95[2:], UTM[2:])):
+            treffer.add(nr)
     for k in {1.0, skala, 1e-3, 1e-2, 1e3}:
         for netz in (LV95, LV03, UTM):
             passend = []
             for nr, art, zahl in werte:
-                z = abs(zahl) * k
-                gebrochen = abs(zahl - round(zahl)) > 1e-6
-                if art == "INTEGER" and (len(ganz) > 2 or netz is not LV95):
-                    continue                          # mehrere grosse ganze Zahlen sind Kennungen
-                if (netz is not LV95 or k == 1e3) and not gebrochen:
-                    continue                          # runde Zahlen in dieser Grösse sind Masse
+                if art.endswith("LENGTHMEASURE") and k > skala and netz is not LV95:
+                    continue                          # 683 m in Millimeter sind eine Länge, kein Ostwert
+                if k not in (1.0, skala) and netz is not LV95 and abs(zahl - round(zahl)) <= 1e-6:
+                    continue
                 if k == 1e3 and _stellen(zahl) < 3:
                     continue
-                passend.append((nr, z))
+                passend.append((nr, abs(zahl) * k))
             suche({n for n, z in passend if netz[0] <= z <= netz[1]}, {n for n, z in passend if netz[2] <= z <= netz[3]})
-    genau = [(nr, z) for nr, art, z in werte if art in ("REAL", "NUMERICMEASURE", "PLANEANGLEMEASURE") and _stellen(z) >= 4]
+    genau = [(nr, z) for nr, art, z in werte if art in ("REAL", "NUMERICMEASURE", "PLANEANGLEMEASURE") and _stellen(z) >= 3]
     suche({n for n, z in genau if GRAD[0] <= z <= GRAD[1]}, {n for n, z in genau if GRAD[2] <= z <= GRAD[3]})
     return treffer
 
@@ -212,7 +213,8 @@ def verdaechtig(text: str, skala: float | None = None, ort: dict | None = None) 
     funde: dict[int, tuple[str, int]] = {}
     werte: dict[int, list] = {}
     klassen: dict[int, str] = {}
-    saetze: list[list[int]] = []
+    saetze: dict[int, list[int]] = {}
+    am_bauteil: dict[str, list[int]] = {}
     texte: dict[int, list[str]] = {}
     for nr, klasse, inhalt in _saetze(text):
         if klasse in PUNKTE:
@@ -235,7 +237,10 @@ def verdaechtig(text: str, skala: float | None = None, ort: dict | None = None) 
             if n:
                 funde[nr] = klasse, n
         elif klasse in SAETZE:
-            saetze.append([int(n) for n in _VERWEIS.findall(_teile(inhalt)[-1])])
+            saetze[nr] = [int(n) for n in _VERWEIS.findall(_teile(inhalt)[-1])]
+        elif klasse == "IFCRELDEFINESBYPROPERTIES":
+            for bauteil in _VERWEIS.findall(_teile(inhalt)[4]):
+                am_bauteil.setdefault(bauteil, []).extend(int(n) for n in _VERWEIS.findall(_teile(inhalt)[5]))
         elif klasse in WERTE:
             klassen[nr] = klasse
             ohne = _TEXT.sub("''", inhalt)
@@ -267,9 +272,12 @@ def verdaechtig(text: str, skala: float | None = None, ort: dict | None = None) 
                     n += z > GRENZE_M and (klasse == "IFCTRIMMEDCURVE" or round(z / 1000) in km)
                 if n:
                     funde[nr] = klasse, n
-    # Einzeln unverdächtig, als Paar im selben Satz ein Ort. Eine Eigenschaft ohne Satz steht für sich.
-    im_satz = {n for s in saetze for n in s}
-    for satz in [*saetze, *([n] for n in klassen if n not in im_satz)]:
+    # Einzeln unverdächtig, als Paar ein Ort: im selben Satz oder verteilt auf Sätze desselben Bauteils.
+    # Eine Eigenschaft ohne Satz steht für sich.
+    im_satz = {n for s in saetze.values() for n in s}
+    verteilt = {tuple(sorted(set(s))) for s in am_bauteil.values() if len(set(s)) > 1}
+    for satz in [*saetze.values(), *([n for s in gruppe for n in saetze.get(s, ())] for gruppe in verteilt),
+                 *([n] for n in klassen if n not in im_satz)]:
         eigene = [n for n in satz if n in klassen]
         for n in _paare([w for n in eigene for w in werte[n]], skala):
             funde.setdefault(n, (klassen[n], 1))
