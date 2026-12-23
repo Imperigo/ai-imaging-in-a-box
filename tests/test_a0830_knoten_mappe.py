@@ -73,7 +73,7 @@ def zwei_mappen(tmp_path, monkeypatch, make_test_glb):
 
 
 def _handler(server, zuletzt: Path):
-    klasse = type("Probe", (server.Flaeche,), {"zuletzt_geoeffnet": str(zuletzt)})
+    klasse = type("Probe", (server.Flaeche,), {"zuletzt_geoeffnet": str(zuletzt), "zuletzt_am_rechner": str(zuletzt)})
     handler = object.__new__(klasse)
     handler.ordner = None
     handler.antworten = []

@@ -259,9 +259,10 @@ Lesen oder beim Schreiben, etwas anderes, kommt immer dieselbe Antwort, gleich o
 Heim-PC liegt. Öffne die Mappe am Heim-PC selbst, dann findet sie auch dieses Gerät.» Geprüft wird
 `ordner` für alle Wege an derselben Stelle (`Flaeche._nur_mappen_lesen`, `_nur_mappen_schreiben`).
 
-* **Bekannt** sind die Mappen aus `GET /knoten/mappen`: die vom Start, die zuletzt geöffnete, die
-  Mappen im selben Ordner daneben und die im Ordner für neue Mappen. Dazu jede, die am Rechner
-  selbst geöffnet wurde, bis der Server neu startet. `..` und Verweise werden vorher aufgelöst. Ein
+* **Bekannt** sind die Mappen aus `GET /knoten/mappen`: die vom Start, die zuletzt geöffnete und die im
+  Ordner für neue Mappen. Mappen im selben Ordner daneben zählen nur neben der vom Start und neben der
+  offenen, solange diese **am Rechner selbst** geöffnet wurde; öffnet ein Gerät eine Mappe, gibt das ihre
+  Nachbarn nicht frei. Dazu jede, die am Rechner selbst geöffnet wurde, bis der Server neu startet. `..` und Verweise werden vorher aufgelöst. Ein
   Verweis, den der Besitzer selbst **neben** seine Mappen legt, macht die Mappe dahinter bekannt.
 * **Ein Gerät** ist jede Anfrage über eine Weiterleitung (Tailscale Serve), über den Zuhörer im
   Heim-WLAN oder von einer anderen Adresse. Am Rechner selbst (`127.0.0.1` oder seine eigene

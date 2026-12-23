@@ -77,8 +77,10 @@ def _ist_mappe(ordner: Path) -> bool:
     return (ordner / projekt.PROJEKTDATEI).is_file()
 
 
-def _orte(start, zuletzt, rueckfall) -> list[Path]:
-    """Die Ordner, in denen Mappen liegen können — in fester Reihenfolge, ohne Doppel."""
+def _orte(start, zuletzt, rueckfall, offen=None) -> list[Path]:
+    """Die Ordner, in denen Mappen liegen können — in fester Reihenfolge, ohne Doppel.
+
+    Die Nachbarn zählen nur von ``start`` und ``zuletzt``, von ``offen`` nur die Mappe selbst (A1530)."""
     gesehen: set[str] = set()
     aus: list[Path] = []
 
@@ -91,10 +93,10 @@ def _orte(start, zuletzt, rueckfall) -> list[Path]:
             gesehen.add(schluessel)
             aus.append(p)
 
-    einzelne = [Path(x) for x in (start, zuletzt) if x]
-    for p in einzelne:
-        dazu(p)
-    eltern = [p.parent for p in einzelne] + ([Path(rueckfall)] if rueckfall else [])
+    for p in (start, offen, zuletzt):
+        if p:
+            dazu(Path(p))
+    eltern = [Path(p).parent for p in (start, zuletzt) if p] + ([Path(rueckfall)] if rueckfall else [])
     for eltern_ordner in eltern:
         try:
             kinder = sorted(c for c in Path(eltern_ordner).iterdir() if c.is_dir())
@@ -111,19 +113,20 @@ def _rueckfall():
     return mappen_ordner()
 
 
-def mappen_am_heim(start=None, zuletzt=None, *, rueckfall=None) -> dict:
+def mappen_am_heim(start=None, zuletzt=None, *, offen=None, rueckfall=None) -> dict:
     """Die Mappen am Heim-PC — **nur Namen**, für «Noch am Heim-PC» am Mac.
 
     Args:
         start: Die Mappe, mit der der Server lief (``--ordner``), oder ``None``.
-        zuletzt: Die zuletzt geöffnete Mappe, oder ``None``.
+        zuletzt: Die offene, wenn sie am Rechner selbst geöffnet wurde, oder ``None``. Auch ihre Nachbarn zählen.
+        offen: Die zuletzt geöffnete, auch von einem Gerät, oder ``None``. Nur sie selbst zählt (A1530).
         rueckfall: Der Rückfall-Ordner; ohne Angabe :func:`aiimaging.modellladen.mappen_ordner`.
 
     Returns:
         ``{format, mappen: [{mappe, name, modell, skizzen, bilder, geaendert, doppelt}]}`` —
         ``mappe`` ist die Kennung (Ordnername), ``name`` der Name in der Projektdatei.
     """
-    orte = _orte(start, zuletzt, rueckfall if rueckfall is not None else _rueckfall())
+    orte = _orte(start, zuletzt, rueckfall if rueckfall is not None else _rueckfall(), offen)
     zeilen: dict[str, dict] = {}
     for ordner in orte:
         kennung = ordner.name
@@ -152,10 +155,10 @@ def mappen_am_heim(start=None, zuletzt=None, *, rueckfall=None) -> dict:
     return {"format": FORMAT, "mappen": list(zeilen.values())}
 
 
-def finde(kennung, start=None, zuletzt=None, *, rueckfall=None) -> Path:
+def finde(kennung, start=None, zuletzt=None, *, offen=None, rueckfall=None) -> Path:
     """Der Ordner der Mappe mit dieser Kennung — derselbe, den :func:`mappen_am_heim` nennt."""
     k = pruefe_kennung(kennung)
-    for ordner in _orte(start, zuletzt, rueckfall if rueckfall is not None else _rueckfall()):
+    for ordner in _orte(start, zuletzt, rueckfall if rueckfall is not None else _rueckfall(), offen):
         if ordner.name == k:
             return ordner
     raise MappenpaketError(f"Eine Mappe «{k}» gibt es auf diesem Heim-PC nicht.", 404)
