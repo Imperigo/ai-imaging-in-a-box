@@ -183,9 +183,9 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
  * Was ist oben? (A1481, Visbox): derselbe Satz und dieselben Knöpfe wie auf der Web-Seite. Ist etwas
  * zu entscheiden, geht der Dialog von selbst auf; sonst sagt der Knopf im Knoten, womit gerechnet wird.
  */
-function HochachseHinweis({ oben, waehlbar }: { oben: HochachseFrage; waehlbar: boolean }) {
+function HochachseHinweis({ oben, waehlbar, vonSelbst = true }: { oben: HochachseFrage; waehlbar: boolean; vonSelbst?: boolean }) {
   const entscheiden = !oben.achse || oben.frage === true;
-  const [offen, setOffen] = useState(entscheiden);
+  const [offen, setOffen] = useState(entscheiden && vonSelbst);
   const [laeuft, setLaeuft] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
   const waehle = async (achse: string) => {
@@ -375,7 +375,13 @@ export function ModellKnotenKoerper({
       )}
       {zustand.stand === 'fehler' && (
         <>
-          <div className="vis-modell-satz vis-modell-satz--fehler" role="alert" data-testid="modell-satz" title={zustand.satz}>
+          <div
+            className="vis-modell-satz vis-modell-satz--fehler"
+            role="alert"
+            data-testid="modell-satz"
+            title={zustand.satz}
+            style={zustand.noch?.oben ? { WebkitLineClamp: 2 } : undefined}
+          >
             {zustand.satz}
           </div>
           {zustand.frage ? <ModellRueckfrage frage={zustand.frage} /> : null}
@@ -401,6 +407,10 @@ export function ModellKnotenKoerper({
               <div className="vis-modell-mappe" data-testid="modell-noch">
                 Noch geladen: Mappe «{zustand.noch.mappe}» · {szeneZeile(zustand.noch.bauteile, zustand.noch.herkunft)}
               </div>
+              {/* A1481: Die offene Frage bleibt; der Dialog deckt den Fehler nicht zu. */}
+              {zustand.noch.oben ? (
+                <HochachseHinweis key={zustand.noch.oben.satz} oben={zustand.noch.oben} waehlbar={wirt.achseWaehlen !== undefined} vonSelbst={false} />
+              ) : null}
               {fenster}
             </>
           ) : null}

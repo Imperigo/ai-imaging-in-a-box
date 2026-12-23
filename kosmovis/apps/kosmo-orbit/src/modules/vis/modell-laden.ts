@@ -97,6 +97,8 @@ export interface GeladenesModell {
   herkunft: string;
   mappe: string;
   fassung?: number;
+  /** Die Frage zur Hochachse gilt weiter (A1481). */
+  oben?: HochachseFrage;
 }
 
 /** Was der Wirt bereitstellt. */
@@ -193,9 +195,10 @@ export async function beantworteModellFrage(antwort: ModellAntwort): Promise<Mod
 /** Die Wahl der Hochachse im Modell-Knoten (A1481). Gibt den Satz zurück, wenn sie nicht gespeichert ist. */
 export async function waehleHochachse(achse: string): Promise<string | null> {
   const { wirt, zustand } = stand;
-  if (!wirt?.achseWaehlen || zustand.stand !== 'geladen' || !zustand.oben) return null;
+  const oben = geltendesModell(zustand)?.oben;
+  if (!wirt?.achseWaehlen || !oben) return null;
   try {
-    const neu = await wirt.achseWaehlen(zustand.oben, achse);
+    const neu = await wirt.achseWaehlen(oben, achse);
     // Inzwischen kann eine andere Datei laden oder geladen sein: Dann gilt deren Zustand.
     if (stand.zustand === zustand) setze({ zustand: neu });
     return null;
@@ -226,7 +229,7 @@ async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZu
 /** Das Modell, das in diesem Zustand gilt: das geladene, oder nach einem Fehler das davor. */
 export function geltendesModell(z: ModellLadeZustand): GeladenesModell | undefined {
   if (z.stand === 'geladen') {
-    return { bauteile: z.bauteile, herkunft: z.herkunft, mappe: z.mappe, ...(z.fassung ? { fassung: z.fassung } : {}) };
+    return { bauteile: z.bauteile, herkunft: z.herkunft, mappe: z.mappe, ...(z.fassung ? { fassung: z.fassung } : {}), ...(z.oben ? { oben: z.oben } : {}) };
   }
   if (z.stand === 'fehler') return z.noch;
   return undefined;
