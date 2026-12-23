@@ -25,20 +25,26 @@ WURZEL = Path(__file__).resolve().parents[1]
 #: umgerechnet: Das ist der grösste Faktor je Teil zwischen den Jobzeiten des GitHub-Laufs
 #: 51018951737 (84dbb7fd: 410, 634, 361, 413 s, abzüglich AUFTAKT) und demselben Stand in der
 #: Cloud (344, 389, 289, 525 s). Die drei Dateien der Kette Teil 2 (a1444, a1432, a1470) stammen aus
-#: der Gegenlesung (175, 30, 17 s in der Cloud, mal 1,51). Ein veralteter Eintrag verschiebt die Last, lässt aber nichts aus.
+#: der Gegenlesung (175, 30, 17 s in der Cloud, mal 1,51),
+#: die fünf der Kette Teil 3 (a1465, a1406, a1423, a1494, a1483) aus der von Runde 2, ebenso umgerechnet. Ein veralteter Eintrag verschiebt die Last, lässt aber nichts aus.
 GEWICHTE: dict[str, float] = {
     "tests/test_fenster_vorsichtig_a0291.py": 297.4,
     "tests/test_a1390_leser_restfaelle.py": 284.2,
     "tests/test_a1444_lauf_in_jedem_fenster.py": 264.2,
+    "tests/test_a1465_kennzeichen.py": 203.0,
     "tests/test_a1239_abbruch_fest.py": 169.9,
     "tests/test_a1249_abbruch_sofort.py": 156.3,
     "tests/test_fenster_bauteile_runde2_a0291.py": 143.8,
     "tests/test_a1339_gleicher_name.py": 133.9,
+    "tests/test_a1406_wahrer_grund.py": 128.0,
+    "tests/test_a1423_wohin.py": 124.0,
+    "tests/test_a1494_ohne_rueckweg.py": 122.0,
     "tests/test_a1383_grosse_ifc.py": 114.2,
     "tests/test_a1419_wartet.py": 98.8,
     "tests/test_freie_sicht.py": 96.7,
     "tests/test_a1365_rhino_leser.py": 96.1,
     "tests/test_freie_sicht_schwellen.py": 93.4,
+    "tests/test_a1483_striche.py": 92.0,
     "tests/test_a1229_shell_adresse.py": 80.7,
     "tests/test_a1291_varianten.py": 77.5,
     "tests/test_a1288_herkunft.py": 73.8,
