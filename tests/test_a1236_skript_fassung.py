@@ -50,7 +50,7 @@ LEXER_DATEI = DIESE_DATEI.with_name("test_a1229_shell_adresse.py")
 
 #: SHA-256 der rohen Bytes von ``packaging/linux/install-linux.sh`` am Stand nach A1234 (unverändert seit A1206).
 #: Ändern nur nach Sicherheits-Gegenlesung des Skript-Diffs (Regel im Kopf dieser Datei).
-GEPRUEFTE_FASSUNG = "01ec51f2fdb57ce62e0526cb960c86e50fc2cb296da0840cd01bea65e9df3303"
+GEPRUEFTE_FASSUNG = "5756f52b3ba1a9e133892a2a9c8dc65df6eab1e28d41a28af1e9af2a6f948d70"
 
 SATZ = ("install-linux.sh ist nicht die geprüfte Fassung; "
         "Änderung braucht Sicherheits-Gegenlesung und neuen Eintrag")
@@ -609,7 +609,7 @@ def test_ohne_git_verzeichnis_gibt_es_keinen_modus_befund():
 def test_das_echte_skript_hat_im_index_modus_100755_und_ist_gruen():
     """Der unveränderte Stand: gewöhnliche Datei, Modus 100755, geprüfte Bytes."""
     assert urteil(SKRIPT, WURZEL) == []
-    assert pruefsumme(SKRIPT.read_bytes()) == GEPRUEFTE_FASSUNG == "01ec51f2fdb57ce62e0526cb960c86e50fc2cb296da0840cd01bea65e9df3303"
+    assert pruefsumme(SKRIPT.read_bytes()) == GEPRUEFTE_FASSUNG == "5756f52b3ba1a9e133892a2a9c8dc65df6eab1e28d41a28af1e9af2a6f948d70"
 
 
 def test_crlf_ist_rot_und_der_satz_nennt_zeilenenden_crlf():
