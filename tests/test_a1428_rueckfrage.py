@@ -22,25 +22,37 @@ WARTEN_S = 1.0
 
 
 class _Raeumen:
-    """Das Wegräumen der Zwischenordner: dauert, und zählt, was ausdrücklich verlangt wurde."""
+    """Das Wegräumen der Zwischenordner: dauert, und zählt, was ausdrücklich verlangt wurde.
+
+    Nur die Ordner DIESER Probe. Den einer früheren räumt Pythons Speicherbereinigung irgendwann
+    weg, auch mitten in dieser hier (A1607).
+    """
 
     def __init__(self, monkeypatch, dauer: float):
         self.laeuft, self.ausdruecklich, self.weg = threading.Event(), [], []
+        self.eigene = set()
+        anlegen = tempfile.TemporaryDirectory.__init__
         rmtree = tempfile.TemporaryDirectory._rmtree.__func__
         cleanup = tempfile.TemporaryDirectory.cleanup
 
+        def angelegt(halter, *a, **k):
+            anlegen(halter, *a, **k)
+            if "visbox-modell-" in halter.name:
+                self.eigene.add(halter.name)
+
         def langsam(klasse, name, *a, **k):
-            if "visbox-modell-" in str(name):
+            if str(name) in self.eigene:
                 self.laeuft.set()
                 time.sleep(dauer)
                 self.weg.append(Path(name).name)
             return rmtree(klasse, name, *a, **k)
 
         def verlangt(halter):
-            if "visbox-modell-" in halter.name:
+            if halter.name in self.eigene:
                 self.ausdruecklich.append(Path(halter.name).name)
             return cleanup(halter)
 
+        monkeypatch.setattr(tempfile.TemporaryDirectory, "__init__", angelegt)
         monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", classmethod(langsam))
         monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", verlangt)
 

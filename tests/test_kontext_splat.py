@@ -21,7 +21,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +31,7 @@ from aiimaging import abholer, arbeitsgang, bildlesen, bildschreiben, contracts,
 from aiimaging import kosmo_szene
 from aiimaging import maske, seams
 from aiimaging.graph import FASSUNG_ANFANG, Knoten
+from conftest import blender_fehlt, gleiche_kamera, ifc_fehlt
 
 WURZEL = Path(__file__).resolve().parents[1]
 ERZEUGER = WURZEL / "tools" / "make_test_splat.py"
@@ -442,18 +442,7 @@ def test_mappe_haelt_den_splat_relativ_und_findet_ihn_wieder(tmp_path):
 # 6 · Die echte Kette — Testbau + synthetischer Splat → Multipass
 # ======================================================================================
 
-def _blender_fehlt() -> bool:
-    return not shutil.which("blender") and not Path("/opt/blender/blender").exists()
-
-
-def _ifc_fehlt() -> bool:
-    try:
-        return not Path(seams.finde_ifc_python()).exists()
-    except Exception:                                  # noqa: BLE001
-        return True
-
-
-ohne_kette = pytest.mark.skipif(_blender_fehlt() or _ifc_fehlt(),
+ohne_kette = pytest.mark.skipif(blender_fehlt() or ifc_fehlt(),
                                 reason="Blender oder .venv-ifc fehlt")
 
 #: Wohin der Splat gelegt wird — glTF-Welt: Mitte des Testbaus (x 4, Blender-y 2,5 = glTF
@@ -465,7 +454,7 @@ LAUF = dict(up_axis="Y", kamera="s", aufloesung=160, hoehe=120, samples=4)
 
 @pytest.fixture(scope="module")
 def laeufe(tmp_path_factory):
-    if _blender_fehlt() or _ifc_fehlt():
+    if blender_fehlt() or ifc_fehlt():
         pytest.skip("Blender oder .venv-ifc fehlt")
     tmp = tmp_path_factory.mktemp("kontext")
     ifc = tmp / "bau.ifc"
@@ -506,9 +495,10 @@ def test_b_bauwerksmaske_ohne_und_mit_splat_gleich(laeufe):
 
 @ohne_kette
 def test_c_huellbox_und_kamera_unveraendert(laeufe):
-    for feld in ("bbox", "bbox_bauwerk", "bbox_bauwerk_note", "kamera", "n_meshes",
+    for feld in ("bbox", "bbox_bauwerk", "bbox_bauwerk_note", "n_meshes",
                  "n_materialien", "sonne"):
         assert laeufe["mit"][feld] == laeufe["ohne"][feld], feld
+    gleiche_kamera(laeufe["ohne"]["kamera"], laeufe["mit"]["kamera"])
 
 
 @ohne_kette

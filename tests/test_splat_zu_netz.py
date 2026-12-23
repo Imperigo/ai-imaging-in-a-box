@@ -34,7 +34,7 @@ import pytest
 from aiimaging import abholer, bildlesen, contracts, kette, kontext, kontext_netz as kn
 from aiimaging import kosmo_szene, maske, seams
 from aiimaging.graph import Knoten
-from conftest import MINI_PNG
+from conftest import MINI_PNG, blender_fehlt, gleiche_kamera, ifc_fehlt
 
 WURZEL = Path(__file__).resolve().parents[1]
 ERZEUGER = WURZEL / "tools" / "make_test_splat.py"
@@ -585,18 +585,7 @@ def test_vermerk_liest_den_weg_auch_aus_dem_bericht():
 # 6 · Die Blender-Stufe lädt ein Netz als Netz
 # ======================================================================================
 
-def _blender_fehlt() -> bool:
-    return not shutil.which("blender") and not Path("/opt/blender/blender").exists()
-
-
-def _ifc_fehlt() -> bool:
-    try:
-        return not Path(seams.finde_ifc_python()).exists()
-    except Exception:                                  # noqa: BLE001
-        return True
-
-
-ohne_kette = pytest.mark.skipif(_blender_fehlt() or _ifc_fehlt(),
+ohne_kette = pytest.mark.skipif(blender_fehlt() or ifc_fehlt(),
                                 reason="Blender oder .venv-ifc fehlt")
 
 #: Wie in tests/test_kontext_splat.py: Mitte des Testbaus, Boden 0,6 m unter der Platte.
@@ -633,7 +622,7 @@ def _umgebungsnetz(pfad: Path) -> dict:
 
 @pytest.fixture(scope="module")
 def netzlaeufe(tmp_path_factory):
-    if _blender_fehlt() or _ifc_fehlt():
+    if blender_fehlt() or ifc_fehlt():
         pytest.skip("Blender oder .venv-ifc fehlt")
     tmp = tmp_path_factory.mktemp("kontext_netz")
     ifc = tmp / "bau.ifc"
@@ -685,9 +674,10 @@ def test_netz_bauwerksmaske_gleich_und_kontext_in_der_tabelle(netzlaeufe):
 
 @ohne_kette
 def test_netz_huellbox_kamera_und_zaehlung_unveraendert(netzlaeufe):
-    for feld in ("bbox", "bbox_bauwerk", "bbox_bauwerk_note", "kamera", "n_meshes",
+    for feld in ("bbox", "bbox_bauwerk", "bbox_bauwerk_note", "n_meshes",
                  "n_materialien", "sonne"):
         assert netzlaeufe["mit"][feld] == netzlaeufe["ohne"][feld], feld
+    gleiche_kamera(netzlaeufe["ohne"]["kamera"], netzlaeufe["mit"]["kamera"])
     k = netzlaeufe["mit"]["kontext"]
     lo, hi = netzlaeufe["erzeugt"]["huellbox"]
     ecken = [contracts.blender_gltf_import_dreht(tuple(c + v for c, v in zip(p, VERSATZ)))

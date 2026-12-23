@@ -952,8 +952,7 @@ def test_die_kamera_rechnet_mit_dem_echten_verhaeltnis(lauf_breitbild):
 # Der Herzschlag am echten Blender
 # ======================================================================================
 
-@pytest.mark.skipif(not shutil.which("blender") and not Path("/opt/blender/blender").exists(),
-                    reason="kein Blender")
+@pytest.mark.skipif(blender_fehlt(), reason="kein Blender")
 def test_der_herzschlag_schlaegt_waehrend_eines_echten_laufs(tmp_path):
     """Der Beweis, den keine Attrappe liefern kann.
 
@@ -981,8 +980,7 @@ def test_der_herzschlag_schlaegt_waehrend_eines_echten_laufs(tmp_path):
     assert zeiten == sorted(zeiten), "monoton steigend"
 
 
-@pytest.mark.skipif(not shutil.which("blender") and not Path("/opt/blender/blender").exists(),
-                    reason="kein Blender")
+@pytest.mark.skipif(blender_fehlt(), reason="kein Blender")
 def test_der_herzschlag_laesst_sich_abschalten(tmp_path):
     """`herzschlag_takt_s=None` — der Weg für einen Aufrufer, der ihn nicht will.
 

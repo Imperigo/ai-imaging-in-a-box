@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from aiimaging import abholer
-from conftest import MINI_PNG
+from conftest import MINI_PNG, blender_fehlt, ifc_fehlt
 
 
 # ======================================================================================
@@ -182,18 +182,7 @@ def test_ohne_doppelung_steht_die_zeile_nicht_da():
 # Mit echtem Blender — die Form und das Rauschen des Betriebs (auf-169, 24.09.2026)
 # ======================================================================================
 
-def _kette_fehlt() -> bool:
-    import shutil
-    from aiimaging import seams
-    if not shutil.which("blender") and not Path("/opt/blender/blender").exists():
-        return True
-    try:
-        return not Path(seams.finde_ifc_python()).exists()
-    except Exception:                                  # noqa: BLE001
-        return True
-
-
-@pytest.mark.skipif(_kette_fehlt(), reason="Blender oder .venv-ifc fehlt")
+@pytest.mark.skipif(blender_fehlt() or ifc_fehlt(), reason="Blender oder .venv-ifc fehlt")
 def test_am_echten_testbau_sind_sse_und_nnw_zwillinge_und_s_nicht(tmp_path):
     """Die HomeStation lieferte sSE und nNW byte-gleich und hatte beide gerechnet (468 s
     für nichts). Hier dieselbe Frage an echten Blender-Karten — mit der Gegenprobe ``s``."""
