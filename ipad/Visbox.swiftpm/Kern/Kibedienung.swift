@@ -315,11 +315,20 @@ public enum Kiworte {
     }
 }
 
+/// Was aus einer Karte wurde, dieselben vier wie `Entscheid` in `assistent-browser.ts` (A1635).
+public enum Kartenausgang: Equatable, Sendable {
+    case angewendet, abgelehnt, gingNicht, verworfen
+}
+
 /// Was die KI-Teile der Assistent-Leiste zeigen (Blatt 30, Feld 1) — ein Wert, den die Ereignisse
 /// der Knotenansicht fortschreiben.
 public struct Kileistenstand: Equatable, Sendable {
     /// Die offenen Karten, aelteste zuerst.
     public private(set) var karten: [Kikarte] = []
+    /// Was aus den Karten wurde, je Kennung; was hier fehlt, liegt noch (A1635, `Antwortstand.zeile`).
+    public private(set) var entscheide: [String: Kartenausgang] = [:]
+    /// Was eine Karte vorschlug: Nach dem Entscheid ist sie weg.
+    public private(set) var kartensaetze: [String: String] = [:]
     /// Was gerade laeuft oder eben endete (fuer den kurzen Nachlauf).
     public private(set) var taetigkeiten: [Kitaetigkeit] = []
     /// Je Urheber der letzte KI-Schritt ohne Karte, den man zuruecknehmen kann.
@@ -351,14 +360,18 @@ public struct Kileistenstand: Equatable, Sendable {
             // EINE KARTE IST KEINE ARBEIT MEHR (108 C): Sie wartet auf den Architekten und steht
             // als Karte da, nicht im Strom.
             taetigkeiten.removeAll { $0.kennung == karte.kennung }
+            entscheide[karte.kennung] = nil
+            kartensaetze[karte.kennung] = karte.zusammenfassung
             // ZURUECKGEGEBEN (die Seite lud neu): an ihrem Platz, nicht hinten angehaengt.
             if let i = karten.firstIndex(where: { $0.kennung == karte.kennung }) {
                 karten[i] = karte
             } else {
                 karten.append(karte)
             }
-        case .entschieden(let kennung, _, _):
+        case .entschieden(let kennung, let angewendet, let ergebnis):
             karten.removeAll { $0.kennung == kennung }
+            entscheide[kennung] = angewendet ? (ergebnis.fehler ? .gingNicht : .angewendet)
+                : ergebnis.text.hasPrefix("ABGELEHNT") ? .abgelehnt : .verworfen
         case .kiverlauf(let claude, let assistent):
             letzterSchritt[.claude] = claude
             letzterSchritt[.assistent] = assistent
@@ -377,6 +390,7 @@ public struct Kileistenstand: Equatable, Sendable {
     /// Eine Karte, deren Entscheid nicht ankam (die Knotenansicht kannte sie nicht mehr), faellt weg.
     public mutating func entferne(_ kennung: String) {
         karten.removeAll { $0.kennung == kennung }
+        entscheide[kennung] = .verworfen
     }
 
     /// Der Taetigkeitsstrom — **nur, solange die KI arbeitet** (Entscheid 108 C), dazu ein kurzer

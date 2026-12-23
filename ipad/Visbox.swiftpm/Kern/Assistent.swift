@@ -25,12 +25,19 @@ public enum Sprecher: String, Codable, Equatable, Sendable {
 public struct Gespraechsbeitrag: Codable, Equatable, Sendable {
     public let von: Sprecher
     public let text: String
+    /// Was aus der Antwort wurde (A1635), wie der Heim-PC es mit ihr schickt; `nil`: Er sagt nichts dazu.
+    public let stand: Antwortstand?
+    /// Die Zeile unter der Antwort, nach den Entscheiden an ihren Karten (`Assistentengespraech.fuehreNach`).
+    public internal(set) var zeile: String?
 
-    public init(von: Sprecher, text: String) {
+    public init(von: Sprecher, text: String, stand: Antwortstand? = nil) {
         self.von = von
         self.text = text
+        self.stand = stand
+        zeile = stand?.satz
     }
 
+    /// So geht er als Verlauf hinaus: **ohne** Stand und Zeile, das Modell liest nur, was gesagt wurde.
     var alsJSON: JSONWert { .objekt(["von": .text(von.rawValue), "text": .text(text)]) }
 }
 
@@ -73,6 +80,64 @@ public struct Assistentenvorschlag: Codable, Equatable, Sendable {
     }
 }
 
+/// Was aus einer Antwort wurde (A1632, `assistent.stand_der_antwort` am Heim-PC), fuer die Zeile darunter.
+///
+/// Der Heim-PC bildet sie aus den Ergebnissen der Schritte, nie aus dem Text der Antwort. Entscheidet
+/// der Architekt danach ueber eine Karte, fuehrt `zeile(karten:)` sie nach, wortgleich mit
+/// `statuszeileVon` in `assistent-browser.ts` (bewacht in `LotStandTests`).
+public struct Antwortstand: Codable, Equatable, Sendable {
+    public static let nichts = "Nichts geändert"
+    /// Womit der Satz des Heim-PC beginnt. Einen anderen kennt diese App nicht: Dann steht **keine**
+    /// Zeile statt einer Vermutung.
+    static let bekannt = [nichts, "Angewendet: ", "Vorschlag liegt bereit", "Stand unklar, "]
+
+    public let satz: String
+    /// Was unabhaengig von den Karten feststeht («Angewendet: …»), sonst leer.
+    public let fest: String
+    /// Die Vorschlaege dieser Antwort, ueber die der Architekt noch entscheidet.
+    public let karten: [String]
+
+    /// `nil`, wenn der Heim-PC nichts oder nichts Bekanntes schickt.
+    public init?(_ wert: JSONWert?) {
+        func text(_ w: JSONWert?) -> String { w?.alsText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+        let satz = text(wert?["satz"])
+        guard Self.bekannt.contains(where: satz.hasPrefix) || Self.mehrereLiegen(satz) else { return nil }
+        self.satz = satz
+        fest = text(wert?["fest"])
+        karten = (wert?["karten"]?.alsListe ?? []).compactMap(\.alsText)
+    }
+
+    /// «2 Vorschläge liegen bereit».
+    private static func mehrereLiegen(_ satz: String) -> Bool {
+        let ziffern = satz.prefix { "0123456789".contains($0) }
+        return !ziffern.isEmpty && satz.dropFirst(ziffern.count) == " Vorschläge liegen bereit"
+    }
+
+    /// Die Zeile jetzt: der Satz des Heim-PC, solange alle Karten liegen, danach, was aus ihnen wurde.
+    func zeile(karten lage: Kileistenstand) -> String {
+        func mit(_ e: Kartenausgang) -> [String] { karten.filter { lage.entscheide[$0] == e } }
+        func wort(_ n: Int, _ einer: String, _ mehrere: String) -> String { n == 1 ? einer : "\(n) \(mehrere)" }
+        let offen = karten.filter { lage.entscheide[$0] == nil }.count
+        guard offen < karten.count else { return satz }
+        var teile = fest.isEmpty ? [] : [fest]
+        let angewendet = mit(.angewendet)
+        if !angewendet.isEmpty {
+            teile.append("Angewendet: " + angewendet.map { lage.kartensaetze[$0] ?? $0 }.joined(separator: " · "))
+        }
+        if offen > 0 { teile.append(wort(offen, "Vorschlag liegt bereit", "Vorschläge liegen bereit")) }
+        if teile.isEmpty { teile.append(Self.nichts) }
+        for (entscheid, einer, mehrere) in [
+            (Kartenausgang.abgelehnt, "Vorschlag abgelehnt", "Vorschläge abgelehnt"),
+            (.gingNicht, "Vorschlag liess sich nicht anwenden", "Vorschläge liessen sich nicht anwenden"),
+            (.verworfen, "Vorschlag verworfen", "Vorschläge verworfen"),
+        ] {
+            let n = mit(entscheid).count
+            if n > 0 { teile.append(wort(n, einer, mehrere)) }
+        }
+        return teile.joined(separator: " · ")
+    }
+}
+
 /// Was `POST /api/assistent` zurückgibt: die Antwort (nie der Gedankentext des Modells) und
 /// vielleicht einen Vorschlag.
 public struct Assistentenantwort: Codable, Equatable, Sendable {
@@ -81,15 +146,19 @@ public struct Assistentenantwort: Codable, Equatable, Sendable {
     /// Stufe 5 (KI-Bedienung, 21.10.2026): Werkzeugaufrufe, die die App in der Knotenansicht
     /// ausfuehrt, bevor sie weiterfragt (`schritte_offen`). Leer: Die Antwort ist fertig.
     public let schritte: [Assistentenaufruf]
+    /// Was aus der Antwort wurde (A1635); `nil` bei einem aelteren Heim-PC.
+    public let stand: Antwortstand?
 
-    public init(antwort: String, vorschlag: Assistentenvorschlag?, schritte: [Assistentenaufruf] = []) {
+    public init(antwort: String, vorschlag: Assistentenvorschlag?, schritte: [Assistentenaufruf] = [],
+                stand: Antwortstand? = nil) {
         self.antwort = antwort
         self.vorschlag = vorschlag
         self.schritte = schritte
+        self.stand = stand
     }
 
     enum CodingKeys: String, CodingKey {
-        case antwort, vorschlag
+        case antwort, vorschlag, stand
         case schritte = "schritte_offen"
     }
 
@@ -98,6 +167,8 @@ public struct Assistentenantwort: Codable, Equatable, Sendable {
         antwort = try c.decode(String.self, forKey: .antwort)
         vorschlag = try c.decodeIfPresent(Assistentenvorschlag.self, forKey: .vorschlag)
         schritte = try c.decodeIfPresent([Assistentenaufruf].self, forKey: .schritte) ?? []
+        // UNLESBAR IST WIE NICHT DA: Die Antwort gilt trotzdem, nur ohne Zeile.
+        stand = Antwortstand(try? c.decodeIfPresent(JSONWert.self, forKey: .stand))
     }
 
     /// Liest die Antwort — oder wirft den `Serverfehler` mit dem Satz des Servers.
@@ -394,9 +465,14 @@ public struct Assistentengespraech: Equatable, Sendable {
             beitraege.append(Gespraechsbeitrag(von: .mensch, text: frage))
         }
         unterwegs = nil
-        beitraege.append(Gespraechsbeitrag(von: .assistent, text: antwort.antwort))
+        beitraege.append(Gespraechsbeitrag(von: .assistent, text: antwort.antwort, stand: antwort.stand))
         vorschlag = antwort.vorschlag
         wartet = false
+    }
+
+    /// Ueber eine Karte ist entschieden: Die Zeilen unter den Antworten sagen, was daraus wurde (A1635).
+    public mutating func fuehreNach(_ karten: Kileistenstand) {
+        for i in beitraege.indices { beitraege[i].zeile = beitraege[i].stand?.zeile(karten: karten) }
     }
 
     /// Eine Anfrage scheiterte; der Satz wird gezeigt. Eine liegende Karte bleibt liegen.
