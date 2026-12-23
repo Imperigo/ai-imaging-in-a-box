@@ -2894,8 +2894,7 @@ async function zwischenstandHolen(id, mappe) {
 /** Ob etwas auf der Tafel steht, das nicht in der Mappe liegt. `gezeichnet` allein genuegt
  *  nicht: Wer alles wieder ausradiert hat, hat nichts zu verlieren und wird nicht gefragt.
  *
- *  AUCH DIE MAC-APP FRAGT DIES (A1536, `Schliessfrage.swift`), bevor sie schliesst: Dort zeigt niemand
- *  den Satz des Browsers. Name und Antwort (ja oder nein) bleiben darum, wie sie sind. */
+ *  Die Mac-App fragt weiter: siehe `nichtAbgelegt`. */
 function stricheOffen() {
   const t = $("tafel");
   if (!tafel.gezeichnet || !t.width || !t.height) return false;
@@ -2906,6 +2905,24 @@ function stricheOffen() {
   const punkte = bild ? bild.data : [];
   for (let i = 3; i < punkte.length; i += 4) if (punkte[i]) return true;
   return false;
+}
+
+/** Was verloren ginge, wenn auch der Speicher dieses Browsers verschwindet: die Tafel und die Mappen,
+ *  zu denen noch Striche aufbewahrt sind, die offene wie jede andere. Es wird nur gelesen.
+ *
+ *  SO FRAGT DIE MAC-APP (A1536, `Schliessfrage.swift`), bevor sie schliesst: Ihr Speicher ist
+ *  fluechtig, und den Satz des Browsers zeigt dort niemand. Name und Antwort bleiben darum, wie sie
+ *  sind. Laesst sich der Speicher nicht lesen, wirft es, und die App fragt den Menschen. */
+async function nichtAbgelegt() {
+  if (typeof indexedDB === "undefined") return {tafel: stricheOffen(), mappen: []};
+  let alle = [];
+  try {
+    alle = await imSpeicher("readonly", (s) => s.getAll());
+  } catch (f) { if (!stricheOffen()) throw f; }
+  // DER EIGENE EINTRAG IST DIE TAFEL SELBST; er zaehlt dort.
+  const mappen = alle.filter((e) => e.id !== zwischen.id).sort((a, b) => b.zeit - a.zeit)
+    .map((e) => mappenName(e.mappe || ""));
+  return {tafel: stricheOffen(), mappen: [...new Set(mappen)]};
 }
 
 /** Vor jedem Schritt, der die Tafel leert: Darf gewechselt werden? (A1483)
