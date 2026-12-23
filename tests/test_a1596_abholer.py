@@ -8,7 +8,6 @@ Ergebnisdatei, mit den Attrappen aus ``test_kettenlauf_26august``.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -20,7 +19,7 @@ from test_kettenlauf_26august import _auftragsordner, _kette, _lauf
 
 WURZEL = Path(__file__).resolve().parents[1]
 UNTEN = kameras.satz_unter_gelaende(-4.3, 0.3, -6.0)
-KOERPER = "Die Kamera stünde in einem Bauteil des Modells. Setze den Standpunkt daneben."
+OHNE_ZAHL = kameras.satz_unter_gelaende(-4.3, 0.3, None)
 
 
 def _fehler(satz):
@@ -43,7 +42,7 @@ def _fahre(tmp_path, abgelehnt: dict):
     return antwort, json.loads(datei.read_text(encoding="utf-8")) if datei.is_file() else None, protokoll, ordner
 
 
-@pytest.mark.parametrize("satz", [UNTEN, KOERPER])
+@pytest.mark.parametrize("satz", [UNTEN, OHNE_ZAHL])
 @pytest.mark.parametrize("wer", ["s", "sSE", "nNW"])
 def test_die_uebrigen_bilder_kommen_und_die_kamera_nennt_den_grund(tmp_path, wer, satz):
     antwort, ergebnis, protokoll, ordner = _fahre(tmp_path, {wer: _fehler(satz)})
@@ -80,16 +79,12 @@ def test_jeder_andere_fehler_haelt_den_auftrag_an_wie_bisher(tmp_path):
     assert antwort["tat"] == abholer.TAT_FEHLER and "out of memory" in antwort["grund"]
 
 
-def test_die_saetze_des_runners_beginnen_so_wie_der_abholer_sie_sucht():
-    """Der Runner schreibt den Körpersatz selbst, weil ihm ``kameras`` fehlen kann."""
-    text = (WURZEL / "src/aiimaging/runners/blender_depth_stage.py").read_text(encoding="utf-8")
-    saetze = re.findall(r'RuntimeError\("(Die Kamera [^"]*)"', text)
-    assert saetze and all(s.startswith(kameras.SATZ_STANDPUNKT_ANFANG) for s in saetze)
+def test_der_abholer_findet_den_satz_des_runners():
     assert kameras.satz_zum_standpunkt(_fehler(UNTEN)) == UNTEN
     assert kameras.satz_zum_standpunkt(_fehler("Eine Kamera fehlt")) is None
 
 
-@pytest.mark.parametrize("satz", [UNTEN, KOERPER])
+@pytest.mark.parametrize("satz", [UNTEN, OHNE_ZAHL])
 def test_die_flaeche_schiebt_es_nicht_auf_blender(satz):
     sys.path.insert(0, str(WURZEL / "oberflaeche"))
     try:

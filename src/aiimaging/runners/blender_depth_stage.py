@@ -1321,7 +1321,23 @@ def _boden_der_szene(gelaende_namen, haus) -> dict | None:
         return None
     dreiecke = kameras.gelaende_dreiecke(
         f for obj in _gelaende_objekte(gelaende_namen) for f in _weltflaechen(obj))
-    return {"dreiecke": dreiecke, "haus": haus} if dreiecke else None
+    return {"dreiecke": dreiecke, "haus": haus,
+            "namen": {obj.name for obj in _gelaende_objekte(gelaende_namen)}} if dreiecke else None
+
+
+def _bauteil_ueber(auge, gelaende) -> float | None:
+    """Die Höhe des ersten Bauteils senkrecht über dem Auge, ``None`` für keines."""
+    tiefe = bpy.context.evaluated_depsgraph_get()
+    x, y, z = (float(v) for v in auge)
+    for _ in range(1000):
+        getroffen, ort, _n, _i, obj, _m = bpy.context.scene.ray_cast(tiefe, (x, y, z), (0.0, 0.0, 1.0))
+        if not getroffen:
+            return None
+        z = float(ort[2])
+        if obj.name not in gelaende and not _ist_kontext(obj):
+            return z
+        z += 1e-3
+    return None
 
 
 def _satz_ueber_dem_boden(kameras, satz, huelle, boden, augenhoehe, fest) -> dict:
@@ -1330,6 +1346,7 @@ def _satz_ueber_dem_boden(kameras, satz, huelle, boden, augenhoehe, fest) -> dic
     Mehr als einmal, weil der Standpunkt mit der Höhe leicht wandert und am Hang darum anderes
     Gelände unter sich hat.
     """
+    anfang, hoechster = satz, None
     for runde in range(5):
         auge = satz["kameras"][0]["auge"]
         b = kameras.boden_fuer_standpunkt(boden["dreiecke"], auge[0], auge[1], boden["haus"],
@@ -1337,36 +1354,15 @@ def _satz_ueber_dem_boden(kameras, satz, huelle, boden, augenhoehe, fest) -> dic
         if b is None or (runde == 0 and kameras.augenhoehe_bleibt(auge[2], b["z"], augenhoehe)):
             return satz
         if runde and abs(auge[2] - b["z"] - augenhoehe) <= 0.01:
-            return satz
+            break
         satz = kameras.kamerasatz(huelle, gelaende_z=b["z"], gelaende_bezug=b["bezug"], **fest)
+        if hoechster is None or satz["gelaende_z"] > hoechster["gelaende_z"]:
+            hoechster = satz
+    else:
+        satz = hoechster          # Hin und Her an einer Stufe: die höhere
+    if kameras.steht_unter_gelaende(boden["dreiecke"], satz["kameras"][0]["auge"], None) is not None:
+        return anfang             # im Zweifel die Kamera wie ohne Geländesuche
     return satz
-
-
-def _im_koerper(auge, ziel) -> bool:
-    """Steckt das Auge in einem Bauteil? Ein Körper um Auge UND Ziel ist ein Raum und zählt nicht."""
-    import mathutils
-
-    def innen(obj, punkt):
-        zurueck = obj.matrix_world.inverted()
-        start = zurueck @ mathutils.Vector(punkt)
-        if any(not min(e[i] for e in obj.bound_box) < start[i] < max(e[i] for e in obj.bound_box)
-               for i in range(3)):
-            return False
-        # Zwei schräge Strahlen, beide ungerade: Eine offene Fläche gibt sich so nicht als Körper aus.
-        for richtung in ((0.013, 0.029, 1.0), (1.0, 0.017, 0.023)):
-            strahl, ort, n = mathutils.Vector(richtung).normalized(), start.copy(), 0
-            while n < 1000:
-                getroffen, stelle, _normale, _index = obj.ray_cast(ort, strahl)
-                if not getroffen:
-                    break
-                n, ort = n + 1, stelle + strahl * 1e-4
-            if n % 2 == 0:
-                return False
-        return True
-
-    return any(innen(obj, auge) and not innen(obj, ziel) for obj in bpy.data.objects
-               if getattr(obj, "type", None) == "MESH" and not _ist_kontext(obj)
-               and len(obj.data.polygons))
 
 
 def _unterkante_der_flaeche(a) -> float | None:
@@ -1380,20 +1376,24 @@ def _unterkante_der_flaeche(a) -> float | None:
 
 
 def _standpunkt_pruefen(a, kamera, boden) -> dict:
-    """Kein Bild von unter dem Gelände und keines aus einem Bauteil heraus (A1596).
+    """Kein Bild von einem gesetzten Standpunkt unter dem Gelände (A1596).
 
     Gibt zurück, was der Bericht über den Boden sagt. Hält an mit einem Satz, den der Mensch an der
     Fläche liest und nach dem er handeln kann.
     """
     kameras = _kameras_modul()
-    auge, ziel = kamera["auge"], kamera["blick_auf"]
+    auge = kamera["auge"]
     befund = {}
     if kameras is not None and boden is not None and getattr(a, "gelaende_z", None) is None:
         b = kameras.boden_fuer_standpunkt(
             boden["dreiecke"], auge[0], auge[1], boden["haus"],
             augenhoehe_m=kamera.get("augenhoehe_m") or kameras.AUGENHOEHE_M)
-        if kameras.steht_unter_gelaende(boden["dreiecke"], auge, ziel, boden["haus"], b):
-            raise RuntimeError(kameras.satz_unter_gelaende(auge[2], b["z"], _unterkante_der_flaeche(a)))
+        # Nur ein gesetzter Standpunkt wird abgelehnt. Eine Vorgabe-Kamera hat der Mensch nicht
+        # gewählt, und ihr Satz im Bericht nennt die wahre Höhe.
+        z = (kameras.steht_unter_gelaende(boden["dreiecke"], auge, b, _bauteil_ueber(auge, boden["namen"]))
+             if kamera["weg"] == "vorgegeben" else None)
+        if z is not None:
+            raise RuntimeError(kameras.satz_unter_gelaende(auge[2], z, _unterkante_der_flaeche(a)))
         if b is not None:
             hier = b["bezug"] == "terrain_an_kamera"
             z, weit = round(b["z"], 4), round(b["abstand_m"], 3)
@@ -1402,10 +1402,6 @@ def _standpunkt_pruefen(a, kamera, boden) -> dict:
                       "gelaende_nahe_abstand_m": None if hier else weit,
                       "augenhoehe_ab": {"z": z, "abstand_m": weit, "bezug": b["bezug"],
                                         "satz": kameras.satz_augenhoehe_ab(auge[2], b)}}
-    if _im_koerper(auge, ziel):
-        raise RuntimeError("Die Kamera stünde in einem Bauteil des Modells. " + (
-            "Setze den Standpunkt daneben." if kamera["weg"] == "vorgegeben" else
-            "Wähle eine andere Richtung oder einen anderen Abstand."))
     return befund
 
 
