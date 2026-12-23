@@ -535,6 +535,17 @@ VERBINDEN_HOECHSTENS = 1024
 #: So lange darf eine Anfrage **still stehen**, bevor sie endet (A1470), gleich :data:`HEIMNETZ_FRIST_S`.
 #: Gezählt wird die Stille, nicht die Dauer: Ein langsames Hochladen, das vorankommt, läuft weiter.
 ANFRAGE_FRIST_S = 30.0
+#: So lange darf eine Anfrage **im Ganzen** brauchen, bis sie da ist (A1487): Sonst hielte, wer alle paar
+#: Sekunden ein Zeichen schickt, seine Leitung für immer. Ein Rumpf bekommt dazu die Zeit, die er bei
+#: :data:`LANGSAMSTES_LADEN` Byte je Sekunde braucht. Das ist wenig, damit auch ein iPad unterwegs
+#: fertig wird; einen grossen Rumpf nimmt ohnehin nur die Tür herein.
+ANFRAGE_GESAMT_S = 60.0
+LANGSAMSTES_LADEN = 10_000
+#: So viele Verbindungen ohne Anmeldung dürfen zugleich offen sein, an beiden Servern zusammen (A1487).
+#: Sechs Fenster mit je sechs Leitungen haben mehrfach Platz, und für Mappen bleiben Dateien übrig.
+LEITUNGEN_HOECHSTENS = 96
+#: So lange behält eine neue Verbindung ihren Platz auch im Andrang, um sich anzumelden.
+LEITUNG_SCHONFRIST_S = 0.1
 
 # DIE KNOTENANSICHT (E26, 24.09.2026) — und warum ihre Wege NICHT in den Tafeln stehen.
 #
@@ -2593,6 +2604,125 @@ class _AnfrageSteht(Exception):
     Kein ``OSError``: Den läse mancher Weg als Fehler der Platte."""
 
 
+class _Platz:
+    """Eine offene Verbindung (A1487). ``fest``: angemeldet, sie wird nie beendet, um Platz zu machen."""
+
+    def __init__(self, leitung):
+        self.leitung, self.seit = leitung, time.monotonic()
+        self.fest = self.am_rechner = self.beendet = False
+
+
+class _Leitungen:
+    """Die offenen Verbindungen beider Server. Kommt eine zu viel, geht die älteste ohne Anmeldung.
+
+    So kommt der Besitzer immer herein: Seine Verbindung ist die neueste und meldet sich sofort an. Es
+    zählt die Anmeldung und nicht die Adresse, denn über Tailscale kommt jede Anfrage von 127.0.0.1.
+    """
+
+    def __init__(self):
+        self._sperre, self._plaetze = threading.Lock(), {}
+        self._gemeldet = -math.inf
+
+    def nimm(self, leitung) -> None:
+        """Einen Platz belegen. Läuft beim Annehmen: Die kurze Pause bremst nur den Andrang."""
+        if (pause := self._zu_jung()) > 0:
+            time.sleep(pause)
+        with self._sperre:
+            fremde = self._fremde()
+            if len(fremde) >= LEITUNGEN_HOECHSTENS:
+                self._beende(min(fremde, key=lambda p: p.seit))
+            self._plaetze[leitung] = _Platz(leitung)
+
+    def _fremde(self) -> list[_Platz]:
+        return [p for p in self._plaetze.values() if not (p.fest or p.beendet)]
+
+    def _zu_jung(self) -> float:
+        """Wie lange die älteste noch geschont ist, wenn kein Platz frei ist."""
+        with self._sperre:
+            fremde = self._fremde()
+            if len(fremde) < LEITUNGEN_HOECHSTENS:
+                return 0.0
+            return min(p.seit for p in fremde) + LEITUNG_SCHONFRIST_S - time.monotonic()
+
+    def _beende(self, platz: _Platz) -> None:
+        platz.beendet = True
+        with contextlib.suppress(OSError):
+            # Am TLS vorbei: Dessen `shutdown` nähme dem lesenden Faden die Verschlüsselung weg.
+            socket.socket.shutdown(platz.leitung, socket.SHUT_RDWR)
+        if time.monotonic() - self._gemeldet > 60:
+            self._gemeldet = time.monotonic()
+            _protokoll("Sehr viele offene Verbindungen ohne Anmeldung. Die ältesten werden beendet, "
+                       "angemeldete Geräte haben weiter Platz.")
+
+    def platz(self, leitung) -> _Platz | None:
+        with self._sperre:
+            return self._plaetze.get(leitung)
+
+    def tausche(self, alt, neu) -> bool:
+        """Dieselbe Verbindung, jetzt verschlüsselt. ``False``, wenn sie inzwischen beendet ist."""
+        with self._sperre:
+            platz = self._plaetze.pop(alt)
+            platz.leitung = neu
+            self._plaetze[neu] = platz
+            return not platz.beendet
+
+    def gib(self, leitung) -> None:
+        """Vor dem Schliessen. Danach kann :meth:`_beende` keine fremde Verbindung mehr treffen."""
+        with self._sperre:
+            self._plaetze.pop(leitung, None)
+
+
+class _MitPlatz:
+    """Die Annahme für beide Server: Jede Verbindung bekommt einen Platz in :class:`_Leitungen`."""
+
+    daemon_threads = True
+
+    def get_request(self):
+        try:
+            return super().get_request()
+        except OSError:                              # keine Datei mehr frei: nicht sofort wieder fragen
+            time.sleep(0.05)
+            raise
+
+    def process_request(self, request, client_address):
+        self.leitungen.nimm(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        self.leitungen.gib(request)
+        super().shutdown_request(request)
+
+    def handle_error(self, request, client_address):
+        platz = self.leitungen.platz(request)
+        if platz is None or not platz.beendet:       # sonst haben wir sie selbst beendet
+            super().handle_error(request, client_address)
+
+
+class _Rohr(io.RawIOBase):
+    """Liest eine Anfrage und zählt dabei die Stille **und** die Gesamtzeit (A1487)."""
+
+    def __init__(self, anfrage):
+        self.anfrage = anfrage
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, puffer) -> int:
+        anfrage = self.anfrage
+        rest = anfrage._ende - time.monotonic()
+        if rest <= 0:
+            raise TimeoutError("Gesamtzeit")
+        anfrage.connection.settimeout(min(ANFRAGE_FRIST_S, rest))
+        zahl = anfrage.connection.recv_into(puffer)
+        platz = anfrage._platz
+        if platz is not None:
+            if platz.beendet:                        # das Ende kam von uns: Der Kopf ist nicht fertig
+                raise TimeoutError("beendet")
+            if platz.am_rechner:
+                platz.seit = time.monotonic()
+        return zahl
+
+
 class _NurMappen(Exception):
     """Ein gekoppeltes Gerät nannte etwas, das in keiner bekannten Mappe liegt (A1471)."""
 
@@ -2694,6 +2824,9 @@ class Flaeche(BaseHTTPRequestHandler):
     _kopf_da = False
     #: Die Zeitgrenze der Leitung, wie der Server sie übergab: Sie gilt wieder beim Antworten.
     _frist_der_leitung = None
+    #: Der Platz dieser Verbindung und wann die Anfrage da sein muss (A1487).
+    _platz: _Platz | None = None
+    _ende = math.inf
     #: Wie eine angeforderte Zahl am Heim-PC erscheint — ``zeige(kopplung)``. ``None`` heisst
     #: nur im Fenster (:func:`zeige_zahl_im_fenster`); :func:`baue_server` setzt mit
     #: ``mitteilung=True`` die Fassung, die zusätzlich eine Mitteilung am Bildschirm zeigt.
@@ -3001,8 +3134,14 @@ class Flaeche(BaseHTTPRequestHandler):
         """
         leitung, self.wfile = self.wfile, io.BytesIO()
         try:
-            with Flaeche.reihe:
+            # Wer Platz machen musste, wartet nicht weiter: Er hielte sonst seine Datei (A1487).
+            while not Flaeche.reihe.acquire(timeout=0.05 if self._verdraengbar() else -1):
+                if self._beendet():
+                    raise _AnfrageSteht
+            try:
                 yield
+            finally:
+                Flaeche.reihe.release()
         finally:
             antwort, self.wfile = self.wfile.getvalue(), leitung
             # In Stücken: Die Frist im Heimnetz (HEIMNETZ_FRIST_S) gilt je Schreibvorgang.
@@ -3059,14 +3198,36 @@ class Flaeche(BaseHTTPRequestHandler):
         super().setup()
         self._frist_der_leitung = self.connection.gettimeout()
         self.connection.settimeout(ANFRAGE_FRIST_S)
+        leitungen = getattr(self.server, "leitungen", None)     # ein fremder Server hat keine
+        self._platz = leitungen and leitungen.platz(self.connection)
+        self._ende = time.monotonic() + ANFRAGE_GESAMT_S
+        self.rfile.close()
+        self.rfile = io.BufferedReader(_Rohr(self), 65536)
 
     def log_error(self, format, *args):             # noqa: A002 — Signatur der Basisklasse
         """Die Basisklasse meldet hier den Kopf, der nicht fertig kam. Eine Leitung, auf der noch gar
         nichts stand, ist keine Anfrage: Browser öffnen solche auf Vorrat."""
         if (args and isinstance(args[0], TimeoutError) and not self._kopf_da
-                and getattr(self, "raw_requestline", None)):
-            _protokoll(f"Eine Anfrage kam nicht vollständig an und wurde nach "
-                       f"{ANFRAGE_FRIST_S:g} s ohne Fortschritt beendet.")
+                and getattr(self, "raw_requestline", None) and not self._beendet()):
+            _protokoll(f"Eine Anfrage {self._warum_beendet()}")
+
+    def _beendet(self) -> bool:
+        """Musste diese Verbindung einer neueren Platz machen?"""
+        return self._platz is not None and self._platz.beendet
+
+    def _verdraengbar(self) -> bool:
+        return self._platz is not None and not self._platz.fest
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        finally:                    # Anfrage und Rohr halten einander, der Rumpf bliebe im Speicher
+            self.rfile, self._rumpf = io.BytesIO(), None
+
+    def _warum_beendet(self) -> str:
+        return ("kam nicht vollständig an und wurde " + (
+            "beendet, weil sie zu lange brauchte." if time.monotonic() >= self._ende
+            else f"nach {ANFRAGE_FRIST_S:g} s ohne Fortschritt beendet."))
 
     @contextlib.contextmanager
     def _mit_zeitgrenze(self):
@@ -3076,12 +3237,33 @@ class Flaeche(BaseHTTPRequestHandler):
             yield
             return
         leitung.settimeout(ANFRAGE_FRIST_S)
+        self._ende = time.monotonic() + ANFRAGE_GESAMT_S + self._rumpflaenge() / LANGSAMSTES_LADEN
         try:
             yield
         except TimeoutError as fehler:
             raise _AnfrageSteht from fehler
         finally:
             leitung.settimeout(self._frist_der_leitung)
+
+    def _rumpflaenge(self) -> int:
+        try:
+            return max(0, int(self.headers.get("Content-Length") or 0))
+        except ValueError:
+            return 0
+
+    def _sichere_platz(self) -> None:
+        """Der Kopf ist da: Ist sie angemeldet, behält diese Verbindung ihren Platz (A1487).
+
+        Hier und nicht erst an der Tür, denn dorthin wartet sie vielleicht in der Reihe. Ohne Kennwort
+        ist niemand angemeldet; am eigenen Rechner zählt dann, dass sie vorankommt.
+        """
+        platz = self._platz
+        if platz is None:
+            return
+        if self.kennwort:
+            platz.fest = pruefe_anmeldung(self.headers.get("Authorization"), self.kennwort)
+        elif not _ueber_weiterleitung(self.headers):
+            platz.am_rechner, platz.fest = True, not self._rumpflaenge()
 
     def _nimm_rumpf(self, laenge: int) -> bytes:
         """Der Rumpf: schon vor der Reihe gelesen, sonst jetzt."""
@@ -3111,10 +3293,11 @@ class Flaeche(BaseHTTPRequestHandler):
             self._rumpf = self._nimm_rumpf(laenge)
 
     def _anfrage_steht(self, weg: str) -> None:
-        satz = (f"Die Anfrage an {weg} kam nicht vollständig an und wurde nach "
-                f"{ANFRAGE_FRIST_S:g} s ohne Fortschritt beendet.")
-        _protokoll(satz)
         self.close_connection = True
+        if self._beendet():                          # da hört niemand mehr zu
+            return
+        satz = f"Die Anfrage an {weg} {self._warum_beendet()}"
+        _protokoll(satz)
         self._sende({"fehler": satz}, 408)
 
     # ------------------------------------------------------------------- die Reihe
@@ -3134,6 +3317,7 @@ class Flaeche(BaseHTTPRequestHandler):
         self._kopf_da, self._rumpf = True, None
         if getattr(self, "connection", None) is not None:
             self.connection.settimeout(self._frist_der_leitung)
+        self._sichere_platz()
         try:
             if (self.command, weg) in WEGE_NEBENHER or ausserhalb_der_reihe(self.command, weg):
                 if self._darf_herein():
@@ -3146,6 +3330,8 @@ class Flaeche(BaseHTTPRequestHandler):
                     handeln()
                     return
             self._lies_rumpf_voraus(weg)
+            if self._platz is not None and self._platz.am_rechner:
+                self._platz.fest = True
             with self._in_der_reihe():
                 handeln()
         except _AnfrageSteht:
@@ -5317,12 +5503,10 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
     # Assistenten den Server nicht festhaelt. Hintereinander laeuft trotzdem alles ausser
     # `WEGE_NEBENHER`, unter `Flaeche.reihe`. Die Faeden sind Daemonen: Ein Strg-C wartet
     # nicht auf eine Frage, die noch Minuten denken koennte.
-    server = Visboxserver((adresse, anschluss), klasse)
-    server.daemon_threads = True
-    return server
+    return Hauptserver((adresse, anschluss), klasse)
 
 
-class Visboxserver(ThreadingHTTPServer):
+class Visboxserver(_MitPlatz, ThreadingHTTPServer):
     """Der Server der Fläche, mit Platz für viele neue Verbindungen auf einmal (A1447).
 
     Python lässt nur fünf anstehen. Die nächste verwirft das Betriebssystem, und der Browser versucht
@@ -5342,6 +5526,14 @@ VORGABE_HEIMNETZ_ANSCHLUSS = 8732
 HEIMNETZ_FRIST_S = 30.0
 
 
+class Hauptserver(Visboxserver):
+    """Der Server auf ``127.0.0.1`` oder der gewählten Adresse."""
+
+    def __init__(self, adresse, klasse):
+        self.leitungen = _Leitungen()
+        super().__init__(adresse, klasse)
+
+
 class Heimnetzserver(Visboxserver):
     """Der verschlüsselte Zuhörer im Heim-WLAN — **nur TLS, nie Klartext** (Entscheid 83b).
 
@@ -5354,28 +5546,41 @@ class Heimnetzserver(Visboxserver):
     die Verbindung öffnet und schweigt, hielte sonst die ganze Annahme fest.
     """
 
-    daemon_threads = True
-
-    def __init__(self, adresse, klasse, *, kontext: ssl.SSLContext, zugang: dict):
+    def __init__(self, adresse, klasse, *, kontext: ssl.SSLContext, zugang: dict,
+                 leitungen: _Leitungen | None = None):
         self.kontext = kontext
+        self.leitungen = leitungen or _Leitungen()
         self.heimnetz_zugang = zugang
         super().__init__(adresse, klasse)
 
     def finish_request(self, request, client_address):
         request.settimeout(HEIMNETZ_FRIST_S)
         try:
-            geschuetzt = self.kontext.wrap_socket(request, server_side=True)
+            geschuetzt = self.kontext.wrap_socket(request, server_side=True,
+                                                  do_handshake_on_connect=False)
         except (ssl.SSLError, OSError):
-            # KEIN TLS, KEINE ANTWORT. Wer Klartext schickt, bekommt nicht einmal einen Satz
-            # im Klartext zurueck — sonst ginge doch etwas unverschluesselt durch das WLAN.
             return
         try:
-            super().finish_request(geschuetzt, client_address)
+            if self.leitungen.tausche(request, geschuetzt) and self._begruesst(geschuetzt):
+                super().finish_request(geschuetzt, client_address)
+        except OSError:
+            platz = self.leitungen.platz(geschuetzt)
+            if platz is None or not platz.beendet:   # sonst haben wir sie selbst beendet
+                raise
         finally:
-            try:
+            self.leitungen.gib(geschuetzt)
+            with contextlib.suppress(OSError):
                 geschuetzt.close()
-            except OSError:
-                pass
+
+    @staticmethod
+    def _begruesst(geschuetzt) -> bool:
+        """Der Handschlag. KEIN TLS, KEINE ANTWORT: Wer Klartext schickt, bekommt nicht einmal einen
+        Satz im Klartext zurück, sonst ginge doch etwas unverschlüsselt durch das WLAN."""
+        try:
+            geschuetzt.do_handshake()
+        except OSError:
+            return False
+        return True
 
 
 def baue_heimnetz_server(haupt: ThreadingHTTPServer, *, adresse: str,
@@ -5407,7 +5612,8 @@ def baue_heimnetz_server(haupt: ThreadingHTTPServer, *, adresse: str,
     except (heimnetz.HeimnetzError, OSError, ValueError) as fehler:
         raise FlaechenError(str(fehler)) from fehler
     zugang = {"adresse": f"https://{adresse}:{anschluss}", "zertifikat_sha256": abdruck}
-    server = Heimnetzserver((adresse, anschluss), klasse, kontext=kontext, zugang=zugang)
+    server = Heimnetzserver((adresse, anschluss), klasse, kontext=kontext, zugang=zugang,
+                            leitungen=haupt.leitungen)
     # DER WIRKLICHE ANSCHLUSS (bei 0 waehlt ihn das System).
     zugang["adresse"] = f"https://{adresse}:{server.server_address[1]}"
     return server
