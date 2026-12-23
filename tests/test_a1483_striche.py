@@ -362,7 +362,8 @@ def test_gescheitertes_ablegen_haelt_die_striche_und_sagt_es(offen, monkeypatch,
 
 
 def test_waehrend_des_ablegens_gezeichnetes_bleibt(offen, monkeypatch, server_modul):  # noqa: F811
-    """Dieselbe Tafel leert auch das Ablegen selbst: Was danach dazukam, liegt nirgends."""
+    """Dieselbe Tafel leert auch das Ablegen selbst: Was danach dazukam, liegt nirgends und bleibt.
+    Der abgelegte Strich geht (A1353), sonst läge er beim nächsten Ablegen zweimal in der Mappe."""
     tab, mappe = offen
     n = _zeichne(tab)
     weiter, da, echt = threading.Event(), threading.Event(), server_modul.Flaeche._skizze
@@ -379,7 +380,7 @@ def test_waehrend_des_ablegens_gezeichnetes_bleibt(offen, monkeypatch, server_mo
     assert mehr > n
     weiter.set()
     tab.warte_auf(RUHT)
-    assert len(_skizzen(mappe)) == 1 and tab.werte(PUNKTE) == mehr
+    assert len(_skizzen(mappe)) == 1 and tab.werte(PUNKTE) == mehr - n
 
 
 def test_hier_bleiben_geht_auch_waehrend_des_ablegens(offen, monkeypatch, server_modul):  # noqa: F811
@@ -569,6 +570,29 @@ def test_ein_strich_der_beim_ablegen_weiterlaeuft_bleibt(offen, monkeypatch, ser
     assert tab.werte(PUNKTE) == mehr and len(_skizzen(mappe)) == 1
     tab.werte("skizzeAblegen()")
     assert tab.werte(PUNKTE) == 0 and len(_skizzen(mappe)) == 2, "der ganze Strich liegt jetzt auch da"
+
+
+@pytest.mark.parametrize("bewegt", [True, False])
+def test_vom_laufenden_strich_bleibt_alles_vom_fertigen_nichts(offen, monkeypatch, server_modul, bewegt):  # noqa: F811
+    """Der fertige Strich ist abgelegt und geht (A1353), der laufende bleibt ganz, auch wenn er gerade ruht."""
+    tab, mappe = offen
+    da, weiter = _halte_skizze(server_modul, monkeypatch)
+    maus = _maus(tab)
+    maus("mousePressed", 0.2, 0.8), maus("mouseMoved", 0.8, 0.8), maus("mouseReleased", 0.8, 0.8)
+    fertig = tab.werte(PUNKTE)
+    maus("mousePressed", 0.3, 0.3), maus("mouseMoved", 0.5, 0.3)
+    tab.werte("void skizzeAblegen()")
+    assert da.wait(10)
+    if bewegt:
+        maus("mouseMoved", 0.5, 0.6)
+    ganz = tab.werte(PUNKTE) - fertig
+    weiter.set()
+    tab.warte_auf(f"!/lädt|legt ab/.test({STAND})")
+    assert tab.werte(PUNKTE) == ganz > 0 and len(_skizzen(mappe)) == 1
+    maus("mouseMoved", 0.7, 0.6), maus("mouseReleased", 0.7, 0.6)
+    assert tab.werte(PUNKTE) > ganz
+    tab.werte("skizzeAblegen()")
+    assert tab.werte(PUNKTE) == 0 and len(_skizzen(mappe)) == 2
 
 
 def test_laeuft_der_strich_waehrend_der_frage_weiter_wird_nicht_gewechselt(offen, monkeypatch,
