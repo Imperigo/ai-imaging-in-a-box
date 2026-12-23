@@ -247,6 +247,13 @@ struct Seitenkopf: View {
     let zurueckZuDenKnoten: () -> Void
     let zurueck: () -> Void
 
+    /// Beide Wege nehmen die Tafel weg: Liegen dort nicht abgelegte Striche, kommt erst die Frage (A1536).
+    init(kopfzeile: String, zurueckZuDenKnoten: @escaping () -> Void, zurueck: @escaping () -> Void) {
+        self.kopfzeile = kopfzeile
+        self.zurueckZuDenKnoten = { Schliesswaechter.nachFrage(zurueckZuDenKnoten) }
+        self.zurueck = { Schliesswaechter.nachFrage(zurueck) }
+    }
+
     var body: some View {
         HStack(spacing: 16) {
             // DIE NUMMER GANZ KLEIN NEBEN DEM NAMEN (Owner, 14.10.2026): Welche Fassung laeuft,
@@ -391,16 +398,20 @@ struct Heimflaeche: NSViewRepresentable {
         // waere ein Knopf ohne Wirkung.
         ansicht.uiDelegate = lotse
         lotse.lade(ansicht)
+        Schliesswaechter.gemeinsam.seite = wahl == .seite ? ansicht : nil
         return ansicht
     }
 
     /// Die Flaeche geht: Die Seite ist weg, ihre Karten bleiben in der App (`Kizentrale`,
     /// Strang Karten) und kommen beim naechsten Oeffnen zurueck.
     static func dismantleNSView(_ ansicht: WKWebView, coordinator: Flaechenlotse) {
+        if Schliesswaechter.gemeinsam.seite === ansicht { Schliesswaechter.gemeinsam.seite = nil }
         Knotenki.seiteGeht("Die Knotenansicht wurde geschlossen")
     }
 
     func updateNSView(_ ansicht: WKWebView, context: Context) {
+        Schliesswaechter.gemeinsam.seite = wahl == .seite ? ansicht : nil
+        Fensterwache.haengeAn(ansicht.window)
         let lotse = context.coordinator
         lotse.melde = { satz in meldung = satz }
         lotse.wirtbote.wuensche = wuensche

@@ -208,6 +208,12 @@ final class Fassungswaechter: ObservableObject {
     func starteNeu() {
         // EIN NEUSTART, NICHT ZWEI: Ein zweiter Klick haette einen zweiten Helfer gestartet.
         guard phase == .fertig, !neustartLaeuft else { return }
+        // ZUERST DIE FRAGE nach den Strichen (A1536), dann der Helfer: Er beendet die App nach zehn
+        // Sekunden mit Gewalt, auch wenn jemand noch ueberlegt.
+        guard Schliesswaechter.gemeinsam.frei else {
+            Schliesswaechter.gemeinsam.frage(endet: true) { [weak self] darf in if darf { self?.starteNeu() } }
+            return
+        }
         neustartLaeuft = true
         let befehl = Aktualisierung.neustartBefehl(pid: ProcessInfo.processInfo.processIdentifier,
                                                    buendel: Bundle.main.bundlePath)
@@ -218,6 +224,7 @@ final class Fassungswaechter: ObservableObject {
             try helfer.run()
         } catch {
             phase = .gescheitert(.neustartScheiterte)
+            Schliesswaechter.gemeinsam.verworfen = false     // die App bleibt, also gilt die Antwort nicht mehr
             return
         }
         // DIE NUMMER DER ERSETZTEN APP, nicht die des Knopfs (die steht seit dem Klick fest).

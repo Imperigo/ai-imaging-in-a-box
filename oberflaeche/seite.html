@@ -2892,7 +2892,10 @@ async function zwischenstandHolen(id, mappe) {
 }
 
 /** Ob etwas auf der Tafel steht, das nicht in der Mappe liegt. `gezeichnet` allein genuegt
- *  nicht: Wer alles wieder ausradiert hat, hat nichts zu verlieren und wird nicht gefragt. */
+ *  nicht: Wer alles wieder ausradiert hat, hat nichts zu verlieren und wird nicht gefragt.
+ *
+ *  AUCH DIE MAC-APP FRAGT DIES (A1536, `Schliessfrage.swift`), bevor sie schliesst: Dort zeigt niemand
+ *  den Satz des Browsers. Name und Antwort (ja oder nein) bleiben darum, wie sie sind. */
 function stricheOffen() {
   const t = $("tafel");
   if (!tafel.gezeichnet || !t.width || !t.height) return false;

@@ -13,6 +13,8 @@ import VisboxKern
 /// *Gebaut, am Gerät unbestätigt (01.10.2026).*
 @main
 struct VisboxMacApp: App {
+    // VOR DEM BEENDEN DIE FRAGE nach den Strichen auf der Tafel (A1536).
+    @NSApplicationDelegateAdaptor(Schlusswache.self) private var schlusswache
     @StateObject private var leitung = Heimleitung()
     // EINER FUER DIE GANZE APP, nicht je Fenster (Entscheid 84, 13.10.2026): Zwei Fenster
     // fragten sonst zweimal und koennten zweimal ersetzen.

@@ -34,6 +34,13 @@ enum Umzug {
     /// Kopiert, entfernt die Quarantäne, öffnet die Kopie und beendet diese Instanz.
     @MainActor
     static func zieheUndStarteNeu(gescheitert: @escaping (String) -> Void) {
+        // ZUERST DIE FRAGE nach den Strichen (A1536): Danach endet die App ohne Rueckweg.
+        guard Schliesswaechter.gemeinsam.frei else {
+            Schliesswaechter.gemeinsam.frage(endet: true) { darf in
+                if darf { zieheUndStarteNeu(gescheitert: gescheitert) }
+            }
+            return
+        }
         let fm = FileManager.default
         let quelle = Bundle.main.bundleURL
         let ziel = URL(fileURLWithPath: Aktualisierung.programmeZiel)
@@ -44,6 +51,7 @@ enum Umzug {
             try fm.copyItem(at: quelle, to: ziel)
         } catch {
             gescheitert(Fehler.kopieren(error.localizedDescription).errorDescription ?? "")
+            Schliesswaechter.gemeinsam.verworfen = false     // die App bleibt, also gilt die Antwort nicht mehr
             return
         }
         entferneQuarantaene(ziel)
@@ -58,6 +66,7 @@ enum Umzug {
             try helfer.run()
         } catch {
             gescheitert(Fehler.kopieren(error.localizedDescription).errorDescription ?? "")
+            Schliesswaechter.gemeinsam.verworfen = false     // die App bleibt, also gilt die Antwort nicht mehr
             return
         }
         NSApp.terminate(nil)
