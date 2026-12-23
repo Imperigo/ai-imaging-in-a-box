@@ -36,6 +36,7 @@ Aufruf:
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import os
 import re
@@ -725,6 +726,17 @@ def _platzierungsorte(modell):
     return punkte
 
 
+#: Umgebung, nicht Haus. Wo sie steht, bestimmt den Versatz nur, wenn sonst nichts da ist: Ein Gelände in
+#: Landeskoordinaten neben einem Haus am Ursprung soll nicht das Haus wegschieben.
+UMGEBUNG = {"IfcGeographicElement", "IfcSite", "IfcGrid", "IfcAnnotation"}
+
+
+def _mitte_des_hauses(mitten: list[tuple[str, object]]):
+    """Der Median je Achse aus (Klasse, Punkt), ohne die Umgebung, solange noch etwas anderes da ist."""
+    punkte = [q for klasse, q in mitten if klasse not in UMGEBUNG] or [q for _, q in mitten]
+    return tuple(sorted(float(q[a]) for q in punkte)[len(punkte) // 2] for a in range(3)) if punkte else None
+
+
 def _geometriemitte(modell, skala: float):
     """Wo die meisten Formen in Weltlage stehen (Modelleinheiten): der Median ihrer Mitten. Teuer, darum nur
     der Rückfall, wenn die grossen Zahlen in den Formen selbst stecken und nicht in den Platzierungen.
@@ -744,13 +756,24 @@ def _geometriemitte(modell, skala: float):
         form = it.get()                               # festhalten: ohne Namen gibt ifcopenshell den Speicher frei
         ecken = form.geometry.verts
         if ecken:
-            mitten.append([(min(ecken[a::3]) + max(ecken[a::3])) / 2.0 for a in range(3)])
+            mitten.append((form.type, [(min(ecken[a::3]) + max(ecken[a::3])) / 2.0 / skala for a in range(3)]))
         if not it.next():
             break
-    if not mitten:
-        return None
-    # ifcopenshell liefert Meter; zurück in Modelleinheiten.
-    return tuple(sorted(m[a] for m in mitten)[len(mitten) // 2] / skala for a in range(3))
+    return _mitte_des_hauses(mitten)                  # ifcopenshell liefert Meter, oben zurück in Modelleinheiten
+
+
+def _punktmitte(modell):
+    """Wie :func:`_geometriemitte`, aber ohne die Formen zu rechnen: der Median aus dem äussersten Punkt jedes Teils."""
+    import numpy as np  # noqa: PLC0415
+    from ifcopenshell.util.placement import get_local_placement  # noqa: PLC0415
+    punkte = []
+    for p in _klassen(modell, "IfcProduct"):
+        eigene = [k for e in _koerper_von(p) for z in modell.traverse(e) if any(map(z.is_a, PUNKT_KLASSEN))
+                  for k in ([z.Coordinates] if z.is_a("IfcCartesianPoint") else z.CoordList)]
+        if eigene and p.ObjectPlacement is not None and _wandert_mit(p):
+            weit = max(eigene, key=lambda k: max(map(abs, k)))
+            punkte.append((p.is_a(), (get_local_placement(p.ObjectPlacement) @ np.array([*weit, 0.0, 0.0][:3] + [1.0]))[:3]))
+    return _mitte_des_hauses(punkte)
 
 
 def _traegt_form(produkt) -> bool:
@@ -758,17 +781,261 @@ def _traegt_form(produkt) -> bool:
     return produkt.Representation is not None or produkt.is_a("IfcGrid")
 
 
-def _platzierungen_verschieben(modell, versatz, grenze: float) -> int:
+def _aufteilen(koord, eltern, drehung, grenze: float):
+    """Ein Rahmen bei ``koord``, dessen Umgebung um ``eltern`` wanderte: sein neuer Ort, und um wie viel sein Inhalt wandert."""
+    import numpy as np  # noqa: PLC0415
+    neu = koord - eltern
+    if abs(neu).max() <= grenze:
+        return neu, np.zeros(3)
+    ziel = koord if abs(koord).max() <= grenze else np.where(abs(neu) > grenze, 0.0, neu)
+    return ziel, drehung.T @ (ziel - neu)
+
+
+class NichtMitverschoben(Exception):
+    """Diese Form kann das Werkzeug nicht verschieben. Der Text ist ihre Klasse."""
+
+
+class _Formen:
+    """Verschiebt Formen in ihren eigenen Koordinaten, wenn die Landeskoordinaten darin stehen (A1564).
+
+    Punkte und Achsen sind oft geteilt: Sie entstehen neu. Die Form selbst behält ihre Zeile, damit Farben und Verweise
+    halten. Brauchen zwei Teile dieselbe Form verschieden verschoben, gibt es keine Kopie."""
+
+    def __init__(self, modell, grenze: float):
+        self.modell, self.grenze = modell, grenze
+        self.neu: dict[tuple, object] = {}
+        self.gewandert: dict[int, tuple] = {}         # Zeile der Form: um wie viel
+        self.alte: list = []
+
+    # ---- Bausteine, die neu entstehen
+    def punkt(self, p, s):
+        if len(p.Coordinates) < 3 and abs(s[2]) > self.grenze * 1e-9:
+            raise NichtMitverschoben(p.is_a())        # flach, müsste aber in der Höhe wandern
+        k = ("p", p.id(), *s)
+        if k not in self.neu:
+            self.neu[k] = self.modell.create_entity("IfcCartesianPoint", [float(a - b) for a, b in zip(p.Coordinates, s)])  # noqa: B905
+            self.alte.append(p.id())
+        return self.neu[k]
+
+    def achse(self, a, s):
+        k = ("a", a.id(), *s)
+        if k not in self.neu:
+            self.neu[k] = self.modell.create_entity(a.is_a(), self.punkt(a.Location, s), *list(a)[1:])
+            self.alte.append(a.id())
+        return self.neu[k]
+
+    def rahmen(self, form, s, attribut="Position"):
+        """Den Rahmen von ``form`` setzen. Zurück kommt, um wie viel der Inhalt darin noch wandert."""
+        import numpy as np  # noqa: PLC0415
+        from ifcopenshell.util.placement import get_axis2placement  # noqa: PLC0415
+        a = getattr(form, attribut)
+        if a is None:                                 # steht am Ursprung: derselbe Rahmen, ausgeschrieben
+            flach = form.is_a("IfcProfileDef")
+            null = self.modell.create_entity("IfcCartesianPoint", [0.0] * (2 if flach else 3))
+            a = self.modell.create_entity("IfcAxis2Placement2D" if flach else "IfcAxis2Placement3D", null)
+        ort = np.array([*a.Location.Coordinates, 0.0][:3], dtype=float)
+        ziel, innen = _aufteilen(ort, s, get_axis2placement(a)[:3, :3], self.grenze)
+        setattr(form, attribut, self.achse(a, ort - ziel))
+        return innen
+
+    # ---- Formen, die ihre Zeile behalten
+    def __call__(self, e, s) -> None:
+        import numpy as np  # noqa: PLC0415
+        if e is None:
+            return
+        s = np.asarray(s, dtype=float)
+        schon = self.gewandert.get(e.id())
+        if schon is not None:
+            if max(abs(a - b) for a, b in zip(schon, s, strict=True)) > self.grenze * 1e-9:
+                raise NichtMitverschoben(e.is_a())    # zweimal gebraucht, verschieden verschoben
+            return
+        self.gewandert[e.id()] = tuple(s)
+        for klasse, wie in self.WEGE:
+            if e.is_a(klasse):
+                wie(self, e, s)
+                return
+        raise NichtMitverschoben(e.is_a())
+
+    def alle(self, liste, s):
+        for e in liste or ():
+            self(e, s)
+
+    def _punkte(self, e, s, attribut):
+        setattr(e, attribut, [self.punkt(p, s) for p in getattr(e, attribut)])
+
+    def _liste(self, e, s):
+        if e.is_a("IfcCartesianPointList2D") and abs(s[2]) > self.grenze * 1e-9:
+            raise NichtMitverschoben(e.is_a())
+        e.CoordList = [[float(a - b) for a, b in zip(p, s)] for p in e.CoordList]  # noqa: B905
+
+    def _koerper(self, e, s):
+        innen = self.rahmen(e, s)
+        if innen.any():
+            self(e.SweptArea, innen)
+            if e.is_a("IfcExtrudedAreaSolidTapered") or e.is_a("IfcRevolvedAreaSolidTapered"):
+                self(e.EndSweptArea, innen)
+            if e.is_a("IfcRevolvedAreaSolid"):
+                e.Axis = self.achse(e.Axis, innen)
+
+    def _flaeche_gezogen(self, e, s):
+        innen = self.rahmen(e, s)
+        if innen.any():
+            self(e.SweptCurve, innen)
+            if e.is_a("IfcSurfaceOfRevolution"):
+                e.AxisPosition = self.achse(e.AxisPosition, innen)
+
+    def _nur_rahmen(self, e, s):
+        if self.rahmen(e, s).any():
+            raise NichtMitverschoben(e.is_a())
+
+    def _achse_direkt(self, e, s):
+        e.Position = self.achse(e.Position, s)
+
+    def _halbraum(self, e, s):
+        self(e.BaseSurface, s)
+        if e.is_a("IfcPolygonalBoundedHalfSpace"):
+            innen = self.rahmen(e, s)
+            if innen.any():
+                self(e.PolygonalBoundary, innen)
+        elif e.is_a("IfcBoxedHalfSpace"):
+            self(e.Enclosure, s)
+
+    def _profil(self, e, s):
+        if e.is_a("IfcParameterizedProfileDef"):
+            self._nur_rahmen(e, s)
+        elif e.is_a("IfcArbitraryClosedProfileDef"):
+            self(e.OuterCurve, s)
+            self.alle(getattr(e, "InnerCurves", ()), s)
+        elif e.is_a("IfcArbitraryOpenProfileDef"):
+            self(e.Curve, s)
+        elif e.is_a("IfcCompositeProfileDef"):
+            self.alle(e.Profiles, s)
+        else:
+            raise NichtMitverschoben(e.is_a())
+
+    def _beschnitten(self, e, s):
+        self(e.BasisCurve, s)
+        for ende in ("Trim1", "Trim2"):
+            setattr(e, ende, [self.punkt(t, s) if t.is_a("IfcCartesianPoint") else t for t in getattr(e, ende)])
+
+    def _einsetzen(self, e, s):
+        """Eine Vorlage: Meist wandert nur, wo sie steht. Stehen die grossen Zahlen in ihr, wandert sie selbst."""
+        import numpy as np  # noqa: PLC0415
+        ziel, vorlage = e.MappingTarget, e.MappingSource
+        ort = np.array([*ziel.LocalOrigin.Coordinates, 0.0][:3], dtype=float)
+        neu = ort - s
+        innen = np.zeros(3)
+        if abs(neu).max() > self.grenze:
+            from ifcopenshell.util.placement import get_axis2placement  # noqa: PLC0415
+            gerade = all(getattr(ziel, a, None) is None for a in ("Axis1", "Axis2", "Axis3")) and (ziel.Scale or 1.0) == 1.0
+            if not gerade or not np.allclose(get_axis2placement(vorlage.MappingOrigin), np.eye(4)):
+                raise NichtMitverschoben(e.is_a())
+            neu, innen = _aufteilen(ort, s, np.eye(3), self.grenze)
+        werte = list(ziel)
+        werte[next(i for i in range(len(werte)) if ziel.attribute_name(i) == "LocalOrigin")] = self.punkt(ziel.LocalOrigin, ort - neu)
+        e.MappingTarget = self.modell.create_entity(ziel.is_a(), *werte)
+        self.alte.append(ziel.id())
+        if innen.any():
+            self.alle(vorlage.MappedRepresentation.Items, innen)
+
+    def _teil(name):  # noqa: N805
+        return lambda self, e, s: self(getattr(e, name), s)
+
+    def _teile(name):  # noqa: N805
+        return lambda self, e, s: self.alle(getattr(e, name), s)
+
+    def _punktliste(name):  # noqa: N805
+        return lambda self, e, s: self._punkte(e, s, name)
+
+    def _kante(self, e, s):
+        if e.is_a("IfcOrientedEdge"):
+            self(e.EdgeElement, s)
+            return
+        self(e.EdgeStart, s)
+        self(e.EdgeEnd, s)
+        if e.is_a("IfcEdgeCurve"):
+            self(e.EdgeGeometry, s)
+
+    def _face(self, e, s):
+        self.alle(e.Bounds, s)
+        if e.is_a("IfcFaceSurface"):
+            self(e.FaceSurface, s)
+
+    def _brep(self, e, s):
+        self(e.Outer, s)
+        self.alle(getattr(e, "Voids", ()), s)
+
+    def _boole(self, e, s):
+        self(e.FirstOperand, s)
+        self(e.SecondOperand, s)
+
+    def _ein_punkt(name):  # noqa: N805
+        return lambda self, e, s: setattr(e, name, self.punkt(getattr(e, name), s))
+
+    def _menge(self, e, s):
+        e.Elements = [self.punkt(x, s) if x.is_a("IfcCartesianPoint") else x for x in e.Elements]
+        self.alle([x for x in e.Elements if not x.is_a("IfcCartesianPoint")], s)
+
+    def _punktnetz(self, e, s):
+        e.ControlPointsList = [[self.punkt(p, s) for p in reihe] for reihe in e.ControlPointsList]
+
+    #: Was wandern kann. Eine Klasse, die hier fehlt, nennt der Satz. IfcSweptDiskSolid fehlt mit Absicht: ifcopenshell
+    #: rechnet ein Rohr so weit draussen auf die falsche Seite, und dann lässt sich die Kopie nicht prüfen.
+    WEGE = (
+        ("IfcExtrudedAreaSolid", _koerper), ("IfcRevolvedAreaSolid", _koerper), ("IfcCsgPrimitive3D", _nur_rahmen),
+        ("IfcCsgSolid", _teil("TreeRootExpression")), ("IfcBooleanResult", _boole), ("IfcHalfSpaceSolid", _halbraum),
+        ("IfcManifoldSolidBrep", _brep), ("IfcConnectedFaceSet", _teile("CfsFaces")),
+        ("IfcFace", _face), ("IfcFaceBound", _teil("Bound")), ("IfcPolyLoop", _punktliste("Polygon")),
+        ("IfcEdgeLoop", _teile("EdgeList")), ("IfcVertexLoop", _teil("LoopVertex")), ("IfcEdge", _kante),
+        ("IfcVertexPoint", _ein_punkt("VertexGeometry")), ("IfcShellBasedSurfaceModel", _teile("SbsmBoundary")),
+        ("IfcFaceBasedSurfaceModel", _teile("FbsmFaces")), ("IfcTessellatedFaceSet", _teil("Coordinates")),
+        ("IfcCartesianPointList", _liste), ("IfcPolyline", _punktliste("Points")), ("IfcIndexedPolyCurve", _teil("Points")),
+        ("IfcTrimmedCurve", _beschnitten), ("IfcCompositeCurve", _teile("Segments")), ("IfcCompositeCurveSegment", _teil("ParentCurve")),
+        ("IfcLine", _ein_punkt("Pnt")), ("IfcConic", _achse_direkt), ("IfcBSplineCurve", _punktliste("ControlPointsList")),
+        ("IfcBSplineSurface", _punktnetz),
+        ("IfcElementarySurface", _achse_direkt), ("IfcSweptSurface", _flaeche_gezogen), ("IfcCurveBoundedPlane", _teil("BasisSurface")),
+        ("IfcRectangularTrimmedSurface", _teil("BasisSurface")), ("IfcGeometricSet", _menge), ("IfcBoundingBox", _ein_punkt("Corner")),
+        ("IfcMappedItem", _einsetzen), ("IfcProfileDef", _profil), ("IfcGridAxis", _teil("AxisCurve")),
+        ("IfcStyledItem", lambda self, e, s: None),
+    )
+    del _teil, _teile, _punktliste, _ein_punkt
+
+
+def _koerper_von(produkt) -> list:
+    """Alles, was an der Platzierung dieses Teils gezeichnet wird: Darstellungen, ihre Teilansichten, Achsen eines Rasters."""
+    form, teile = produkt.Representation, []
+    if form is not None:
+        darstellungen = list(form.Representations)
+        for ansicht in getattr(form, "HasShapeAspects", None) or ():
+            darstellungen += ansicht.ShapeRepresentations
+        teile += [e for d in darstellungen for e in d.Items]
+    if produkt.is_a("IfcGrid"):
+        teile += [*produkt.UAxes, *produkt.VAxes, *(produkt.WAxes or ())]
+    return teile
+
+
+def _platzierungen_verschieben(modell, versatz, grenze: float) -> tuple[int, dict[int, str], int]:
     """Alles um ``versatz`` (Modelleinheiten) verschieben, gleich auf welcher Stufe die grossen Zahlen stehen (A1564).
 
     Von oben nach unten. Jede Platzierung wandert so, dass alles mit einer Form genau um den Versatz wandert. Steht
     eine ohne Form danach weit draussen (das Grundstück bei null, das Gebäude in Landeskoordinaten), bleibt sie bei
-    null, und den Unterschied tragen die darunter. Drehungen bleiben überall. Rückgabe: wie viele sich änderten.
+    null, und den Unterschied tragen die darunter. Stehen die grossen Zahlen in der Form, trägt ihn die Form. Drehungen
+    bleiben überall. Rückgabe: wie viele Platzierungen und Formen sich änderten, und welche Teile (Nummer) eine Form haben, die nicht
+    wandern kann (deren Klasse), und wie viele Berührungsflächen zwischen zwei Teilen wegfielen.
     """
     import numpy as np  # noqa: PLC0415
     from ifcopenshell.util.placement import get_axis2placement  # noqa: PLC0415
-    mit_form = {p.ObjectPlacement.id() for p in _klassen(modell, "IfcProduct")
-                if p.ObjectPlacement is not None and _traegt_form(p)}
+    mit_form: dict[int, list] = {}
+    for p in _klassen(modell, "IfcProduct"):
+        if p.ObjectPlacement is not None and _traegt_form(p):
+            mit_form.setdefault(p.ObjectPlacement.id(), []).append(p)
+    formen, geht_nicht = _Formen(modell, grenze), {}
+    zu_formen: list[tuple] = []
+
+    def form_gross(ort) -> bool:
+        return any(abs(k) > grenze for p in mit_form[ort.id()] for e in _koerper_von(p) for z in modell.traverse(e)
+                   if any(map(z.is_a, PUNKT_KLASSEN)) for k in _koordinaten(z))
+
     darunter: dict[int, list] = {}
     offen = []
     for ort in _klassen(modell, "IfcLocalPlacement"):
@@ -778,19 +1045,16 @@ def _platzierungen_verschieben(modell, versatz, grenze: float) -> int:
             offen.append((ort, np.array(versatz, dtype=float)))
         else:
             darunter.setdefault(ort.PlacementRelTo.id(), []).append(ort)
-    null = np.zeros(3)
     anzahl = 0
     while offen:
         ort, eltern = offen.pop()                     # eltern: um wie viel der Rahmen darüber schon wanderte
         alt = ort.RelativePlacement
         koord = np.array(([*map(float, alt.Location.Coordinates), 0.0, 0.0])[:3])
-        neu, eigen = koord - eltern, null
-        if abs(neu).max() > grenze and ort.id() not in mit_form:
-            drehung = get_axis2placement(alt)[:3, :3]
-            if abs(koord).max() <= grenze:
-                neu, eigen = koord, drehung.T @ eltern
-            else:
-                neu, eigen = null, drehung.T @ -neu
+        neu, eigen = koord - eltern, np.zeros(3)
+        if abs(neu).max() > grenze and (ort.id() not in mit_form or form_gross(ort)):
+            neu, eigen = _aufteilen(koord, eltern, get_axis2placement(alt)[:3, :3], grenze)
+        if ort.id() in mit_form:
+            zu_formen += [(p, eigen) for p in mit_form[ort.id()]]
         offen += [(kind, eigen) for kind in darunter.get(ort.id(), ())]
         if (neu == koord).all():
             continue
@@ -803,27 +1067,81 @@ def _platzierungen_verschieben(modell, versatz, grenze: float) -> int:
             lage = modell.create_entity("IfcAxis2Placement3D", punkt, getattr(alt, "Axis", None),
                                         alt.RefDirection if alt.is_a("IfcAxis2Placement3D") else None)
         ort.RelativePlacement = lage
-        if not modell.get_inverse(alt):
-            alter_punkt = alt.Location
-            modell.remove(alt)
-            if not modell.get_inverse(alter_punkt):
-                modell.remove(alter_punkt)
+        formen.alte.append(alt.id())
         anzahl += 1
-    return anzahl
+
+    beruehrungen = 0
+    for p, s in zu_formen:
+        if not s.any():
+            continue
+        try:
+            for e in _koerper_von(p):
+                formen(e, s)
+        except NichtMitverschoben as fehler:
+            geht_nicht[p.id()] = str(fehler)
+        # Wo sich zwei Teile berühren, steht manchmal eine eigene Form in den Koordinaten dieses Teils.
+        for bezug in modell.get_inverse(p):
+            if getattr(bezug, "ConnectionGeometry", None) is not None:
+                verbindung, bezug.ConnectionGeometry = bezug.ConnectionGeometry.id(), None
+                formen.alte.append(verbindung)
+                beruehrungen += 1
+        anzahl += 1
+    if formen.gewandert:                              # teilt ein Teil, das nicht wandern soll, eine gewanderte Form?
+        for p, s in zu_formen:
+            if s.any():
+                continue
+            for e in _koerper_von(p):
+                if any(z.id() in formen.gewandert for z in modell.traverse(e)):
+                    geht_nicht[p.id()] = e.is_a()
+    _aufraeumen(modell, formen.alte)
+    return anzahl, geht_nicht, beruehrungen
+
+
+def _aufraeumen(modell, nummern) -> None:
+    """Zeilen entfernen, auf die nichts mehr zeigt, samt allem, was nur sie brauchten.
+
+    Alle auf einmal und jede Zeile je Durchgang nur einmal: Eine Richtung teilen sich oft Zehntausende Achsen, und nach
+    ihren Benutzern zu fragen kostet jedes Mal alle."""
+    offen = set(nummern)
+    while offen:
+        naechste: set[int] = set()
+        for nr in offen:
+            try:
+                e = modell.by_id(nr)
+            except RuntimeError:                      # schon entfernt
+                continue
+            if not modell.get_total_inverses(e):
+                naechste |= {z.id() for z in modell.traverse(e, max_levels=1)[1:] if z.id()}
+                modell.remove(e)
+        offen = naechste
+
+
+def _rahmen_auf_null(modell, grenze: float) -> bool:
+    """Steht die Lage im Darstellungsrahmen, geht sie dort weg: Leser wenden ihn verschieden an, die Teile stehen ohne ihn richtig."""
+    geaendert = False
+    for rahmen in _klassen(modell, "IfcGeometricRepresentationContext"):
+        alt = None if rahmen.is_a("IfcGeometricRepresentationSubContext") else rahmen.WorldCoordinateSystem
+        if alt is None or not any(abs(k) > grenze for k in alt.Location.Coordinates):
+            continue
+        null = modell.create_entity("IfcCartesianPoint", [0.0] * len(alt.Location.Coordinates))
+        rahmen.WorldCoordinateSystem = modell.create_entity(alt.is_a(), null, *list(alt)[1:])
+        _aufraeumen(modell, [alt.id()])
+        geaendert = True
+    return geaendert
 
 
 def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> dict:
     """Das ganze Modell an einen lokalen Ursprung schieben, wenn es in Landeskoordinaten liegt.
 
-    **Wo verschoben wird:** an den Platzierungen, von oben nach unten (:func:`_platzierungen_verschieben`). Meist
-    genügt die oberste: Ihr Ort steht in Weltlage, und alles darunter wandert mit. Die Darstellungskontexte bleiben
-    unberührt (ihr Koordinatensystem wird nicht von jedem Leser gleich angewandt), ``IfcMapConversion`` bleibt auf 0.
-    Jede verschobene Platzierung bekommt einen **neuen** Punkt: Ein Punkt kann von Formen mitbenutzt sein, die sonst
-    mitwanderten.
+    **Wo verschoben wird:** an den Platzierungen, von oben nach unten (:func:`_platzierungen_verschieben`), und nur wo
+    die grossen Zahlen in den Formen stehen, an den Formen (:class:`_Formen`). Meist genügt die oberste Platzierung:
+    Ihr Ort steht in Weltlage, und alles darunter wandert mit. Der Darstellungsrahmen steht danach auf null,
+    ``IfcMapConversion`` bleibt auf 0. Jede verschobene Platzierung bekommt einen **neuen** Punkt: Ein Punkt kann von
+    Formen mitbenutzt sein, die sonst mitwanderten.
 
     **Wie viel:** der Median der Einfügepunkte aller Produkte mit Form, auf
     :data:`URSPRUNG_RASTER_M` gerundet; stecken die grossen Zahlen in den Formen selbst,
-    die Mitte ihrer Hüllbox. Die Höhe nur, wenn auch sie über :data:`GROSSE_KOORDINATE_M`
+    der Median ihrer Mitten. Die Höhe nur, wenn auch sie über :data:`GROSSE_KOORDINATE_M`
     liegt — 400 m über Meer bleiben 400 m.
 
     Rückgabe ohne den Versatz: ``verschoben``, ``groessenordnung_km``, ``weg``,
@@ -839,11 +1157,12 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
     _verwaistes_entfernen(modell, grenze)
     orte = _platzierungsorte(modell)
     weit_platz = max((max(abs(x), abs(y), abs(z)) for x, y, z in orte), default=0.0)
-    weit_punkt = _weiteste_punktkoordinate(modell, skala)
-    abstand_m = max(weit_platz * skala, weit_punkt)
-    bericht = {"verschoben": False, "groessenordnung_km": groessenordnung_km(abstand_m),
-               "weg": None, "n_platzierungen": 0, "nicht_verschiebbar": 0,
-               "rest_landeskoordinaten": False, "_versatz_m": [0.0, 0.0, 0.0]}
+    ganz_m = max(weit_platz * skala, _weiteste_punktkoordinate(modell, skala))
+    rahmen_auf_null = _rahmen_auf_null(modell, grenze)
+    abstand_m = max(weit_platz * skala, _weiteste_punktkoordinate(modell, skala)) if rahmen_auf_null else ganz_m
+    bericht = {"verschoben": False, "groessenordnung_km": groessenordnung_km(ganz_m),
+               "weg": None, "n_platzierungen": 0, "nicht_verschiebbar": 0, "rahmen_auf_null": rahmen_auf_null, "beruehrungen_weg": 0,
+               "rest_landeskoordinaten": False, "_versatz_m": [0.0, 0.0, 0.0], "_geht_nicht": {}}
     if vorgabe is not None:
         bericht["versatz_aus_datei"] = True
         widerspruch = lage_vergleich(abstand_m > GROSSE_KOORDINATE_M, vorgabe)
@@ -856,14 +1175,17 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
     if vorgabe is not None:
         mitte = None
         bericht["weg"] = "versatzdatei"
-    elif weit_platz > grenze:
+    elif weit_platz > grenze and any(abs(sorted(p[a] for p in orte)[len(orte) // 2]) > grenze for a in range(3)):
         # DER MEDIAN, nicht die Mitte der Hüllbox: Ein einzelnes verirrtes Objekt am
         # Weltnullpunkt (eine Achse, ein Rest aus dem Export) zöge die Mitte auf halbem Weg
         # zwischen null und den Landeskoordinaten — und das Modell bliebe weit draussen.
         mitte = tuple(sorted(p[a] for p in orte)[len(orte) // 2] for a in range(3))
         bericht["weg"] = "platzierung"
     else:
-        mitte = _geometriemitte(modell, skala)
+        # Stehen sie in einem Profil, dreht dessen Rahmen sie noch: Dann muss die Form gerechnet werden.
+        im_profil = any(abs(k) > grenze for q in _klassen(modell, "IfcProfileDef") for z in modell.traverse(q)
+                        if any(map(z.is_a, PUNKT_KLASSEN)) for k in _koordinaten(z))
+        mitte = (im_profil and _geometriemitte(modell, skala)) or _punktmitte(modell)
         bericht["weg"] = "geometrie"
         if mitte is None:
             bericht["weg"] = None
@@ -874,7 +1196,7 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
         versatz = [gerundeter_versatz(m * skala) / skala if abs(m) > grenze else 0.0
                    for m in mitte]
     bericht["_versatz_m"] = [v * skala for v in versatz]
-    bericht["n_platzierungen"] = _platzierungen_verschieben(modell, versatz, grenze)
+    bericht["n_platzierungen"], bericht["_geht_nicht"], bericht["beruehrungen_weg"] = _platzierungen_verschieben(modell, versatz, grenze)
     _verwaistes_entfernen(modell, grenze)
     bericht["nicht_verschiebbar"] = sum(
         1 for p in _klassen(modell, "IfcProduct")
@@ -884,7 +1206,7 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
     bericht["verschoben"] = any(versatz) and bericht["n_platzierungen"] > 0
     nachher = max((max(abs(x), abs(y), abs(z)) for x, y, z in _platzierungsorte(modell)),
                   default=0.0) * skala
-    bericht["rest_landeskoordinaten"] = (
+    bericht["rest_landeskoordinaten"] = bool(bericht["_geht_nicht"]) or (
         max(nachher, _weiteste_punktkoordinate(modell, skala)) > GROSSE_KOORDINATE_M)
     return bericht
 
@@ -955,10 +1277,136 @@ class Original:
 
     def by_id(self, nr: int):
         """Die Zeile selbst. Selten gebraucht, darum wird die Datei erst hier noch einmal gelesen."""
+        return self.modell().by_id(nr)
+
+    def modell(self):
         if self._modell is None:
             import ifcopenshell  # noqa: PLC0415
             self._modell = ifcopenshell.open(self.pfad)
-        return self._modell.by_id(nr)
+        return self._modell
+
+
+def _teilansichten(produkt) -> list:
+    form = produkt.Representation
+    extra = [d for a in getattr(form, "HasShapeAspects", None) or () for d in a.ShapeRepresentations] if form is not None else []
+    return extra + ([*produkt.UAxes, *produkt.VAxes, *(produkt.WAxes or ())] if produkt.is_a("IfcGrid") else [])
+
+
+def _rahmen_nur_auf_null(original: Original, kopie, grenze: float) -> set[int]:
+    """Die neuen Zeilen von Darstellungsrahmen, die weit draussen standen und jetzt auf null stehen, sonst gleich."""
+    gut: set[int] = set()
+    for rahmen in _klassen(kopie, "IfcGeometricRepresentationContext"):
+        if rahmen.is_a("IfcGeometricRepresentationSubContext") or rahmen.WorldCoordinateSystem is None:
+            continue
+        neu = rahmen.WorldCoordinateSystem
+        if f"{neu}" in original.zeilen or any(neu.Location.Coordinates):
+            continue
+        try:
+            davor = original.by_id(rahmen.id())
+        except RuntimeError:
+            continue
+        alt = davor.WorldCoordinateSystem
+        gleich = [_wert(a) for i, a in enumerate(davor) if i != 4 and davor.attribute_type(i) != "STRING"] == [
+            _wert(a) for i, a in enumerate(rahmen) if i != 4 and rahmen.attribute_type(i) != "STRING"]
+        if gleich and alt.is_a() == neu.is_a() and _achsen(alt) == _achsen(neu) and any(abs(k) > grenze for k in alt.Location.Coordinates):
+            gut |= {rahmen.id(), neu.id(), neu.Location.id()}
+    return gut
+
+
+def _punkte_ohne_koerper(teil):
+    """Hüllboxen und lose Punkte: ifcopenshell zeichnet sie nicht, ihre Lage steht aber in ihren Punkten. Sonst None."""
+    import numpy as np  # noqa: PLC0415
+    punkte = []
+    for e in getattr(teil, "Items", None) or ():
+        if e.is_a("IfcBoundingBox"):
+            ecke = np.array(e.Corner.Coordinates, dtype=float)
+            punkte += [ecke, ecke + (e.XDim, e.YDim, e.ZDim)]
+        elif e.is_a("IfcGeometricSet") and all(x.is_a("IfcCartesianPoint") for x in e.Elements):
+            punkte += [np.array([*x.Coordinates, 0.0][:3], dtype=float) for x in e.Elements]
+        else:
+            return None
+    return np.array(punkte) if punkte else None
+
+
+def _netz(teil, matrix, einheit: float):
+    """Ecken im Raum (Modelleinheiten) und Dreiecke einer Darstellung oder Kurve. None: lässt sich nicht rechnen."""
+    import ifcopenshell.geom  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+    einst = ifcopenshell.geom.settings()
+    einst.set("dimensionality", ifcopenshell.ifcopenshell_wrapper.CURVES_SURFACES_AND_SOLIDS)
+    try:
+        form = ifcopenshell.geom.create_shape(einst, teil)
+    except Exception:                                 # noqa: BLE001
+        return None
+    form = getattr(form, "geometry", form)
+    ecken = np.array(form.verts, dtype=float).reshape(-1, 3) / einheit
+    if not len(ecken):
+        ecken = _punkte_ohne_koerper(teil)
+        if ecken is None:
+            return None
+        return ecken @ matrix[:3, :3].T + matrix[:3, 3], np.empty((0, 3), dtype=int), np.empty((0, 2), dtype=int)
+    return ecken @ matrix[:3, :3].T + matrix[:3, 3], np.array(form.faces, dtype=int).reshape(-1, 3), np.array(form.edges, dtype=int).reshape(-1, 2)
+
+
+def _steht_im_raum_gleich(original: Original, produkt, versatz) -> bool:
+    """Punkt für Punkt: Steht jede Darstellung dieses Teils genau um ``versatz`` neben dem Original? Toleranz 0,1 mm."""
+    import numpy as np  # noqa: PLC0415
+    from ifcopenshell.util.placement import get_local_placement  # noqa: PLC0415
+    alt = original.by_id(produkt.id())
+    if alt.is_a() != produkt.is_a() or not _wandert_mit(produkt) or not _wandert_mit(alt):
+        return False
+    if (alt.Representation is None) != (produkt.Representation is None):
+        return False
+    listen = [[*(p.Representation.Representations if p.Representation is not None else ()), *_teilansichten(p)] for p in (alt, produkt)]
+    if _nr(alt.Representation) != _nr(produkt.Representation) or [e.id() for e in listen[0]] != [e.id() for e in listen[1]] or not listen[0]:
+        return False
+    einheit = _laengen_skala(original.modell())
+    m_alt, m_neu = get_local_placement(alt.ObjectPlacement), get_local_placement(produkt.ObjectPlacement)
+    if abs(m_alt[:3, :3] - m_neu[:3, :3]).max() > 1e-9:
+        return False
+    # Der Versatz geht zuerst weg: So rechnen beide Seiten mit kleinen Zahlen.
+    m_alt = m_alt.copy()
+    m_alt[:3, 3] -= versatz
+    paare = []
+    for a, b in zip(*listen, strict=True):
+        if a.is_a() != b.is_a():
+            return False
+        if a.is_a("IfcGridAxis"):
+            if (a.SameSense, a.is_a()) != (b.SameSense, b.is_a()):
+                return False
+            a, b = a.AxisCurve, b.AxisCurve
+        elif [x.is_a() for x in a.Items if x.is_a() not in ENTFERNEN_KLASSEN] != [x.is_a() for x in b.Items]:
+            return False
+        paare.append((_netz(a, m_alt, einheit), _netz(b, m_neu, einheit)))
+    grenze = 1e-4 / einheit
+    return all(x is not None and y is not None and _netz_gleich(x, y, grenze) for x, y in paare)
+
+
+def _netz_gleich(a, b, toleranz: float) -> bool:
+    """Dieselben Ecken in derselben Folge, dieselben Dreiecke und Kanten. Zerlegt ifcopenshell eine Fläche bei grossen Zahlen
+    anders, entscheiden Fläche, Volumen und Schwerpunkt, und jede Ecke der einen Seite muss auf der anderen liegen."""
+    import numpy as np  # noqa: PLC0415
+    (pa, fa, ka), (pb, fb, kb) = a, b
+    if not len(pa) or not len(pb):
+        return False
+    if pa.shape == pb.shape and abs(pa - pb).max() <= toleranz and np.array_equal(fa, fb) and np.array_equal(ka, kb):
+        return True
+    if not len(fa) or not len(fb):
+        return False
+    mitte = pb.mean(0)
+
+    def masse(p, f):
+        x, y, z = (p[f[:, i]] - mitte for i in range(3))
+        kreuz = np.cross(y - x, z - x)
+        flaeche = np.linalg.norm(kreuz, axis=1) / 2
+        schwer = ((x + y + z) / 3 * flaeche[:, None]).sum(0) / max(flaeche.sum(), 1e-30)
+        return flaeche.sum(), np.einsum("ij,ij->i", x, np.cross(y, z)).sum() / 6, schwer
+    (f1, v1, s1), (f2, v2, s2) = masse(pa, fa), masse(pb, fb)
+    gross = np.ptp(pb, axis=0).max()
+    if abs(f1 - f2) > toleranz * gross * 10 or abs(v1 - v2) > toleranz * gross * gross * 10 or abs(s1 - s2).max() > toleranz * 10:
+        return False
+    wenig, viel = sorted((np.unique(pa.round(9), axis=0), np.unique(pb.round(9), axis=0)), key=len)
+    return all(np.linalg.norm(viel - p, axis=1).min() <= toleranz * 10 for p in wenig)
 
 
 def _anders_gewandert(original: Original, kopie, orte: dict, versatz, grenze: float) -> set[int]:
@@ -1012,7 +1460,8 @@ def abweichende_bauteile(original: Original, kopie, zeilen, versatz=(0.0, 0.0, 0
     ``{"": 1}`` heisst: Einheit oder Achsen weichen ab, und kein einzelnes Bauteil ist schuld.
     """
     anders: set[int] = set()
-    verschoben: set[int] = set()                      # die neuen Zeilen der verschobenen Platzierungen
+    rahmen = {z.id() for k in _klassen(kopie, "IfcRepresentationContext") for z in kopie.traverse(k)}
+    verschoben: set[int] = _rahmen_nur_auf_null(original, kopie, grenze)      # und dazu die neuen Zeilen der verschobenen Platzierungen
     orte: dict[int, tuple] = {}
     nur_oben = True                                   # wanderten genau die obersten, und genau um den Versatz?
     for ort in _klassen(kopie, "IfcLocalPlacement"):
@@ -1072,16 +1521,23 @@ def abweichende_bauteile(original: Original, kopie, zeilen, versatz=(0.0, 0.0, 0
     # Eine Öffnung, die ihre Wand nicht mehr ausschneidet, ändert deren Form.
     betroffen |= {wand for wand, oeffnung in original.schnitte - _schnitte(kopie)
                   if wand in teile and oeffnung in teile}
-    if anders:                                        # nur jetzt lohnt die Suche, wen es trifft
-        for i, p in teile.items():
-            if i not in betroffen and any(
-                    z.id() in anders for wurzel in (p.ObjectPlacement, p.Representation) if wurzel is not None
-                    for z in kopie.traverse(wurzel)):
-                betroffen.add(i)
+    geschnitten = {wand for wand, oeffnung in original.schnitte - _schnitte(kopie)}
+    erklaert: set[int] = set()
+    for i, p in teile.items() if anders else ((i, teile[i]) for i in sorted(betroffen)):
+        zeilen_p = {z.id() for wurzel in (p.ObjectPlacement, p.Representation, *_teilansichten(p)) if wurzel is not None
+                    for z in kopie.traverse(wurzel)} & anders if anders else set()
+        if not zeilen_p and i not in betroffen:
+            continue
+        # Wanderte die Form selbst, sind ihre Zeilen andere. Dann zählt, ob jeder Punkt im Raum am richtigen Ort steht.
+        if any(versatz) and i not in geschnitten and not zeilen_p & rahmen and _steht_im_raum_gleich(original, p, versatz):
+            betroffen.discard(i)
+            erklaert |= zeilen_p
+        else:
+            betroffen.add(i)
     zahl: dict[str, int] = {}
     for i in betroffen:
         zahl[teile[i].is_a()] = zahl.get(teile[i].is_a(), 0) + 1
-    return dict(sorted(zahl.items())) or ({"": 1} if anders else {})
+    return dict(sorted(zahl.items())) or ({"": 1} if anders - erklaert else {})
 
 
 def satz_abweichung(zahl: dict[str, int]) -> str:
@@ -1095,7 +1551,7 @@ def satz_abweichung(zahl: dict[str, int]) -> str:
     return wer + ". Darum wurde keine Kopie geschrieben."
 
 
-def satz_landeskoordinaten(modell, skala: float) -> str:
+def satz_landeskoordinaten(modell, skala: float, geht_nicht: dict[int, str] | None = None) -> str:
     """Warum es keine Kopie gibt, wenn nach dem Verschieben noch grosse Zahlen dastehen: wen es trifft, was hilft.
 
     Trägt ein Teil wirklich Landeskoordinaten, nennt der Satz nur solche Teile: Die übrigen stehen bloss des
@@ -1105,6 +1561,8 @@ def satz_landeskoordinaten(modell, skala: float) -> str:
     grenze = GROSSE_KOORDINATE_M / skala
     land: dict[str, int] = {}
     fern: dict[str, int] = {}
+    weiteste = {}                                     # je Zählung: der grösste Abstand
+    nah = 0
     kette: dict[str, int] = {}                        # steht richtig, nur eine Platzierung darüber trägt grosse Zahlen
     rahmen = {z.id() for k in _klassen(modell, "IfcRepresentationContext") for z in modell.traverse(k)}
     for p in _klassen(modell, "IfcProduct"):
@@ -1127,20 +1585,28 @@ def satz_landeskoordinaten(modell, skala: float) -> str:
             zahl = kette if not eigene else land if any(
                 im_landesnetz(q[0] * skala, q[1] * skala) for q in eigene + darueber) else fern
             zahl[p.is_a()] = zahl.get(p.is_a(), 0) + 1
+            weiteste[id(zahl)] = max(weiteste.get(id(zahl), 0.0), *(abs(k) * skala for q in eigene or darueber for k in q))
+        nah += not eigene
     land = land or ({} if fern else kette)
     zahl = land or fern
+    # Nur wenn der Rest beim Haus steht, ist es ein Abstand. Genannt wird die Grössenordnung, nie die Zahl.
+    weg_km = nah and groessenordnung_km(weiteste.get(id(zahl), 0.0))
+    davor = f"Abstand zum Haus: {weg_km.replace(chr(0x2013), ' bis ')} km. " if weg_km else ""
+    arten = collections.Counter((geht_nicht or {}).values())
+    if arten:
+        davor += "Nicht mitverschieben liess sich: " + ", ".join(f"{k} ×{v}" for k, v in sorted(arten.items())) + ". "
     n = sum(zahl.values())
     klassen = ", ".join(f"{k} ×{v}" for k, v in sorted(zahl.items()))
     if land:
         wer = (("1 Teil trägt" if n == 1 else f"{n} Teile tragen") + f" Landeskoordinaten in der eigenen Form oder Lage ({klassen})")
         rat = "Im CAD diese Teile weglassen oder ohne Landeskoordinaten ausgeben."
     elif fern:
-        return (("1 Teil liegt" if n == 1 else f"{n} Teile liegen") + f" mehr als 10 km weit weg vom Haus ({klassen}). Vielleicht sind es "
+        return (davor + ("1 Teil liegt" if n == 1 else f"{n} Teile liegen") + f" mehr als 10 km weit weg vom Haus ({klassen}). Vielleicht sind es "
                 "Landeskoordinaten, und die verrieten den Ort. Darum wurde keine Kopie geschrieben. "
                 "Im CAD diese Teile zum Haus rücken oder weglassen.")
     else:
         wer, rat = "Die Datei trägt Landeskoordinaten ausserhalb der Bauteile", "Im CAD ohne Landeskoordinaten ausgeben."
-    return f"{wer}, das verriete den Ort. Darum wurde keine Kopie geschrieben. {rat}"
+    return f"{davor}{wer}, das verriete den Ort. Darum wurde keine Kopie geschrieben. {rat}"
 
 
 def satz_ort(zahl: dict[str, int]) -> str:
@@ -1372,11 +1838,12 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
     if ursprung:
         lage = ursprung_verschieben(modell, skala, vorgabe)
         benutzt = lage.pop("_versatz_m", [0.0, 0.0, 0.0])
+        geht_nicht = lage.pop("_geht_nicht", {})
         if lage.get("widerspruch"):
             # NICHT SCHREIBEN: eine Kopie, die neben dem Situationsmodell läge, ist schlimmer als keine.
             return {"status": "lage_widerspruch", "error": lage["widerspruch"], "ursprung": lage}
         if lage["rest_landeskoordinaten"]:
-            return {"status": "landeskoordinaten", "error": satz_landeskoordinaten(modell, skala)}
+            return {"status": "landeskoordinaten", "error": satz_landeskoordinaten(modell, skala, geht_nicht)}
     else:
         benutzt = [0.0, 0.0, 0.0]
         weit = max(_weiteste_punktkoordinate(modell, skala),
@@ -1398,6 +1865,11 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
             f"Modell aus Landeskoordinaten (Grössenordnung {lage['groessenordnung_km']} km) "
             "an einen lokalen Ursprung verschoben, auf 100 m gerundet; die Höhe nur, wenn "
             "auch sie über 10 km lag.")
+    if lage.get("rahmen_auf_null"):
+        warnungen.append("Der Darstellungsrahmen trug Landeskoordinaten. Er steht in der Kopie auf null.")
+    if lage.get("beruehrungen_weg"):
+        warnungen.append(f"Berührungsflächen zwischen Teilen fehlen in der Kopie ({lage['beruehrungen_weg']}): Sie standen in "
+                         "Landeskoordinaten. Die Teile selbst sind vollständig.")
     if lage["nicht_verschiebbar"]:
         warnungen.append(f"{lage['nicht_verschiebbar']} Produkt(e) mit Form ohne lokale "
                          "Platzierung — nicht verschoben.")

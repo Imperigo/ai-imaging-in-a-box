@@ -118,13 +118,18 @@ def test_ein_gelaende_in_punktlisten_gibt_keine_kopie(tmp_path, form, mm):
 
 
 @mit_ifc
-@pytest.mark.parametrize("mehr, rahmen", [
-    ([f"#60=IFCCARTESIANPOINT(({OST},{NORD},0.));", "#61=IFCAXIS2PLACEMENT3D(#60,$,$);"], "#61"),            # Rahmen
-    ([f"#60=IFCCARTESIANPOINT(({OST},{NORD}));", "#61=IFCCARTESIANPOINT((0.,0.));", "#62=IFCPOLYLINE((#60,#61));",
-      "#63=IFCGRIDAXIS('A',#62,.T.);", "#64=IFCGRIDAXIS('1',#62,.T.);", f"#65=IFCGRID('{7:022d}',$,'R',$,$,#24,$,(#63),(#64),$,$);"], "#3"),
-])
-def test_rahmen_und_gitter_geben_keine_kopie(tmp_path, mehr, rahmen):
-    ein, aus = _ein(tmp_path, _haus(*mehr, rahmen=rahmen, extra_inhalt=",#65" if len(mehr) > 2 else ""))
+def test_ein_rahmen_in_landeskoordinaten_steht_in_der_kopie_auf_null(tmp_path):
+    """Bis A1564 gab es hier keine Kopie."""
+    ein, aus = _ein(tmp_path, _haus(f"#60=IFCCARTESIANPOINT(({OST},{NORD},0.));", "#61=IFCAXIS2PLACEMENT3D(#60,$,$);", rahmen="#61"))
+    seams.ifc_neutralisieren(ein, aus)
+    assert _verschweigt(aus.read_text(encoding="ascii").partition("DATA;")[2]) and _pruefer(aus).returncode == 0
+
+
+@mit_ifc
+def test_ein_gitter_in_landeskoordinaten_gibt_keine_kopie(tmp_path):
+    mehr = [f"#60=IFCCARTESIANPOINT(({OST},{NORD}));", "#61=IFCCARTESIANPOINT((0.,0.));", "#62=IFCPOLYLINE((#60,#61));",
+            "#63=IFCGRIDAXIS('A',#62,.T.);", "#64=IFCGRIDAXIS('1',#62,.T.);", f"#65=IFCGRID('{7:022d}',$,'R',$,$,#24,$,(#63),(#64),$,$);"]
+    ein, aus = _ein(tmp_path, _haus(*mehr, extra_inhalt=",#65"))
     with pytest.raises(seams.SeamError, match=KEINE_KOPIE) as f:
         seams.ifc_neutralisieren(ein, aus)
     assert _verschweigt(str(f.value)) and not aus.exists()
