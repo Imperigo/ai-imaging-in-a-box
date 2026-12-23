@@ -341,6 +341,18 @@
   dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
   dt { color: var(--leise); }
   dd { margin: 0; overflow-wrap: anywhere; }
+  /* AM HANDY PASST DIE SEITE IN DIE BREITE (A1508). Eine Rasterspalte wird sonst nie schmaler als ihr breitester Inhalt:
+     Eine einzige Knopfzeile oder ein langer Dateiname zog die ganze Seite auf 900 Punkte. Steht am Schluss, damit es
+     die Regeln darueber schlaegt; ab 960 Breite gilt nichts davon. */
+  @media (max-width: 959px) {
+    input, select { max-width: 100%; }
+    .schlange .eintrag > * { min-width: 0; }
+    .knopfzeile { flex-wrap: wrap; }
+    header > *, section { min-width: 0; overflow-wrap: break-word; }
+    .name-titel { overflow-wrap: anywhere; }
+  }
+  /* Die Augenhoehe beginnt eine eigene Zeile: Sonst stand ihr «m» allein vor «Standpunkt übernehmen». */
+  @media (max-width: 480px) { #risszurueck { margin-right: 50%; } }
 </style>
 </head>
 <body>
@@ -1760,18 +1772,27 @@ function fremdeMappe(f) {
 }
 
 let eigenerLauf = null;            // seine Kennung, solange dieses Fenster auf ihn wartet
+let vorigerLauf = null;            // was beim Start noch zu sehen war; eine spaete Antwort dazu ist keine Neuigkeit (A1508)
+/** Dieses Fenster hat eben einen Lauf gestartet; seine Kennung kommt mit der ersten Antwort. */
+function eigenerBeginnt() {
+  eigenerLauf = null;
+  vorigerLauf = letzterStand ? letzterStand.lauf : null;
+}
+
 /** DER KOPF NENNT DEN LAUF DER OFFENEN MAPPE (A1490), den ein anderes Fenster gestartet hat: Seine Karte
  *  liegt am Handy weit unter dem sichtbaren Teil. Den eigenen nennt schon der Stand («rechnet …»). */
 function zeigeLaufOben(f) {
   const zeile = $("laufoben");
   if (!f || !f.laeuft) eigenerLauf = null;
-  else if (endeAusstehend && eigenerLauf === null) eigenerLauf = f.lauf;
+  else if (endeAusstehend && eigenerLauf === null && f.lauf !== vorigerLauf) eigenerLauf = f.lauf;
   // Schlief das Fenster, kann sein Lauf vorbei sein und schon ein fremder rechnen: Den nennt der Stand nicht.
-  const eigener = endeAusstehend && f && f.lauf === eigenerLauf && $("stand").textContent === "rechnet …";
-  const da = !!(f && f.laeuft && gleicheMappe(f) && !eigener);
-  const satz = !da ? "" : (f.abbruch_verlangt ? "Abbruch verlangt" : `Rechnet: Schritt ${f.nummer || "?"} von ${f.von || "?"}`) +
-    (f.variante ? ` · Variante ${f.variante.nummer} von ${f.variante.von}` : "");
+  const eigener = endeAusstehend && f && (f.lauf === eigenerLauf || eigenerLauf === null) && $("stand").textContent === "rechnet …";
   const imFokus = document.activeElement === zeile;
+  // EINE GESCHEITERTE ABFRAGE IST KEIN ENDE (A1508): Wer auf der Zeile steht, bleibt dort, und sie behauptet nichts.
+  const ungewiss = !f && imFokus;
+  const da = ungewiss || !!(f && f.laeuft && gleicheMappe(f) && !eigener);
+  const satz = !da ? "" : ungewiss ? "Lauf: gerade keine Antwort" : (f.abbruch_verlangt ? "Abbruch verlangt" : `Rechnet: Schritt ${f.nummer || "?"} von ${f.von || "?"}`) +
+    (f.variante ? ` · Variante ${f.variante.nummer} von ${f.variante.von}` : "");
   if (zeile.textContent !== satz) zeile.textContent = satz;
   zeile.hidden = !da;
   if (imFokus && !da && !$("lauf").hidden) $("lauf").focus({preventScroll: true});
@@ -1951,7 +1972,9 @@ function ansichtMerken() {
     const r = e.getBoundingClientRect();
     return r.height > 0 && r.bottom > 0 && r.top < innerHeight;
   });
-  const anker = zuSehen.find((e) => e === document.activeElement) || zuSehen.find((e) => oben(e) >= 0) ||
+  // WER ZEICHNET, behaelt die Knopfzeile der Skizze an ihrem Platz (A1508): Die Karte des Laufs darueber waechst und schrumpft.
+  const zeichnet = zuSehen.find((e) => e.id === "skizzeAblegen" && scrollY > 0);
+  const anker = zuSehen.find((e) => e === document.activeElement) || zeichnet || zuSehen.find((e) => oben(e) >= 0) ||
                 zuSehen[zuSehen.length - 1];
   const stelle = anker && {name: name(anker), oben: oben(anker)};
   const offen = [...document.querySelectorAll("#baum .felder")].map((e) => !e.hidden);
@@ -2002,12 +2025,14 @@ function ansichtMerken() {
 
 async function laufAnzeigen(f) {
   const vorbei = !f.laeuft && !!(laufUhr || endeAusstehend);
-  const ansicht = vorbei || f.laeuft !== !!(letzterStand && letzterStand.laeuft) ? ansichtMerken() : null;
+  // AUCH MITTEN IM LAUF (A1508): Mit jedem erledigten Schritt kann die Karte eine Zeile laenger werden.
+  const wechsel = vorbei || f.laeuft !== !!(letzterStand && letzterStand.laeuft), hoch = $("lauf").offsetHeight;
+  const ansicht = wechsel || f.laeuft ? ansichtMerken() : null;
   zeigeLauf(f);
   zeigeLaufOben(f);
   sageLaufAn(f, vorbei);
   if (vorbei) $("stand").textContent = f.fehler ? f.fehler : "Lauf beendet.";
-  if (ansicht) ansicht();
+  if (ansicht && (wechsel || $("lauf").offsetHeight !== hoch)) ansicht();
 
   // LAEUFT EINER UND NIEMAND SIEHT HIN, wird hingesehen. Der Lauf haengt am Server und
   // nicht am Fenster: Wer die Seite neu laedt, soll nicht denken, sein Lauf sei weg.
@@ -2051,6 +2076,7 @@ async function rechnen() {
     if (d.fehler) { $("stand").textContent = d.fehler; return; }
 
     $("stand").textContent = "rechnet …";
+    eigenerBeginnt();
     endeAusstehend = true;
     // EINE SEKUNDE, und die Uhr stellt `fortschrittHolen` selbst. Haeufiger waere eine
     // Anfrage je Bildschirmaufbau fuer eine Zahl, die sich alle paar Sekunden aendert;
@@ -3100,6 +3126,7 @@ async function skizzeRechnen(skizze, anweisung, entwurf, knopf) {
     const d = await antwort.json();
     if (d.fehler) { $("stand").textContent = d.fehler; return; }
     $("stand").textContent = "rechnet …";
+    eigenerBeginnt();
     endeAusstehend = true;
     fortschrittHolen();
   } catch (f) {
