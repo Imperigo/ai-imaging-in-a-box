@@ -17,9 +17,9 @@ import pytest
 
 from aiimaging import abholer, arbeitsgang, knotenweg, projekt, seams
 from test_a0851_klick_zum_bild import server_modul  # noqa: F401
+from test_a1285_bericht_knopf import _chromium
 from test_a1197_z_oben import SZENE_Y_OBEN, _schreibe, _z_oben
-from test_a1339_gleicher_name import (FENSTER, _Flaeche, _knotenansicht, _lade, _ruf,
-                                      browser)  # noqa: F401
+from test_a1339_gleicher_name import FENSTER, _Flaeche, _knotenansicht, _lade, _ruf
 from test_knotenweg import _formular
 
 JSON = {"Content-Type": "application/json"}
@@ -383,18 +383,47 @@ def test_die_mappe_merkt_sich_womit_sie_vor_dem_ersten_wechsel_rechnete(lage):
 
 # ---------------------------------------------------------------------------- im Browser
 
+@pytest.fixture(scope="module")
+def browser():
+    """Mit gerechnetem WebGL: Neuere Fassungen von Chrome nehmen es ohne Grafikkarte nicht mehr von selbst."""
+    with _chromium("--use-angle=swiftshader", "--enable-unsafe-swiftshader") as b:
+        yield b
+
+
 @pytest.mark.parametrize("groesse", FENSTER, ids=["1024x640", "1440x900"])
 def test_ein_klick_im_knoten_stellt_das_haus_auf(browser, lage, groesse, tmp_path):
+    _ein_klick(browser, lage, groesse, tmp_path)
+
+
+def test_ohne_webgl_zeigt_der_knoten_den_wechsel_trotzdem(lage, tmp_path):
+    with _chromium("--disable-3d-apis") as b:
+        assert not _ein_klick(b, lage, FENSTER[0], tmp_path), "hier soll der Browser kein WebGL haben"
+
+
+def _ein_klick(browser, lage, groesse, tmp_path) -> bool:
     """Die Umwandlung sagt Z, die Angabe Y, der Architekt wählt Z: Hüllbox und Vorschau drehen ohne Neuladen,
-    und kein Satz nennt mehr eine Grenze."""
+    und kein Satz nennt mehr eine Grenze. Gibt zurück, ob der Browser WebGL hat. Ohne WebGL gibt es kein Bild,
+    dann zählen die Box und der Satz am Knoten."""
     adresse, mappe, _ = lage
     p = projekt.oeffne(mappe)["projekt"]
     p["import"].update(hochachse="Z", hochachse_steht_fest=True)
     projekt.speichere(p, mappe)
     _sage(mappe, "Y")
     with _knotenansicht(browser, adresse, groesse) as tab:
+        webgl = tab.werte("!!document.createElement('canvas').getContext('webgl2')")
+
         def vorschau(name):
             time.sleep(2.0)
+            if not webgl:
+                assert tab.werte("document.querySelector('[data-testid=modell-3d-satz]').textContent"
+                                 ).startswith("Kein 3D in diesem Fenster")
+                offen = tab.werte(
+                    "(document.querySelector('[data-testid=modell-oben-oeffnen]') || {}).textContent || ''")
+                stand = _ruf(adresse, "knoten/mappe")[1]
+                assert ("Angegeben: Y oben" in offen) == (stand["hochachse"] == "Y"), offen
+                assert ([[round(z, 3) + 0.0 for z in p] for p in stand["huellbox_m"]] == HAUS) == (
+                    stand["hochachse"] == "Z"), stand["huellbox_m"]
+                return offen
             tab.bild(tmp_path / f"{name}.png")
             kiste = json.loads(tab.werte("""JSON.stringify((() => { const b = document.querySelector(
               '[data-testid=modell-3d] canvas').getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; })())"""))
@@ -422,3 +451,4 @@ def test_ein_klick_im_knoten_stellt_das_haus_auf(browser, lage, groesse, tmp_pat
         tab.rufe("Page.reload")
         tab.warte_auf("!!document.querySelector('[data-testid=modell-3d] canvas')", 30)
         assert vorschau("liegend") != gedreht
+    return webgl

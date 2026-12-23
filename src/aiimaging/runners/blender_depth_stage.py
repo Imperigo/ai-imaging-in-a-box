@@ -5019,14 +5019,38 @@ def main() -> int:
         import mathutils
         dreh = mathutils.Matrix.Rotation(
             math.radians(_achsen.DREHUNG_Z_UP_GRAD), 4, "X")
+        # A1648: Die Texturen liegen nach den Koordinaten des Körpers («Object» und Box-Projektion), darum dreht sich
+        # das Netz selbst, jedes einmal, auch wenn es mehrere Körper benutzen. `ausgleich` nimmt die Drehung in der
+        # Lage des Körpers zurück; was unter ihm hängt, bekommt sie wieder dazu. Gruppen, Lichter und Kameras haben
+        # kein Netz und behalten ihre Achsen, ein Strahler leuchtet entlang seiner eigenen.
+        # Auf ganze Zahlen gerundet: Es sind Vierteldrehungen, und so tauschen die Ecken nur die Achsen.
+        dreh = mathutils.Matrix([[round(wert) for wert in zeile] for zeile in dreh])
+        ausgleich = dreh.transposed().to_quaternion()
+        # Eine gespeicherte Bewegung setzte die Lage beim nächsten Auswerten zurück, vor das Drehen. Gerechnet wird ein
+        # einziges Bild, darum bleibt der Körper in der Stellung stehen, die es zeigt.
+        bewegt = [obj for obj in bpy.data.objects if obj.animation_data]
+        if bewegt:
+            bpy.context.view_layer.update()
+            for obj in bewegt:
+                obj.animation_data_clear()
+        for netz in bpy.data.meshes:
+            netz.transform(dreh, shape_keys=True)
         for obj in bpy.data.objects:
+            # Drehung und Massstab gehen einzeln: Aus einer Matrix liest Blender sie bei Massstab 0 falsch zurück.
+            obj.rotation_mode = "QUATERNION"
+            drehung, masse = obj.rotation_quaternion.copy(), obj.scale.copy()
             if obj.parent is None:
                 obj.matrix_world = dreh @ obj.matrix_world
-        # A1394: Die Lage der Körper UNTER den gedrehten Objekten rechnet Blender erst beim nächsten Auswerten nach.
-        # Ohne diese Zeile misst die Hüllbox sie vor dem Drehen, und die Kamera rahmt danach. Nur wo es solche Körper
-        # gibt: Das Auswerten rundet die Lage im Mikrometer, und flache Modelle sollen bitgleich bleiben.
-        if any(obj.parent is not None for obj in bpy.data.objects):
-            bpy.context.view_layer.update()
+                drehung = dreh.to_quaternion() @ drehung
+            elif obj.parent.type == "MESH":
+                obj.matrix_parent_inverse = dreh @ obj.matrix_parent_inverse
+            if obj.type == "MESH":
+                drehung, masse = drehung @ ausgleich, masse.xzy
+            obj.rotation_quaternion, obj.scale = drehung, masse
+        # A1394: Die Lage der Körper UNTER den gedrehten Objekten rechnet Blender erst beim nächsten Auswerten nach, und
+        # seit A1648 auch die Box jedes gedrehten Netzes. Ohne diese Zeile misst die Hüllbox den Stand vor dem Drehen,
+        # und die Kamera rahmt danach.
+        bpy.context.view_layer.update()
 
     lo, hi = _bbox_aller_meshes()
     # Und daneben die Box der gebauten Substanz. Sie ENTSCHEIDET hier nichts — der Runner
