@@ -65,7 +65,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from aiimaging import arbeitsgang, kameras, kette, sprache
+from aiimaging import arbeitsgang, bruecke, kameras, kette, sprache
 
 __all__ = [
     "AssistentError", "NichtErreichbar", "AntwortAbgebrochen", "ZeitUeberschritten",
@@ -2940,8 +2940,9 @@ class frage_vermerkt:                                    # noqa: N801 — als Sa
         if self.datei is not None:
             try:
                 self.datei.parent.mkdir(parents=True, exist_ok=True)
-                self.datei.write_text(json.dumps({"seit_epoch_s": time.time()}),
-                                      encoding="utf-8")
+                # Liegt am Ort der Marke eine Verknüpfung, wird sie ersetzt, nicht ihr Ziel (A1586).
+                with bruecke.ersetze(self.datei.parent.resolve() / self.datei.name) as datei:
+                    datei.write(json.dumps({"seit_epoch_s": time.time()}).encode("utf-8"))
             except OSError:
                 self.datei = None
         return self

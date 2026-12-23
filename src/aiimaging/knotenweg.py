@@ -944,11 +944,11 @@ def mappe_aus_anlage(ordner, *, up_axis: str = "Y", wurzel=None, _lege_an=None) 
     p = projekt.oeffne(wurzel)["projekt"]
 
     def _hinein(weg: str, quelle: Path) -> None:
-        ziel = (wurzel / weg).resolve()
-        if not ziel.is_relative_to(wurzel.resolve()):
+        if ".." in Path(weg).parts or Path(weg).is_absolute():
             raise KnotenwegError(f"{weg!r} verlässt die Mappe.")
-        ziel.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(quelle, ziel)
+        with (open(quelle, "rb") as von, projekt.ersetze_in_der_mappe(
+                wurzel, Path(weg).parent.as_posix(), Path(weg).name) as nach):
+            shutil.copyfileobj(von, nach)
 
     anlage = ordner / ORDNER_SKIZZE_AM_MAC
     _hinein(name, anlage / DATEI_ANLAGE_SKIZZE)

@@ -2949,6 +2949,7 @@ def fuehre_aus(
     pruefe_verdrahtung: bool = False,
     melder: Callable[[dict], None] | None = None,
     abbrechen: Callable[[], bool] | None = None,
+    mappe: str | Path | None = None,
 ) -> dict:
     """Einen Ketten-Graphen abarbeiten: topologisch, zwischengespeichert, skip-on-error.
 
@@ -2963,6 +2964,8 @@ def fuehre_aus(
             was er sonst noch ruft. Eine stille Ergänzung hiesse, dass ein Test, der eine
             Attrappe vergisst, unbemerkt Blender startet.
         out_dir: Wurzel der Arbeitsverzeichnisse. Vorgabe ``standard_out_dir()``.
+        mappe: Liegt ``out_dir`` in einer Mappe, diese: Vor jedem Schritt wird geprüft, dass sein
+            Ordner nicht aus ihr hinauszeigt (A1586).
         bedarf: Knotenart → ``Bedarf``. ``None`` nimmt ``BEDARF``. Daran hängt, welche
             Felder ein Cache-Eintrag zusagen muss, um als Treffer zu gelten. Eine Art
             ohne Eintrag wird nicht geprüft — dann greift nur die Endungs-Heuristik
@@ -3197,8 +3200,12 @@ def fuehre_aus(
                     continue
 
             # --- 2) Rechnen --------------------------------------------------------------
-            arbeit.mkdir(parents=True, exist_ok=True)
             try:
+                if mappe is None:
+                    arbeit.mkdir(parents=True, exist_ok=True)
+                else:
+                    from aiimaging import projekt                          # noqa: PLC0415
+                    projekt.lege_arbeitsordner(mappe, arbeit)
                 antwort = tabelle[knoten.art](knoten=knoten, eingaben=eingaben, out_dir=arbeit)
             except Exception as fehler:                  # noqa: BLE001 — bewusst breit
                 # Bewusst jede Ausnahme: Was hinter einer Prozessgrenze passiert, ist nicht

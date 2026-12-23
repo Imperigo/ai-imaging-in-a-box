@@ -69,6 +69,7 @@ import re
 import secrets
 import shutil
 import stat
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -77,7 +78,7 @@ from aiimaging import bildlesen, bildschreiben, importeur, kette, projekt, rende
 # DIE KLASSEN DIREKT, nicht das Modul: `graph` heisst hier unten der GRAPH
 # dieses Laufs, und ein Modulname, den eine lokale Zuweisung verdeckt, ist
 # ein Fehler, der erst beim Aufruf auffaellt.
-from aiimaging.graph import ZUSAGEN_FELD, ArtefaktCache, Graph, Knoten
+from aiimaging.graph import ZUSAGEN_FELD, ArtefaktCache, GraphError, Graph, Knoten
 # DERSELBE GRUND: `varianten` heisst in `rechne` die ANZAHL der Laeufe.
 from aiimaging.varianten import VariantenError, saatreihe
 
@@ -130,6 +131,8 @@ def lege_an(wurzel, modell, *, name: str | None = None,
     entsteht hier, sie ist hier reproduzierbar, und sie hat ausserhalb keinen Ort.
     """
     wurzel = Path(wurzel)
+    pruefe_modellablage(wurzel, neu=importeur.weg_fuer_endung(Path(modell).suffix.lower())
+                        != importeur.WEG_DURCHGEREICHT)
     p = projekt.neu(wurzel, modell, name=name,
                     einstellungen=_kontext_fuer_die_mappe(einstellungen, wurzel))
 
@@ -142,6 +145,22 @@ def lege_an(wurzel, modell, *, name: str | None = None,
     p["import"] = _importeintrag(modell, bericht, wurzel, melder=melder, _starte=_starte)
     pfad = projekt.speichere(p, wurzel)
     return {"projekt": p, "import_bericht": bericht, "pfad": pfad}
+
+
+def pruefe_modellablage(wurzel, *, neu: bool = False) -> None:
+    """Zeigt in der Mappe etwas hinaus, wo das Laden eines Modells schreibt oder aufräumt? (A1586)
+
+    ``neu``: Der Umwandler schreibt unmittelbar an den Ort der glb. Beim Ersetzen tut er das nicht;
+    dort wird, was da liegt, nur umbenannt.
+
+    Raises:
+        ArbeitsgangError: mit dem Satz dazu. Geschrieben ist dann nichts.
+    """
+    from aiimaging.modellladen import QUELLORDNER, _FESTE_NAMEN            # noqa: PLC0415
+    try:
+        projekt.pruefe_schreibwege(wurzel, QUELLORDNER, *(_FESTE_NAMEN if neu else ()))
+    except projekt.SchreibtHinaus as fehler:
+        raise ArbeitsgangError(str(fehler)) from fehler
 
 
 def _importeintrag(modell, bericht: dict, wurzel: Path, *, melder=None, _starte=None) -> dict:
@@ -273,6 +292,7 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
         importeur.ImporteurError: Die Umwandlung selbst ist gescheitert.
     """
     wurzel = Path(wurzel)
+    pruefe_modellablage(wurzel)
     sperre = _nimm_sperre(wurzel)
     zwischen = wurzel / ZWISCHEN_GLB.replace(".glb", f"-{secrets.token_hex(8)}.glb")
     try:
@@ -497,7 +517,8 @@ def _lege_daneben(ort: Path, beiseite: Path) -> None:
             else:
                 # ERST GANZ AUF DER PLATTE, dann Rechte und Name: Ein schreibgeschütztes Modell
                 # liesse sich danach nicht mehr zum Schreiben öffnen.
-                with open(ort, "rb") as von, open(teil, "wb") as nach:
+                teil.unlink(missing_ok=True)               # ein Rest, oder eine Verknüpfung (A1586)
+                with open(ort, "rb") as von, open(teil, "xb") as nach:
                     shutil.copyfileobj(von, nach)
                     nach.flush()
                     os.fsync(nach.fileno())
@@ -1256,9 +1277,26 @@ class SpeicherDerMappe(ArtefaktCache):
     """
 
     def __init__(self, mappe: str | Path, *, glb: str | None = None):
+        projekt.pruefe_schreibwege(mappe, SPEICHERORDNER)
         super().__init__(Path(mappe) / SPEICHERORDNER)
         self.mappe = Path(mappe)
         self.glb = glb
+
+    def _schreibe(self, ziel: Path, text: str) -> None:
+        try:
+            with projekt.ersetze_in_der_mappe(self.mappe, SPEICHERORDNER, ziel.name) as datei:
+                datei.write(text.encode("utf-8"))
+                datei.flush()
+                os.fsync(datei.fileno())
+        except projekt.SchreibtHinaus as fehler:            # nicht speicherbar kostet den Lauf nicht
+            raise GraphError(str(fehler)) from fehler
+
+    def verwirf(self, schluessel: str) -> bool:
+        """Wie im Kern, aber nie durch eine Verknüpfung hinaus (A1586)."""
+        try:
+            return projekt.loesche_in_der_mappe(self.mappe, SPEICHERORDNER, self._pfad(schluessel).name)
+        except projekt.SchreibtHinaus as fehler:
+            raise GraphError(str(fehler)) from fehler
 
     def lege_ab(self, schluessel: str, ergebnis: dict, *, zusagen=()) -> Path:
         if isinstance(ergebnis, dict) and not isinstance(zusagen, (str, bytes, os.PathLike)):
@@ -1584,7 +1622,16 @@ def pruefe_varianten(varianten, art) -> None:
             f"{varianten}. Ein einzelner Lauf ist keine Reihe — dafür varianten=None.")
 
 
+#: Wohin ein Lauf in der Mappe schreibt. Was davon hinauszeigt, hält ihn an (A1586).
+LAUFORDNER = "laeufe"
+
+
 def _unter_sperre(wurzel, **angaben) -> dict:
+    # NOCH VOR DER SPERRE: Wer hier abgewiesen wird, hat in der Mappe gar nichts geschrieben.
+    try:
+        projekt.pruefe_schreibwege(wurzel, EINGANGSORDNER, LAUFORDNER, SPEICHERORDNER)
+    except projekt.SchreibtHinaus as fehler:
+        raise ArbeitsgangError(str(fehler)) from fehler
     wurzel = Path(wurzel)
     # DIE SPERRE ZUERST, VOR DEM OEFFNEN. Laege sie spaeter, haette der zweite Lauf die
     # Mappe schon gelesen, bevor der erste sie geschrieben hat — und genau diese Kopie
@@ -1880,7 +1927,15 @@ def _eingangsbild(p: dict, wurzel: Path, name: str, pfad_skizze: Path, ueber) ->
 
     ziel = Path(wurzel) / EINGANGSORDNER / _eingangsname(name)
     try:
-        gesetzt = setze_auf_unterlage(pfad_skizze, ziel, unterlage=unterlage)
+        # ERST NEBENAN FERTIG, dann als Ganzes in die Mappe, und nie durch eine Verknüpfung (A1586).
+        with tempfile.TemporaryDirectory(prefix="visbox-skizze-") as nebenan:
+            gesetzt = setze_auf_unterlage(pfad_skizze, Path(nebenan) / ziel.name, unterlage=unterlage)
+            with (open(gesetzt["bild"], "rb") as von,
+                  projekt.ersetze_in_der_mappe(wurzel, EINGANGSORDNER, ziel.name) as nach):
+                shutil.copyfileobj(von, nach)
+        gesetzt["bild"] = ziel
+    except projekt.SchreibtHinaus as fehler:
+        raise ArbeitsgangError(str(fehler)) from fehler
     except (bildlesen.BildError, bildschreiben.SchreibError) as fehler:
         raise ArbeitsgangError(
             f"Die Skizze {name!r} liess sich nicht auf ihre Unterlage setzen: "
@@ -2200,7 +2255,7 @@ def _rechne_gesperrt(wurzel, *, trotz_aenderung, ausfuehrer, cache, melder, abbr
             lauf = kette.fuehre_aus(plan["graph"], ausfuehrer=tabelle,
                                     cache=_ohne_altes_urteil(cache, plan["graph"], p, wurzel),
                                     melder=melder, abbrechen=abbrechen,
-                                    out_dir=str(wurzel / "laeufe"))
+                                    out_dir=str(wurzel / LAUFORDNER), mappe=wurzel)
             laeufe.append(lauf)
             gerechnet.append((plan, lauf, gruppe))
 

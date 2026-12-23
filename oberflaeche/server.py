@@ -2890,6 +2890,8 @@ class Flaeche(BaseHTTPRequestHandler):
     eigene_adressen: frozenset | None = None
     #: Wohin die Aufträge der Knotenansicht kommen (siehe ``aiimaging.knotenweg``).
     ablage: Path | None = None
+    #: Die Mappe, in der die Ablage liegt; ``None``, wenn sie ausdrücklich genannt ist (A1586).
+    ablage_in: Path | None = None
     #: Die offene Kopplung fuer das erste Verbinden, oder ``None``.
     #:
     #: Sie liegt auf der KLASSE und nicht in einer Anfrage: Alle Anfragen teilen sie
@@ -3753,7 +3755,21 @@ class Flaeche(BaseHTTPRequestHandler):
             raise knotenweg.KnotenwegError(
                 "Keine Auftragsablage: mit --ordner (dann liegt sie in der Mappe) oder "
                 "--auftragsablage starten.", 503)
+        # LIEGT SIE IN DER MAPPE, kann eine fremde Mappe sie hinauszeigen lassen (A1586). Eine
+        # ausdrücklich genannte Ablage darf liegen, wo sie will.
+        if type(self).ablage_in is not None:
+            try:
+                projekt.pruefe_schreibwege(type(self).ablage_in, Path(ablage).name, tief=False)
+            except projekt.SchreibtHinaus as fehler:
+                raise knotenweg.KnotenwegError(str(fehler), 409) from fehler
         return Path(ablage)
+
+    def _ablage_oder_keine(self) -> Path | None:
+        """Wie :meth:`_ablage`, für Wege, die auch ohne Ablage gehen."""
+        try:
+            return self._ablage()
+        except knotenweg.KnotenwegError:
+            return None
 
     def _artefakt(self, job_id: str, name: str) -> None:
         """Ein Bild eines Laufs, mit seinem Stand gegenüber dem Urteil (A1521).
@@ -3805,7 +3821,7 @@ class Flaeche(BaseHTTPRequestHandler):
                 rest = pfad[len(WEG_BRUECKE):]
                 teile = [t for t in rest.split("/") if t]
                 if rest in ("", "/health"):
-                    self._sende(knotenweg.gesundheit(type(self).ablage))
+                    self._sende(knotenweg.gesundheit(self._ablage_oder_keine()))
                 elif teile == ["voll"]:
                     # ENTSCHEID 146 (24.10.2026): wie viele Laeufe ohne Klick die letzte Stunde
                     # hatte, ueber alle Geraete — die Mac-App fragt vor jedem Aufruf in «Voll».
@@ -4227,7 +4243,15 @@ class Flaeche(BaseHTTPRequestHandler):
             raise knotenweg.KnotenwegError(
                 "Der Auftrag ist zu gross — angenommen werden Modelle bis "
                 f"{knotenweg.MAX_MODELL_BYTES // (1024 * 1024)} MB.", 413)
-        ablage = self._ablage()
+        try:
+            ablage = self._ablage()
+        except knotenweg.KnotenwegError:
+            # ERST DEN RUMPF WEGLESEN: Sonst reisst die Verbindung bei einem grossen Modell ab, und
+            # der Satz kommt nie an (Gegenlesung A1586).
+            with self._mit_zeitgrenze():
+                while laenge > 0 and (teil := self.rfile.read(min(laenge, 1 << 20))):
+                    laenge -= len(teil)
+            raise
         with self._mit_zeitgrenze():
             felder = knotenweg.teile_formular(
                 self.rfile, laenge, self.headers.get("Content-Type", ""), ordner=ablage,
@@ -5158,7 +5182,7 @@ class Flaeche(BaseHTTPRequestHandler):
                        and render.gib_grafikspeicher_frei()["haelt_bildmodell"])
             # DIE MARKE FUER DEN ABHOLER (Owner-Auflage zu Entscheid 106d): Er ist ein
             # anderer Prozess und entlaedt das Sprachmodell nur, wenn keine Frage laeuft.
-            with assistent.frage_vermerkt(type(self).ablage):
+            with assistent.frage_vermerkt(self._ablage_oder_keine()):
                 ergebnis = assistent.frage(
                     wunsch.get("nachricht"), wunsch.get("verlauf") or (),
                     sprachmodell=type(self).sprachmodell, bild_rechnet=bild_rechnet,
@@ -5723,8 +5747,9 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
 
     # DIE AUFTRAGSABLAGE DER KNOTENANSICHT liegt ohne ausdrueckliche Angabe IN DER MAPPE:
     # Bilder, Urteile und die Auftraege, aus denen sie wurden, bleiben so beisammen.
+    ablage_in = None
     if ablage is None and ordner:
-        ablage = Path(ordner) / "knotenweg"
+        ablage_in, ablage = Path(ordner), Path(ordner) / "knotenweg"
     klasse = type("FlaecheMitOrdner", (Flaeche,),
                   {"ordner": Path(ordner) if ordner else None,
                    # JE SERVER, nicht in der Grundklasse (Entscheid 85 B).
@@ -5739,6 +5764,7 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
                    "eigene_adressen": frozenset({VORGABE_ADRESSE, "localhost", adresse}),
                    "kopplung_offen": kopplung_offen,
                    "ablage": Path(ablage) if ablage else None,
+                   "ablage_in": ablage_in,
                    "sprachmodell": sprachmodell,
                    "kennwort_in_datei": bool(kennwort_in_datei),
                    # MIT MITTEILUNG NUR IM BETRIEB (`main`): Eine Probe, die einen Server

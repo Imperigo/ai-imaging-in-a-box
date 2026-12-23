@@ -1012,8 +1012,13 @@ class ArtefaktCache:
                 f"gehören als str hinein."
             ) from fehler
 
+        self._schreibe(ziel, text)
+        return ziel
+
+    def _schreibe(self, ziel: Path, text: str) -> None:
+        """Eigene Methode, damit der Speicher einer Mappe anders schreiben kann (A1586)."""
         deskriptor, temporaer = tempfile.mkstemp(
-            dir=str(self.wurzel), prefix=f".{schluessel}.", suffix=".tmp"
+            dir=str(self.wurzel), prefix=f".{ziel.stem}.", suffix=".tmp"
         )
         try:
             with os.fdopen(deskriptor, "w", encoding="utf-8") as datei:
@@ -1029,7 +1034,6 @@ class ArtefaktCache:
             # gültiger Eintrag, aber Müll, der sich still ansammelt.
             Path(temporaer).unlink(missing_ok=True)
             raise
-        return ziel
 
     def schluessel(self) -> list[str]:
         """Alle Schlüssel im Cache, sortiert.

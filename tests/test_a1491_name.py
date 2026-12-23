@@ -723,7 +723,6 @@ FESTER_NAME = {
     ("src/aiimaging/gewichte_abruf.py", "_lade_ab"): "Ordner der Bildmodelle",
     ("src/aiimaging/gewichte_abruf.py", "_hole"): "Ordner der Bildmodelle",
     ("src/aiimaging/umfeld.py", "_schreibe"): "Zwischenspeicher des Umfelds",
-    ("tools/abholen.py", "melde_fehlende_ablagen"): "Merkdatei des Abholers",
     ("src/aiimaging/abholer.py", "_ersetze_pulsdatei"): "in der Ablage, nicht im Auftrag; ein Verweis geht vorher weg",
     ("src/aiimaging/runners/ifc_neutral_runner.py", "neutralisieren"): "Werkzeug auf der Kommandozeile, Ziel nennt der Besitzer",
     ("src/aiimaging/arbeitsgang.py", "_setze_ein"): "der Name kommt aus ersetze_modell, dort mit Kennung",

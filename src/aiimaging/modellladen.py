@@ -802,6 +802,12 @@ def lade(start_mappe, dateiname, inhalt: bytes, *, melder=None, timeout: float |
         if ersetzen and not gleich and antwort == NEUE_MAPPE:
             mappe, ersetzen = _freier_name(eltern, dateiname), False
     sperre = None
+    if ersetzen or wieder_in is not None:
+        # VOR DEM ERSTEN SCHREIBEN, auch vor der Sperre: Eine fremde Mappe kann hinauszeigen (A1586).
+        try:
+            arbeitsgang.pruefe_modellablage(mappe if ersetzen else wieder_in)
+        except arbeitsgang.ArbeitsgangError as fehler:
+            return _fehler(str(fehler), herkunft=herkunft)
     if wieder_in is not None:
         # NOCH EINMAL NACHSEHEN, jetzt mit der Sperre: Eine andere Visbox kann eben begonnen haben oder fertig sein.
         sperre = _halte(Path(wieder_in) / QUELLORDNER / "f1")

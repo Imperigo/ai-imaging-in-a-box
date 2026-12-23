@@ -950,20 +950,27 @@ def ersetze(ziel, *, unter: str | None = None):
     zwischen Prüfen und Schreiben aus, hilft das nicht.
     """
     ziel = Path(ziel)
-    with _offener_ordner(ziel.parent, unter=unter) as ordner:
-        def ort(name: str):
-            return name if ordner is not None else ziel.parent / (unter or "") / name
-        zwischen = ort(f".{secrets.token_hex(8)}.teil")
-        griff = os.open(zwischen, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-                        | getattr(os, "O_BINARY", 0), 0o666, dir_fd=ordner)
-        try:
-            with open(griff, "wb") as datei:
-                yield datei
-            os.replace(zwischen, ort(ziel.name), src_dir_fd=ordner, dst_dir_fd=ordner)
-        except BaseException:
-            with suppress(OSError):
-                os.unlink(zwischen, dir_fd=ordner)
-            raise
+    with (_offener_ordner(ziel.parent, unter=unter) as ordner,
+          ersetze_im(ordner, ziel.parent / (unter or ""), ziel.name) as datei):
+        yield datei
+
+
+@contextmanager
+def ersetze_im(ordner, pfad: Path, name: str):
+    """Der Kern von :func:`ersetze`: im geöffneten ``ordner``, unter Windows (``None``) in ``pfad``."""
+    def ort(n: str):
+        return n if ordner is not None else pfad / n
+    zwischen = ort(f".{secrets.token_hex(8)}.teil")
+    griff = os.open(zwischen, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_BINARY", 0), 0o666, dir_fd=ordner)
+    try:
+        with open(griff, "wb") as datei:
+            yield datei
+        os.replace(zwischen, ort(name), src_dir_fd=ordner, dst_dir_fd=ordner)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(zwischen, dir_fd=ordner)
+        raise
 
 
 #: Neben dem Laufzettel: die Datei, auf die sich alle Schreiber des Laufzettels sperren.

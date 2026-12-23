@@ -817,6 +817,186 @@ def datei_in_der_mappe(ordner, name) -> Path | None:
         return None
 
 
+class SchreibtHinaus(ProjektError):
+    """In der Mappe liegt eine Verknüpfung hinaus, wo die Visbox schreiben würde (A1586)."""
+
+
+def _satz_hinaus(name: str) -> str:
+    return (f"«{name}» in dieser Mappe ist eine Verknüpfung, die aus der Mappe hinauszeigt. "
+            f"Geschrieben wird nur in die Mappe selbst, darum geht es hier nicht weiter. Entferne "
+            f"diese Verknüpfung, dann versuche es noch einmal.")
+
+
+def _satz_unlesbar(name: str) -> str:
+    return (f"Der Ordner «{name}» in dieser Mappe lässt sich nicht lesen, darum wird dort nichts "
+            f"geschrieben. Prüfe seine Rechte oder benenne ihn um, dann versuche es noch einmal.")
+
+
+def _fuehrt_hinaus(wurzel: Path, name: str) -> bool:
+    """Gefragt wird nach einem Namen **darunter**: So gilt auch die Mappe selbst als drin."""
+    try:
+        return ziel_in_der_mappe(wurzel, f"{name}/{PROJEKTDATEI}") is None
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return False                                        # nachgesehen wird nur in der Mappe
+    except (OSError, RuntimeError, ValueError):             # im Kreis: im Zweifel hinaus
+        return True
+
+
+def pruefe_schreibwege(wurzel, *namen: str, tief: bool = True, streng: bool = False) -> None:
+    """Zeigt einer dieser Ordner oder etwas darin aus der Mappe hinaus? Dann wird nicht geschrieben.
+
+    **Der eine Prüfweg vor dem Schreiben** (A1586). Gesucht wird bis in die Tiefe: Die Ordner eines
+    Laufs heissen nach dem Inhalt, eine fremde Mappe kann sie also mitbringen, und Blender schriebe
+    durch eine Verknüpfung darin in die Datei dahinter. Verknüpfungen in der Mappe bleiben erlaubt.
+    ``tief=False`` sieht nur die genannten Ordner selbst an.
+
+    Ein alter Ordner, der sich nicht lesen lässt, hält den Lauf nicht an: Vor dem Schreiben in ihn
+    wird er noch einmal geprüft, und dann ``streng``.
+
+    Raises:
+        SchreibtHinaus: mit einem Satz, der den Ordner und den nächsten Schritt nennt.
+        ProjektError: ``streng``, und ein Ordner lässt sich nicht lesen.
+    """
+    wurzel = Path(wurzel)
+    offen, gesehen = [str(n) for n in namen], set()
+    while offen:
+        name = offen.pop()
+        try:
+            st = (wurzel / name).lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except PermissionError as fehler:
+            if streng:
+                raise ProjektError(_satz_unlesbar(name)) from fehler
+            continue
+        if _ist_verweis(st):
+            if _fuehrt_hinaus(wurzel, name):
+                raise SchreibtHinaus(_satz_hinaus(name))
+        elif not stat.S_ISDIR(st.st_mode):
+            continue
+        if not tief:
+            continue
+        try:
+            echt = (wurzel / name).resolve()                # zeigt hier sicher nicht hinaus
+            if echt in gesehen:
+                continue
+            gesehen.add(echt)
+            with os.scandir(echt) as eintraege:
+                offen += [f"{name}/{e.name}" for e in eintraege
+                          if e.is_symlink() or e.is_dir(follow_symlinks=False)
+                          or (os.name == "nt" and _ist_verweis(e.stat(follow_symlinks=False)))]
+        except (FileNotFoundError, NotADirectoryError):     # eine Datei, oder eben weggeräumt
+            continue
+        except PermissionError as fehler:
+            if streng:
+                raise ProjektError(_satz_unlesbar(name)) from fehler
+
+
+@contextmanager
+def _offener_mappenordner(wurzel: Path, name: str):
+    """Den Ordner ``name`` der Mappe Schritt für Schritt öffnen und festhalten; er entsteht, wenn er fehlt.
+
+    Tauscht ihn danach jemand gegen eine Verknüpfung, trifft es uns nicht: Geschrieben wird in den
+    Ordner, der offen ist. Unter Windows geht das nicht, dort bleibt es beim Prüfen unmittelbar davor.
+
+    Yields:
+        ``(griff, pfad)``; ``griff`` ist unter Windows ``None``.
+    """
+    from aiimaging import bruecke                                          # noqa: PLC0415
+
+    # GEPRUEFT WIRD MIT DER MAPPE, WIE SIE GENANNT IST: Ist sie über eine Verknüpfung geöffnet, darf ein
+    # ganzer Weg darin auch so heissen. Geöffnet wird die aufgelöste.
+    wurzel, oben = Path(wurzel), Path(wurzel).resolve()
+    if _fuehrt_hinaus(wurzel, name):
+        raise SchreibtHinaus(_satz_hinaus(name))
+    davor, fehlt = Path(name), ()                    # was es schon gibt, aufgelöst; der Rest entsteht
+    while True:
+        try:
+            echt = ziel_in_der_mappe(wurzel, davor.as_posix())
+            if echt is None and _fuehrt_hinaus(wurzel, davor.as_posix()):  # eben getauscht
+                raise SchreibtHinaus(_satz_hinaus(name))
+            echt = (echt or oben).joinpath(*fehlt)
+            break
+        except FileNotFoundError:
+            davor, fehlt = davor.parent, (davor.name, *fehlt)
+    if not bruecke._IM_ORDNER:                                             # Windows
+        echt.mkdir(parents=True, exist_ok=True)
+        yield None, echt
+        return
+    griff = os.open(oben, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for teil in echt.relative_to(oben).parts:
+            try:
+                os.mkdir(teil, dir_fd=griff)
+            except FileExistsError:
+                pass
+            try:
+                tiefer = os.open(teil, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=griff)
+            except OSError as fehler:
+                if fehler.errno in (errno.ELOOP, errno.ENOTDIR):           # eben getauscht
+                    raise SchreibtHinaus(_satz_hinaus(name)) from fehler
+                raise
+            os.close(griff)
+            griff = tiefer
+        yield griff, echt
+    finally:
+        os.close(griff)
+
+
+@contextmanager
+def ersetze_in_der_mappe(wurzel, ordner: str, name: str):
+    """Eine Datei der Mappe als Ganzes ersetzen: ``with ersetze_in_der_mappe(…) as datei`` (Bytes).
+
+    Liegt am Ziel eine Verknüpfung, nimmt die neue Datei ihren Platz ein; worauf sie zeigte, bleibt heil.
+    """
+    from aiimaging import bruecke                                          # noqa: PLC0415
+
+    with (_offener_mappenordner(wurzel, ordner) as (griff, pfad),
+          bruecke.ersetze_im(griff, pfad, name) as datei):
+        yield datei
+
+
+def loesche_in_der_mappe(wurzel, ordner: str, name: str) -> bool:
+    """Eine Datei der Mappe löschen, nie durch eine Verknüpfung. ``True``, wenn es sie gab.
+
+    Ist ``name`` selbst eine Verknüpfung, geht sie, nicht ihr Ziel.
+    """
+    with _offener_mappenordner(wurzel, ordner) as (griff, pfad):
+        try:
+            os.unlink(name if griff is not None else pfad / name, dir_fd=griff)
+        except FileNotFoundError:
+            return False
+    return True
+
+
+def oeffne_zum_anhaengen(wurzel, name: str):
+    """Eine Textdatei der Mappe zum Lesen und Anhängen öffnen (wie ``"a+"``), nie eine ausserhalb.
+
+    Raises:
+        SchreibtHinaus: Dort steht eine Verknüpfung, die hinauszeigt.
+    """
+    wurzel = Path(wurzel)
+    try:
+        ziel = ziel_in_der_mappe(wurzel, name)
+        if ziel is None:
+            raise SchreibtHinaus(_satz_hinaus(name))
+        ort = ziel.relative_to(wurzel.resolve())
+    except FileNotFoundError:                               # die erste Zeile legt sie an
+        ort = Path(name)
+    with _offener_mappenordner(wurzel, ort.parent.as_posix()) as (griff, pfad):
+        datei = os.open(ort.name if griff is not None else pfad / ort.name,
+                        os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_BINARY", 0), 0o666, dir_fd=griff)
+    return open(datei, "a+", encoding="utf-8", errors="replace")
+
+
+def lege_arbeitsordner(wurzel, ordner) -> None:
+    """Den Ordner eines Rechenschritts anlegen und nachsehen, dass nichts darin hinauszeigt."""
+    name = Path(ordner).relative_to(wurzel).as_posix()
+    with _offener_mappenordner(wurzel, name):
+        pruefe_schreibwege(wurzel, name, streng=True)
+
+
 #: Unter diesem Namen merkt sich die Mappe, **welche Datei** hinter einem ``<nutzer>`` lag:
 #: ``{Weg: Fingerabdruck}``, immer über die **ganze** Datei. Der Fingerabdruck nennt niemanden.
 VERBORGENE_WEGE = "verborgene_wege"

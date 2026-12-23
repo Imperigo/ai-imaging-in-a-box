@@ -429,11 +429,9 @@ def melde_fehlende_ablagen(ablagen, *, drosseln: bool = True) -> None:
     for ziel in orte:
         if not neu and not ziel.exists():
             continue
-        zwischen = ziel.with_name(DATEI_DROSSEL + ".schreibt")
         try:
-            zwischen.write_text(json.dumps({"gemeldet": neu}, ensure_ascii=False),
-                                encoding="utf-8")
-            zwischen.replace(ziel)
+            with bruecke.ersetze(ziel.parent.resolve() / ziel.name) as datei:   # folgt keiner Verknüpfung (A1586)
+                datei.write(json.dumps({"gemeldet": neu}, ensure_ascii=False).encode("utf-8"))
         except OSError:
             pass
 

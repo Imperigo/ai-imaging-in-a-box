@@ -222,7 +222,7 @@ class _Protokoll:
 
     def __init__(self, wurzel: Path):
         self.wurzel = wurzel
-        self.datei = open(wurzel / PROTOKOLLDATEI, "a+", encoding="utf-8", errors="replace")
+        self.datei = projekt.oeffne_zum_anhaengen(wurzel, PROTOKOLLDATEI)
         try:
             self._besetze()
             self.datei.seek(0)
@@ -271,21 +271,29 @@ def _mehrzahl(n: int, eins: str, viele: str) -> str:
     return f"{n} {eins if n == 1 else viele}"
 
 
+#: So heisst ein Eintrag, den die Kette angelegt hat: :func:`aiimaging.graph.inhalts_hash`.
+_EIGENER_EINTRAG = re.compile(r"[0-9a-f]{64}")
+
+
 class _NeuerSpeicher(ArtefaktCache):
     """Der Speicher für ``--neu``: Er kennt nur, was dieser Lauf rechnete, und führt den der Mappe nach.
 
     Die Rechnung überschreibt die Bilddateien der Mappe. Darum fällt dort jedes Bild weg, bevor es neu
     entsteht, und jedes Urteil schon zu Beginn: Bricht der Lauf zwischen Bild und Urteil ab, bekäme das
     neue Bild sonst beim nächsten Mal das alte Urteil. Neu urteilen kostet Sekunden, neu rechnen Minuten.
+
+    **Weg kommt nur, was die Kette selbst angelegt hat** (A1586): Dateien, die nach einem Inhalts-Hash
+    heissen. Eine andere JSON-Datei in diesem Ordner bleibt; die Rechnung liest sie nie.
     """
 
     def __init__(self, leer, mappe: ArtefaktCache):
         super().__init__(leer)
         self.mappe = mappe
-        for schluessel in mappe.schluessel():
+        for schluessel in filter(_EIGENER_EINTRAG.fullmatch, mappe.schluessel()):
             try:
-                urteil = (mappe.hole(schluessel) or {}).get("art") == kette.ART_QA
-            except (GraphError, AttributeError):    # unlesbar oder fremd: gehört niemandem, wird neu gerechnet
+                # DER EINTRAG, WIE ER DASTEHT: Der Speicher der Mappe verschweigt einen, dessen Datei fehlt.
+                urteil = (ArtefaktCache.hole(mappe, schluessel) or {}).get("art") == kette.ART_QA
+            except (GraphError, AttributeError):    # unlesbar: wird neu gerechnet
                 urteil = True
             if urteil:
                 mappe.verwirf(schluessel)
@@ -467,6 +475,9 @@ def fahre(mappe, *, varianten: int | None = None, neu: bool = False) -> int:
                 "eine Mappe anlegen und deren Ordner angeben." if wurzel.is_file() else
                 "In diesem Ordner liegt kein Projekt. Nächster Schritt: den Ordner einer Mappe angeben, wie er auf "
                 "der Fläche steht.")
+        # VOR DEM ERSTEN SCHREIBEN UND LÖSCHEN: Eine fremde Mappe kann hinauszeigen (A1586).
+        projekt.pruefe_schreibwege(wurzel, PROTOKOLLDATEI, arbeitsgang.EINGANGSORDNER, arbeitsgang.LAUFORDNER,
+                                   arbeitsgang.SPEICHERORDNER)
         protokoll = _Protokoll(wurzel)
     except (ValueError, OSError) as fehler:
         grund = f"Das Protokoll lässt sich nicht schreiben ({fehler.strerror or fehler}). Nächster Schritt: " \
@@ -485,7 +496,7 @@ def fahre(mappe, *, varianten: int | None = None, neu: bool = False) -> int:
         assistent.gib_karte_frei()
         if neu:
             with tempfile.TemporaryDirectory(prefix="visbox-kette-") as leer:
-                lauf.alles(_NeuerSpeicher(leer, ArtefaktCache(wurzel / arbeitsgang.SPEICHERORDNER)))
+                lauf.alles(_NeuerSpeicher(leer, arbeitsgang.SpeicherDerMappe(wurzel)))
         else:
             lauf.alles(None)
         lauf.abschluss(art, lauf.bilanz())
