@@ -83,10 +83,12 @@ if _ist_der_befehl():       # vor den übrigen Importen
 
 import argparse
 import platform
+import secrets
 import shlex
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 #: Anschluss der Fläche, wie ``VORGABE_ANSCHLUSS`` in ``server.py`` der Fläche. Hier eine
@@ -199,11 +201,11 @@ def _starte_flaeche(befehl: list[str], env: dict) -> subprocess.Popen:
         signal.pthread_sigmask(signal.SIG_SETMASK, alt)
 
 
-def _nimm_takt_zurueck(ablage: Path, takt_s: float) -> None:
+def _nimm_takt_zurueck(ablage: Path, takt_s: float, kennung: str) -> None:
     """Siehe :func:`aiimaging.abholer.nimm_takt_zurueck`. Wirft nie: Danach muss noch die Fläche beendet werden."""
     try:
         from aiimaging import abholer
-        abholer.nimm_takt_zurueck(ablage, takt_s)
+        abholer.nimm_takt_zurueck(ablage, takt_s, kennung)
     except Exception as fehler:
         print(f"Der Takt liess sich nicht zurücknehmen: {type(fehler).__name__}.")
 
@@ -256,13 +258,23 @@ def _beende(prozess: subprocess.Popen, abholer: bool = False) -> None:
         _signal_an_gruppe(prozess, signal.SIGKILL)
 
 
-class _Abholschleife:
-    """Ein Durchgang des Abholers je Takt, bis ``halt`` gesetzt ist; ein Kind zur Zeit."""
+#: Alle wie viele Sekunden ``visbox`` zwischen zwei Durchgängen kurz aufsieht (A1457).
+BLICK_S = 15.0
 
-    def __init__(self, befehl: list[str], takt_s: float, env: dict):
+
+class _Abholschleife:
+    """Ein Durchgang des Abholers je Takt, bis ``halt`` gesetzt ist; ein Kind zur Zeit.
+
+    **Nach dem Schlaf des Rechners** (A1457) folgt der nächste Durchgang gleich: Beim Warten steht die Uhr, die
+    ``Event.wait`` misst, im Schlaf still, und ein Takt von 1800 s begänne danach dort, wo er aufhörte. Darum gilt der
+    Takt als um, sobald ihn **eine** der zwei Uhren sagt. Dabei gibt ``visbox`` in der ``ablage`` ein Lebenszeichen.
+    """
+
+    def __init__(self, befehl: list[str], takt_s: float, env: dict, ablage: Path | None = None):
         # Eine riesige Zahl (1e30) liesse ``Event.wait`` mit OverflowError enden (Gegenprobe
         # A1177): sie heisst «praktisch nie wieder» und wird auf das Mögliche gekürzt.
         self.befehl, self.takt_s, self.env = befehl, min(takt_s, threading.TIMEOUT_MAX), env
+        self.ablage = ablage
         self.halt = threading.Event()
         self._sperre = threading.Lock()
         self._kind: subprocess.Popen | None = None
@@ -286,7 +298,26 @@ class _Abholschleife:
             if code != 0 and not self.halt.is_set():
                 print(f"Ein Durchgang des Abholers endete mit {code}; der nächste folgt in "
                       f"{self.takt_s:g} s.")
-            self.halt.wait(self.takt_s)
+            self._warte()
+
+    def _warte(self) -> None:
+        beginn, beginn_wanduhr = time.monotonic(), time.time()
+        um = 0.0
+        while not self.halt.wait(min(BLICK_S, self.takt_s - um)):
+            um = max(time.monotonic() - beginn, time.time() - beginn_wanduhr)
+            if um >= self.takt_s:
+                return
+            self._lebenszeichen(beginn_wanduhr)
+
+    def _lebenszeichen(self, zuletzt: float) -> None:
+        kennung = self.env.get("AIIMAGING_ABHOLER_KENNUNG")
+        if self.ablage is None or not kennung or self.halt.is_set():
+            return
+        try:
+            from aiimaging import abholer
+            abholer.lebenszeichen(self.ablage, kennung, self.takt_s, zuletzt)
+        except Exception:                     # noqa: BLE001 — eine Anzeige hält den Abholer nie an
+            pass
 
     def beende(self) -> None:
         self.halt.set()
@@ -837,6 +868,8 @@ def _fahre(a: argparse.Namespace, halter: _Beenden) -> int:
     env.setdefault("PYTHONUNBUFFERED", "1")
     # Der Abholer ist je Durchgang ein neuer Prozess und kennt seinen Takt nur, wenn man ihn ihm sagt (A1359).
     env["AIIMAGING_ABHOLER_TAKT_S"] = str(a.takt)
+    # Und welches visbox ihn startet: Zwei an derselben Ablage nähmen sonst einander den Takt weg (A1457).
+    env["AIIMAGING_ABHOLER_KENNUNG"] = secrets.token_hex(8)
     print(f"Visbox {aiimaging.__version__}: Fläche auf http://127.0.0.1:{a.anschluss}"
           + ("" if a.ohne_abholer else f", Abholer alle {a.takt:g} s")
           + f". Aufträge und Bilder unter {daten.name}/. Beenden mit Strg+C.")
@@ -853,7 +886,7 @@ def _fahre(a: argparse.Namespace, halter: _Beenden) -> int:
     try:
         halter.entsperren()
         if abholer_befehl:
-            schleife = _Abholschleife(abholer_befehl, a.takt, env)
+            schleife = _Abholschleife(abholer_befehl, a.takt, env, ablage)
             schleife.starte()
         code = fl.wait()
         # Die Fläche endete selbst. Ab hier wird jedes Signal nur vermerkt: Das Aufräumen läuft
@@ -872,7 +905,7 @@ def _fahre(a: argparse.Namespace, halter: _Beenden) -> int:
         # Aufträge freigibt, und beide Prozesse gehören zu diesem einen Befehl.
         if schleife is not None:
             schleife.beende()
-            _nimm_takt_zurueck(ablage, a.takt)          # erst jetzt: Kein Durchgang schreibt ihn mehr hin
+            _nimm_takt_zurueck(ablage, a.takt, env["AIIMAGING_ABHOLER_KENNUNG"])          # erst jetzt: Kein Durchgang schreibt ihn mehr hin
         _beende(fl)
     return code
 

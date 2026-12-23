@@ -60,6 +60,7 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -2889,7 +2890,7 @@ def durchgang(store, *, verarbeite, fremde_freigabe_gilt: bool = False,
         "waisen": verwaist,
         "ergebnisse": ergebnisse,
     }
-    bericht["puls"] = schreibe_puls(store, bericht, takt=herz.takt(),
+    bericht["puls"] = schreibe_puls(store, bericht, takt=herz.takt,
                                    anderer_lebt=herz.anderer_lebt, _uhr=_uhr)
     return bericht
 
@@ -2912,6 +2913,19 @@ TAKT_EINZELN_S = 600.0
 
 #: So sagt ``visbox`` dem Abholer, alle wie viele Sekunden es ihn startet (A1359). Wer von Hand startet, setzt nichts.
 UMGEBUNG_TAKT = "AIIMAGING_ABHOLER_TAKT_S"
+
+#: Und so, welches ``visbox`` ihn startet (A1457): eine Zufallszahl je Start, kein Rechnername. Im Puls steht unter
+#: ``visbox`` je Kennung ``{takt_s, epoch_s, lebt_epoch_s}``. Was der Leser braucht, steht weiter oben in
+#: ``takt_eingestellt_s`` und ``takt_eingestellt_epoch_s``: das ``visbox``, dessen Frist am längsten läuft. Welches
+#: das ist, sagt ``takt_eingestellt_von``.
+UMGEBUNG_KENNUNG = "AIIMAGING_ABHOLER_KENNUNG"
+
+#: So lange nach seinem letzten Zeichen gilt ein anderes ``visbox`` als lebend. Es gibt alle 15 s eines
+#: (``start.BLICK_S``); nach einem harten Ende bestimmte sein langer Takt sonst die Frist eines neuen.
+LEBT_FRIST_S = 90.0
+
+#: Länger wartet niemand auf den Puls eines andern: Ein angehaltener Prozess darf den Abholer nicht anhalten.
+SPERRFRIST_S = 2.0
 
 
 class _Herzschlag:
@@ -2970,8 +2984,39 @@ class _Herzschlag:
         return {**self._gemessen, **_eingestellter_takt(_lies_puls(self._store), (self._uhr or time.time)())}
 
     def _schlage(self):
-        _schreibe_pulsdatei(self._store, {"laeuft": True, **self._zahlen, **self.takt()},
-                            _uhr=self._uhr)
+        with _pulssperre(self._store):
+            _schreibe_pulsdatei(self._store, {"laeuft": True, **self._zahlen, **self.takt()},
+                                _uhr=self._uhr)
+
+
+@contextmanager
+def _pulssperre(store):
+    """Lesen und Schreiben des Pulses als ein Zug, über Prozesse hinweg (A1457). Wirft nie und wartet nie lange.
+
+    Ohne sie schriebe ein Start von Hand den Takt zurück, den ``visbox`` zwischen seinem Lesen und Schreiben aus dem
+    Puls nahm. Gesperrt wird die Ablage selbst, so entsteht keine neue Datei. Wo es ``flock`` nicht gibt (Windows,
+    manches Netzlaufwerk), geht es ohne Sperre weiter wie bisher.
+    """
+    griff = None
+    try:
+        import fcntl                                                                             # noqa: PLC0415
+        griff = os.open(store, os.O_RDONLY)
+        ende = time.monotonic() + SPERRFRIST_S
+        while True:
+            try:
+                fcntl.flock(griff, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= ende:
+                    break
+                time.sleep(0.01)
+    except (ImportError, OSError):
+        pass
+    try:
+        yield
+    finally:
+        if griff is not None:
+            os.close(griff)                 # löst auch die Sperre
 
 
 def _lies_puls(store) -> dict:
@@ -3002,6 +3047,7 @@ def _eingestellter_takt(vorher: dict, jetzt: float) -> dict:
     """``{takt_eingestellt_s[, takt_eingestellt_epoch_s]}``, oder leer, wenn keiner gilt (A1359).
 
     Nennt der Aufrufer seinen Takt (:data:`UMGEBUNG_TAKT`), gilt der, und jeder Schlag trägt seine eigene Zeit ein.
+    Nennt er auch seine Kennung (:data:`UMGEBUNG_KENNUNG`), bleiben andere ``visbox`` daneben stehen (A1457).
     Ein Start ohne Angabe, etwa von Hand zwischen zwei Durchgängen, übernimmt Takt **und** Zeit aus dem vorigen Puls:
     ``visbox`` wartet ja weiter. Er übernimmt sie nur, solange ``visbox`` danach nicht als ausgefallen gilt; sonst
     bestimmte ein längst beendetes ``visbox`` die Frist für immer. Mehr als eine Woche kürzt der Puls auf eine Woche.
@@ -3010,30 +3056,96 @@ def _eingestellter_takt(vorher: dict, jetzt: float) -> dict:
         eigener = float(os.environ.get(UMGEBUNG_TAKT, ""))
     except ValueError:
         eigener = 0.0
+    alle = _visboxen(vorher, jetzt)
     if 0 < eigener < math.inf:
-        return {"takt_eingestellt_s": min(eigener, _knotenweg.PULS_TAKT_MAX_S)}
-    takt = _knotenweg.puls_sekunden(vorher.get("takt_eingestellt_s"))
-    zuletzt = _knotenweg.puls_zeit({"zuletzt_epoch_s": vorher.get("takt_eingestellt_epoch_s")})
-    if takt and zuletzt is not None and abs(jetzt - zuletzt) <= 2 * takt + _knotenweg.PULS_FRIST_S:
-        return {"takt_eingestellt_s": takt, "takt_eingestellt_epoch_s": zuletzt}
-    return {}
+        ich = os.environ.get(UMGEBUNG_KENNUNG, "")
+        alle = _lebende(alle, jetzt) if ich else {}
+        # Ohne Zeit: ``_schreibe_pulsdatei`` setzt die des Schlags ein, auf die Millisekunde dieselbe.
+        alle[ich] = {"takt_s": min(eigener, _knotenweg.PULS_TAKT_MAX_S)}
+    return _takt_felder(alle, jetzt)
 
 
-def nimm_takt_zurueck(store, takt_s: float) -> None:
+def _visboxen(puls: dict, jetzt: float) -> dict:
+    """Je Kennung ``{takt_s, epoch_s, lebt_epoch_s}`` aus dem Puls; wer als ausgefallen gilt, ist nicht dabei (A1457).
+
+    ``""`` steht für ein ``visbox`` ohne Kennung aus einer älteren Fassung: Es hat nur die zwei Felder oben.
+    """
+    alle: dict = {}
+
+    def dazu(kennung, takt, epoch, lebt):
+        takt = _knotenweg.puls_sekunden(takt)
+        epoch, lebt = (_knotenweg.puls_zeit({"zuletzt_epoch_s": z}) for z in (epoch, lebt))
+        if takt and epoch is not None and abs(jetzt - epoch) <= 2 * takt + _knotenweg.PULS_FRIST_S:
+            alle[kennung] = {"takt_s": takt, "epoch_s": epoch, "lebt_epoch_s": epoch if lebt is None else lebt}
+
+    genannt = puls.get("visbox")
+    for kennung, e in genannt.items() if isinstance(genannt, dict) else ():
+        if isinstance(e, dict):
+            dazu(kennung, e.get("takt_s"), e.get("epoch_s"), e.get("lebt_epoch_s"))
+    # Für das eine, das oben steht, gelten die Felder oben: Sie liest auch der Leser.
+    von = puls.get("takt_eingestellt_von")
+    lebt = alle.pop(von, {}).get("lebt_epoch_s") if isinstance(von, str) else None
+    dazu(von if isinstance(von, str) else "", puls.get("takt_eingestellt_s"), puls.get("takt_eingestellt_epoch_s"), lebt)
+    return alle
+
+
+def _lebende(alle: dict, jetzt: float) -> dict:
+    return {k: e for k, e in alle.items() if abs(jetzt - e["lebt_epoch_s"]) <= LEBT_FRIST_S}
+
+
+def _takt_felder(alle: dict, jetzt: float) -> dict:
+    """Die Felder des Pulses zu diesen ``visbox``; leer, wenn es keines gibt."""
+    if not alle:
+        return {}
+    von, oben = max(alle.items(), key=lambda ke: ke[1].get("epoch_s", jetzt) + 2 * ke[1]["takt_s"])
+    felder = {"takt_eingestellt_s": oben["takt_s"]}
+    if "epoch_s" in oben:
+        felder["takt_eingestellt_epoch_s"] = oben["epoch_s"]
+    return felder if set(alle) == {""} else {**felder, "takt_eingestellt_von": von, "visbox": alle}
+
+
+def lebenszeichen(store, kennung: str, takt_s: float, zuletzt_epoch_s: float) -> None:
+    """``visbox`` wartet und sagt, dass es noch da ist (A1457). Wirft nie.
+
+    Das ist kein Schlag des Abholers: ``zuletzt`` und die Zählungen bleiben. Steht dieses ``visbox`` nicht im Puls,
+    etwa weil eine ältere Fassung ihn neu schrieb, trägt es sich mit der Zeit seines letzten Durchgangs wieder ein.
+    Ein hart beendetes ``visbox`` daneben fällt hier heraus: Starb es mitten im Durchgang, hiesse dieses sonst «steht».
+    """
+    with _pulssperre(store):
+        puls, jetzt = _lies_puls(store), time.time()
+        if _knotenweg.puls_zeit(puls) is None:
+            return
+        alle = _visboxen(puls, jetzt)
+        ich = alle.pop(kennung, None) or {"takt_s": min(takt_s, _knotenweg.PULS_TAKT_MAX_S),
+                                          "epoch_s": round(zuletzt_epoch_s, 3)}
+        alle = {**_lebende(alle, jetzt), kennung: {**ich, "lebt_epoch_s": round(jetzt, 3)}}
+        _ersetze_pulsdatei(store, {**puls, **_takt_felder(alle, jetzt)})
+
+
+def nimm_takt_zurueck(store, takt_s: float, kennung: str = "") -> None:
     """``visbox`` endet ordentlich und nimmt den Takt, den es gesagt hat, aus dem Puls (A1359). Wirft nie.
 
     Danach gilt ohne gemessenen Takt die kurze Frist ab dem letzten Schlag, dessen Zeit stehen bleibt: Das Ende ist
-    kein Lebenszeichen. Steht ein anderer Takt da, gehört er einem anderen ``visbox`` und bleibt.
+    kein Lebenszeichen. Wartet an derselben Ablage noch ein anderes ``visbox``, gilt ab hier dessen Takt (A1457).
     """
-    puls = _lies_puls(store)
-    if _knotenweg.puls_sekunden(puls.get("takt_eingestellt_s")) != min(takt_s, _knotenweg.PULS_TAKT_MAX_S):
-        return
-    del puls["takt_eingestellt_s"]
-    puls.pop("takt_eingestellt_epoch_s", None)
-    _schreibe_pulsdatei(store, {**puls, "takt_s": None, "abstand_s": None})
+    with _pulssperre(store):
+        puls, jetzt = _lies_puls(store), time.time()
+        if kennung:
+            genannt = puls.get("visbox")
+            if not isinstance(genannt, dict) or kennung not in genannt:
+                return
+            rest = _visboxen(puls, jetzt)
+            rest.pop(kennung, None)
+        elif _knotenweg.puls_sekunden(puls.get("takt_eingestellt_s")) == min(takt_s, _knotenweg.PULS_TAKT_MAX_S):
+            rest = {}
+        else:
+            return
+        for feld in ("takt_eingestellt_s", "takt_eingestellt_epoch_s", "takt_eingestellt_von", "visbox"):
+            puls.pop(feld, None)
+        _ersetze_pulsdatei(store, {**puls, "takt_s": None, "abstand_s": None, **_takt_felder(rest, jetzt)})
 
 
-def schreibe_puls(store, bericht: dict, *, takt: dict | None = None, anderer_lebt: bool = False,
+def schreibe_puls(store, bericht: dict, *, takt=None, anderer_lebt: bool = False,
                   _uhr=None) -> str:
     """Nach JEDEM Durchgang ein Lebenszeichen in den Ablageort — auch nach einem leeren.
 
@@ -3050,7 +3162,8 @@ def schreibe_puls(store, bericht: dict, *, takt: dict | None = None, anderer_leb
     Seit A1303 schlägt der Puls auch **während** eines Durchgangs (:class:`_Herzschlag`,
     ``laeuft: true``); dieser hier ist der letzte Schlag. ``rechnend`` zählt die Aufträge,
     die danach noch auf ``running`` stehen: An ihnen rechnet dieser Abholer nicht, und mit
-    ``anderer_lebt`` bleibt die Zahl null, weil ein zweiter es tut.
+    ``anderer_lebt`` bleibt die Zahl null, weil ein zweiter es tut. ``takt`` ist
+    :meth:`_Herzschlag.takt`, aufgerufen erst unter der Sperre (A1457), oder dessen Ergebnis.
 
     Returns:
         ``"geschrieben"`` oder ein Satz, warum nicht. Nie eine Ausnahme: Ein Puls, der den
@@ -3061,13 +3174,14 @@ def schreibe_puls(store, bericht: dict, *, takt: dict | None = None, anderer_leb
             bruecke.offene_auftraege(store, nur_status=(bruecke.STATUS_RUNNING,)))
     except (OSError, ValueError):
         rechnend = 0
-    return _schreibe_pulsdatei(store, {
-        "laeuft": False,
-        **{k: bericht[k] for k in PULS_ZAHLEN if k != "waisen"},
-        "waisen": len(bericht["waisen"] or ()),
-        "rechnend": rechnend,
-        **(takt or {"takt_s": None, "abstand_s": None}),
-    }, _uhr=_uhr)
+    with _pulssperre(store):
+        return _schreibe_pulsdatei(store, {
+            "laeuft": False,
+            **{k: bericht[k] for k in PULS_ZAHLEN if k != "waisen"},
+            "waisen": len(bericht["waisen"] or ()),
+            "rechnend": rechnend,
+            **((takt() if callable(takt) else takt) or {"takt_s": None, "abstand_s": None}),
+        }, _uhr=_uhr)
 
 
 def _schreibe_pulsdatei(store, inhalt: dict, *, _uhr=None) -> str:
@@ -3091,8 +3205,16 @@ def _schreibe_pulsdatei(store, inhalt: dict, *, _uhr=None) -> str:
     }
     if "takt_eingestellt_s" in puls:
         puls.setdefault("takt_eingestellt_epoch_s", puls["zuletzt_epoch_s"])
+    for e in puls.get("visbox", {}).values():       # nur dem eigenen Eintrag fehlt die Zeit
+        e.setdefault("epoch_s", puls["zuletzt_epoch_s"])
+        e.setdefault("lebt_epoch_s", puls["zuletzt_epoch_s"])
+    return _ersetze_pulsdatei(ordner, puls)
+
+
+def _ersetze_pulsdatei(ordner, puls: dict) -> str:
     # JE PROZESS EIN EIGENER ZWISCHENNAME: Zwei Abholer an derselben Ablage schrieben sonst in
     # dieselbe Zwischendatei, und der eine schöbe die halbe Datei des anderen an ihren Platz.
+    ordner = Path(ordner)
     zwischen = ordner / f"{DATEI_PULS}.{os.getpid()}.schreibt"
     try:
         zwischen.write_text(json.dumps(puls, ensure_ascii=False), encoding="utf-8")
