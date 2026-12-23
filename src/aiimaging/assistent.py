@@ -52,6 +52,8 @@ Der Server der Oberfläche reicht nur durch; er steht ausserhalb des Kerns.
 """
 from __future__ import annotations
 
+import hashlib
+import html
 import http.client
 import inspect
 import json
@@ -60,9 +62,11 @@ import os
 import re
 import socket
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from pathlib import Path
 
 from aiimaging import arbeitsgang, bruecke, kameras, kette, sprache
@@ -2161,7 +2165,7 @@ def _ohne_fremde_karten(saetze: list[str], getan, gespraech: str) -> list[str]:
     loeschen = _loeschen_in(getan)
     raus = []
     for satz in saetze:
-        genannt = [m.group(1) for m in _KARTE_GENANNT.finditer(satz)]
+        genannt = [m.group(1) for m in _KARTE_GENANNT.finditer(_blank(satz))]
         fremd = [k for k in genannt if k not in bekannt and not _kommt_vor(k, gespraech)]
         falsches_loeschen = (not loeschen and _LOESCHEN.search(satz) is not None
                              and _ALS_KARTE_GEMELDET.search(satz) is not None)
@@ -2169,6 +2173,50 @@ def _ohne_fremde_karten(saetze: list[str], getan, gespraech: str) -> list[str]:
             continue
         raus.append(satz)
     return raus
+
+
+class _Satz(str):
+    """Ein Satz der Antwort und in ``davor``, was ihn vom vorigen trennt (Leerzeichen, Absatz, Zeile)."""
+
+    davor = " "
+
+
+#: Hier endet ein Satz: nach dem Satzzeichen (auch hinter fettem Text), vor einem Absatz, vor einem
+#: Listenpunkt oder Titel. Ein einzelner Zeilenumbruch trennt nicht: Dort bricht das Modell nur um.
+_SATZGRENZE = re.compile(r"(?<=[.!?])[*_`]*(\s+)|(\s*\n\s*\n\s*|\s*\n(?=[ \t]*(?:[-*+•][ \t]|\d+[.)][ \t]|#{1,6} )))")
+_ABKUERZUNG = re.compile(r"\b(?:z|z\.\s?B|d|d\.\s?h|u|u\.\s?a|bzw|ca|Nr|vgl|evtl|ggf|inkl)\.$")
+_NUR_LISTENZEICHEN = re.compile(r"\s*(?:[-*+•]|\d+[.)]|#{1,6})")
+
+
+def _in_saetze(text: str) -> list[_Satz]:
+    """Die Sätze einer Antwort. :func:`_zusammen` setzt sie wieder zusammen, Absätze und Listen bleiben (A1551)."""
+    raus: list[_Satz] = []
+    ab, davor = 0, ""
+
+    def nimm(stueck: str) -> None:
+        satz = _Satz(stueck)
+        satz.davor = davor
+        raus.append(satz)
+
+    for m in _SATZGRENZE.finditer(text):
+        gruppe = 1 if m.group(1) is not None else 2
+        stueck = text[ab:m.start(gruppe)]
+        # «1.» am Anfang einer Zeile zählt auf und ist kein Satz, «z. B.» endet keinen.
+        if not stueck or _NUR_LISTENZEICHEN.fullmatch(stueck) or (
+                gruppe == 1 and _ABKUERZUNG.search(stueck)):
+            continue
+        nimm(stueck)
+        ab, davor = m.end(), m.group(gruppe)
+    if text[ab:]:
+        nimm(text[ab:])
+    return raus
+
+
+def _zusammen(saetze) -> str:
+    raus = ""
+    for satz in saetze:
+        raus += (getattr(satz, "davor", " ") or " ") + satz if raus else satz
+    return raus.strip()
 
 
 def _berichtige_antwort(antwort: str, nachricht: str, getan: list[dict], *,
@@ -2186,8 +2234,8 @@ def _berichtige_antwort(antwort: str, nachricht: str, getan: list[dict], *,
     """
     text = re.sub(r"^\s*(FEHLER|VERWEIGERT)\s*:\s*", "", antwort or "").strip()
     if text:
-        text = " ".join(_ohne_fremde_karten(re.split(r"(?<=[.!?])\s+", text), getan,
-                                            f"{nachricht or ''}\n{gespraech}")).strip()
+        text = _zusammen(_ohne_fremde_karten(_in_saetze(text), getan,
+                                             f"{nachricht or ''}\n{gespraech}"))
     wirkend = [s for s in getan if s["werkzeug"] not in _NUR_LESEN]
     # Je Schritt die Karten (auch mitten im Text, auch aus einem Paket) samt dem, was sie
     # vorschlagen — der Satz nennt es: «vorgeschlagen als Karte A-2 (Knoten «Modell» löschen)».
@@ -2198,7 +2246,7 @@ def _berichtige_antwort(antwort: str, nachricht: str, getan: list[dict], *,
         teile = [f"{k} ({w})" if w else k for liste in gefunden for k, w in liste]
         satz_karte = (f"Noch nicht ausgeführt: vorgeschlagen als Karte {', '.join(teile)} — erst "
                       f"«Anwenden» durch den Architekten führt es aus.")
-        saetze = re.split(r"(?<=[.!?])\s+", text) if text else []
+        saetze = _in_saetze(text)
         # EIN SATZ, DER ES ALS GETAN MELDET, BLEIBT EINE BEHAUPTUNG, AUCH WENN DIE KARTE DANEBEN
         # STEHT (auf-20261021-314, B3 F4: «Der Modell-Knoten wurde gelöscht — es liegt eine
         # Karte beim Architekten.»). Bis dahin schützte das Wort «Karte» irgendwo im Satz. Jetzt
@@ -2214,7 +2262,7 @@ def _berichtige_antwort(antwort: str, nachricht: str, getan: list[dict], *,
                         ersetzt = True
                     continue
                 neu.append(s)
-            text = " ".join(neu)
+            text = _zusammen(neu)
         elif behauptet or not text:
             # Auch wenn nach dem Verwerfen nichts blieb, sagt der Kern, was als Karte liegt.
             text = f"{text} {satz_karte}".strip()
@@ -2224,9 +2272,9 @@ def _berichtige_antwort(antwort: str, nachricht: str, getan: list[dict], *,
     if len(karten) >= 2:
         # Ein Satz des Modells, der eine Karte ohne Kennung meldet («liegt als Karte bereit»),
         # fällt weg — die Karten stehen mit Kennung im Text (325 B1: A-2 stand zweimal).
-        text = " ".join(s for s in re.split(r"(?<=[.!?])\s+", text)
-                        if not (_ALS_KARTE_OHNE_KENNUNG.search(s)
-                                and not re.search(r"\b[A-Z]-\d+\b", s))).strip()
+        text = _zusammen(s for s in _in_saetze(text)
+                         if not (_ALS_KARTE_OHNE_KENNUNG.search(s)
+                                 and not re.search(r"\b[A-Z]-\d+\b", s)))
         # Klammertext in einer Form: Werkzeugnamen als blosses Alltagswort, ohne «» (324 B2).
         def _was(w, werkzeug):
             w = _WERKZEUGNAME_IM_TEXT.sub(lambda m: ALLTAGSWORT.get(m.group(1), "Knotenansicht"), w)
@@ -2309,7 +2357,7 @@ def _ohne_erfundene_bestellung(text: str, getan, gespraech: str) -> str:
     nur_gelesen = not any(s["werkzeug"] not in _NUR_LESEN for s in getan or ())
     if render_karte and not nur_gelesen:
         return text
-    saetze = re.split(r"(?<=[.!?])\s+", text)
+    saetze = _in_saetze(text)
     bleibt, ersatz = [], None
     eigene = _karten_in(getan)
     for satz in saetze:
@@ -2327,7 +2375,7 @@ def _ohne_erfundene_bestellung(text: str, getan, gespraech: str) -> str:
         bleibt.append(satz)
     if ersatz is None:
         return text
-    return " ".join([*bleibt, ersatz]).strip()
+    return _zusammen([*bleibt, ersatz])
 
 
 #: Eine Verneinung höchstens drei Wörter VOR dem Wort, das sie verneint («ist noch nicht
@@ -2385,6 +2433,7 @@ _ALS_VORSCHLAG = re.compile(r"vorgeschlagen|vorschlag|noch nicht|nicht ausgefüh
 def _behauptet_getan(satz: str) -> bool:
     """Meldet der Satz eine Handlung als getan? Nicht, wenn die getan-Form selbst die Karte
     betrifft («habe eine Karte angelegt») oder der Satz sie als Vorschlag ausweist."""
+    satz = _blank(satz)
     if _ALS_VORSCHLAG.search(satz):
         return False
     # «wurde nicht gelöscht» meldet nichts als getan (322 B2, dieselbe Regel wie bei Bestellungen).
@@ -2398,10 +2447,21 @@ def _behauptet_getan(satz: str) -> bool:
 #: und zählt Stimmung, Backbone, Güte und Auflösung samt erlaubten Werten auf — qwen3:14b füllte
 #: sie aus, obwohl niemand sie nannte. Der Kern lässt Erfundenes ohnehin weg
 #: (:func:`_ohne_erfundenes`); der Zusatz spart die Mühe, es erst zu erfinden.
+#: **Die gesperrte Güte** (Owner-Entscheid «Immer vom Render», ``VORSCHAU_ABSAGE`` in
+#: ``kosmo-kernel/commands/vis.ts``) steht in der Werkzeugliste nicht, die Güte «vorschau» dagegen als
+#: erlaubter Wert. Lot erfuhr die Sperre darum erst aus der Abweisung (A1551). Fällt sie, fällt dieser Satz.
+GUETE_GESPERRT, GUETE_FREI = "vorschau", "voll"
+SATZ_GUETE_GESPERRT = (
+    "Die Güte «vorschau» ist gesperrt, bis sie am Heim-PC gemessen ist; jeder Aufruf damit wird "
+    "abgewiesen. Es geht nur guete «voll». Bittet jemand um eine Vorschau oder einen "
+    "Vorschau-Knoten, schlage dasselbe mit guete «voll» vor (volle Güte) und sage das in einem Satz.")
 ZUSATZ_BESCHREIBUNG = {
+    "vis_nodeSetzen": SATZ_GUETE_GESPERRT, "vis_nodeParametrieren": SATZ_GUETE_GESPERRT,
+    "vis_paket": SATZ_GUETE_GESPERRT,
     "vis_render": ("Für «Rechne» oder «Render» genügen graphId und nodeId des Render-Knotens aus "
                    "graph_lesen. Alle anderen Angaben lässt du weg, wenn sie niemand nannte — "
-                   "dann gilt, was am Knoten steht; der Kern lässt Erfundenes sonst selbst weg."),
+                   "dann gilt, was am Knoten steht; der Kern lässt Erfundenes sonst selbst weg. "
+                   + SATZ_GUETE_GESPERRT),
 }
 
 
@@ -2673,6 +2733,338 @@ def _pruefe_schritte(schritte, namen) -> list[dict]:
     return raus
 
 
+# ------------------------------------------------------- nach einer Abweisung (A1551)
+
+#: So viele Versuche hat ein Vorschlag, den die Knotenansicht abweist: den ersten und **genau einen
+#: weiteren** (O-20261222-04). Lesen zählt nicht als Versuch.
+VERSUCHE_HOECHSTENS = 2
+#: So beginnt ein Ergebnis der Knotenansicht, mit dem kein Vorschlag entstand (``ki-werkzeuge.ts``).
+_ABGEWIESEN = re.compile(r"\s*(?:FEHLER|VERWEIGERT)\b")
+_OHNE_WIRKUNG = re.compile(r"\s*(?:FEHLER|VERWEIGERT|OHNE ÄNDERUNG|ABGELEHNT)\b")
+#: Hängt an der Abweisung, bevor sie ans Modell geht.
+SATZ_ABGEWIESEN_HINWEIS = (
+    "(Hinweis des Kerns: Es liegt KEINE Karte vor, nichts ist geändert. Du hast genau einen "
+    "weiteren Versuch: Behebe den genannten Grund und rufe das Werkzeug noch einmal.)")
+_VORSCHAU_ERBETEN = re.compile(r"\bvorschau\w*", re.I)
+SATZ_VOLL_STATT_VORSCHAU = ("Vorgeschlagen ist volle Güte statt «Vorschau»: Die Vorschau ist "
+                            "gesperrt, bis sie am Heim-PC gemessen ist.")
+
+#: Wo die Runden der letzten Fragen begannen. Die Seite schickt alle Schritte einer Frage in EINER
+#: Liste zurück; ob zwei Abweisungen aus einer Runde stammen oder aus zweien, steht dort nicht. Fehlt
+#: der Zettel (Server neu gestartet), zählt jede Abweisung als eigener Versuch: nie einer zu viel.
+_MERKZETTEL: OrderedDict[str, dict] = OrderedDict()
+_MERKZETTEL_HOECHSTENS = 16
+
+
+def _merkzettel(nachricht: str, verlauf, *, neu: bool) -> dict:
+    schluessel = hashlib.sha256(json.dumps([nachricht, list(verlauf or ())], ensure_ascii=False,
+                                           default=str).encode("utf-8", "replace")).hexdigest()
+    if neu or schluessel not in _MERKZETTEL:
+        _MERKZETTEL[schluessel] = {"beginn": [], "angestossen": False}
+    _MERKZETTEL.move_to_end(schluessel)
+    while len(_MERKZETTEL) > _MERKZETTEL_HOECHSTENS:
+        _MERKZETTEL.popitem(last=False)
+    return _MERKZETTEL[schluessel]
+
+
+def _abgewiesen(sch: dict) -> bool:
+    """Wies die Knotenansicht diesen Vorschlag ab? Ein missglücktes Lesen ist keiner."""
+    return sch["werkzeug"] not in _NUR_LESEN and _ABGEWIESEN.match(sch["ergebnis"]) is not None
+
+
+def _wirkte(sch: dict) -> bool:
+    """Ergab der Schritt eine Karte oder eine Änderung?"""
+    return sch["werkzeug"] not in _NUR_LESEN and _OHNE_WIRKUNG.match(sch["ergebnis"]) is None
+
+
+def _versuche(getan: list[dict], beginn: list[int]) -> tuple[int, list[tuple]]:
+    """``(Runden mit Abweisung seit der letzten ohne, [(werkzeug, argumente, grund)] der letzten)``."""
+    runden: list[list[dict]] = []
+    for nr, sch in enumerate(getan):
+        if not runden or not beginn or nr in beginn or nr < beginn[0]:
+            runden.append([])
+        runden[-1].append(sch)
+    zahl, letzte = 0, []
+    for runde in runden:
+        schreibend = [s for s in runde if s["werkzeug"] not in _NUR_LESEN]
+        weg = [s for s in schreibend if _abgewiesen(s)]
+        if weg:
+            zahl, letzte = zahl + 1, [(s["werkzeug"], s["argumente"], s["ergebnis"]) for s in weg]
+        elif schreibend:
+            zahl, letzte = 0, []
+    return zahl, letzte
+
+
+def _satz_noch_einmal(absage: list[tuple]) -> str:
+    """Der Anstoss, wenn das Modell nach einer Abweisung nur redet: Grund und genau ein Versuch."""
+    gruende = " ".join(dict.fromkeys(_kuerze(grund.strip(), 1200) for _, _, grund in absage))
+    return (f"Es liegt keine Karte vor, dein Vorschlag wurde abgewiesen: {gruende} Rufe das Werkzeug "
+            f"jetzt noch einmal, mit behobenem Grund. Das ist der einzige weitere Versuch. Geht es "
+            f"nicht, sage in einem Satz, was nicht geht und warum; kündige nichts an.")
+
+
+# ---- der Grund in den Worten der App
+
+_GRUND_GEWORT = (
+    (r"Keine Vorschau\b",
+     "Die Güte «Vorschau» ist gesperrt, bis sie am Heim-PC gemessen ist; volle Güte geht."),
+    (r"Bildwerkzeug «([^»]{1,40})» ist gesperrt",
+     "Das Bildwerkzeug «{0}» ist gesperrt, bis es am Heim-PC gemessen ist; ohne Wahl rechnet Z-Image Turbo."),
+    (r"Render-Graph «[^»]*» existiert nicht", "Den gemeinten Graph gibt es in dieser Mappe nicht."),
+    (r"Node «[^»]*» existiert nicht", "Den gemeinten Knoten gibt es im Graph nicht."),
+    (r"Verbindung «[^»]*» existiert nicht", "Die gemeinte Verbindung gibt es im Graph nicht."),
+    (r"Unbekannter Node-Typ «([^»]{1,40})»", "Einen Knoten «{0}» gibt es nicht."),
+    (r"nicht mit sich selbst verbunden", "Ein Knoten lässt sich nicht mit sich selbst verbinden."),
+    (r"hat keinen Ausgang «([^»]{1,40})»", "Der Knoten hat keinen Ausgang «{0}»."),
+    (r"hat keinen Eingang «([^»]{1,40})»", "Der Knoten hat keinen Eingang «{0}»."),
+    (r"Port-Typen passen nicht", "Dieser Ausgang passt nicht an diesen Eingang."),
+    (r"\bZyklus\b", "Die Verbindung ergäbe einen Kreis, ein Graph läuft nur vorwärts."),
+    (r"ist kein Render-Node", "Der gemeinte Knoten ist kein Render-Knoten."),
+    (r"ist kein Varianten-Knoten", "Der gemeinte Knoten ist kein Varianten-Knoten."),
+    # Die Abweisungen des Kerns selbst
+    (r"Die Kennung «[^»]*» \(graphId\)", "Den gemeinten Graph fand ich nicht."),
+    (r"Die Kennung «[^»]*» \(edgeId\)", "Die gemeinte Verbindung fand ich im Graph nicht."),
+    (r"Die Kennung «[^»]*» \(", "Den gemeinten Knoten fand ich im Graph nicht."),
+    (r"ist die Kennung einer KARTE", "Der neue Knoten ist erst eine Karte; verbinden lässt er sich nach «Anwenden»."),
+    (re.escape(SATZ_GLEICH_VERBINDEN[:40]), "Ein neuer Knoten und seine Verbindung gehen nur zusammen, das gelang mir nicht."),
+    (r"Gebeten wurde nicht um einen neuen Graph", "Das hätte einen neuen Graph gebraucht, und darum hast du nicht gebeten."),
+)
+_GRUND_GEWORT = tuple((re.compile(m), satz) for m, satz in _GRUND_GEWORT)
+SATZ_GRUND_UNBEKANNT = "Die Knotenansicht nahm die Angaben so nicht an."
+#: Was kein Architekt liest: Feldnamen, Englisches aus der Schemaprüfung, Kennungen, Verweise.
+_TECHNISCH = re.compile(
+    r"\$neu|\w+\.\w+:|^\(?\w+\)?: |\b[a-z]+_[A-Za-z0-9_]+|\b[a-z]+[A-Z]\w*|[{}\[\]<>`\\/|]|"
+    r"(?i:\b(?:invalid|expected|received|required|undefined|null|error|unrecognized|too (?:small|big)|"
+    r"must|cannot|node|port|argumente|schritte?)\b)")
+
+
+def _grund_in_worten(ergebnis: str) -> str:
+    """Der Grund einer Abweisung in höchstens zwei Sätzen, in den Worten der App (Satz 2).
+
+    Die Abweisung ist für das Modell geschrieben: Schrittnummern, Werkzeugnamen, Auftragsnummern.
+    Bekannte Gründe haben ihren Satz in :data:`_GRUND_GEWORT`. Ein anderer geht wörtlich hinaus, wenn
+    er sich als Satz liest, sonst :data:`SATZ_GRUND_UNBEKANNT`.
+    """
+    text = re.sub(r"^\s*(?:FEHLER|VERWEIGERT|Abgewiesen)\s*:\s*", "", ergebnis or "")
+    text = re.sub(r"^im Probelauf:.*?ungültig\s+—\s*", "", text, flags=re.S)
+    text = re.split(r"\.?\s*Das Paket gilt als EIN Schritt| — nichts wurde vorgeschlagen", text)[0]
+    saetze: list[str] = []
+    for teil in text.split(" · "):
+        teil = re.sub(r"^\s*Schritt \d+ \([^)]*\):\s*", "", teil).strip()
+        satz = next((satz.format(*m.groups()) for muster, satz in _GRUND_GEWORT
+                     if (m := muster.search(teil))), None)
+        if satz is None:
+            erster = str((_in_saetze(teil) or [""])[0]).strip()
+            brauchbar = 10 <= len(erster) <= 240 and not _TECHNISCH.search(erster)
+            satz = (erster[:1].upper() + erster[1:].rstrip(".") + ".") if brauchbar else SATZ_GRUND_UNBEKANNT
+        if satz not in saetze:
+            saetze.append(satz)
+    if len(saetze) > 1 and SATZ_GRUND_UNBEKANNT in saetze:
+        saetze.remove(SATZ_GRUND_UNBEKANNT)               # die Folge eines genannten Grunds
+    return " ".join(saetze[:2])
+
+
+def _was_in_worten(werkzeug: str, argumente) -> list[str]:
+    """Was der abgewiesene Aufruf wollte: «Knoten setzen (Render)», bei einem Paket je Schritt."""
+    argumente = argumente if isinstance(argumente, dict) else {}
+    if werkzeug == "vis_paket":
+        schritte = argumente.get("schritte")
+        teile = [t for s in (schritte if isinstance(schritte, list) else []) if isinstance(s, dict)
+                 and s.get("befehl") != "vis_paket" for t in _was_in_worten(str(s.get("befehl")), s.get("argumente"))]
+        return list(dict.fromkeys(teile)) or ["mehrere Schritte zusammen"]
+    wort, typ = ALLTAGSWORT.get(werkzeug, "Knotenansicht"), argumente.get("typ")
+    if werkzeug == "vis_nodeSetzen" and isinstance(typ, str) and re.fullmatch(r"[A-Za-z]{2,24}", typ):
+        wort = f"{wort} ({typ[:1].upper()}{typ[1:]})"
+    return [wort]
+
+
+def _satz_ging_nicht(absage: list[tuple], *, gewirkt: bool) -> str:
+    """**Der Satz nach dem letzten Versuch:** was nicht ging, warum, und dass nichts vorliegt."""
+    was = list(dict.fromkeys(t for w, a, _ in absage for t in _was_in_worten(w, a)))
+    rest = f" und {len(was) - 4} weitere Schritte" if len(was) > 5 else ""
+    was = was[:4] if rest else was
+    gruende = list(dict.fromkeys(_grund_in_worten(g) for _, _, g in absage))[:2]
+    satz = f"Das ging nicht: {', '.join(was)}{rest}. Grund: {' '.join(gruende)}"
+    if gewirkt:
+        return satz
+    bild = any(_ist_render_schritt({"werkzeug": w, "argumente": a}) for w, a, _ in absage)
+    return f"{satz} {SATZ_KEIN_RENDER_AUFTRAG if bild else SATZ_NICHTS_GETAN}"
+
+
+# ---- ohne Karte keine Behauptung (Satz 3)
+
+_MARKDOWN = re.compile(r"[*_`~#|\\]+")
+_TAG = re.compile(r"</?[A-Za-z!][^<>]{0,300}>")
+
+
+def _blank(text: str) -> str:
+    """Der Satz, wie ein Leser ihn liest: ohne Auszeichnung, unsichtbare Zeichen und Umbrüche.
+
+    Die Prüfungen lesen diese Fassung. Sonst entginge ihnen «wurde **gelöscht**», «wurde <b>gelöscht</b>»
+    oder ein Wort mit einem weichen Trennzeichen darin.
+    """
+    text = unicodedata.normalize("NFKC", _TAG.sub("", html.unescape(text)))
+    text = "".join(z for z in text if unicodedata.category(z) != "Cf")
+    return re.sub(r"\s+", " ", _MARKDOWN.sub("", text)).strip()
+
+
+_UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+_PARTIZIP = (
+    r"(?:\w*(?:geloescht|entfernt|gerechnet|gerendert|geaendert|abgeaendert|angelegt|verbunden|"
+    r"angeschlossen|erstellt|gesetzt|gefuegt|geschoben|getrennt|gestellt|ergaenzt|angepasst|"
+    r"aktualisiert|platziert|positioniert|erzeugt|gebaut|gemacht|umgesetzt|ausgefuehrt|erledigt|"
+    r"durchgefuehrt|uebernommen|gespeichert|konfiguriert|eingerichtet|verknuepft|gekoppelt|umbenannt|"
+    r"kopiert|dupliziert|ersetzt|gewechselt|aktiviert|geklappt|gelungen|bestellt|gestartet|"
+    r"vorbereitet|gelegt|vorgeschlagen|unterbreitet|eingereicht|hinterlegt|bereitgestellt|korrigiert|"
+    r"behoben|abgeschlossen|zugewiesen|zugeordnet|bearbeitet|modifiziert|generiert|realisiert|"
+    r"implementiert|integriert|eingebaut|angehaengt|gezogen|gegeben|beauftragt|veranlasst|gesendet|"
+    r"geschickt|ausgeloest|erfolgt|vollzogen|vorgenommen|eingeklappt|ausgeklappt))")
+_BLOSS_FERTIG = r"(?:fertig|erledigt|vollbracht|done|gemacht|alles klar|ist drin|ist da|steht jetzt|hat jetzt|enthaelt jetzt|gibt es jetzt)"
+_ENGLISCH = r"\b(?:added|created|deleted|removed|connected|updated|changed|proposed|completed|submitted|done)\b"
+#: Behauptet einen neuen Zustand oder einen Erfolg, ohne eine Tat zu nennen: «Im Graph ist jetzt ein Render».
+_NEUER_ZUSTAND = (r"\b(?:jetzt|nun|nunmehr|now|neu\w*|new|erfolg\w*|funktioniert|bereit|drin|sitzt|voila|passt|"
+                  r"in place|du findest|ready)\b|[\u2705\u2714\u2713\u2611]")
+#: Weist auf eine Karte hin, die es nicht gibt, auch als Möglichkeit: «Klicke auf Anwenden».
+_ZUM_ANWENDEN = r"\b(?:anwend\w*|angewend\w*|freigabe|freigeb\w*|freigib\w*|bestaetig\w*|apply)\b"
+_KARTE_WORT = r"\b(?:vorschlags)?karten?\b|\bvorschl(?:ag|aege|aegen|ags)\b|\bcards?\b|\bproposals?\b"
+_DA = (r"\b(?:liegt|liegen|steht|stehen|wartet|warten|bereit|da|hier|unten|oben|anbei|vor|findest|siehst|"
+       r"zeigt|zeigen|erscheint|habe|hab|haben|hat|gibt|ist|sind|ready|waiting|here|have|is)\b")
+_VERNEINT_IM_TEIL = r"\b(?:nicht(?! nur)|nichts|nie|niemals|kein(?!e? (?:problem|sorge|thema))\w*|ohne(?! (?:fehler|problem\w*|weiteres))|weder|noch kein\w*|not|no|nothing|never)\b"
+#: Was einen Satzteil zu Möglichkeit, Bedingung oder Zukunft macht. «Erst» nur vor einer Bedingung.
+_MOEGLICH = (r"\b(?:kann|kannst|koennen|koennte\w*|soll|sollen|sollte\w*|wuerde\w*|moechte\w*|willst|wollen|"
+             r"darf|muss|musst|muessen|muesste\w*|wenn|falls|sobald|bevor|damit|um|erst wenn|laesst|lassen|"
+             r"waere\w*|can|could|should|would|if|when)\b")
+_TEILER = re.compile(r"[,;:.!?()\u2013\u2014]| - | (?:und|aber|sondern|doch|jedoch|dass|sodass|and|but|that) ")
+_ICH_TUE = re.compile(
+    r"\b(?:ich|i)\b(?: \w+){0,2}? (?:fuege|lege|setze|erstelle|verbinde|loesche|aendere|stelle|schiebe|"
+    r"ergaenze|korrigiere|versuche|entferne|trenne|baue|mache|starte|rendere|rechne|schlage|will|ll|am)\b|"
+    r"\b(?:fuege|lege|setze|erstelle|verbinde|loesche|aendere|stelle|schiebe|ergaenze|korrigiere|"
+    r"versuche|entferne|trenne|baue|mache|starte|rendere|rechne) ich\b|"
+    r"\bwird (?:jetzt|nun|gleich|sofort|soeben)\b")
+#: Bittet die Frage um etwas, das am Graph etwas änderte oder ein Bild bestellte? Weit gefasst: Trifft
+#: es zu, steht ohne Karte der Satz des Kerns da, und der ist in jedem Fall wahr.
+_BITTE_UM_TAT = re.compile(
+    r"\b(?:leg|setz|fueg|ergaenz|verbind|verknuepf|schliess|loesch|entfern|aender|veraender|stell|schieb|"
+    r"verschieb|rueck|mach|erstell|erzeug|bau|trenn|benenn|nenn .* um|tausch|ersetz|wechsl|nimm|gib|klapp|"
+    r"kopier|duplizier|dreh|pass|waehl|aktivier|deaktivier|schalt|rechn|render|bestell|start|schlag|"
+    r"probier|versuch|hinzu|einfueg|einbau|anleg|umstell|brauch|moechte|haette|will|add|create|delete|"
+    r"remove|connect|change|set|make)\w*", re.I)
+
+
+#: «Ist der Render-Auftrag schon gestellt?» will etwas wissen. «Wie wäre es mit …?», «Ist es möglich, …?»
+#: und jede Frage an «du» bitten dagegen um eine Tat.
+_WISSENSFRAGE = re.compile(
+    r"\W*(?:ist|sind|war|hat|haben|wurde|wurden|liegt|steht|wie|was|warum|wieso|weshalb|welche\w*|wo\w*|wann|wer|wem|gibt es)\b"
+    r"(?!.*\b(?:waer\w*|moeglich|du|dir|bitte|wir)\b)[^.!?]*\?\W*")
+#: Eine blosse Zustimmung nennt nicht, worum es geht: «Ja, mach das.»
+_ZUSTIMMUNG = re.compile(r"\W*(?:(?:ja|ok|okay|gut|genau|gern|gerne|bitte)\W+)*(?:mach|tu) (?:das|es)(?: bitte| so)?\W*")
+
+
+def _glatt(text: str) -> str:
+    glatt = _blank(text or "").lower().translate(_UMLAUTE)
+    return re.sub(r"\b(?:\w ){3,}\w\b", lambda m: m.group(0).replace(" ", ""), glatt)   # «g e s e t z t»
+
+
+def _bittet_um_tat(nachricht: str) -> bool:
+    glatt = _glatt(nachricht)
+    return _BITTE_UM_TAT.search(glatt) is not None and _WISSENSFRAGE.fullmatch(glatt) is None
+
+
+def _behauptet_ohne_karte(satz: str, *, streng: bool, unterwegs: bool = False) -> bool:
+    """Meldet der Satz etwas als getan oder vorgelegt? Gefragt nur, wenn nichts davon wahr ist.
+
+    Geprüft wird je Satzteil, damit eine Verneinung vorn («Kein Problem, der Knoten ist angelegt») den
+    Rest nicht deckt. ``streng`` gilt nach einer Bitte um eine Tat: Dann zählen auch das blosse
+    «Erledigt», ein Partizip ohne Hilfsverb und «Ich lege … an». Ohne Bitte beschreibt «mit dem
+    Render-Knoten verbunden» den Graph, und nur die eigene Tat zählt. ``unterwegs``: Der Schritt geht eben
+    hinaus, «Ich lege den Knoten an» stimmt dann.
+    """
+    glatt = _glatt(satz)
+    if re.fullmatch(r"\W*(?:(?:ist|alles|schon|bereits|so) )*(?:erledigt|gemacht|umgesetzt|done)\W*", glatt):
+        return True
+    bedingt = re.search(_MOEGLICH, glatt) is not None or glatt.endswith("?")
+    for teil in _TEILER.split(glatt):
+        teil = teil.strip()
+        if not teil or re.search(_VERNEINT_IM_TEIL, teil):
+            continue
+        moeglich = re.search(_MOEGLICH, teil) is not None
+        karte = re.search(_KARTE_WORT, teil) is not None
+        getan = re.search(rf"\b{_PARTIZIP}\b", teil) is not None
+        if streng and not glatt.endswith("?") and re.search(_ZUM_ANWENDEN, teil):
+            return True
+        if moeglich:
+            continue
+        if karte and (getan or re.search(_DA, teil)):
+            return True
+        if getan and (streng or re.search(r"\b(?:habe|hab|haben|wurde|wurden)\b", teil)):
+            return True
+        if re.search(_ENGLISCH, teil) and (streng or re.search(r"\b(?:i|have|ve|has|been|was|were)\b", teil)):
+            return True
+        if streng and (re.search(rf"\b{_BLOSS_FERTIG}\b", teil)
+                       or (not bedingt and re.search(_NEUER_ZUSTAND, teil))
+                       or (not bedingt and (karte or (not unterwegs and _ICH_TUE.search(teil))))):
+            return True
+    return False
+
+
+def _nennt_nur_fruehere_karten(satz: str, gespraech: str) -> bool:
+    """Nennt der Satz Karten, und zwar nur solche aus dem Gespräch? Ob sie noch offen sind, weiss die Seite."""
+    genannt = [m.group(1) for m in _KARTE_GENANNT.finditer(_blank(satz))]
+    return bool(genannt) and all(_kommt_vor(k, gespraech) for k in genannt)
+
+
+def _ohne_behauptung(text: str, *, streng: bool = False, unterwegs: bool = False, gespraech: str = "") -> str:
+    """Die Antwort ohne die Sätze, die ohne Karte etwas als getan oder vorgelegt melden."""
+    eigene = (SATZ_NICHTS_GETAN, SATZ_KEIN_RENDER_AUFTRAG, SATZ_NUR_ARCHITEKT)
+    return _zusammen(s for s in _in_saetze(text or "") if s in eigene
+                     or _nennt_nur_fruehere_karten(s, gespraech)
+                     or not (re.match(r"\W*VORSCHLAG\s*:", _blank(s))
+                             or _behauptet_ohne_karte(s, streng=streng, unterwegs=unterwegs)))
+
+
+def _schlussantwort(text: str, nachricht: str, getan: list[dict], absage: list[tuple], *,
+                    gespraech: str = "") -> str:
+    """Die letzte Antwort einer Frage (A1551): **eine Karte oder ein verständlicher Grund.**
+
+    :func:`_berichtige_antwort` hielt die Antwort nur dann ans Geschehene, wenn eine Karte da war oder
+    nichts als Lesen geschah. Nach einer Abweisung galt keines von beidem, und jede Behauptung ging
+    hinaus. Jetzt zählt ein abgewiesener Schritt nicht als Handlung, und ohne Karte gilt:
+
+    * War die Bitte eine Tat und wurde sie abgewiesen, spricht der Kern statt des Modells
+      (:func:`_satz_ging_nicht`). Eine Liste verbotener Wörter fände nie alle Wendungen.
+    * Sonst fällt jeder Satz weg, der etwas als getan oder vorgelegt meldet, und nach einer Bitte um eine
+      Tat steht da, dass nichts vorliegt, ausser das Modell fragt zurück. Nach einer blossen Zustimmung
+      («Ja, mach das.») steht es nur da, wenn ein Satz wegfiel.
+    """
+    wirksam = [s for s in getan if s["werkzeug"] in _NUR_LESEN or _wirkte(s)]
+    if any(_wirkte(s) for s in getan):
+        if absage and not any(s["ergebnis"].lstrip().startswith("ANGEWENDET") for s in wirksam):
+            text = _ohne_behauptung(text, streng=True, gespraech=gespraech)  # «Beides ist erledigt.»
+        raus = _berichtige_antwort(text, nachricht, wirksam, gespraech=gespraech)
+        if _VORSCHAU_ERBETEN.search(nachricht) and any(
+                _KARTE_IRGENDWO.search(s["ergebnis"]) and _mit_freier_guete(s["argumente"]) for s in wirksam):
+            raus = f"{raus} {SATZ_VOLL_STATT_VORSCHAU}"
+        return f"{raus} {_satz_ging_nicht(absage, gewirkt=True)}" if absage else raus
+    tat = _bittet_um_tat(nachricht)
+    if absage and tat:
+        return _mit_freigabesatz(_satz_ging_nicht(absage, gewirkt=False), nachricht)
+    raus = _berichtige_antwort(text, nachricht, wirksam, gespraech=gespraech)
+    rest = _ohne_behauptung(raus, streng=tat, gespraech=gespraech)
+    if absage:
+        return f"{rest} {_satz_ging_nicht(absage, gewirkt=False)}".strip()
+    steht_da = any(s in rest for s in (SATZ_NICHTS_GETAN, SATZ_KEIN_RENDER_AUFTRAG))
+    if not steht_da and (rest != raus or (tat and "?" not in rest and not _ZUSTIMMUNG.fullmatch(_glatt(nachricht)))):
+        rest = f"{rest} {SATZ_NICHTS_GETAN}".strip()
+    return rest
+
+
+def _mit_freier_guete(wert) -> bool:
+    """Setzt der Aufruf (auch ein Schritt im Paket) die freie Güte?"""
+    if isinstance(wert, dict):
+        return wert.get("guete") == GUETE_FREI or any(_mit_freier_guete(w) for w in wert.values())
+    return isinstance(wert, list) and any(_mit_freier_guete(w) for w in wert)
+
+
 def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprachmodell=None,
                          bild_rechnet: bool = False, bildmodell_geladen: bool = False) -> dict:
     """Eine Runde des Assistenten mit der Werkzeugliste der Knotenansicht. **Rechnet nie.**
@@ -2685,6 +3077,9 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
     Ein Aufruf, den die Liste nicht kennt oder der kein Objekt als Angaben hat, geht **nicht** an
     die Mac-App: Das Modell bekommt hier «Abgewiesen: …» und darf in derselben Anfrage
     korrigieren (höchstens :data:`RUNDEN_HOECHSTENS` Runden).
+
+    Weist die Knotenansicht oder der Kern einen Vorschlag ab, hat das Modell genau einen weiteren
+    Versuch (:data:`VERSUCHE_HOECHSTENS`); danach sagt der Kern, was nicht ging und warum (A1551).
     """
     if not isinstance(nachricht, str) or not nachricht.strip():
         raise AssistentError("Es fehlt die Nachricht — was soll der Assistent tun?")
@@ -2718,6 +3113,8 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
         inhalt_tool = sch["ergebnis"]
         if _KARTE_IRGENDWO.search(inhalt_tool):
             inhalt_tool = f"{inhalt_tool} {SATZ_KARTE_NICHT_GETAN}"
+        elif _abgewiesen(sch):
+            inhalt_tool = f"{inhalt_tool} {SATZ_ABGEWIESEN_HINWEIS}"
         nachrichten.append({"role": "tool", "tool_name": sch["werkzeug"],
                             "content": inhalt_tool})
     frei = SCHRITTE_HOECHSTENS - len(getan)
@@ -2727,6 +3124,12 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
     # WAS DAS MODELL WISSEN KANN — gegen das werden Kennungen und Angaben geprüft (B4, B6).
     bekannt = "\n".join([nachricht] + [str(m.get("content", "")) for m in frueher]
                          + [sch["ergebnis"] for sch in getan])
+    # STATT DER GESPERRTEN VORSCHAU (A1551): «voll» ist dann nicht erfunden, sondern was die
+    # Beschreibung verlangt, und nach der Abweisung setzt der Kern «vorschau» nicht selbst wieder ein.
+    vorschau_erbeten = _VORSCHAU_ERBETEN.search(nachricht) is not None
+    angaben = f"{bekannt}\n{GUETE_FREI}" if vorschau_erbeten else bekannt
+    gesperrt_gehoert = any(_abgewiesen(sch) and "Keine Vorschau" in sch["ergebnis"] for sch in getan)
+    nennt = _VORSCHAU_ERBETEN.sub(" ", nachricht) if gesperrt_gehoert else nachricht
     karten = _karten_in(getan)
     gespraech = "\n".join(str(m.get("content", "")) for m in frueher)
     neuer_graph = _neuer_graph_erlaubt(nachricht, getan)
@@ -2736,6 +3139,18 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
                      and _FRAGE_NACH_BILD.search(nachricht) is not None
                      and not any(sch["werkzeug"] in ("vis_render", "vis_paket") for sch in getan))
 
+    merkzettel = _merkzettel(nachricht, verlauf, neu=not getan)
+    versuche, offene_absage = _versuche(getan, merkzettel["beginn"])
+
+    def schluss(text: str) -> dict:
+        """Jeder Ausgang ohne offene Schritte: an das halten, was wirklich geschah."""
+        return {"antwort": _mit_lesestand(
+            _schlussantwort(text, nachricht, getan, offene_absage or innen, gespraech=gespraech), getan_da,
+            letzter_stand)}
+
+    if versuche >= VERSUCHE_HOECHSTENS:
+        return schluss("")                                # auch der zweite Versuch ging nicht
+
     ende = time.monotonic() + FRIST_FRAGE_GESAMT_S
     antwort = ""
     abgewiesen: list[tuple[str, str]] = []
@@ -2743,6 +3158,7 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
     ergaenzt: list[str] = []
     ohne_doppelt: list[str] = []
     abgelaufen = False
+    innen: list[tuple] = []
     for _ in range(RUNDEN_HOECHSTENS):
         rest = ende - time.monotonic()
         if rest <= 0:
@@ -2765,10 +3181,16 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
                 nachrichten.append({"role": "assistant", "content": inhalt})
                 nachrichten.append({"role": "user", "content": SATZ_BILD_ANSTOSS})
                 continue
-            return {"antwort": _mit_lesestand(
-                _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech), getan_da,
-                letzter_stand)}
-        offen, abgewiesen = [], []
+            if offene_absage and angebot and not merkzettel["angestossen"] and time.monotonic() < ende:
+                # SCHÖNE WORTE STATT EINES VERSUCHS (A1551): Lot schrieb «Ich korrigiere den Fehler und
+                # versuche es erneut» und tat es nicht. Es bekommt den Grund noch einmal, einmal je Frage.
+                merkzettel["angestossen"] = True
+                antwort = ""
+                nachrichten.append({"role": "assistant", "content": inhalt})
+                nachrichten.append({"role": "user", "content": _satz_noch_einmal(offene_absage)})
+                continue
+            return schluss(antwort)
+        offen, abgewiesen, innen, zuletzt = [], [], [], {}
         for aufruf in aufrufe:
             funktion = aufruf.get("function") if isinstance(aufruf, dict) else None
             name = funktion.get("name") if isinstance(funktion, dict) else None
@@ -2780,6 +3202,7 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
                     argumente = None
             if argumente is None:
                 argumente = {}
+            zuletzt[name or "?"] = argumente
             # DIE ZWISCHENSAETZE GELTEN NUR FUER EINEN AUFRUF, DER HINAUSGEHT (auf-20261021-322,
             # B3): In F3 liess der Kern an einem vis_render mit geratener Kennung drei Angaben
             # weg, wies den Aufruf dann ab — und «Weggelassen …» ging trotzdem hinaus, über eine
@@ -2787,13 +3210,13 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
             weg, dazu, doppelt = [], [], []
             # ERFUNDENE FREIE ANGABEN FALLEN WEG, statt den Aufruf abzuweisen (320 B1/B2).
             if name in ERFUNDEN_FELDER and isinstance(argumente, dict):
-                argumente, weg = _ohne_erfundenes(name, argumente, bekannt, schemas.get(name))
+                argumente, weg = _ohne_erfundenes(name, argumente, angaben, schemas.get(name))
                 # WAS DER NUTZER AUSDRUECKLICH NANNTE, KOMMT DAZU (321 B1).
-                argumente, dazu = _ergaenze_aus_der_frage(name, argumente, nachricht,
+                argumente, dazu = _ergaenze_aus_der_frage(name, argumente, nennt,
                                                           schemas.get(name))
             elif name == "vis_paket" and isinstance(argumente, dict):
-                argumente, weg = _paket_ohne_erfundenes(argumente, bekannt, schemas)
-                argumente, dazu = _paket_ergaenzt(argumente, nachricht, schemas)
+                argumente, weg = _paket_ohne_erfundenes(argumente, angaben, schemas)
+                argumente, dazu = _paket_ergaenzt(argumente, nennt, schemas)
                 # KEIN STIMMUNGS-KNOTEN NEBEN DEMSELBEN PRESET (321 B1).
                 argumente, doppelt = _ohne_doppelte_stimmung(argumente, nachricht)
             elif name == "graph_lesen" and isinstance(argumente, dict):
@@ -2806,9 +3229,9 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
             elif name == "vis_graphErstellen" and not neuer_graph:
                 abgewiesen.append((name, SATZ_KEIN_NEUER_GRAPH))
             elif name == "vis_paket" and (grund := _pruefe_paket(
-                    argumente, bekannt, karten, neuer_graph)) is not None:
+                    argumente, angaben, karten, neuer_graph)) is not None:
                 abgewiesen.append((name, grund))
-            elif (grund := _pruefe_angaben(name, argumente, bekannt, karten)) is not None:
+            elif (grund := _pruefe_angaben(name, argumente, angaben, karten)) is not None:
                 abgewiesen.append((name, grund))
             else:
                 offen.append({"werkzeug": name, "argumente": argumente,
@@ -2841,7 +3264,10 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
             ohne_doppelt.extend(doppelt_einzeln)
             nicht = [n for n, _ in abgewiesen
                      if not (doppelt_einzeln and n in ("vis_nodeSetzen", "vis_verbinden"))]
-            satz = antwort
+            merkzettel["beginn"].append(len(getan))
+            # Vor den Schritten ist nichts getan, und der Satz bleibt als Hinweis stehen.
+            satz = _ohne_behauptung(antwort, streng=_bittet_um_tat(nachricht), unterwegs=True,
+                                    gespraech=gespraech)
             if nicht:
                 satz = f"{satz} {_satz_nicht_vorgeschlagen(nicht)}"
             if weggelassen:
@@ -2857,17 +3283,19 @@ def frage_mit_werkzeugen(nachricht, verlauf=(), *, werkzeuge, schritte=(), sprac
             {"function": a.get("function")} for a in aufrufe if isinstance(a, dict)]})
         for name, grund in abgewiesen:
             nachrichten.append({"role": "tool", "tool_name": name, "content": f"Abgewiesen: {grund}"})
-    if antwort:
-        return {"antwort": _mit_lesestand(
-            _berichtige_antwort(antwort, nachricht, getan, gespraech=gespraech), getan_da,
-            letzter_stand)}
+        innen = [(n, zuletzt.get(n), g) for n, g in abgewiesen if n in namen and n not in _NUR_LESEN]
+        if offene_absage and innen:
+            return schluss("")                            # auch der weitere Versuch ging nicht
+    if antwort or offene_absage:
+        return schluss(antwort)
     if abgelaufen or not abgewiesen:
         raise AssistentError(SATZ_FRIST_ABGELAUFEN)
     # Auch dieser Ausgang trägt den Freigabesatz (auf-20261021-320, B3).
     # Auch hier nicht der Abweisungstext an das Modell (322 B1), sondern was nicht vorliegt.
     return {"antwort": _mit_lesestand(_mit_freigabesatz(
         "Dazu fand ich kein passendes Werkzeug — nicht vorgeschlagen: "  # klein nach «—» (323 B3)
-        + _satz_nicht_vorgeschlagen([abgewiesen[-1][0]]).removeprefix("Nicht vorgeschlagen: "),
+        + _satz_nicht_vorgeschlagen([abgewiesen[-1][0]]).removeprefix("Nicht vorgeschlagen: ")
+        + (f" Grund: {_grund_in_worten(innen[-1][2])}" if innen else ""),
         nachricht), getan_da, letzter_stand)}
 
 

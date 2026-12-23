@@ -82,6 +82,17 @@ export const satzKarteLiegt = (kennungen: readonly string[]): string =>
     : ` Aus dieser Frage liegen schon Vorschläge als Karten vor (${kennungen.join(', ')}). Entscheide zuerst darüber, sonst kommen sie beim erneuten Senden doppelt.`;
 export const SATZ_SCHON_GEAENDERT = ' Aus dieser Frage ist schon etwas geändert; beim erneuten Senden geschieht es noch einmal.';
 
+/** Die Antwort nennt eine Karte, die nicht (mehr) offen ist: Das weiss nur die Seite, nicht der Heim-PC (A1551). */
+export const satzKarteNichtOffen = (kennungen: readonly string[]): string =>
+  kennungen.length === 1
+    ? `Die Karte ${kennungen[0]} ist nicht mehr offen.`
+    : `Die Karten ${kennungen.join(', ')} sind nicht mehr offen.`;
+const kartenIn = (text: string): string[] =>
+  /karte|vorschl/i.test(text) ? [...new Set([...text.replace(/[*_`]/g, '').matchAll(/\bA-\d+\b/g)].map((m) => m[0]))] : [];
+
+/** Ein Zwischensatz steht im Hinweis als blosser Text: ohne die Zeichen für fett und Code. */
+const ohneAuszeichnung = (text: string): string => text.replace(/\*\*|`/g, '');
+
 /** Wie Python die Länge zählt (`len(str)`): in Unicode-Zeichen, nicht in JavaScripts halben Zeichen. */
 export function laenge(text: string): number {
   return [...text].length;
@@ -284,10 +295,16 @@ export function haengeBrowserAssistentAn(fenster: Window, wege: BrowserAssistent
         const offen = liesSchritte(sicht['schritte_offen']);
         if (offen.length === 0) {
           verlauf = [...verlauf, { von: 'mensch', text: nachricht }, { von: 'assistent', text: text ?? SATZ_OHNE_TEXT }];
-          zeige({ beitraege: verlauf, wartet: false });
+          // DER ZWISCHENSATZ GEHT, WENN NICHTS AUS IHM WURDE (A1551): «Aus deiner Frage übernommen …» neben
+          // einer Antwort ohne Karte läse sich wie getan.
+          const offene = (ki()?.offene() ?? []).map((k) => k.kennung);
+          const wurdeEtwas = kennungen.some((k) => offene.includes(k)) || schritte.some((s) => s.ergebnis.startsWith('ANGEWENDET'));
+          const weg = kartenIn(text ?? '').filter((k) => !offene.includes(k));
+          const hinweis = [wurdeEtwas ? g.hinweis : null, weg.length > 0 ? satzKarteNichtOffen(weg) : null].filter(Boolean).join(' ');
+          zeige({ beitraege: verlauf, wartet: false, hinweis: hinweis || null });
           return insBild();
         }
-        zeige({ hinweis: text });
+        zeige({ hinweis: text && ohneAuszeichnung(text) });
         for (const s of offen) {
           pruefeWechsel();
           schrittzahl += 1;

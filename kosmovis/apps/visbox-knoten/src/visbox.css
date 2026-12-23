@@ -202,6 +202,33 @@ body,
   outline-offset: var(--k-fokusring-versatz);
 }
 
+/* Die Antwort von Lot als Absätze und Listen (A1551, `LotText` in `kopf.tsx`). Die Blase bricht mit
+   `pre-wrap` um; Abstände kommen darum nur von hier. */
+.app-wurzel .lot-text > :is(p, ul, ol, pre) {
+  margin: 0 0 0.6em;
+}
+.app-wurzel .lot-text > :last-child {
+  margin-bottom: 0;
+}
+.app-wurzel .lot-text :is(ul, ol) {
+  padding-left: 1.4em;
+}
+.app-wurzel .lot-text ul {
+  list-style: disc;
+}
+.app-wurzel .lot-text ol {
+  list-style: decimal;
+}
+.app-wurzel .lot-text li > :is(ul, ol) {
+  margin: 0.15em 0;
+}
+.app-wurzel .lot-text {
+  overflow-wrap: anywhere;
+}
+.app-wurzel .lot-text pre {
+  white-space: pre-wrap;
+}
+
 /* A1627: Das Kennwort gilt nicht mehr. Unten in der Mitte, über allem; die Ansicht darunter bleibt, wie sie ist. */
 .visbox-abgemeldet {
   position: fixed;
