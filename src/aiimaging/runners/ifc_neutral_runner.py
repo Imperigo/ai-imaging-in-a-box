@@ -529,10 +529,12 @@ class _Entferner:
             pass
         # Die Platzierung VOR der API lösen: Deren Aufräumen nimmt eine Richtung mit, die sich das
         # Teil mit der Wand darunter teilt, und die Wand steht in der Kopie dann verdreht (A1509).
-        ort = getattr(produkt, "ObjectPlacement", None)
-        if ort is not None:
-            produkt.ObjectPlacement = None
-            self._unbenutztes(ort)
+        # Das gilt auch für seine Öffnungen und Anschlüsse, die die API mit ihm entfernt.
+        for teil in (*self._geht_mit(produkt), produkt):
+            ort = getattr(teil, "ObjectPlacement", None)
+            if ort is not None:
+                teil.ObjectPlacement = None
+                self._unbenutztes(ort)
         try:
             import ifcopenshell.api.root  # noqa: PLC0415
             ifcopenshell.api.root.remove_product(self.modell, product=produkt)
@@ -547,12 +549,26 @@ class _Entferner:
 
     def _unbenutztes(self, e) -> None:
         """Eine Zeile und was nur sie brauchte entfernen; was noch jemand nennt, bleibt."""
-        if self.modell.get_total_inverses(e):
-            return
-        teile = [t for t in e if hasattr(t, "is_a") and t.id()]
-        self.modell.remove(e)
-        for t in {t.id(): t for t in teile}.values():
-            self._unbenutztes(t)
+        offen = [e.id()]
+        while offen:
+            # Über die Nummer: Nennen zwei Zeilen dieselbe, ist sie beim zweiten Mal schon weg, und
+            # der Griff auf ein entferntes Objekt lässt ifcopenshell abstürzen.
+            try:
+                e = self.modell.by_id(offen.pop())
+            except RuntimeError:
+                continue
+            if self.modell.get_total_inverses(e):
+                continue
+            offen += {t.id() for t in e if hasattr(t, "is_a") and t.id()}
+            self.modell.remove(e)
+
+    @staticmethod
+    def _geht_mit(produkt) -> list:
+        """Die Öffnungen und Anschlüsse, die ``remove_product`` mit dem Teil entfernt."""
+        return ([v.RelatedOpeningElement for v in getattr(produkt, "HasOpenings", None) or ()]
+                + [t for v in getattr(produkt, "IsNestedBy", None) or () for t in v.RelatedObjects
+                   if t.is_a("IfcDistributionPort")]
+                + [v.RelatingPort for v in getattr(produkt, "HasPorts", None) or ()])
 
     def _leer(self, e) -> bool:
         """Ist eine Entität durch das Entfernen sinnlos geworden?"""
@@ -797,13 +813,13 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
     # ── 1 · Beschriftung: Anmerkungen und Bauteile, die sich Schild/Logo/Text nennen.
     beschriftung: list[str] = []
     zaehler_b: dict[str, int] = {}
-    for e in _klassen(modell, "IfcElement") + _klassen(modell, "IfcProxy"):
-        if e.is_a("IfcFeatureElement"):
-            continue
-        if ist_beschriftung(getattr(e, "Name", None), getattr(e, "ObjectType", None)):
-            zaehler_b[e.is_a()] = zaehler_b.get(e.is_a(), 0) + 1
-            beschriftung.append(f"{e.is_a()} {zaehler_b[e.is_a()]}")
-            weg.produkt(e)
+    # Erst suchen, dann entfernen: Mit einem Schild geht auch seine Öffnung, die in der Liste noch käme.
+    for e in [e for e in _klassen(modell, "IfcElement") + _klassen(modell, "IfcProxy")
+              if not e.is_a("IfcFeatureElement")
+              and ist_beschriftung(getattr(e, "Name", None), getattr(e, "ObjectType", None))]:
+        zaehler_b[e.is_a()] = zaehler_b.get(e.is_a(), 0) + 1
+        beschriftung.append(f"{e.is_a()} {zaehler_b[e.is_a()]}")
+        weg.produkt(e)
     for klasse in ("IfcAnnotation", "IfcSign"):
         for e in _klassen(modell, klasse):
             weg.produkt(e)
