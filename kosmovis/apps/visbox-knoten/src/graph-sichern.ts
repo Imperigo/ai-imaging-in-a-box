@@ -71,6 +71,11 @@ export function graphMappe(): string | null {
  */
 let standDesGraphen: string | null = null;
 
+/** A1578: Die Ansicht hat den Graph einer Mappe gelesen (einen `platz` gibt es nur für eine Mappe). */
+export function graphHatMappe(): boolean {
+  return platzDesGraphen !== null && mappeDesGraphen !== null;
+}
+
 export function graphStand(): string | null {
   return standDesGraphen;
 }
