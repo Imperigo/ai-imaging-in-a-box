@@ -48,8 +48,10 @@ import math
 import mmap
 import os
 import re
+import shutil
 import struct
 import zlib
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 from xml.parsers import expat
@@ -580,18 +582,29 @@ def _formen(verweis: str) -> set[str]:
     return formen | {f.replace("\\", "/") for f in formen}
 
 
+def _als_text_draussen(ziel, wurzeln) -> bool:
+    kurz = Path(os.path.normpath(ziel))
+    return not any(kurz.is_relative_to(os.path.normpath(w)) for w in wurzeln)
+
+
 def liegt_draussen(verweis: str, ordner, *, von=None) -> bool:
     """Führt ``verweis`` aus ``ordner`` hinaus? Geprüft wird das wirkliche Ziel.
 
     Jede Schreibweise aus :func:`_formen` zählt. Und jedes ``x/..`` zählt zweimal, dem Verweis ``x``
     gefolgt und nur als Text gekürzt. Eine Adresse mit Schema führt immer hinaus.
     ``von`` ist der Ordner der Datei, die den Verweis nennt, wenn es nicht ``ordner`` ist.
+
+    ZUERST DER TEXT, DANN DIE PLATTE (A1524): Was schon als Text hinausführt, wird nicht angefasst.
+    Sonst meldete sich Windows bei einer Netzfreigabe an, nur um sie abzulehnen.
     """
     wurzel, von = Path(ordner).resolve(), Path(von or ordner).absolute()
     try:
-        return any(_SCHEMA.match(form) or not Path(z).resolve().is_relative_to(wurzel)
-                   for form in _formen(verweis)
-                   for z in (von / form, os.path.normpath(von / form)))
+        formen = _formen(verweis)
+        if any(_SCHEMA.match(form) or _als_text_draussen(von / form, (wurzel, Path(ordner).absolute()))
+               for form in formen):
+            return True
+        return any(not Path(z).resolve().is_relative_to(wurzel)
+                   for form in formen for z in (von / form, os.path.normpath(von / form)))
     except (OSError, ValueError, RuntimeError):             # Verweis im Kreis, Nullzeichen
         return True
 
@@ -632,17 +645,33 @@ def _gltf_verweise(quelle) -> list[str]:
 
 def _xml_verweise(pfad: Path, endung: str) -> list[str]:
     """Die Dateien, aus denen Collada und X3D (``endung``) Geometrie nachladen, nicht die Bilder."""
-    gefunden: list[str] = []
-    notiz = 0                                               # wie tief in <extra>
+    return _lies_xml(pfad, endung)[0]
 
-    def ende(name):
-        nonlocal notiz
-        notiz -= name == "extra"
+
+def _lies_xml(pfad: Path, endung: str) -> tuple[list[str], list]:
+    stand = os.stat(pfad)
+    return _lies_xml_einmal(str(pfad), endung, stand.st_ino, stand.st_size, stand.st_mtime_ns, stand.st_ctime_ns)
+
+
+@lru_cache(maxsize=128)
+def _lies_xml_einmal(pfad: str, endung: str, *_stand) -> tuple[list[str], list]:
+    """``(Verweise, Bilder)`` in einem Gang und einmal je Stand der Datei: 500 MB sind sonst drei Mal zu lesen."""
+    gefunden: list[str] = []
+    bilder: list[tuple[str | None, list[tuple[int, int]]]] = []
+    stuecke: list[list] = []                                # [Text, von, bis], getrennt durch jede Marke
+    neu = True
+    notiz = bild = nennt = 0                                # wie tief in <extra>, <image>, dem Verweis eines Bildes
+    leser = expat.ParserCreate()
 
     def anfang(name, merkmale):
-        nonlocal notiz
+        nonlocal notiz, bild, nennt
         art = name.rpartition(":")[2]
         notiz += name == "extra"
+        bild += art == "image"
+        if nennt or bild and art in ("init_from", "ref"):
+            nennt += 1
+            schluss()
+            leser.CharacterDataHandler = zeichen            # sonst keiner: die Zahlen des Netzes sind das Meiste
         for merkmal, wert in merkmale.items():
             if merkmal in ("url", "target", "source") and endung == ".dae":
                 # Das Ziel eines Kanals ist ein Name («Bau:Tor/translate.X»), und in den Notizen
@@ -652,13 +681,39 @@ def _xml_verweise(pfad: Path, endung: str) -> list[str]:
             elif merkmal == "url" and art in ("Inline", "ExternProtoDeclare"):
                 gefunden.extend(w.partition("#")[0] for w in re.findall(r'[^"\s,]+', wert))
 
-    leser = expat.ParserCreate()
+    def schluss():
+        nonlocal neu
+        if nennt and stuecke and not neu:
+            stuecke[-1][2] = leser.CurrentByteIndex
+        neu = True
+
+    def zeichen(daten):
+        nonlocal neu
+        if neu:
+            stuecke.append([[], leser.CurrentByteIndex, 0])
+            neu = False
+        stuecke[-1][0].append(daten)
+
+    def ende(name):
+        nonlocal notiz, bild, nennt
+        notiz -= name == "extra"
+        bild -= name.rpartition(":")[2] == "image"
+        if nennt:
+            schluss()
+            nennt -= 1
+            if not nennt:
+                # Mehrere Stücke in einem Verweis setzt jeder Leser anders zusammen: ``None``.
+                echte = [(w, v, b) for w, v, b in (("".join(t).strip(), v, b) for t, v, b in stuecke) if w]
+                if echte:
+                    bilder.append((echte[0][0] if len(echte) == 1 else None, [(v, b) for _, v, b in echte]))
+                stuecke.clear()
+                leser.CharacterDataHandler = None
+
     leser.StartElementHandler, leser.EndElementHandler = anfang, ende
-    with pfad.open("rb") as datei:
-        gepackt = datei.read(2) == b"\x1f\x8b"
-        datei.seek(0)
-        leser.ParseFile(gzip.GzipFile(fileobj=datei) if gepackt else datei)
-    return [w.strip() for w in gefunden if w.strip()]
+    leser.StartCdataSectionHandler = leser.EndCdataSectionHandler = schluss
+    with _ausgepackt(Path(pfad)) as datei:
+        leser.ParseFile(datei)
+    return [w.strip() for w in gefunden if w.strip()], bilder
 
 
 def _xml_draussen(pfad: Path, ordner) -> set[str]:
@@ -680,9 +735,8 @@ def _xml_draussen(pfad: Path, ordner) -> set[str]:
             if liegt_draussen(verweis, ordner, von=teil.parent):
                 draussen.add(verweis)
             else:
-                nah = [z for w in _formen(verweis) for z in
-                       {teil.parent / w, Path(os.path.normpath(teil.parent / w))} if z.is_file()]
-                if not nah and Path(pfad).suffix.lower() == ".dae":
+                nah = _im_ordner(verweis, teil.parent)
+                if not nah and Path(pfad).suffix.lower() == ".dae" or _fehlt_und_klettert(verweis, teil.parent):
                     raise ValueError("ein Teil fehlt")
                 offen += nah
     return draussen
@@ -734,20 +788,312 @@ def satz_fremde_verweise(quelle, *, name: str | None = None, ordner=None,
             f"Datei selbst oder neben ihr liegt.")
 
 
-def obj_material_draussen(pfad) -> bool:
-    """Nennt eine OBJ eine Materialdatei (``mtllib``) ausserhalb ihres Ordners?"""
-    pfad = Path(pfad)
-    namen = [pfad.stem + ".mtl"]                            # die sucht Blender von selbst
+_MTLLIB = re.compile(rb"mtllib((?:\\[ \t\r]{0,64}\n|[^\n]){0,8192})")
+_LEER = bytes(b for b in range(33) if b != 10)
+
+
+def _am_zeilenanfang(roh, stelle: int) -> bool:
+    """Steht vor ``stelle`` in ihrer Zeile nichts als Leerraum?"""
+    while stelle > 0:
+        davor = roh[max(0, stelle - 65536):stelle]
+        rest = davor.rstrip(_LEER)
+        if rest:
+            return rest.endswith(b"\n")
+        stelle -= len(davor)
+    return True
+
+
+def _obj_materialdateien(pfad: Path) -> list[str] | None:
+    """Was eine OBJ als Materialdatei nennt (``mtllib``), in jeder Lesart. ``None``: kein echter Name."""
+    namen = {pfad.stem + ".mtl": None}                      # die sucht Blender von selbst
+    if not pfad.stat().st_size:                             # leer lässt sich nicht einblenden
+        return list(namen)
     with pfad.open("rb") as datei, mmap.mmap(datei.fileno(), 0, access=mmap.ACCESS_READ) as roh:
-        # Nur am Anfang einer Zeile, wie Blender: «# mtllib …» ist eine Bemerkung.
-        for treffer in re.finditer(rb"(?m)^[\x00-\x09\x0b-\x20]*mtllib"
-                                   rb"((?:\\[ \t\r]{0,64}\n|[^\n]){0,8192})", roh):
-            if len(treffer[1]) >= 8192:                     # so lang ist keine echte
-                return True
+        stelle = roh.find(b"mtllib")                        # ``find``: 500 MB in Bruchteilen einer Sekunde
+        while stelle >= 0:
+            # Nur am Anfang einer Zeile, wie Blender: «# mtllib …» ist eine Bemerkung.
+            if not _am_zeilenanfang(roh, stelle):
+                ende = roh.find(b"\n", stelle)              # in dieser Zeile kommt keiner mehr
+                stelle = roh.find(b"mtllib", ende) if ende >= 0 else -1
+                continue
+            treffer = _MTLLIB.match(roh, stelle)
+            stelle = roh.find(b"mtllib", treffer.end())
+            if len(treffer[1]) >= 8192 or len(namen) > 10_000:       # so lang ist keine echte, so viele auch nicht
+                return None
             zeile = re.sub(rb"\\[ \t\r]{0,64}\n", b" ", treffer[1]).decode(
                 "utf-8", "surrogateescape").strip()
-            namen += [zeile.strip('"'), *(teil.strip('"') for teil in zeile.split())]
-    return any(liegt_draussen(n, pfad.parent) for n in namen if n)
+            namen |= dict.fromkeys([zeile.strip('"'), *(teil.strip('"') for teil in zeile.split())])
+    return [n for n in namen if n]
+
+
+def obj_material_draussen(pfad) -> bool:
+    """Nennt eine OBJ eine Materialdatei (``mtllib``) ausserhalb ihres Ordners?"""
+    namen = _obj_materialdateien(Path(pfad))
+    return namen is None or any(liegt_draussen(n, Path(pfad).parent) for n in namen)
+
+
+# WAS HINAUSFÜHRT, SIEHT BLENDER GAR NICHT (A1524). OBJ und Collada nennen ihre Bilder als Text.
+# Führt einer hinaus, bekommt Blender eine Kopie ohne ihn, in einem eigenen Ordner mit denselben
+# Nebendateien. Ein Modell ohne solche Verweise liest es wie bisher an seinem Ort.
+
+# Leerraum ist für Blender jedes Zeichen bis 0x20, auch ein Steuerzeichen.
+_BILDZEILE = re.compile(rb"[\x00-\x20]*(?:map_\w+|bump|norm|disp|decal|refl)[\x00-\x20]+(.*)",
+                        re.IGNORECASE | re.DOTALL)
+_BILDWAHL = re.compile(r"-[A-Za-z]\w*(?:[\x00-\x20]+(?:[-+.\d][-+.\de]*|on|off|sphere|cube_\w+|[rgbmlz]))*[\x00-\x20]+",
+                       re.IGNORECASE)
+_BILDWAHLEN = re.compile(f"(?:{_BILDWAHL.pattern})*", re.IGNORECASE)
+_WORT = re.compile(r"[^\x00-\x20]+")
+#: Eine Zeile samt denen, die ein «\\» am Ende anhängt.
+_WEITER = re.compile(rb"\\[\x00-\x09\x0b-\x20]*\n")
+_GRUPPE = re.compile(rb"((?:\\[\x00-\x09\x0b-\x20]*\n|[^\n])*)(?:\n|\Z)")
+_RAND = "".join(map(chr, range(33)))
+#: So viele verschiedene Lesarten prüft ein Modell; danach bleiben die Farben weg, statt dass es Minuten dauert.
+LESARTEN_HOECHSTENS = 60_000
+
+
+class _ZuViel(Exception):
+    """Mehr Lesarten als :data:`LESARTEN_HOECHSTENS`."""
+
+
+def satz_bilder(weg: int, fehlen: int) -> list[str]:
+    """Was von den Bildern nicht mitkommt. Ob es ein Bild ausserhalb gibt, sagt der Satz nie."""
+    saetze = []
+    if weg:
+        saetze.append(
+            f"ACHTUNG: {'Ein Bild kommt' if weg == 1 else f'{weg} Bilder kommen'} nicht mit, "
+            f"{'es liegt' if weg == 1 else 'sie liegen'} ausserhalb des Ordners der Datei. Mit "
+            f"eingebetteten Bildern neu ausgeben, am besten als .glb.")
+    if fehlen:
+        saetze.append(
+            f"ACHTUNG: {'Ein Bild fehlt' if fehlen == 1 else f'{fehlen} Bilder fehlen'} neben der "
+            f"Datei. {'Es' if fehlen == 1 else 'Sie'} mitgeben oder mit eingebetteten Bildern neu "
+            f"ausgeben, am besten als .glb.")
+    return saetze
+
+
+def _im_ordner(verweis: str, von: Path) -> list[Path]:
+    """Die Dateien, die ein Leser unter ``verweis`` finden kann. Nur für Verweise, die drinnen bleiben."""
+    try:
+        return [z for w in sorted(_formen(verweis)) for z in
+                dict.fromkeys((von / w, Path(os.path.normpath(von / w)))) if z.is_file()]
+    except (OSError, ValueError):
+        return []
+
+
+def _daneben(datei: Path, ordner: Path, buehne: Path) -> Path | None:
+    """Wo ``datei`` in der Kopie des Ordners steht. ``None``: nur über einen Verweis erreichbar."""
+    kurz = Path(os.path.normpath(datei.absolute()))
+    ordner = Path(os.path.normpath(ordner.absolute()))
+    return buehne / kurz.relative_to(ordner) if kurz.is_relative_to(ordner) else None
+
+
+def _lege_daneben(datei: Path, ordner: Path, buehne: Path) -> None:
+    ziel = _daneben(datei, ordner, buehne)
+    if ziel is None or ziel.exists():
+        return
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(datei.resolve(), ziel)                      # dieselbe Datei, ohne sie zu kopieren
+    except OSError:
+        shutil.copyfile(datei, ziel)
+
+
+def _klettert(verweis: str) -> bool:
+    """Führt ``verweis`` über seinen Ausgangsort hinauf? Fehlt die Datei dort, wo er steht, probiert Blender
+    denselben Text ab seinem Arbeitsordner, und von dort führt «..» irgendwohin."""
+    return any(Path(os.path.normpath(v)).parts[:1] == ("..",) for v in (verweis, verweis.replace("\\", "/")))
+
+
+def _letzter_teil(verweis: str) -> str:
+    return re.split(r"[/\\]", verweis)[-1].strip(_RAND + '"')
+
+
+def _lesarten(text: str) -> dict[str, bool]:
+    """Alles, was ein Leser im Rest einer Bildzeile für den Namen halten kann. ``True``: So liest Blender.
+
+    Wo der Name nach den Angaben beginnt, liest jedes Programm anders. Findet Blender nichts, versucht
+    es den Namen ohne Anführungszeichen und zuletzt nur seinen letzten Teil.
+    """
+    worte = list(_WORT.finditer(text))
+    ganz = [text[w.start():] for w in worte]
+    lesarten = dict.fromkeys([v for g in ganz for v in (g.strip('"'), g, g.replace('"', ""))], True)
+    for g in [w[0].strip('"') for w in worte] + [_letzter_teil(g) for g in ganz if "/" in g or "\\" in g]:
+        lesarten.setdefault(g, False)
+    lesarten.pop("", None)
+    return lesarten
+
+
+def _mtl_ohne_fremdes(mtl: Path, ordner: Path, urteile: dict) -> tuple[bytes, set, set, list[Path]]:
+    """Der Text einer Materialdatei mit nur den Bildern, die im Ordner liegen, dazu: welche von ausserhalb
+    kämen, welche fehlen, und welche sie braucht. ``urteile`` merkt sich jede Lesart: ``None`` oder die Dateien."""
+    def urteil(lesart: str):
+        if (lesart, mtl.parent) not in urteile:
+            if len(urteile) >= LESARTEN_HOECHSTENS:
+                raise _ZuViel
+            urteile[lesart, mtl.parent] = None if liegt_draussen(lesart, ordner, von=mtl.parent) else (
+                _im_ordner(lesart, mtl.parent))
+        return urteile[lesart, mtl.parent]
+
+    def liegen(text: str) -> list[Path] | None:
+        """Die Bilder zu dieser Angabe. ``[]``: Es fehlt, ``None``: Es läge ausserhalb."""
+        if len(_WORT.findall(text)) > 64:
+            return None
+        befunde = [(w, so, urteil(w)) for w, so in _lesarten(text).items()]
+        # Mit Leerzeichen statt Unterstrichen fragt Blender nur nach, ob es die Datei gibt.
+        if any(b is None or not b and "_" in w and urteil(w.replace("_", " ")) is None for w, _, b in befunde):
+            return None
+        return [] if any(so and not b and _klettert(w) for w, so, b in befunde) else [z for *_, b in befunde for z in b]
+
+    weg, fehlt, braucht = set(), set(), []
+
+    def eine(zeile: bytes) -> bytes | None:
+        """Die Zeile, wie Blender sie bekommt; ``None``: gar nicht."""
+        treffer = _BILDZEILE.match(zeile)
+        text = treffer[1].decode("utf-8", "surrogateescape").strip(_RAND) if treffer else ""
+        if not text:
+            return zeile
+        da = liegen(text)
+        if not da:
+            # Ein Pfad von einem anderen Rechner, und das Bild liegt daneben: Dann gilt es, wie bei FBX.
+            angaben = _BILDWAHLEN.match(text + " ")[0]
+            name = _letzter_teil(text[len(angaben):])
+            neu = liegen(angaben + name) if name and urteil(name) else None
+            if not neu:
+                (weg if da is None else fehlt).add(text[len(angaben):].strip('"') or text)
+                return None
+            da, zeile = neu, zeile[:treffer.start(1)] + (angaben + name).encode("utf-8", "surrogateescape")
+        braucht.extend(da)
+        return zeile
+
+    zeilen, vorher = [], mtl.read_bytes()
+    for gruppe in _GRUPPE.finditer(vorher):
+        teile = _WEITER.split(gruppe[1])
+        # Ein «\» am Zeilenende verbindet zwei Zeilen, für Blender in der MTL aber nicht. Beides gilt.
+        verbunden = eine(b" ".join(teile))
+        if len(teile) == 1 or verbunden == b" ".join(teile) and all(eine(teil) == teil for teil in teile):
+            zeilen += [gruppe[1]] if verbunden == b" ".join(teile) else [verbunden]
+        elif verbunden is not None and _BILDZEILE.match(verbunden):
+            zeilen.append(verbunden)
+        else:
+            # Eine schlechte Bildzeile nimmt ihre Fortsetzung mit, aber kein neues Material.
+            zeilen += [eine(teil) for davor, teil in zip([b"", *teile], teile)
+                       if verbunden is not None or teil.split(None, 1)[:1] == [b"newmtl"]
+                       or not _BILDZEILE.match(teil) and not _BILDZEILE.match(davor)]
+    return b"\n".join(z for z in zeilen if z is not None), weg, fehlt, braucht
+
+
+def _bereite_obj(pfad: Path, buehne: Path) -> dict:
+    ordner, namen = pfad.parent, _obj_materialdateien(pfad)
+    texte, weg, fehlt, braucht, urteile = {}, set(), set(), [], {}
+    ohne = namen is None or any(liegt_draussen(n, ordner) for n in namen)
+    try:
+        for mtl in dict.fromkeys(z for n in ([] if ohne else namen) for z in _im_ordner(n, ordner)):
+            texte[mtl], w, f, b = _mtl_ohne_fremdes(mtl, ordner, urteile)
+            weg, fehlt, braucht = weg | w, fehlt | f, braucht + b
+    except _ZuViel:
+        ohne = True
+    if ohne:
+        # Die Farben bleiben weg (A1492), und Blender erfährt den Namen gar nicht erst.
+        kopie = buehne / pfad.name
+        shutil.copyfile(pfad, kopie)
+        with kopie.open("r+b") as datei, mmap.mmap(datei.fileno(), 0) as roh:
+            for treffer in re.finditer(rb"mtllib", roh):
+                roh[treffer.start():treffer.end()] = b"#tllib"
+        return {"datei": kopie, "ohne_material": True}
+    ergebnis = {"datei": pfad, "weg": len(weg), "fehlen": len(fehlt)}
+    if all(text == mtl.read_bytes() for mtl, text in texte.items()):
+        return ergebnis
+    for datei in dict.fromkeys([pfad, *braucht]):
+        _lege_daneben(datei, ordner, buehne)
+    for mtl, text in texte.items():
+        ziel = _daneben(mtl, ordner, buehne)
+        if ziel is not None:
+            ziel.unlink(missing_ok=True)                    # nie durch die Verknüpfung schreiben
+            ziel.parent.mkdir(parents=True, exist_ok=True)
+            ziel.write_bytes(text)
+    return {**ergebnis, "datei": buehne / pfad.name}
+
+
+def _fehlt_und_klettert(verweis: str, von: Path) -> bool:
+    """Für Collada und X3D: Fehlt die Datei unter dem Namen, den Blender daraus macht (``%20`` → Leerzeichen)?"""
+    klar = unquote(verweis)
+    return _klettert(klar) and not any((von / v).is_file() for v in (os.path.normpath(klar), klar.replace("\\", "/")))
+
+
+def _collada_bilder(pfad: Path) -> list[tuple[str | None, list[tuple[int, int]]]]:
+    """Die Bilder eines Collada: ``(Verweis, [(von, bis), …])`` in Byte der (ausgepackten) Datei."""
+    return _lies_xml(pfad, ".dae")[1]
+
+
+def _ausgepackt(pfad: Path):
+    with pfad.open("rb") as datei:
+        gepackt = datei.read(2) == b"\x1f\x8b"
+    return gzip.open(pfad, "rb") if gepackt else pfad.open("rb")
+
+
+def _bereite_collada(pfad: Path, buehne: Path) -> dict:
+    ordner, teile, offen, braucht = pfad.parent, {}, [pfad], []
+    weg, fehlt = set(), set()
+    while offen:                                            # endlich: `_xml_draussen` hat gezählt
+        teil = Path(os.path.normpath(offen.pop().absolute()))
+        if teil in teile:
+            continue
+        teile[teil] = []
+        for nummer, (verweis, stellen) in enumerate(_collada_bilder(teil)):
+            if verweis is None or liegt_draussen(verweis, ordner, von=teil.parent):
+                weg.add(verweis or (teil, nummer))
+                teile[teil] += stellen
+            elif (da := _im_ordner(verweis, teil.parent)) and not _fehlt_und_klettert(verweis, teil.parent):
+                braucht += da
+            else:
+                fehlt.add(verweis)
+                teile[teil] += stellen                      # sonst sucht Blender es im Arbeitsordner
+        for verweis in _xml_verweise(teil, ".dae"):
+            offen += _im_ordner(verweis, teil.parent)
+    ergebnis = {"datei": pfad, "weg": len(weg), "fehlen": len(fehlt)}
+    if not weg and not fehlt:
+        return ergebnis
+    for datei in dict.fromkeys(braucht):
+        _lege_daneben(datei, ordner, buehne)
+    for teil, stellen in teile.items():
+        ziel = _daneben(teil, ordner, buehne)
+        if ziel is None:
+            continue
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        with _ausgepackt(teil) as herkommen, ziel.open("wb") as kopie:
+            stand = 0
+            for von, bis in stellen:
+                _schreibe_bis(herkommen, kopie, von - stand)
+                herkommen.seek(bis)
+                stand = bis
+            shutil.copyfileobj(herkommen, kopie)
+    return {**ergebnis, "datei": buehne / pfad.name}
+
+
+def _schreibe_bis(quelle, ziel, zahl: int) -> None:
+    while zahl > 0 and (stueck := quelle.read(min(zahl, 1 << 20))):
+        ziel.write(stueck)
+        zahl -= len(stueck)
+
+
+def bereite_vor(pfad, buehne) -> dict:
+    """Was Blender statt ``pfad`` liest, damit es keine Datei ausserhalb öffnet (A1524).
+
+    Nur für OBJ und Collada; was USD, FBX und X3D nennen, prüft der Runner, bevor er liest.
+    ``buehne`` ist ein leerer Ordner. Vorher muss :func:`satz_fremde_verweise` ``None`` gesagt haben.
+
+    Returns:
+        ``{datei, weg, fehlen, ohne_material}``.
+    """
+    pfad, buehne = Path(pfad), Path(buehne)
+    bereite = {".obj": _bereite_obj, ".dae": _bereite_collada}.get(pfad.suffix.lower())
+    return {"weg": 0, "fehlen": 0, "ohne_material": False, "datei": pfad,
+            **(bereite(pfad, buehne) if bereite else {})}
+
+
+def gltf_bilder_fehlen(pfad) -> int:
+    """Wie viele Bilder eine glTF neben sich erwartet, die dort nicht liegen."""
+    return len({v for v in _gltf_verweise(pfad) if not _im_ordner(v, Path(pfad).parent)})
 
 
 def sichte(pfad) -> dict:
