@@ -52,7 +52,14 @@ import {
   type ModellLadeWirt,
   type ModellLadeZustand,
 } from '../../kosmo-orbit/src/modules/vis/modell-laden';
-import { graphUngelesen } from './graph-sichern';
+import {
+  graphUngelesen,
+  holeNeuenGraph,
+  merkeNeuenGraph,
+  sichereVorDemWechsel,
+  WECHSEL_HOECHSTENS_MS,
+  type NeuerGraph,
+} from './graph-sichern';
 import {
   registriereHeimStandpunkte,
   registriereStandpunkteNachgezogen,
@@ -382,6 +389,64 @@ export async function satzZurMappenAntwort(antwort: Response): Promise<string> {
   return satzFuerMenschen(satz) ?? (antwort.status === 404 ? SATZ_OHNE_MAPPE : SATZ_MAPPE_NICHT_LESBAR);
 }
 
+/** Die Mappe mit ihrem Modell, geholt und noch nirgends gelegt (A1511). `glb: null`: nicht da. */
+export interface GeholteMappe {
+  mappe: MappeAntwort;
+  glb: ArrayBuffer | null;
+}
+
+/**
+ * Liest die Antwort ganz und bricht erst ab, wenn `WECHSEL_HOECHSTENS_MS` lang nichts mehr kommt: Ein
+ * grosses Modell darf langsam sein, ein stummer Heim-PC nicht.
+ */
+async function liesGanz(weg: string): Promise<{ antwort: Response; rumpf: ArrayBuffer | null }> {
+  const abbruch = new AbortController();
+  let uhr: ReturnType<typeof setTimeout> | undefined;
+  let gibAuf: (fehler: Error) => void = () => {};
+  const zuLang = new Promise<never>((_, wirf) => (gibAuf = wirf));
+  const stelle = () => {
+    clearTimeout(uhr);
+    uhr = setTimeout(() => {
+      gibAuf(new Error('Der Heim-PC antwortet nicht.'));
+      abbruch.abort();
+    }, WECHSEL_HOECHSTENS_MS);
+  };
+  const lies = async () => {
+    stelle();
+    const antwort = await fetch(weg, { signal: abbruch.signal });
+    if (!antwort.ok) return { antwort, rumpf: null };
+    const leser = antwort.body?.getReader?.();
+    if (!leser) return { antwort, rumpf: await antwort.arrayBuffer() };
+    const teile: Uint8Array[] = [];
+    for (let teil = await leser.read(); !teil.done; teil = await leser.read()) {
+      teile.push(teil.value);
+      stelle();
+    }
+    const ganz = new Uint8Array(teile.reduce((n, t) => n + t.byteLength, 0));
+    teile.reduce((ab, t) => (ganz.set(t, ab), ab + t.byteLength), 0);
+    return { antwort, rumpf: ganz.buffer };
+  };
+  try {
+    return await Promise.race([lies(), zuLang]);
+  } finally {
+    clearTimeout(uhr);
+  }
+}
+
+/** A1511: holt die Mappe und ihr Modell, ohne die Ansicht zu ändern. Wirft mit dem Grund, wenn es nicht geht. */
+export async function holeMappe(): Promise<GeholteMappe> {
+  const { antwort, rumpf } = await liesGanz('./mappe');
+  if (!antwort.ok) throw new Error(await satzZurMappenAntwort(antwort));
+  const mappe = JSON.parse(new TextDecoder().decode(rumpf!)) as MappeAntwort;
+  if (!mappe.glb) return { mappe, glb: null };
+  const modell = await liesGanz(mappe.ort ? `./modell.glb?ort=${encodeURIComponent(mappe.ort)}` : './modell.glb');
+  if (!modell.antwort.ok) throw new Error('Das Modell der neuen Mappe liess sich nicht laden.');
+  return { mappe, glb: modell.rumpf };
+}
+
+/** Die schon geholte Mappe für das nächste `ladeMappe` (A1511): dann wird ohne Warten gelegt. */
+let vorgeholt: GeholteMappe | undefined;
+
 /** Das jüngste `ladeMappe`. Nur seine Antworten gelten. */
 let juengstes = 0;
 
@@ -394,17 +459,24 @@ let juengstes = 0;
  */
 export async function ladeMappe(): Promise<string | null> {
   const dieses = ++juengstes;
-  // Die Mappe, die auf der Visbox-Seite offen war (`?ordner=`), sonst die vom Serverstart.
-  let antwort: Response;
-  try {
-    antwort = await fetch(`./mappe${location.search}`);
-  } catch {
-    return SATZ_MAPPE_NICHT_LESBAR;
+  const geholt = vorgeholt;
+  vorgeholt = undefined;
+  let mappe: MappeAntwort;
+  if (geholt) {
+    mappe = geholt.mappe;
+  } else {
+    // Die Mappe, die auf der Visbox-Seite offen war (`?ordner=`), sonst die vom Serverstart.
+    let antwort: Response;
+    try {
+      antwort = await fetch(`./mappe${location.search}`);
+    } catch {
+      return SATZ_MAPPE_NICHT_LESBAR;
+    }
+    if (dieses !== juengstes) return null;
+    if (!antwort.ok) return satzZurMappenAntwort(antwort);
+    mappe = (await antwort.json()) as MappeAntwort;
+    if (dieses !== juengstes) return null;
   }
-  if (dieses !== juengstes) return null;
-  if (!antwort.ok) return satzZurMappenAntwort(antwort);
-  const mappe = (await antwort.json()) as MappeAntwort;
-  if (dieses !== juengstes) return null;
   offeneMappe = mappe.mappe ?? mappe.name ?? null;
   offeneAntwort = mappe;
   raeumeGelegtes();
@@ -428,10 +500,10 @@ export async function ladeMappe(): Promise<string | null> {
     return mappe.grund || 'Die Mappe hat noch kein Modell.';
   }
 
-  const modell = await fetch(`./modell.glb${location.search}`);
-  const glb = modell.ok ? await modell.arrayBuffer() : null;
-  if (dieses !== juengstes) return null;
-  if (!glb) {
+  const modell = geholt ? null : await fetch(`./modell.glb${location.search}`);
+  const glb = !modell ? geholt!.glb : modell.ok ? await modell.arrayBuffer() : null;
+  if (!geholt && dieses !== juengstes) return null;
+  if (modell && !glb) {
     // Die glb der vorigen Mappe gilt nicht mehr: das 3D-Fenster sagt «Modell nicht lesbar».
     setzeModellGlb(null);
     setzeModellLadeZustand(zustand);
@@ -472,6 +544,8 @@ export async function ladeMappe(): Promise<string | null> {
 
 /** Wie oft nachgefragt wird, solange eine Datei geladen wird. */
 export const NACHFRAGE_MS = 800;
+/** A1511: So lange darf eine Nachfrage dauern; fünf hintereinander ohne Antwort ergeben den Satz (unter 25 s). */
+export const NACHFRAGE_FRIST_MS = 4000;
 /** Wie lange höchstens: eine grosse IFC braucht Minuten (Umwandlung und Raumleser haben am
  *  Heim-PC je eigene Fristen); danach sagt der Knoten, dass der Heim-PC nicht mehr meldet. */
 export const NACHFRAGE_HOECHSTENS_MS = 30 * 60 * 1000;
@@ -492,6 +566,19 @@ export function laeuftSatz(stand: Pick<LadeStand, 'satz' | 'seit_s'>): string {
   return `${stand.satz} (${zeit})`;
 }
 
+/** Die Antwort, oder nach der Frist der Satz: Eine Nachfrage ohne Ende hielte das Laden für immer fest. */
+async function mitFrist<T>(antwort: Promise<T>, ms: number): Promise<T> {
+  let uhr: ReturnType<typeof setTimeout> | undefined;
+  const zuLang = new Promise<never>((_, wirf) => {
+    uhr = setTimeout(() => wirf(new Error('Der Heim-PC antwortet nicht.')), ms);
+  });
+  try {
+    return await Promise.race([antwort, zuLang]);
+  } finally {
+    clearTimeout(uhr);
+  }
+}
+
 const warte = (ms: number) => new Promise((fertig) => setTimeout(fertig, ms));
 
 /** Wie lange der Satz unten steht: bis er geschlossen wird (grösste Frist für `setTimeout`). */
@@ -504,6 +591,8 @@ let schliesser: ReturnType<typeof setInterval> | undefined;
 
 /** Schliesst die Karten der alten Sätze über ihren ✕-Knopf (wie `graph-sichern.ts`, von aussen geht es nur so). */
 function schliesseAlte(sofort = false): void {
+  // Beim Öffnen kann ein Satz überholt sein, bevor die Ansicht gezeichnet ist (M4).
+  if (document.getElementById('root')?.childElementCount === 0) return;
   const verdeckt = document.querySelector('[data-testid="meldung-stapel-hinweis"]') !== null;
   zuSchliessen = zuSchliessen.filter((satz) => {
     const karten = Array.from(document.querySelectorAll('[data-testid="meldung-fehler"], [data-testid="meldung-info"]')).filter(
@@ -647,7 +736,7 @@ export async function verfolge(
       }
       await warte(NACHFRAGE_MS);
       try {
-        const antwort = await fetch('./modell-laden');
+        const antwort = await mitFrist(fetch('./modell-laden'), NACHFRAGE_FRIST_MS);
         if (!antwort.ok) throw new Error(await fehlerSatz(antwort));
         const sicht = (await antwort.json()) as LadeSicht;
         const neu = sicht.laden;
@@ -691,14 +780,42 @@ export async function verfolge(
 
     // GELADEN: Die neue Mappe ist am Server jetzt die zuletzt geoeffnete. Ein `?ordner=` in der
     // Adresse zeigte weiter auf die alte — er faellt weg, dann laedt `ladeMappe` die neue.
-    if (location.search) history.replaceState(null, '', location.pathname);
     const vorher = offeneMappe;
+    const vorherOrt = offeneAntwort?.ort;
+    // A1511: «lesbar» heisst, die Ansicht hat eine Mappe gelesen, in die gesichert werden kann.
+    const hatte = offeneAntwort !== null && Boolean(vorher);
     const ungelesen = !amMac && Boolean(jetzt.vorher) && graphUngelesen();
     if (!amMac && (jetzt.vorher || !vorher)) warne(jetzt);
+    // A1511: eine andere Mappe ist auch eine gleichnamige an einem anderen Ort.
+    const andererOrt = (m: MappeAntwort | null) => Boolean(m?.ort && vorherOrt && m.ort !== vorherOrt);
+    // A1511: ZUERST ALLES HOLEN UND SICHERN, DANN TAUSCHEN. Scheitert etwas davor, ändert sich nichts:
+    // Name, Modell und Graph bleiben von der bisherigen Mappe.
+    let geholt: GeholteMappe | undefined;
+    let graph: NeuerGraph | undefined;
+    if (!amMac) {
+      try {
+        geholt = await holeMappe();
+        const andere = (geholt.mappe.mappe ?? geholt.mappe.name ?? null) !== vorher || andererOrt(geholt.mappe);
+        if (beiAndererMappe && andere) {
+          graph = await holeNeuenGraph(fetch, geholt.mappe.ort, AbortSignal.timeout(WECHSEL_HOECHSTENS_MS));
+          if (hatte) await sichereVorDemWechsel();
+        }
+      } catch (fehler) {
+        if (hatte) return bleibtOffen(jetzt, fehler);
+        geholt = undefined; // Es gibt nichts zu bewahren: weiter wie beim Öffnen.
+        graph = undefined;
+      }
+    }
+    if (location.search) history.replaceState(null, '', location.pathname);
+    vorgeholt = geholt;
+    merkeNeuenGraph(graph, !hatte);
     await ladeMappe();
     // Generalprobe 327 (S2): eine ANDERE Mappe bringt ihren Graph mit (oder den fertigen Anfang) —
     // eine neue Fassung in derselben Mappe behält den Graph, an dem gerade gearbeitet wird.
     if (offeneMappe !== vorher && beiAndererMappe) await beiAndererMappe();
+    // Gleicher Name an anderem Ort (A1511).
+    else if (andererOrt(offeneAntwort) && beiAndererMappe) await beiAndererMappe();
+    else merkeNeuenGraph(undefined);
     // MIT MAPPE AM MAC zeigt der Knoten, was IN DER MAPPE AM MAC liegt — nicht die Zahl des Heim-PC.
     // Bis 0.3.67 stand hier «38 Bauteile» vom Heim-PC, die Mappe am Mac hatte weiter 30.
     if (amMac) return zustandNachDemHolen(jetzt, offeneAntwort);
@@ -712,6 +829,33 @@ export async function verfolge(
       ...(jetzt.vorher ? { vorher: jetzt.vorher } : {}),
     };
   });
+}
+
+/**
+ * A1511: Die Ansicht kann nicht in die neue Mappe. Dann bleibt die bisherige ganz offen (auch am
+ * Modell-Knoten, H5), und der Satz sagt, wo die Datei liegt und wie man dorthin kommt.
+ */
+function bleibtOffen(jetzt: LadeStand, fehler: unknown): ModellLadeZustand {
+  const bisher = offeneAntwort ? zustandAusMappe(offeneAntwort) : null;
+  const roh = fehler instanceof Error ? fehler.message : String(fehler);
+  const grund = fehler instanceof TypeError || (fehler as { name?: unknown } | null)?.name === 'TimeoutError'
+    ? 'Der Heim-PC antwortet nicht.'
+    : (satzFuerMenschen(roh) ?? 'Der Heim-PC antwortet nicht.');
+  // Am Heim-PC ist vielleicht schon die neue die zuletzt geöffnete: Skizzen, Standpunkte und ein
+  // Neuladen sollen trotzdem die hier offene meinen.
+  if (offeneAntwort?.ort) history.replaceState(null, '', `${location.pathname}?ort=${encodeURIComponent(offeneAntwort.ort)}`);
+  // B1: eine neue Fassung in der offenen Mappe. Es gibt keine «neue», nur das Modell ist noch das alte.
+  const dieselbe = !jetzt.vorher && jetzt.mappe === offeneMappe;
+  return {
+    stand: 'fehler',
+    datei: jetzt.datei,
+    satz: dieselbe
+      ? `«${jetzt.datei}» ist in der Mappe «${jetzt.mappe ?? ''}» angekommen, hier steht noch das alte Modell: ${grund} Lade diese Ansicht neu, sobald er wieder antwortet.`
+      : `«${jetzt.datei}» liegt jetzt in der Mappe «${jetzt.mappe ?? ''}». Hier bleibt «${offeneMappe ?? ''}» offen: ${grund} Für die neue: auf der Visbox-Seite öffnen und von dort zur Knotenansicht.`,
+    ...(bisher?.stand === 'geladen'
+      ? { noch: { bauteile: bisher.bauteile, herkunft: bisher.herkunft, mappe: bisher.mappe, ...(bisher.fassung ? { fassung: bisher.fassung } : {}) } }
+      : {}),
+  };
 }
 
 /** Der Weg der Mac-App nach «Datei laden …» (`Mappenkern.wegModellHolen`) — nur dort bekannt. */

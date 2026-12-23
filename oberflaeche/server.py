@@ -2820,6 +2820,8 @@ class Flaeche(BaseHTTPRequestHandler):
     modell_frage = None
     #: Mappenordner → zufälliges Kennzeichen, das die Ansicht statt des Pfads nennt (A1423).
     orte: dict[str, str] = {}
+    #: Kennzeichen aus dem Ordner gerechnet → Ordner, für das Sichern des Graphen (A1511).
+    plaetze: dict[str, str] = {}
     #: Der Faden, in dem das Laden läuft (für die Proben, die auf sein Ende warten).
     modell_faden = None
     #: Wann zuletzt eine Zahl angefordert und erzeugt wurde, auf der stetigen Uhr — für die
@@ -3496,11 +3498,61 @@ class Flaeche(BaseHTTPRequestHandler):
         Seit Schritt 3 (21.10.2026) auch **beim Namen** (``?mappe=…``): So fragt die Mac-App für
         eine geholte Mappe die Standpunkte der Zwillingsmappe hier ab, ohne einen Pfad zu kennen.
         """
+        am_ort = self._ordner_zum_ort(((frage or {}).get("ort") or [None])[0])
+        if am_ort:
+            return am_ort
         kennung = ((frage or {}).get("mappe") or [None])[0]
         if kennung:
             return str(self._mappe_beim_namen(kennung))
         return (((frage or {}).get("ordner") or [None])[0]
                 or type(self).zuletzt_geoeffnet or self.ordner)
+
+    def _ort_fuer(self, ordner) -> str:
+        """Das Kennzeichen dieser Mappe, ohne Pfad (A1423)."""
+        return type(self).orte.setdefault(str(Path(ordner).resolve()), secrets.token_hex(8))
+
+    def _ordner_zum_ort(self, ort) -> str | None:
+        """Die Mappe zum Kennzeichen; ``None``, wenn es keines oder eines von vor dem Neustart ist."""
+        # Eine Abschrift: ``/knoten/mappe`` trägt ausserhalb der Reihe neue ein.
+        for ordner, sein_ort in list(type(self).orte.items()):
+            if ort and sein_ort == ort:
+                return ordner
+        return None
+
+    def _platz_fuer(self, ordner) -> str:
+        """Wo der Graph hingehört (A1511), ohne Pfad. Anders als der ``ort`` aus A1423 gilt er auch
+        nach einem Neustart: Er ist aus dem Ordner gerechnet, der Server rät nie nach dem Namen."""
+        platz = hashlib.sha256(str(Path(ordner).resolve()).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+        type(self).plaetze[platz] = str(Path(ordner).resolve())
+        return platz
+
+    def _mappe_beim_sichern(self, kennung, platz) -> str | None:
+        """Die Mappe, in die der Graph gehört (A1511): die am ``platz``, den die Ansicht beim Lesen
+        bekam, auch wenn sie anderswo liegt oder eine zweite gleich heisst. Ohne ``platz`` wie bisher."""
+        if not platz:
+            return self._knoten_ordner({"mappe": [kennung]} if kennung else None)
+        ordner = type(self).plaetze.get(platz)
+        if not ordner:
+            # Ohne Rat zum Neuladen: Das Getippte steht nur in der Ansicht.
+            for kandidat in mappenpaket._orte(self.ordner, type(self).zuletzt_geoeffnet,
+                                              modellladen.mappen_ordner()):
+                if self._platz_fuer(kandidat) == platz:
+                    return str(kandidat)
+            raise knotenweg.KnotenwegError(
+                f"Die {NAME} ist neu gestartet und findet die Mappe dieser Ansicht nicht. Nichts ist "
+                f"gesichert. Öffne sie auf der {NAME}-Seite und tippe hier weiter.", 409)
+        # NUR IN EINE MAPPE: Der Ordner kann inzwischen umbenannt, verschoben oder durch einen Verweis
+        # ersetzt sein. Dann wird nirgends geschrieben.
+        if not self._ist_noch_da(ordner):
+            raise knotenweg.KnotenwegError(
+                f"Eine Mappe «{Path(ordner).name}» gibt es auf diesem Heim-PC nicht. Nichts ist gesichert.", 404)
+        return ordner
+
+    @staticmethod
+    def _ist_noch_da(ordner) -> bool:
+        """Liegt an diesem Ort selbst (nicht über einen Verweis) noch eine Mappe?"""
+        ort = Path(ordner)
+        return ort.resolve() == ort and (ort / projekt.PROJEKTDATEI).is_file()
 
     def _mappe_beim_namen(self, kennung) -> Path:
         """Die Mappe mit dieser Kennung (:func:`aiimaging.mappenpaket.finde`)."""
@@ -3644,8 +3696,7 @@ class Flaeche(BaseHTTPRequestHandler):
                     antwort["glb_stand"]["satz"] = _fehlende_bauteile(ordner)
                 # WELCHE MAPPE ES IST, ohne Pfad (A1423): Zwei an verschiedenen Orten können gleich
                 # heissen, und beim Laden muss die Antwort an diese gehen.
-                antwort["ort"] = type(self).orte.setdefault(str(Path(ordner).resolve()),
-                                                            secrets.token_hex(8))
+                antwort["ort"] = self._ort_fuer(ordner)
                 self._sende(antwort)
             elif pfad == WEG_KNOTEN_MODELL_LADEN:
                 self._sende({**modell_laden_sicht(type(self).modell_laden,
@@ -3669,7 +3720,13 @@ class Flaeche(BaseHTTPRequestHandler):
                 # in diese — nicht in die, die bis dahin ein anderes Geraet geoeffnet hat.
                 # UND MIT DEM STAND (§231 Nachtrag): Sichert inzwischen ein anderes Geraet in
                 # dieselbe Mappe, weist das Sichern dieser Seite ab statt still zu ueberschreiben.
-                self._sende({**knotenweg.lies_graph_mit_stand(ordner), "mappe": Path(ordner).name})
+                # UND MIT DEM PLATZ (A1511): Der Name allein findet eine Mappe nicht, die anderswo
+                # liegt, und trennt zwei gleichnamige nicht.
+                # EINEN PLATZ NUR FÜR EINE MAPPE: `?ordner=` nennt jeden beliebigen Ordner, und in den
+                # wird nie geschrieben.
+                platz = ({"platz": self._platz_fuer(ordner)}
+                         if (Path(ordner) / projekt.PROJEKTDATEI).is_file() else {})
+                self._sende({**knotenweg.lies_graph_mit_stand(ordner), "mappe": Path(ordner).name, **platz})
             elif pfad == WEG_KNOTEN_SKIZZE:
                 # DIE MAPPE DER KNOTENANSICHT, nicht die vom Start: `_knoten_ordner`. Den
                 # Namen prueft `bildpfad` (in `_bild`), wie bei jedem Bild.
@@ -4067,8 +4124,7 @@ class Flaeche(BaseHTTPRequestHandler):
                 frage = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 kennung = (frage.get("mappe") or [None])[0]
                 stand = (frage.get("stand") or [None])[0]
-                ordner = (self._knoten_ordner({"mappe": [kennung]}) if kennung
-                          else self._knoten_ordner(None))
+                ordner = self._mappe_beim_sichern(kennung, (frage.get("platz") or [None])[0])
                 if not ordner:
                     raise knotenweg.KnotenwegError("Keine Mappe offen — nichts zu sichern.", 404)
                 try:
