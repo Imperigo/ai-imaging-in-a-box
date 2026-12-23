@@ -34,6 +34,9 @@ Abhängigkeiten: nur die Standardbibliothek und :mod:`aiimaging`. Kein Netz, kei
 """
 from __future__ import annotations
 
+import errno
+import os
+import stat
 from pathlib import Path
 
 from . import knotenweg, projekt
@@ -52,6 +55,12 @@ BILDENDUNGEN = (".png", ".jpg", ".jpeg", ".webp")
 
 #: Höchstens so viele Mappen nennt die Liste — eine Liste, die niemand durchsieht, hilft nicht.
 LISTE_HOECHSTENS = 200
+
+
+#: Der Hinweis an einer Mappe, deren Inhalt sich nicht lesen lässt. Sie steht trotzdem da:
+#: Eine Mappe, die ohne Wort fehlt, hält man für verloren.
+SATZ_NICHT_LESBAR = ("Diese Mappe lässt sich nicht lesen und darum nicht holen. Ihre Dateien "
+                     "liegen unverändert im Ordner am Heim-PC.")
 
 
 class MappenpaketError(ValueError):
@@ -87,9 +96,10 @@ def _orte(start, zuletzt, rueckfall, offen=None) -> list[Path]:
     def dazu(p: Path) -> None:
         try:
             schluessel = str(p.resolve())
-        except OSError:
+            neu = schluessel not in gesehen and p.is_dir() and _ist_mappe(p)
+        except (OSError, RuntimeError):          # ein gesperrter Ordner hält die anderen nicht auf
             return
-        if schluessel not in gesehen and p.is_dir() and _ist_mappe(p):
+        if neu:
             gesehen.add(schluessel)
             aus.append(p)
 
@@ -99,7 +109,7 @@ def _orte(start, zuletzt, rueckfall, offen=None) -> list[Path]:
     eltern = [Path(p).parent for p in (start, zuletzt) if p] + ([Path(rueckfall)] if rueckfall else [])
     for eltern_ordner in eltern:
         try:
-            kinder = sorted(c for c in Path(eltern_ordner).iterdir() if c.is_dir())
+            kinder = sorted(Path(eltern_ordner).iterdir())
         except OSError:
             continue
         for kind in kinder:
@@ -123,8 +133,14 @@ def mappen_am_heim(start=None, zuletzt=None, *, offen=None, rueckfall=None) -> d
         rueckfall: Der Rückfall-Ordner; ohne Angabe :func:`aiimaging.modellladen.mappen_ordner`.
 
     Returns:
-        ``{format, mappen: [{mappe, name, modell, skizzen, bilder, geaendert, doppelt}]}`` —
-        ``mappe`` ist die Kennung (Ordnername), ``name`` der Name in der Projektdatei.
+        ``{format, mappen: [{mappe, name, modell, skizzen, bilder, geaendert, doppelt,
+        hinweis}]}`` — ``mappe`` ist die Kennung (Ordnername), ``name`` der Name in der
+        Projektdatei. ``hinweis`` ist ein Satz, wenn an der Mappe etwas beschädigt ist, sonst
+        ``None``.
+
+    **Eine beschädigte Mappe hält die anderen nicht auf** (A1528). Ein Ordnername, den
+    :func:`pruefe_kennung` abweist, fehlt: Er liesse sich nicht holen, und der Mac verwirft
+    seinetwegen die ganze Liste.
     """
     orte = _orte(start, zuletzt, rueckfall if rueckfall is not None else _rueckfall(), offen)
     zeilen: dict[str, dict] = {}
@@ -134,25 +150,46 @@ def mappen_am_heim(start=None, zuletzt=None, *, offen=None, rueckfall=None) -> d
             zeilen[kennung]["doppelt"] = True
             continue
         try:
-            p = projekt.oeffne(ordner)["projekt"]
-        except projekt.ProjektError:
+            if pruefe_kennung(kennung) != kennung:
+                continue
+            kennung.encode("utf-8")
+        except ValueError:
             continue
         try:
             geaendert = (ordner / projekt.PROJEKTDATEI).stat().st_mtime
         except OSError:
             geaendert = None
-        zeilen[kennung] = {
-            "mappe": kennung,
-            "name": p.get("name") or kennung,
-            "modell": knotenweg.glb_der_mappe(ordner) is not None,
-            "skizzen": len(_skizzen(p, ordner)),
-            "bilder": len(_bilder(p, ordner)),
-            "geaendert_epoch_s": geaendert,
-            "doppelt": False,
-        }
+        zeile = {"mappe": kennung, "name": kennung, "modell": False, "skizzen": 0, "bilder": 0,
+                 "geaendert_epoch_s": geaendert, "doppelt": False, "hinweis": SATZ_NICHT_LESBAR}
+        try:
+            zeile.update(_auskunft(ordner))
+        except Exception:                        # noqa: BLE001  was immer in der Datei steht
+            pass
+        zeilen[kennung] = zeile
         if len(zeilen) >= LISTE_HOECHSTENS:
             break
     return {"format": FORMAT, "mappen": list(zeilen.values())}
+
+
+def _auskunft(ordner: Path) -> dict:
+    """Was die Liste über eine lesbare Mappe sagt."""
+    p = projekt.oeffne(ordner)["projekt"]
+    name = p.get("name")
+    kaputt = sum(_unbrauchbar(ordner, e[feld])
+                 for liste, feld in (("skizzen", "skizze"), ("bilder", "bild"))
+                 for e in p.get(liste) or [] if isinstance(e, dict) and e.get(feld))
+    try:
+        modell, satz = knotenweg.glb_der_mappe(ordner) is not None, None
+    except (OSError, ValueError, TypeError):
+        modell, satz = False, "Der Weg zum Modell ist beschädigt; das Modell fehlt."
+    if kaputt:
+        namen = ("Ein Bild oder eine Skizze hat einen beschädigten Namen und fehlt."
+                 if kaputt == 1 else
+                 f"{kaputt} Bilder oder Skizzen haben einen beschädigten Namen und fehlen.")
+        satz = f"{satz} {namen}" if satz else namen
+    return {"name": name if isinstance(name, str) and name else ordner.name,
+            "modell": modell, "skizzen": len(_skizzen(p, ordner)),
+            "bilder": len(_bilder(p, ordner)), "hinweis": satz}
 
 
 def finde(kennung, start=None, zuletzt=None, *, offen=None, rueckfall=None) -> Path:
@@ -164,22 +201,60 @@ def finde(kennung, start=None, zuletzt=None, *, offen=None, rueckfall=None) -> P
     raise MappenpaketError(f"Eine Mappe «{k}» gibt es auf diesem Heim-PC nicht.", 404)
 
 
+def _ziel(ordner: Path, name: str) -> Path | None:
+    """Wohin der Name führt, Verknüpfungen aufgelöst, oder ``None``: hinaus aus der Mappe.
+
+    **Ausserhalb wird nicht nachgesehen, auch nicht, ob es dort etwas gibt** (A1528).
+    ``Path.resolve`` täte das: Es folgt jedem Weg und fragt erst danach, wo er endet.
+
+    Raises:
+        OSError, ValueError: Das Dateisystem nimmt den Namen nicht an, oder dort liegt nichts.
+    """
+    wurzel, genannt = ordner.resolve(), Path(os.path.abspath(ordner))
+    hier, offen, verweise = wurzel, list(reversed(Path(name).parts)), 0
+    while offen:
+        teil = offen.pop()
+        if teil == "..":
+            hier = hier.parent
+            continue
+        hier = hier / teil                       # ein ganzer Pfad beginnt von selbst von vorn
+        if hier == genannt:
+            hier = wurzel
+        if wurzel in hier.parents and stat.S_ISLNK(os.lstat(hier).st_mode):
+            verweise += 1
+            if verweise > 40:
+                raise OSError(errno.ELOOP, "Verknüpfungen im Kreis")
+            offen += reversed(Path(os.readlink(hier)).parts)
+            hier = hier.parent
+    return hier if wurzel in hier.parents else None
+
+
+def _unbrauchbar(ordner: Path, name) -> bool:
+    """Kann es unter diesem Namen **nie** eine Datei der Mappe geben? Eine fehlende zählt nicht."""
+    if not isinstance(name, str) or any("\ud800" <= z <= "\udfff" for z in name):
+        return True
+    try:
+        return _ziel(ordner, name) is None
+    except ValueError:
+        return True
+    except OSError as fehler:
+        return fehler.errno in (errno.ENAMETOOLONG, errno.EINVAL, errno.EILSEQ, errno.ELOOP)
+
+
 def _innen(ordner: Path, name) -> str | None:
     """Der Weg einer Datei relativ zur Mappe — nur, wenn sie **in** ihr liegt und da ist."""
-    if not isinstance(name, str) or not name.strip():
+    if not isinstance(name, str) or Path(name).suffix.lower() not in BILDENDUNGEN:
         return None
-    roh = Path(name)
-    ziel = roh if roh.is_absolute() else ordner / roh
     try:
-        rel = ziel.resolve().relative_to(ordner.resolve())
+        ziel = _ziel(ordner, name)
+        if ziel is None or not stat.S_ISREG(os.lstat(ziel).st_mode):
+            return None
     except (OSError, ValueError):
         return None
-    if not ziel.is_file() or ziel.suffix.lower() not in BILDENDUNGEN:
-        return None
-    weg = rel.as_posix()
+    rel = ziel.relative_to(ordner.resolve())
     if any(teil.startswith(".") for teil in rel.parts):
         return None
-    return weg
+    return rel.as_posix()
 
 
 def _skizzen(p: dict, ordner: Path) -> list[str]:

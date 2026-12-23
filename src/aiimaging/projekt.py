@@ -954,6 +954,9 @@ def _speichere_gesperrt(projekt: dict, wurzel: Path, ziel: Path) -> Path:
     gesaeubert["stand_nr"] = max(meiner, drueben or 0) + 1
 
     text = json.dumps(gesaeubert, indent=2, ensure_ascii=False) + "\n"
+    # EIN HALBES ZEICHEN gibt es in UTF-8 nicht, in JSON nur als «\udXXX». So stand es in der
+    # Datei, und so kommt es wieder hinein (A1528): Ein Name darf das Speichern nicht aufhalten.
+    text = re.sub("[\ud800-\udfff]", lambda z: f"\\u{ord(z[0]):04x}", text)
     fd, temp = tempfile.mkstemp(dir=str(wurzel), suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as datei:
@@ -1223,18 +1226,48 @@ def _modellpfade(projekt: dict):
     return [(d, k) for d, k in stellen if isinstance(d, dict) and d.get(k)]
 
 
+#: In diesen Listen der Mappe steht unter diesen Feldern der Name eines Bildes, nie der Weg zu
+#: einem Modell. Die Einstellungen gehören nicht dazu: Ein ``eingangsbild`` dort hat jemand gewählt.
+BILDLISTEN = ("bilder", "skizzen", "laeufe")
+BILDNAMENFELDER = ("bild", "skizze", "ueber", "eingangsbild")
+
+
+def _bildnamen(wert) -> set[str]:
+    """Alle Bildnamen in ``wert``, in jeder Tiefe (A1528)."""
+    namen: set[str] = set()
+    if isinstance(wert, (list, tuple)):
+        for eintrag in wert:
+            namen |= _bildnamen(eintrag)
+    elif isinstance(wert, dict):
+        for feld, inhalt in wert.items():
+            if isinstance(inhalt, str) and feld in BILDNAMENFELDER:
+                namen.add(inhalt)
+            elif feld == "ergebnis" and "skizze" in wert:       # ein Bildname oder mehrere
+                namen |= _bildnamen([{"bild": n} for n in
+                                     (inhalt if isinstance(inhalt, (list, tuple)) else [inhalt])])
+            else:
+                namen |= _bildnamen(inhalt)
+    return namen
+
+
 def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]:
     """Die ganze Mappe säubern: jede Zeichenkette, die Modellpfade für sich.
 
     Zuerst werden alle Wege gelesen, dann wird ersetzt: Der Ordner einer Person, der in **einem**
     Weg erkannt ist, verschwindet auch aus jedem anderen Text (A1358).
+
+    **Ein Bildname ist kein Weg** (A1528): Er gilt nur in der Mappe, also wird ihm nie
+    nachgegangen, auch nicht mit «..» am Anfang. Sonst läse das Speichern die fremde Datei und
+    legte ihre Prüfsumme in die Mappe. Steht er schon in der Datei, bleibt er, wie er ist.
     """
+    bildnamen = _bildnamen([projekt.get(k) for k in BILDLISTEN])
     try:
         alt = json.loads(ziel.read_text(encoding="utf-8"))
         schon_dort = {d[k] for d, k in _modellpfade(alt) if isinstance(d[k], str)}
         gemerkt = alt.get(VERBORGENE_WEGE)
+        bild_dort = _bildnamen([alt.get(k) for k in BILDLISTEN])
     except (OSError, ValueError, AttributeError):
-        schon_dort, gemerkt = set(), None
+        schon_dort, gemerkt, bild_dort = set(), None, set()
     gemerkt = gemerkt if isinstance(gemerkt, dict) else {}
     projekt = {k: v for k, v in projekt.items() if k != VERBORGENE_WEGE}
     verborgen: set[Path] = set()
@@ -1280,7 +1313,7 @@ def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]
         return neu, n
 
     modelle = [modellweg(d[k], d.get("abdruck"), k == "glb") for d, k in _modellpfade(projekt)]
-    _je_text(projekt, lambda t: weg(t) if t.startswith("..") else (t, 0))
+    _je_text(projekt, lambda t: weg(t) if t.startswith("..") and t not in bildnamen else (t, 0))
     ordner = sorted(map(str, verborgen), key=len, reverse=True)
     # NUR AUS «..» BESTEHT DER WEG, wenn die Mappe selbst in diesem Ordner liegt. Er nennt
     # niemanden; ihn zu ersetzen, traf jeden anderen relativen Weg der Mappe (A1388).
@@ -1289,7 +1322,10 @@ def _saeubere_mappe(projekt: dict, wurzel: Path, ziel: Path) -> tuple[dict, int]
 
     def text(t: str) -> tuple[str, int]:
         n = 0
-        if t.startswith(".."):
+        if t in bildnamen:
+            if t in bild_dort:
+                return t, 0
+        elif t.startswith(".."):
             t, n = weg(t)
         for o in ordner:                   # der tiefste zuerst: die Person vor der Firma
             t, m = re.subn(re.escape(o) + r"(?![\w-])",
