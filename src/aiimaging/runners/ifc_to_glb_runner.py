@@ -1034,15 +1034,23 @@ GROSS_AB = 100_000
 RAND = 0.01
 
 
-def _nahe(dreiecke, starts, richtung):
-    """Nur die Dreiecke, die von der Richtung der Strahlen aus gesehen in deren Feld liegen."""
+def _feld(dreiecke, richtung):
+    """Quer zur Richtung: die zwei Achsen und je Dreieck sein Kasten darin. Einmal je Netz."""
     import numpy as np                                # noqa: PLC0415
 
     u = np.cross(richtung, (0.0, 0.0, 1.0) if abs(richtung[2]) < 0.9 else (1.0, 0.0, 0.0))
     quer = np.stack((u, np.cross(richtung, u)), axis=1)
     quer /= np.linalg.norm(quer, axis=0)
-    d, s = dreiecke @ quer, starts @ quer
-    return dreiecke[((d.max(axis=1) >= s.min(axis=0) - 1e-6) & (d.min(axis=1) <= s.max(axis=0) + 1e-6)).all(axis=1)]
+    d = dreiecke @ quer
+    return quer, d.min(axis=1), d.max(axis=1)
+
+
+def _nahe(dreiecke, starts, feld):
+    """Nur die Dreiecke, die von der Richtung der Strahlen aus gesehen in deren Feld liegen."""
+    quer, lo, hi = feld
+    s = starts @ quer
+    (x0, y0), (x1, y1) = s.min(axis=0) - 1e-6, s.max(axis=0) + 1e-6
+    return dreiecke[(hi[:, 0] >= x0) & (lo[:, 0] <= x1) & (hi[:, 1] >= y0) & (lo[:, 1] <= y1)]
 
 
 def _strecken(dreiecke, starts, richtung) -> list:
@@ -1061,10 +1069,10 @@ def _strecken(dreiecke, starts, richtung) -> list:
         return u[..., [1, 2, 0]] * w[..., [2, 0, 1]] - u[..., [2, 0, 1]] * w[..., [1, 2, 0]]
 
     if len(starts) > 1 and len(starts) * len(dreiecke) > GROSS_AB:
-        aus = []
+        aus, feld = [], _feld(dreiecke, richtung)
         for i in range(0, len(starts), STRAHLEN * STRAHLEN):
             teil = starts[i:i + STRAHLEN * STRAHLEN]
-            nah = _nahe(dreiecke, teil, richtung)
+            nah = _nahe(dreiecke, teil, feld)
             aus += _strecken(nah, teil, richtung) if len(nah) * len(teil) <= GROSS_AB else _einzeln(nah, teil, richtung)
         return aus
     a = dreiecke[:, 0]
