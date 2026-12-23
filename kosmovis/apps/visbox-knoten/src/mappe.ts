@@ -743,7 +743,12 @@ async function waehleAchse(frage: HochachseFrage, achse: string): Promise<Modell
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ort, einstellungen: { up_axis: achse }, gesehen: { up_axis: frage.angabe } }),
   });
-  const mappe = (await (await rufe(`./mappe?ort=${encodeURIComponent(ort)}`)).json()) as MappeAntwort;
+  let mappe: MappeAntwort;
+  try {
+    mappe = (await (await rufe(`./mappe?ort=${encodeURIComponent(ort)}`)).json()) as MappeAntwort;
+  } catch {
+    throw new Error(`Gespeichert: ${achse} oben. Die Ansicht liess sich danach nicht erneuern. Lade sie neu.`);
+  }
   if (offeneAntwort?.ort === ort) offeneAntwort = mappe;
   return zustandAusMappe(mappe);
 }

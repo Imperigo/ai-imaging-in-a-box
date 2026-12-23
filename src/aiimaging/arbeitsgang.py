@@ -349,13 +349,14 @@ def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _star
                 vorige[beiseite] = ort
             os.replace(datei, ort)
             gesetzt.append(ort)
+        bisherige = (p.get("modell") or {}).get("abdruck")
         projekt.neue_fassung(p, wurzel, modell)
         for fassung in p["modell_fassungen"] if aufbewahrt else ():
             if str(fassung.get("pfad") or "") in hier:
                 fassung["pfad"] = projekt.pfad_fuer_die_mappe(aufbewahrt, wurzel)
         if umgewandelt:                 # erst jetzt: vorher kann dort ein Verweis nach aussen liegen
             eintrag["glb"] = projekt.pfad_fuer_die_mappe(ziel, wurzel)
-        _stelle_achse_um(p, eintrag, bericht)
+        _stelle_achse_um(p, eintrag, bericht, bisherige)
         p["import"] = eintrag
         speichert = True
         pfad = projekt.speichere(p, wurzel)
@@ -391,7 +392,7 @@ def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _star
     return pfad, bericht
 
 
-def _stelle_achse_um(p: dict, eintrag: dict, bericht: dict) -> None:
+def _stelle_achse_um(p: dict, eintrag: dict, bericht: dict, bisherige: dict | None = None) -> None:
     """Die Hochachse beim Ersetzen (A1481), im selben Speichern wie das neue Modell.
 
     Die Angabe in den Einstellungen galt dem alten Modell. Steht die Achse des neuen durch die
@@ -403,6 +404,9 @@ def _stelle_achse_um(p: dict, eintrag: dict, bericht: dict) -> None:
 
     ``hochachse_vorher`` im Import sagt der Ansicht, was bisher galt, damit sie es sagt oder fragt.
     Der Eintrag fällt weg, sobald jemand die Achse wählt.
+
+    Ist es dieselbe Datei noch einmal (``bisherige``: ihr Abdruck davor), bleiben Angabe und offene
+    Frage, wie sie sind: Die Wahl galt genau ihr.
     """
     def gedeutet(angabe):
         try:
@@ -420,6 +424,11 @@ def _stelle_achse_um(p: dict, eintrag: dict, bericht: dict) -> None:
     gewaehlt = gedeutet(einstellungen.get("up_axis"))
     if fest:
         if gewaehlt == fest:
+            return
+        if (bisherige or {}).get("summe") and all(
+                bisherige.get(feld) == p["modell"]["abdruck"].get(feld) for feld in ("art", "groesse_byte", "summe")):
+            if alt.get("hochachse_vorher"):
+                eintrag["hochachse_vorher"] = alt["hochachse_vorher"]
             return
         einstellungen.pop("up_axis", None)
         # EINE NOCH OFFENE FRAGE BLEIBT OFFEN, wenn vor der Antwort schon die nächste Fassung kommt.

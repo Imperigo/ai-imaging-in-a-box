@@ -349,3 +349,81 @@ def test_die_mappe_ist_vermerkt_bevor_die_antwort_hinausgeht(lage, haeuser, serv
     monkeypatch.setattr(klasse, "_sende", mit_pause)
     monkeypatch.setattr(a1423, "_oeffne", einfach)
     a1423.test_von_zwei_mappen_gleichen_namens_ist_die_der_ansicht_gemeint(lage, haeuser)
+
+
+# ---------------------------------------------------------------------------- Runde 2, zweite Lesung
+
+def test_dieselbe_datei_noch_einmal_laesst_die_wahl_stehen(lage, umwandler):
+    """M1: Die Wahl galt genau dieser Datei. Wer sie noch einmal lädt, wird nichts gefragt."""
+    adresse, mappe, _ = lage
+    umwandler()
+    _ersetze(adresse, IFC, NEU)
+    assert _setze(adresse, ordner=str(mappe), einstellungen={"up_axis": "Z"})[0] == 200
+    vorher = _p(mappe)
+    _ersetze(adresse, IFC, NEU)
+    p = _p(mappe)
+    assert p["einstellungen"]["up_axis"] == "Z"
+    assert "hochachse_vorher" not in p["import"]
+    assert projekt.modellfassung(p) == projekt.modellfassung(vorher) + 1
+    assert not _ruf(adresse, "knoten/mappe")[1]["oben"].get("frage")
+    # Eine geänderte Datei ist wieder eine neue (Satz 1).
+    _ersetze(adresse, IFC + b"\n", NEU)
+    assert "up_axis" not in _p(mappe)["einstellungen"]
+    assert _ruf(adresse, "knoten/mappe")[1]["oben"]["frage"] is True
+
+
+def test_dieselbe_datei_noch_einmal_laesst_auch_die_offene_frage_stehen(lage, umwandler):
+    adresse, mappe, _ = lage
+    umwandler()
+    _stelle(mappe, "Z")
+    _ersetze(adresse, IFC, NEU)
+    frage = _ruf(adresse, "knoten/mappe")[1]["oben"]
+    assert frage["frage"] is True
+    _ersetze(adresse, IFC, NEU)
+    assert _ruf(adresse, "knoten/mappe")[1]["oben"] == frage
+
+
+@pytest.mark.parametrize("groesse", FENSTER, ids=["1024x640", "1440x900"])
+def test_eine_unlesbare_datei_nimmt_die_offene_frage_nicht_weg(browser, lage, umwandler, tmp_path, groesse):
+    """M2: Der Knoten sagt, was nicht lesbar war, und fragt weiter. Der Dialog deckt den Fehler nicht zu."""
+    adresse, mappe, _ = lage
+    umwandler()
+    _stelle(mappe, "Z")
+    _ersetze(adresse, IFC, NEU)
+    kaputt = tmp_path / "kaputt.glb"
+    kaputt.write_bytes(b"kein Modell")
+    with _knotenansicht(browser, adresse, groesse) as tab:
+        tab.warte_auf("!!document.querySelector('[data-testid=modell-oben]')", 30)
+        tab.rufe("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        tab.warte_auf("!document.querySelector('[data-testid=modell-oben]')", 30)
+        _waehle_datei(tab, kaputt)
+        tab.warte_auf("!!document.querySelector('[data-testid=modell-noch]')", 30)
+        assert tab.werte("document.querySelector('[data-testid=modell-oben-oeffnen]')?.textContent") == "Was ist oben? …"
+        assert tab.werte("!document.querySelector('[data-testid=modell-oben]')")
+        assert "keine glb" in tab.werte("document.querySelector('[data-testid=modell-satz]').textContent")
+        tab.bild(tmp_path / "noch.png")
+        assert json.loads(tab.werte("""JSON.stringify((() => {
+          const k = document.querySelector('[data-testid=modell-laden]'), r = k.parentElement.getBoundingClientRect();
+          return [...k.children].filter((e) => !e.hidden && e.getBoundingClientRect().bottom > r.bottom + 1)
+            .map((e) => e.dataset.testid ?? e.className); })())""")) == []
+        tab.klicke("[data-testid=modell-oben-oeffnen]")
+        tab.warte_auf("!!document.querySelector('[data-testid=modell-oben-Z]')", 30)
+        tab.klicke("[data-testid=modell-oben-Z]")
+        tab.warte_auf("!document.querySelector('[data-testid=modell-oben]')", 30)
+    assert _p(mappe)["einstellungen"]["up_axis"] == "Z"
+
+
+def test_bricht_die_leitung_nach_dem_speichern_ab_sagt_der_dialog_dass_gespeichert_ist(browser, lage, umwandler):
+    adresse, mappe, _ = lage
+    umwandler()
+    _stelle(mappe, "Z")
+    _ersetze(adresse, IFC, NEU)
+    with _knotenansicht(browser, adresse, FENSTER[0]) as tab:
+        tab.warte_auf("!!document.querySelector('[data-testid=modell-oben]')", 30)
+        tab.werte("(() => { const f = window.fetch; window.fetch = (u, w) => String(u).startsWith('./mappe?ort') "
+                  "? Promise.reject(new TypeError('weg')) : f(u, w); return 1; })()")
+        tab.klicke("[data-testid=modell-oben-Z]")
+        tab.warte_auf("!!document.querySelector('[data-testid=modell-oben-fehler]')", 30)
+        satz = tab.werte("document.querySelector('[data-testid=modell-oben-fehler]').textContent")
+    assert satz == "Gespeichert: Z oben. Die Ansicht liess sich danach nicht erneuern. Lade sie neu."
+    assert _p(mappe)["einstellungen"]["up_axis"] == "Z"
