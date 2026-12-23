@@ -825,6 +825,8 @@ def _steht(bauteil, gebaut: set) -> bool:
 def _ist_gefuellt(oeffnung, gebaut: set) -> bool:
     """Gehört in diese Öffnung eine Tür oder ein Fenster, sichtbar in der glb oder schon als fehlend gemeldet?"""
     dinge = [r.RelatedBuildingElement for r in getattr(oeffnung, "HasFillings", None) or ()]
+    # Was der Umwandler mit Absicht nicht baut (ein gedachtes Bauteil), füllt kein Loch (A1547).
+    dinge = [d for d in dinge if d is None or not any(d.is_a(t) for t in NICHT_GEBAUTE_SUBSTANZ)]
     return any(_steht(d, gebaut) or getattr(d, "Representation", None) and _hat_koerper(d) for d in dinge)
 
 
@@ -844,7 +846,25 @@ def _deckt(kaesten: list, koerper) -> bool:
         for i in range(3))
 
 
-def _weggeschnitten(produkt, kasten, ohne_abzug, gebaut: set) -> tuple[bool, bool]:
+def _in_der_flaeche_gedeckt(loch, fuellungen: list, dicke: int) -> bool:
+    """Decken die gefüllten Öffnungen diese leere in der Fläche des Bauteils? Die Dicke zählt nicht.
+
+    ``loch`` und ``fuellungen`` sind Kästen (kleinste, grösste Ecke) im Raum des Bauteils, ``dicke``
+    ist die Achse seiner Dicke. Die Fläche wird an allen Kanten in Felder geteilt; jedes Feld, das
+    breiter ist als das Spiel, muss in einer Füllung liegen.
+    """
+    achsen = [a for a in range(3) if a != dicke]
+    kanten = []
+    for a in achsen:
+        lo, hi = float(loch[0][a]), float(loch[1][a])
+        schnitt = sorted({lo, hi, *(float(f[i][a]) for f in fuellungen for i in (0, 1) if lo < f[i][a] < hi)})
+        kanten.append([(u + o) / 2 for u, o in zip(schnitt, schnitt[1:]) if o - u > WEGGESCHNITTEN_SPIEL])
+    return all(any(all(f[0][a] - WEGGESCHNITTEN_SPIEL <= m <= f[1][a] + WEGGESCHNITTEN_SPIEL
+                       for a, m in zip(achsen, (x, y))) for f in fuellungen)
+               for x in kanten[0] for y in kanten[1])
+
+
+def _weggeschnitten(produkt, kasten, ohne_abzug, gebaut: set, im_bauteil=None) -> tuple[bool, bool]:
     """Ist das Bauteil leer, weil seine Öffnungen es ganz wegnehmen (A1473)? Dann fehlt es nicht.
     Und bleibt dabei etwas offen, weil nicht jede nötige Öffnung eine Tür oder ein Fenster hat?
 
@@ -860,7 +880,24 @@ def _weggeschnitten(produkt, kasten, ohne_abzug, gebaut: set) -> tuple[bool, boo
     loecher = [(o, k) for o in oeffnungen if (k := kasten(o)) is not None]
     if not _deckt([k for _, k in loecher], koerper):
         return False, False
-    return True, not _deckt([k for o, k in loecher if _ist_gefuellt(o, gebaut)], koerper)
+    voll = [o for o, _ in loecher if _ist_gefuellt(o, gebaut)]
+    if not voll:
+        return True, True
+    # Jede leere Öffnung einzeln (A1547): Schliessen die Füllungen ihre Fläche, bleibt dort nichts offen.
+    return True, _offen(produkt, [o for o, _ in loecher if o not in voll], voll, im_bauteil)
+
+
+def _offen(produkt, leere: list, voll: list, im_bauteil) -> bool:
+    """Bleibt eine leere Öffnung in der Fläche des Bauteils ungedeckt?"""
+    if not leere:
+        return False
+    ganz = im_bauteil(produkt, produkt) if im_bauteil else None
+    fuellungen = [k for o in voll if im_bauteil and (k := im_bauteil(produkt, o)) is not None]
+    if ganz is None or not fuellungen:
+        return True
+    dicke = int((ganz[1] - ganz[0]).argmin())
+    return any((k := im_bauteil(produkt, o)) is None or not _in_der_flaeche_gedeckt(k, fuellungen, dicke)
+               for o in leere)
 
 
 def _lage(achsen):
@@ -873,25 +910,45 @@ def _lage(achsen):
     art, x = achsen.is_a(), achsen.RefDirection
     if art == "IfcAxis2Placement3D":
         z = achsen.Axis
-        z = np.array(z.DirectionRatios if z else (0.0, 0.0, 1.0), dtype="float64")
-        z /= math.hypot(*z)
-        x = np.array(x.DirectionRatios if x else (1.0, 0.0, 0.0), dtype="float64")
-        x -= (x @ z) * z
+        zx, zy, zz = z.DirectionRatios if z else (0.0, 0.0, 1.0)
+        n = math.hypot(zx, zy, zz)
+        zx, zy, zz = zx / n, zy / n, zz / n
+        xx, xy, xz = x.DirectionRatios if x else (1.0, 0.0, 0.0)
+        s = xx * zx + xy * zy + xz * zz
+        xx, xy, xz = xx - s * zx, xy - s * zy, xz - s * zz
     elif art == "IfcAxis2Placement2D":
-        z, x = np.array((0.0, 0.0, 1.0)), np.array((*(x.DirectionRatios if x else (1.0, 0.0)), 0.0))
+        zx, zy, zz = 0.0, 0.0, 1.0
+        (xx, xy), xz = (x.DirectionRatios if x else (1.0, 0.0)), 0.0
     else:
         raise ValueError(art)
-    x /= math.hypot(*x)
+    n = math.hypot(xx, xy, xz)                        # eine x-Achse längs z gibt es nicht: Division durch 0
+    xx, xy, xz = xx / n, xy / n, xz / n
     ort = achsen.Location.Coordinates
-    m = np.zeros((4, 4))
-    m[:3, 0], m[:3, 2] = x, z
-    m[:3, 1] = z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]
-    m[:len(ort), 3], m[3, 3] = ort, 1.0
-    return m
+    ox, oy, oz = ort if len(ort) == 3 else (*ort, 0.0)
+    return np.array(((xx, zy * xz - zz * xy, zx, ox), (xy, zz * xx - zx * xz, zy, oy),
+                     (xz, zx * xy - zy * xx, zz, oz), (0.0, 0.0, 0.0, 1.0)), dtype="float64")
 
 
-def _klotz(ding, masseinheit: float):
-    """Kleinste und grösste Ecke eines gerade gezogenen Rechtecks oder Vielecks, in Metern; sonst ``None``.
+def _vieleck_innen(profil):
+    """Ein Kreis oder ein Linienzug aus Nummern als Vieleck in seinem Raum; sonst ``None``.
+
+    Nur für die Strahlen (A1547): Vom Kreis ein Vieleck knapp innerhalb, damit kein Strahl am Rand
+    läuft. Bögen in einem Linienzug bleiben der Bibliothek.
+    """
+    if profil.is_a() == "IfcCircleProfileDef" and profil.Radius > 0:
+        r = profil.Radius * 0.97
+        return [(r * math.cos(k * math.pi / 8), r * math.sin(k * math.pi / 8)) for k in range(16)], profil.Position
+    if profil.is_a() == "IfcArbitraryClosedProfileDef":
+        rand = profil.OuterCurve
+        if rand.is_a() == "IfcIndexedPolyCurve" and all(z.is_a() == "IfcLineIndex" for z in rand.Segments or ()):
+            punkte = rand.Points.CoordList
+            folge = [i for z in rand.Segments or () for i in z.wrappedValue]
+            return [punkte[i - 1][:2] for i in folge] if folge else [p[:2] for p in punkte], None
+    return None
+
+
+def _prisma(ding, masseinheit: float, auch_rund: bool = False):
+    """Ein gerade gezogenes Rechteck oder Vieleck: seine Ecken (3 × n) und der Zug (3), in Metern; sonst ``None``.
 
     So sehen fast alle Öffnungen aus. Die Bibliothek braucht für jede rund eine Millisekunde, weil
     sie Dreiecke bildet, die hier niemand braucht. Alles andere bleibt ihr überlassen.
@@ -913,30 +970,235 @@ def _klotz(ding, masseinheit: float):
         flach = [(-x, -y), (x, -y), (x, y), (-x, y)]
     elif profil.is_a() == "IfcArbitraryClosedProfileDef" and (rand := profil.OuterCurve).is_a() == "IfcPolyline":
         flach = [p.Coordinates[:2] for p in rand.Points]
+    elif auch_rund and (innen := _vieleck_innen(profil)) is not None:
+        flach, lage = innen
     else:
         return None
     unten = np.array([(*p, 0.0, 1.0) for p in flach], dtype="float64").T
     if lage:
         unten = _lage(lage) @ unten
     richtung = zug.ExtrudedDirection.DirectionRatios
-    oben = unten.copy()
-    oben[:3] += np.array(richtung)[:, None] * (tiefe / math.hypot(*richtung))
-    ecken = np.hstack((unten, oben))
-    if zug.Position:
-        ecken = _lage(zug.Position) @ ecken
+    faktor = tiefe / math.hypot(*richtung)
+    ganz = _lage(zug.Position) if zug.Position else None
     ort = ding.ObjectPlacement
     for _ in range(100):                              # endet auch bei einem Kreis
         if ort is None:
             break
         if ort.is_a() != "IfcLocalPlacement":
             return None
-        ecken = _lage(ort.RelativePlacement) @ ecken
+        m = _lage(ort.RelativePlacement)
+        ganz = m if ganz is None else m @ ganz
         ort = ort.PlacementRelTo
     else:
         return None
-    ecken = ecken[:3] * masseinheit
-    kleinste, groesste = ecken.min(axis=1), ecken.max(axis=1)
-    return (kleinste, groesste) if np.isfinite(ecken).all() else None
+    weg = np.array((*richtung, 0.0)) * faktor
+    if ganz is not None:
+        unten, weg = ganz @ unten, ganz @ weg
+    unten, weg = unten[:3] * masseinheit, weg[:3] * masseinheit
+    if not (np.isfinite(unten).all() and np.isfinite(weg).all()):
+        return None
+    return unten, weg
+
+
+def _klotz(ding, masseinheit: float):
+    """Kleinste und grösste Ecke eines solchen Zugs, in Metern; sonst ``None``."""
+    import numpy as np                                # noqa: PLC0415
+
+    zug = _prisma(ding, masseinheit)
+    if zug is None:
+        return None
+    ecken = np.hstack((zug[0], zug[0] + zug[1][:, None]))
+    return ecken.min(axis=1), ecken.max(axis=1)
+
+
+def _welt(ort):
+    """Die Lage eines Bauteils in der Datei als Matrix 4 x 4; die Einheit bleibt die der Datei."""
+    import numpy as np                                # noqa: PLC0415
+
+    m = np.eye(4)
+    for _ in range(100):
+        if ort is None or ort.is_a() != "IfcLocalPlacement":
+            break
+        m = _lage(ort.RelativePlacement) @ m
+        ort = ort.PlacementRelTo
+    return m
+
+
+#: AM KÖRPER GEPRÜFT (A1547): Durch jede Öffnung gehen Strahlen. Bleibt auf einem davon mehr als so
+#: viel Material des Bauteils innerhalb der Öffnung stehen (Meter), ist sie nicht (ganz) offen.
+REST_HOECHSTENS = 0.005
+#: So viele Strahlen je Richtung, und so weit innerhalb des Randes der Öffnung beginnen sie (Meter).
+STRAHLEN = 5
+RAND = 0.01
+
+
+def _strecken(dreiecke, starts, richtung) -> list:
+    """Je Strahl die Stücke, auf denen er im Körper läuft. ``dreiecke`` ist n × 3 × 3.
+
+    Gezählt wird die Umlaufzahl. Geht sie am Ende nicht auf (Strahl auf einer Kante, offene Haut),
+    sagt der Strahl nichts: lieber still als ein Fehlalarm.
+    """
+    import numpy as np                                # noqa: PLC0415
+
+    def kreuz(u, w):                                  # `np.cross` kostet hier ein Vielfaches
+        return u[..., [1, 2, 0]] * w[..., [2, 0, 1]] - u[..., [2, 0, 1]] * w[..., [1, 2, 0]]
+
+    a = dreiecke[:, 0]
+    e1, e2 = dreiecke[:, 1] - a, dreiecke[:, 2] - a
+    p = kreuz(richtung, e2)
+    det = (e1 * p).sum(axis=1)
+    nutz = np.abs(det) > 1e-12
+    a, e1, e2, p, det = a[nutz], e1[nutz], e2[nutz], p[nutz], det[nutz]
+    ab = starts[:, None, :] - a[None, :, :]
+    u = (ab * p).sum(axis=2) / det
+    q = kreuz(ab, e1)
+    v = (q @ richtung) / det
+    t = (q * e2).sum(axis=2) / det
+    trifft = (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9)
+    aus = [[] for _ in range(len(starts))]
+    strahl, dreieck = np.nonzero(trifft)
+    treffer: dict[int, set] = {}
+    for i, wo, seite in zip(strahl.tolist(), np.round(t[strahl, dreieck], 6).tolist(),
+                            np.sign(det[dreieck]).tolist()):
+        treffer.setdefault(i, set()).add((wo, seite))
+    for i, stellen in treffer.items():
+        stellen = sorted(stellen)
+        summe, von, stuecke = 0, 0.0, []
+        for wo, hinein in stellen:
+            if summe == 0:
+                von = wo
+            summe += hinein
+            if summe == 0:
+                stuecke.append((von, wo))
+        aus[i] = stuecke if summe == 0 else []
+    return aus
+
+
+def _raster(flach, rand: float):
+    """Punkte im Vieleck ``flach`` (n × 2), mit Abstand vom Rand: ein Raster über seinem Kasten."""
+    import numpy as np                                # noqa: PLC0415
+
+    lo, hi = flach.min(axis=0), flach.max(axis=0)
+    weg = np.minimum((hi - lo) / 4, np.maximum(rand, (hi - lo) * 0.02))
+    # Die kleine Verschiebung hält die Strahlen von Kanten und Diagonalen fern.
+    xs, ys = (np.linspace(lo[i] + weg[i], hi[i] - weg[i], STRAHLEN) + (hi[i] - lo[i]) * (7e-4, 1.3e-3)[i]
+              for i in (0, 1))
+    p = np.empty((STRAHLEN * STRAHLEN, 2))
+    p[:, 0], p[:, 1] = np.repeat(xs, STRAHLEN), np.tile(ys, STRAHLEN)
+    ecke = (np.abs(flach - lo) < 1e-6) | (np.abs(flach - hi) < 1e-6)
+    if len(flach) == 4 and ecke.all() and (flach[0] != flach[2]).all() and (flach[1] != flach[3]).all():
+        return p                                      # ein Rechteck gerade im Raster: alles liegt drin
+    a, b = flach, np.roll(flach, -1, axis=0)
+    drin, nah = np.zeros(len(p), dtype=bool), np.full(len(p), np.inf)
+    for (ax, ay), (bx, by) in zip(a, b):
+        kante = np.array((bx - ax, by - ay))
+        if ay != by:
+            drin ^= ((p[:, 1] < ay) != (p[:, 1] < by)) & (p[:, 0] < ax + (p[:, 1] - ay) * kante[0] / kante[1])
+        lang = float(kante @ kante)
+        s = np.clip((p - (ax, ay)) @ kante / lang, 0, 1) if lang else np.zeros(len(p))
+        nah = np.minimum(nah, np.linalg.norm(p - (ax, ay) - s[:, None] * kante, axis=1))
+    return p[drin & (nah >= min(rand, float(weg.min())) / 2)]
+
+
+def _sonde_rechteck(ecken: list, weg: list):
+    """Dasselbe für den häufigsten Fall, ein Rechteck: vier Ecken, gerechnet ohne Umweg.
+    ``None`` heisst: kein Rechteck oder ohne Raum, dann der allgemeine Weg."""
+    import numpy as np                                # noqa: PLC0415
+
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz), (dx, dy, dz) = ecken
+    ux, uy, uz, vx, vy, vz = bx - ax, by - ay, bz - az, dx - ax, dy - ay, dz - az
+    if max(abs(ax + ux + vx - cx), abs(ay + uy + vy - cy), abs(az + uz + vz - cz)) > 1e-6:
+        return None
+    lu, lv, lang = math.hypot(ux, uy, uz), math.hypot(vx, vy, vz), math.hypot(*weg)
+    nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+    flaeche = math.hypot(nx, ny, nz)
+    if (flaeche < 1e-6 or abs(ux * vx + uy * vy + uz * vz) > 1e-6 * lu * lv
+            or abs(weg[0] * nx + weg[1] * ny + weg[2] * nz) / flaeche < 1e-4):
+        return None
+
+    def stellen(seite, schub):
+        weg_vom_rand = min(seite / 4, max(RAND, seite * 0.02))
+        schritt = (seite - 2 * weg_vom_rand) / (STRAHLEN - 1)
+        return [(weg_vom_rand + i * schritt) / seite + schub for i in range(STRAHLEN)]
+
+    us, vs = stellen(lu, 7e-4), stellen(lv, 1.3e-3)
+    starts = np.array([(ax + a * ux + b * vx, ay + a * uy + b * vy, az + a * uz + b * vz)
+                       for a in us for b in vs])
+    return starts, np.array((weg[0] / lang, weg[1] / lang, weg[2] / lang)), [[(0.0, lang)]] * len(starts)
+
+
+def _sonde_prisma(zug):
+    """Strahlen durch einen geraden Zug: Starts, Richtung und je Strahl das Stück in der Öffnung.
+    ``None``, wenn er keinen Raum einschliesst."""
+    import numpy as np                                # noqa: PLC0415
+
+    ecken, weg = zug[0].T, zug[1]
+    if len(ecken) == 4:
+        schnell = _sonde_rechteck(ecken.tolist(), weg.tolist())
+        if schnell is not None:
+            return schnell
+    mitte = ecken.mean(axis=0)
+    rel = ecken - mitte
+    normal = np.cross(rel, np.roll(rel, -1, axis=0)).sum(axis=0)
+    flaeche, lang = np.linalg.norm(normal) / 2, float(np.linalg.norm(weg))
+    if flaeche < 1e-6 or abs(float(weg @ normal)) / (2 * flaeche) < 1e-4:
+        return None
+    normal /= 2 * flaeche
+    e1 = rel[np.linalg.norm(rel, axis=1).argmax()]
+    e1 = e1 - (e1 @ normal) * normal
+    e1 /= np.linalg.norm(e1)
+    # Die längste Kante gibt die Achsen: Ein Rechteck liegt dann gerade im Raster.
+    kanten = np.roll(rel, -1, axis=0) - rel
+    kante = kanten[np.linalg.norm(kanten, axis=1).argmax()]
+    kante = kante - (kante @ normal) * normal
+    if np.linalg.norm(kante) > 1e-6:
+        e1 = kante / np.linalg.norm(kante)
+    e2 = np.cross(normal, e1)
+    punkte = _raster(np.stack((rel @ e1, rel @ e2), axis=1), RAND)
+    if not len(punkte):
+        return None
+    starts = mitte + punkte[:, :1] * e1 + punkte[:, 1:] * e2
+    return starts, weg / lang, [[(0.0, lang)]] * len(starts)
+
+
+def _sonde_netz(dreiecke, richtung):
+    """Dasselbe für eine Öffnung beliebiger Form, als Netz. ``None``, wenn sie keinen Raum einschliesst."""
+    import numpy as np                                # noqa: PLC0415
+
+    mitte = dreiecke.reshape(-1, 3).mean(axis=0)
+    rel = dreiecke - mitte
+    if abs(np.einsum("ij,ij->i", rel[:, 0], np.cross(rel[:, 1], rel[:, 2])).sum()) / 6 < 1e-6:
+        return None
+    e1 = np.cross(richtung, (0.0, 0.0, 1.0) if abs(richtung[2]) < 0.9 else (1.0, 0.0, 0.0))
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(richtung, e1)
+    flach = np.stack((rel.reshape(-1, 3) @ e1, rel.reshape(-1, 3) @ e2), axis=1)
+    (x0, y0), (x1, y1) = flach.min(axis=0), flach.max(axis=0)
+    punkte = _raster(np.array(((x0, y0), (x1, y0), (x1, y1), (x0, y1))), RAND)
+    starts = mitte + punkte[:, :1] * e1 + punkte[:, 1:] * e2
+    return starts, richtung, _strecken(dreiecke, starts, richtung)
+
+
+def _bleibt_zu(netz, sonden: list) -> bool:
+    """Steht auf einem Strahl einer Sonde Material des Bauteils innerhalb ihrer Öffnung?
+
+    Sonden mit derselben Richtung gehen in einem Zug durchs Netz: Der feste Aufwand fällt je
+    Bauteil an, nicht je Öffnung.
+    """
+    import numpy as np                                # noqa: PLC0415
+
+    je_richtung: dict = {}
+    for starts, richtung, offen in sonden:
+        schluessel = tuple(np.round(richtung, 9).tolist()) if len(sonden) > 1 else ()
+        je_richtung.setdefault(schluessel, []).append((starts, richtung, offen))
+    for gruppe in je_richtung.values():
+        starts = np.concatenate([g[0] for g in gruppe]) if len(gruppe) > 1 else gruppe[0][0]
+        offen = [stuecke for g in gruppe for stuecke in g[2]]
+        for im_loch, im_bauteil in zip(offen, _strecken(netz, starts, gruppe[0][1])):
+            rest = sum(max(0.0, min(b, d) - max(a, c)) for a, b in im_loch for c, d in im_bauteil)
+            if rest > REST_HOECHSTENS:
+                return True
+    return False
 
 
 def _oberstes(bauteil):
@@ -947,12 +1209,13 @@ def _oberstes(bauteil):
 def _tragende(form) -> list:
     """Die Teile einer Form, ohne die ihr etwas fehlt. Bei einer Differenz ist es nur der Körper,
     von dem abgezogen wird: Scheitert der andere, wird die Öffnung grösser, nicht kleiner."""
-    beide = getattr(form, "Operator", None) in ("UNION", "INTERSECTION")
+    # Ein Schnitt zweier Körper wird am Körper geprüft (A1547): Ist das Loch da, ist nichts zu melden.
+    beide = getattr(form, "Operator", None) == "UNION"
     return [getattr(form, "TreeRootExpression", None), getattr(form, "FirstOperand", None),
             getattr(form, "SecondOperand", None) if beide else None]
 
 
-def ohne_oeffnungen(modell, gebaut: set, protokoll: str) -> tuple[dict[str, int], bool]:
+def ohne_oeffnungen(modell, gebaut: set, protokoll: str, am_koerper=()) -> tuple[dict[str, int], bool]:
     """Wie viele Bauteile stehen, aber mit mindestens einer geschlossenen Öffnung (A1431), je Typ,
     und ob jede Öffnung geprüft ist.
 
@@ -961,6 +1224,9 @@ def ohne_oeffnungen(modell, gebaut: set, protokoll: str) -> tuple[dict[str, int]
     Bauteile in der glb; was ganz fehlt, zählt schon ``fehlende_bauteile``. Eine Wand aus Schichten
     hat keinen eigenen Körper, ihre Öffnungen gehen durch die Teile; gezählt wird die Wand, das
     oberste Bauteil mit Öffnungen.
+
+    ``am_koerper`` sind die Kennungen der Bauteile, in denen ein Strahl durch eine Öffnung auf
+    Material traf (A1547); das Protokoll nennt nicht jeden solchen Fall.
 
     DIESE SUCHE KOSTET NIE EIN MODELL: Was sich nicht lesen lässt, gilt als nicht geprüft.
     """
@@ -974,6 +1240,7 @@ def ohne_oeffnungen(modell, gebaut: set, protokoll: str) -> tuple[dict[str, int]
     try:
         formen = {int(n) for n in FORM_GESCHEITERT.findall(protokoll)}
         faelle = [(modell.by_id, nr) for nr in {int(n) for n in ABZUG_GESCHEITERT.findall(protokoll)} & gebaut]
+        faelle += [(modell.by_id, nr) for nr in set(am_koerper) & gebaut]
         faelle += [(None, r) for r in (modell.by_type("IfcRelVoidsElement") if formen else ())]
     except Exception:                                 # noqa: BLE001
         return {}, False
@@ -1068,6 +1335,7 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     namen_je_stoff: dict[tuple, str] = {}
     stoffe: dict[str, dict] = {}
     n_mit_stil = n_ohne_stil = n_mehrere = n_unlesbar = 0
+    geprueft_am_koerper = True
     # WAS STILL WEGFIEL (22.10.2026): Bis dahin stand hier `except: continue` ohne Zahl —
     # ein Bauteil, dessen Geometrie ifcopenshell nicht bilden konnte, verschwand spurlos.
     geometrie_fehler: dict[str, int] = {}
@@ -1076,9 +1344,19 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     fehlende_bauteile: dict[str, int] = {}
     gebaut: set[int] = set()
     leer: list = []
+    mit_loch: list = []                    # Bauteile mit Öffnungen, samt Netz: unten am Körper geprüft
+
+    unlesbar: dict[str, int] = {}
 
     def fehlt(produkt, zaehler: dict[str, int]) -> None:
-        for z in (zaehler, fehlende_bauteile) if _hat_koerper(produkt) else (zaehler,):
+        try:
+            koerper = _hat_koerper(produkt)
+        except MemoryError:
+            raise
+        except Exception:                             # noqa: BLE001 — Darstellung zeigt auf Falsches
+            koerper = True                            # die Datei nennt etwas, die glb hat nichts
+            unlesbar[produkt.is_a()] = unlesbar.get(produkt.is_a(), 0) + 1
+        for z in (zaehler, fehlende_bauteile) if koerper else (zaehler,):
             z[produkt.is_a()] = z.get(produkt.is_a(), 0) + 1
 
     merkmale_je_knoten: dict[str, dict] = {}
@@ -1175,6 +1453,11 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
             n_ohne_stil += 1
         n_elemente += 1
         gebaut.add(produkt.id())
+        try:
+            if oeffnungen := _oeffnungen(produkt):
+                mit_loch.append((produkt.id(), oeffnungen, ecken, flaechen))
+        except Exception:                             # noqa: BLE001 — ein kaputter Verweis
+            geprueft_am_koerper = False
         n_dreiecke += len(flaechen)
         # Der groesste gemessene Fehler dieser Woche: Die Kamera rahmt die Huellbox der
         # GANZEN SZENE, die Maske deckt nur das Bauwerk. Auf einer Platte mit zehnfacher
@@ -1215,13 +1498,16 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
                 raise MemoryError("bad_alloc") from fehler
             return None
 
-    def gerechnet(ding):
+    def einheit():
         nonlocal masseinheit
+        if masseinheit is None:
+            from ifcopenshell.util.unit import calculate_unit_scale  # noqa: PLC0415
+            masseinheit = calculate_unit_scale(modell)
+        return masseinheit
+
+    def gerechnet(ding):
         try:
-            if masseinheit is None:
-                from ifcopenshell.util.unit import calculate_unit_scale  # noqa: PLC0415
-                masseinheit = calculate_unit_scale(modell)
-            return _klotz(ding, masseinheit)
+            return _klotz(ding, einheit())
         except Exception:                             # noqa: BLE001 — dann bildet ihn die Bibliothek
             return None
 
@@ -1249,12 +1535,96 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
             kaesten[oeffnung.id()] = ausdehnung(oeffnung) if k is None else k
         return kaesten[oeffnung.id()]
 
+    def punkte(ding):
+        """Ecken eines Körpers in der Welt (n × 3): gerechnet, sonst von der Bibliothek gebildet."""
+        try:
+            zug = _prisma(ding, einheit())
+            if zug is not None:
+                return np.vstack((zug[0].T, (zug[0] + zug[1][:, None]).T))
+        except Exception:                             # noqa: BLE001
+            pass
+        form = bilde(ohne_abzug, ding)
+        if form is None or not len(form.geometry.faces):
+            return None
+        return np.array(form.geometry.verts, dtype="float64").reshape(-1, 3)
+
+    def im_bauteil(bauteil, ding):
+        """Kasten von ``ding`` in der Lage des Bauteils: Länge, Dicke, Höhe statt Welt."""
+        try:
+            p = punkte(ding)
+            if p is None:
+                return None
+            lokal = p @ _welt(bauteil.ObjectPlacement)[:3, :3]
+            return lokal.min(axis=0), lokal.max(axis=0)
+        except MemoryError:
+            raise
+        except Exception:                             # noqa: BLE001 — dann gilt sie als ungedeckt
+            return None
+
+    # AM KÖRPER, NICHT NUR AM PROTOKOLL (A1547): Eine Öffnung, die nichts abzieht, meldet ifcopenshell
+    # nicht immer. Gefragt wird das fertige Netz: Steht in der Öffnung noch Material?
+    sonden: dict = {}
+
+    def sonde(oeffnung, netz):
+        """Die Strahlen einer Öffnung; ``None``, wenn die Datei einen Körper nennt, der keinen Raum füllt."""
+        if oeffnung.id() in sonden:
+            return sonden[oeffnung.id()]
+        zug = None
+        try:
+            zug = _prisma(oeffnung, einheit(), auch_rund=True)
+        except Exception:                             # noqa: BLE001
+            pass
+        if zug is not None and (s := _sonde_prisma(zug)) is not None:
+            sonden[oeffnung.id()] = s
+            return s
+        form = bilde(ohne_abzug, oeffnung)
+        if form is None or not len(form.geometry.faces):
+            sonden[oeffnung.id()] = None
+            return None
+        v = np.array(form.geometry.verts, dtype="float64").reshape(-1, 3)
+        normalen = np.cross(netz[:, 1] - netz[:, 0], netz[:, 2] - netz[:, 0])
+        groesse = np.linalg.norm(normalen, axis=1)    # die Strahlen gehen quer zur grössten Fläche
+        s = _sonde_netz(v[np.array(form.geometry.faces, dtype="int64").reshape(-1, 3)],
+                        normalen[groesse.argmax()] / groesse.max())
+        sonden[oeffnung.id()] = s
+        return s
+
+    am_koerper: set[int] = set()
+    for nummer, (kennung, oeffnungen, ecken, flaechen) in enumerate(mit_loch, 1):
+        try:
+            netz = ecken[flaechen]
+        except Exception:                             # noqa: BLE001
+            geprueft_am_koerper = False
+            continue
+        strahlen = []
+        for oeffnung in oeffnungen:
+            try:
+                if not getattr(oeffnung, "Representation", None) or not _hat_koerper(oeffnung):
+                    continue
+                s = sonde(oeffnung, netz)
+                if s is None:                         # ein Körper ohne Raum zieht nichts ab
+                    am_koerper.add(kennung)
+                else:
+                    strahlen.append(s)
+            except MemoryError:
+                raise
+            except Exception:                         # noqa: BLE001 — kostet nie ein Modell
+                geprueft_am_koerper = False
+        try:
+            if kennung not in am_koerper and _bleibt_zu(netz, strahlen):
+                am_koerper.add(kennung)
+        except MemoryError:
+            raise
+        except Exception:                             # noqa: BLE001
+            geprueft_am_koerper = False
+        melde("bauteile", len(zu_bauen), len(zu_bauen) + len(leer))
+
     gescheitert = {int(n) for n in ABZUG_GESCHEITERT.findall(protokoll)} if leer else ()
     for nummer, produkt in enumerate(leer, 1):
         weg = leere_oeffnung = False
         try:
             if produkt.id() not in gescheitert and _hat_koerper(produkt):
-                weg, leere_oeffnung = _weggeschnitten(produkt, kasten, koerper_ohne_abzug, gebaut)
+                weg, leere_oeffnung = _weggeschnitten(produkt, kasten, koerper_ohne_abzug, gebaut, im_bauteil)
             if leere_oeffnung:                        # eine Wand aus Schichten ist eine Wand, wie in A1431
                 oberstes = _oberstes(produkt)
                 if not _steht(oberstes, gebaut):
@@ -1306,7 +1676,8 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     szene.export(glb_path)
     nachgetragen = glb_nachtragen(glb_path, merkmale_je_knoten, durchlass_je_material, stoffe)
 
-    halb, geprueft = ohne_oeffnungen(modell, gebaut, protokoll)
+    halb, geprueft = ohne_oeffnungen(modell, gebaut, protokoll, am_koerper)
+    geprueft = geprueft and geprueft_am_koerper
 
     # WAS DER DATEI FEHLT — gezählt, nicht vermutet (auf-20261022-331).
     bestand = {t: len(modell.by_type(t)) for t in (
@@ -1318,6 +1689,10 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
     bestand["fuellungen"] = len(modell.by_type("IfcRelFillsElement"))
     warnungen = warnungen_aus_bestand(bestand, len(modell.by_type("IfcSurfaceStyle")),
                                       list(stile_gesehen.values()), n_mehrere, n_unlesbar)
+    if unlesbar:
+        warnungen.append(f"Nicht lesbar: {sum(unlesbar.values())} Bauteil(e) "
+                         f"({', '.join(f'{n} × {t}' for t, n in sorted(unlesbar.items()))}). Die Darstellung "
+                         "zeigt in der IFC auf ein Objekt falscher Art.")
 
     return {
         "status": "ok",

@@ -256,7 +256,7 @@ f.write(sys.argv[1])
 @pytest.mark.parametrize("was,zahl", [("heil", 0), ("form", 3), ("karte", 1), ("eine von zwei", 1), ("abzug", 1),
                                       ("teile", 1), ("zwei stufen", 1), ("zwei stufen abzug", 1),
                                       ("zwei stufen heil", 0), ("eigene abzug", 1), ("eigene form", 1),
-                                      ("eigene auch kaputt", 1), ("csg", 1), ("union", 1), ("schnitt", 1),
+                                      ("eigene auch kaputt", 1), ("csg", 1), ("union", 1), ("schnitt", 0),
                                       ("csg heil", 0)])
 def test_der_echte_umwandler_zaehlt_nur_was_zu_ist(tmp_path, schema, was, zahl):
     datei = tmp_path / "bau.ifc"
