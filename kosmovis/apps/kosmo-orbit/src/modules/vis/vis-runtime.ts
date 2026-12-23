@@ -272,6 +272,10 @@ export interface NodeLauf {
    * `patchLauf` mischt, die Angabe eines frueheren Laufs darf nicht stehen bleiben.
    */
   freiesBild?: boolean | undefined;
+  /** A1521: die Bilder, deren Datei nicht mehr die beurteilte ist oder von denen es niemand weiss. */
+  bildStaende?: Record<string, 'geaendert' | 'unbekannt'> | undefined;
+  /** A1521: das Urteil des Laufs, solange es fuer ein ausgetauschtes Bild nicht gilt. */
+  urteilZumBild?: { qa: NodeLauf['qa'] | undefined; qaJeKamera: JobQaJeKamera[] | undefined } | undefined;
 }
 
 /** Zustände, in denen ein Lauf noch «offen» ist (der Poll fragt sie ab). */

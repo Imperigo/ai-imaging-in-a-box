@@ -372,6 +372,9 @@ def schreibe_ergebnis(verzeichnis, bilder, *, job_id: str | None = None,
         # Dieselbe flache Ablage wie bei der Bruecke — ein Ergebnis, zwei Wege, eine Form.
         ebenen=bruecke.ebenen_bereitstellen(ordner, ebenen))
 
+    from . import knotenweg     # spaet, wie in `bruecke.schreibe_ergebnis` (A1521)
+    knotenweg.merke_bildstaende(ordner, [*(bilder or []), *bruecke._ebenen_dateien(ergebnis)])
+
     # ZUERST das Ergebnis, DANN der Status — siehe Docstring.
     _schreibe_atomar(ordner / DATEI_ERGEBNIS, kosmo_szene.nur_vertragsfelder(ergebnis))
     # Das Ergebnis wandert zusätzlich IN den Auftragssatz: `query_render` liest ihn, und

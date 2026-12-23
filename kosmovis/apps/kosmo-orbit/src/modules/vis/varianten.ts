@@ -757,7 +757,7 @@ export function variantenZellen(b: VariantenBestellung, laeufe: Record<string, N
           continue;
         }
         const qa = qaZeilen.find((z) => z.kamera === standpunkt || heim?.find((h) => h.kuerzel === z.kamera)?.name === standpunkt);
-        const urteil: QaUrteil = qa?.bestanden !== undefined ? (qa.bestanden ? 'bestanden' : 'durchgefallen') : qaUrteil(lauf.qa);
+        const urteil: QaUrteil = lauf.bildStaende?.[bild] === 'geaendert' ? 'bild-geaendert' : qa?.bestanden !== undefined ? (qa.bestanden ? 'bestanden' : 'durchgefallen') : qaUrteil(lauf.qa);
         zellen.push({
           ...basis,
           ...mitJob,
@@ -847,6 +847,7 @@ const URTEIL_WORT: Record<QaUrteil, string> = {
   durchgefallen: 'Prüfung durchgefallen',
   'nicht-beurteilbar': 'nicht beurteilbar',
   'ohne-qa': 'ohne Prüfurteil',
+  'bild-geaendert': 'Bild geändert, Urteil gilt nicht',
 };
 
 /** Der Text, den `vis.varianten` mit `stand: true` zurueckgibt. */

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, 
 import { createPortal } from 'react-dom';
 import { KCheckbox, KIcon, KTabs, KTooltip, useHerkunft, useOverlaySchliessen, zEbeneLeiter } from '@kosmo/ui';
 import { BildAblageZeile } from './BildAblageZeile';
+import { BildStandMarke } from './BildStandMarke';
 import { BridgeBild } from './BridgeBild';
 import { GueteMarke, gueteZusatz, istVorschau } from './GueteMarke';
 import { ModusMarke } from './ModusMarke';
@@ -602,6 +603,7 @@ function VerlaufGross({
                       <BridgeBild jobId={g.jobId} imageName={g.bild} alt={`Lauf ${gNummer}${gueteZusatz(g)}${modusZusatz(modusAus(g))}`} className="vis-gross-reihe-img" />
                       <div className="vis-marken-leiste">
                         <GueteMarke lauf={g} testid="render-verlauf-gross-reihe-guete" />
+                        <BildStandMarke lauf={g} bild={g.bild} testid="render-verlauf-gross-reihe-bild-stand" />
                         <ModusMarke lauf={g} testid="render-verlauf-gross-reihe-modus" />
                         <FreiesBildMarke lauf={g} testid="render-verlauf-gross-reihe-freies-bild" />
                       </div>
@@ -637,6 +639,7 @@ function VerlaufGross({
               />
               <div className="vis-marken-leiste">
                 <GueteMarke lauf={e} testid="render-verlauf-gross-guete-marke" />
+                <BildStandMarke lauf={e} bild={e.bild} testid="render-verlauf-gross-bild-stand" />
                 <ModusMarke lauf={e} testid="render-verlauf-gross-modus-marke" />
                 <FreiesBildMarke lauf={e} testid="render-verlauf-gross-freies-bild-marke" />
               </div>

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { BildStand } from './bild-urteil';
 import {
   evaluiereGraph,
   exportGlb,
@@ -2877,6 +2878,13 @@ export function bildUrl(jobId: string, imageName: string): string {
   return `${bridgeBase()}${bridgeRoutes.jobArtifact(jobId, imageName)}`;
 }
 
+/** A1521: Was die Visbox zu einem Bild sagt. `marke` hin und zurueck; ist nichts anders, kommt `unveraendert`. */
+export interface BildKopf {
+  stand?: BildStand | undefined;
+  marke?: string | undefined;
+  unveraendert?: true;
+}
+
 /**
  * Artefakt-Bild als Blob holen — über `bridgeFetch` (trägt den Token, liegt im
  * connect-src der CSP). Ein direktes `<img src="http://…">` scheitert doppelt:
@@ -2884,8 +2892,20 @@ export function bildUrl(jobId: string, imageName: string): string {
  * (HS3-Nachbesserung/Fable-Auflage 1). Der Aufrufer macht daraus eine
  * `blob:`-URL (img-src erlaubt `blob:`) oder eine dataURL.
  */
-export async function bildBlob(jobId: string, imageName: string): Promise<Blob> {
-  const res = await bridgeFetch(bridgeRoutes.jobArtifact(jobId, imageName), { cache: 'no-store' });
+export async function bildBlob(jobId: string, imageName: string, kopf?: BildKopf): Promise<Blob> {
+  const res = await bridgeFetch(bridgeRoutes.jobArtifact(jobId, imageName), {
+    cache: 'no-store',
+    ...(kopf?.marke ? { headers: { 'If-None-Match': kopf.marke } } : {}),
+  });
+  if (kopf) {
+    const stand = res.headers?.get('X-Bild-Stand');
+    kopf.stand = stand === 'gleich' || stand === 'geaendert' || stand === 'unbekannt' ? stand : undefined;
+    if (kopf.marke && res.status === 304) {
+      kopf.unveraendert = true;
+      return new Blob([]);
+    }
+    kopf.marke = res.headers?.get('ETag') ?? undefined;
+  }
   if (!res.ok) throw new BridgeHttpError(res.status, `Bild ${imageName}`);
   return res.blob();
 }

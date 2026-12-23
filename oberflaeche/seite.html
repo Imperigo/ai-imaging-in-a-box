@@ -1226,6 +1226,15 @@ function nebeneinander(ordner, b, alleBilder, schnitt = null) {
   return block;
 }
 
+/** Der Name ist gespeichert, aber inzwischen ist eine andere Mappe offen (A1521): Dann ist er dort nicht mehr
+ *  begonnen. Sonst hiesse es nach der Rueckkehr, er sei an anderer Stelle geaendert worden. */
+function nameGespeichert(mappe, merk, gesendet) {
+  const liste = begonnen.get(mappe);
+  if (!liste) return;
+  begonnen.set(mappe, liste.filter((m) => m.merk !== merk || m.wert !== gesendet)
+    .map((m) => m.merk === merk ? {...m, geladen: gesendet.trim()} : m));
+}
+
 /** Ein eigener Name, nachtraeglich (Entscheid 19) — fuer ein Bild oder eine Skizze.
  *  Die Datei behaelt ihren Namen nach der Zeit; der Name ist eine Anzeige. */
 function benennFeld(d, art, eintrag) {
@@ -1250,6 +1259,7 @@ function benennFeld(d, art, eintrag) {
         : "auf den Namen nach der Zeit gesetzt") + ". «Speichern» setzt deinen Namen.");
     speichern.addEventListener("click", async () => {
       const gesendet = eingabeFeld.value;
+      const mappe = offeneKennung || offenerOrdner;
       const koerper = {ordner: zielMappe(), titel: eingabeFeld.value.trim() || null,
                        von_stand: d.stand_nr};
       koerper[art] = eintrag[art];
@@ -1261,6 +1271,7 @@ function benennFeld(d, art, eintrag) {
         const r = await a.json();
         if (r.fehler) { satz.textContent = r.fehler; return; }
         eingabeFeld.dataset.geladen = gesendet;
+        nameGespeichert(mappe, zeile.dataset.benennt, gesendet);
         eingabeFeld.blur();
         await laden();
       } catch (f) {

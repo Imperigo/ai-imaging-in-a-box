@@ -81,6 +81,7 @@ export const URTEIL_LABEL: Record<LaufUrteil, string> = {
   durchgefallen: 'durchgefallen',
   'nicht-beurteilbar': 'nicht beurteilbar',
   'ohne-qa': 'ohne QA',
+  'bild-geaendert': 'Bild geändert',
 };
 
 export function laufUrteil(qa: JobQa | undefined): LaufUrteil {

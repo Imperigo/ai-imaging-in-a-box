@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
 import { KWarteOrt } from '@kosmo/ui';
-import { bildBlob } from './vis-jobs';
+import { useGeholtesBild } from './bild-stand';
 
 /**
  * Bridge-Artefakt als Bild (HS3-Nachbesserung/Fable-Auflage 1). Ein direktes
@@ -28,28 +27,8 @@ export function BridgeBild({
    * der Aufrufer bringt sein Aussehen jetzt meist über eine Klasse mit. */
   className?: string;
 }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [fehler, setFehler] = useState(false);
-
-  useEffect(() => {
-    let abgebrochen = false;
-    let objektUrl: string | null = null;
-    setFehler(false);
-    setUrl(null);
-    void bildBlob(jobId, imageName)
-      .then((blob) => {
-        if (abgebrochen) return;
-        objektUrl = URL.createObjectURL(blob);
-        setUrl(objektUrl);
-      })
-      .catch(() => {
-        if (!abgebrochen) setFehler(true);
-      });
-    return () => {
-      abgebrochen = true;
-      if (objektUrl) URL.revokeObjectURL(objektUrl);
-    };
-  }, [jobId, imageName]);
+  // A1521: Alle Anzeigen desselben Bilds teilen es sich, und nach einem Austausch der Datei kommt das neue.
+  const { url, fehler } = useGeholtesBild(jobId, imageName);
 
   if (fehler) {
     return (
