@@ -683,13 +683,29 @@ def _laengen_skala(modell) -> float:
         return 1.0
 
 
+#: Wo in einer IFC Punkte stehen: einzeln, und seit IFC4 in Listen für Netze und Kurven.
+PUNKT_KLASSEN = ("IfcCartesianPoint", "IfcCartesianPointList")
+
+
+def _koordinaten(punkt) -> list:
+    """Alle Zahlen eines Punkts oder einer Punktliste."""
+    if punkt.is_a("IfcCartesianPoint"):
+        return list(punkt.Coordinates or ())
+    return [k for p in punkt.CoordList or () for k in p]
+
+
 def _weiteste_punktkoordinate(modell, skala: float) -> float:
     """Die grösste Koordinate eines Punkts der Datei, in Metern (lokal, nicht Welt)."""
-    weit = 0.0
-    for p in _klassen(modell, "IfcCartesianPoint"):
-        for k in p.Coordinates or ():
-            weit = max(weit, abs(float(k)) * skala)
-    return weit
+    return max((abs(float(k)) for klasse in PUNKT_KLASSEN for p in _klassen(modell, klasse) for k in _koordinaten(p)),
+               default=0.0) * skala
+
+
+def _verwaistes_entfernen(modell, grenze: float) -> None:
+    """Punkte weit draussen, auf die nichts zeigt: Sie wandern mit keiner Platzierung und verrieten den Ort."""
+    for klasse in PUNKT_KLASSEN:
+        for p in _klassen(modell, klasse):
+            if any(abs(k) > grenze for k in _koordinaten(p)) and not modell.get_inverse(p):
+                modell.remove(p)
 
 
 def _platzierungsorte(modell):
@@ -710,32 +726,31 @@ def _platzierungsorte(modell):
 
 
 def _geometriemitte(modell, skala: float):
-    """Die Mitte der Hüllbox aller Formen in Weltlage (Modelleinheiten) — teuer, darum nur
-    der Rückfall, wenn die grossen Zahlen in den Formen selbst stecken und nicht in den
-    Platzierungen."""
+    """Wo die meisten Formen in Weltlage stehen (Modelleinheiten): der Median ihrer Mitten. Teuer, darum nur
+    der Rückfall, wenn die grossen Zahlen in den Formen selbst stecken und nicht in den Platzierungen.
+
+    Der Median, nicht die Mitte von allem: Ein Gelände in Landeskoordinaten neben einem Haus am Ursprung zöge sie
+    ins Leere dazwischen (A1566)."""
     import multiprocessing  # noqa: PLC0415
 
     import ifcopenshell.geom  # noqa: PLC0415
     einst = ifcopenshell.geom.settings()
     einst.set("use-world-coords", True)
-    lo = [float("inf")] * 3
-    hi = [float("-inf")] * 3
+    mitten = []
     it = ifcopenshell.geom.iterator(einst, modell, max(1, multiprocessing.cpu_count()))
     if not it.initialize():
         return None
     while True:
-        ecken = it.get().geometry.verts
-        for i in range(0, len(ecken), 3):
-            for a in range(3):
-                v = ecken[i + a]
-                lo[a] = min(lo[a], v)
-                hi[a] = max(hi[a], v)
+        form = it.get()                               # festhalten: ohne Namen gibt ifcopenshell den Speicher frei
+        ecken = form.geometry.verts
+        if ecken:
+            mitten.append([(min(ecken[a::3]) + max(ecken[a::3])) / 2.0 for a in range(3)])
         if not it.next():
             break
-    if lo[0] == float("inf"):
+    if not mitten:
         return None
     # ifcopenshell liefert Meter; zurück in Modelleinheiten.
-    return tuple((lo[a] + hi[a]) / 2.0 / skala for a in range(3))
+    return tuple(sorted(m[a] for m in mitten)[len(mitten) // 2] / skala for a in range(3))
 
 
 def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> dict:
@@ -764,6 +779,7 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
     ``_versatz_m``, den :func:`neutralisieren` vor dem Bericht entfernt.
     """
     grenze = GROSSE_KOORDINATE_M / skala
+    _verwaistes_entfernen(modell, grenze)
     orte = _platzierungsorte(modell)
     weit_platz = max((max(abs(x), abs(y), abs(z)) for x, y, z in orte), default=0.0)
     weit_punkt = _weiteste_punktkoordinate(modell, skala)
@@ -823,10 +839,7 @@ def ursprung_verschieben(modell, skala: float, vorgabe: dict | None = None) -> d
             if not modell.get_inverse(alter_punkt):
                 modell.remove(alter_punkt)
         bericht["n_platzierungen"] += 1
-    # Ein Punkt, auf den nichts zeigt, wandert mit keiner Platzierung und verriete den Ort: weg damit.
-    for p in _klassen(modell, "IfcCartesianPoint"):
-        if any(abs(k) > grenze for k in p.Coordinates or ()) and not modell.get_inverse(p):
-            modell.remove(p)
+    _verwaistes_entfernen(modell, grenze)
     bericht["nicht_verschiebbar"] = sum(
         1 for p in _klassen(modell, "IfcProduct")
         if getattr(p, "Representation", None)
@@ -1004,41 +1017,69 @@ def satz_abweichung(zahl: dict[str, int]) -> str:
 
 
 def satz_landeskoordinaten(modell, skala: float) -> str:
-    """Warum es keine Kopie gibt, wenn nach dem Verschieben noch Landeskoordinaten dastehen: wen es trifft, was hilft."""
+    """Warum es keine Kopie gibt, wenn nach dem Verschieben noch grosse Zahlen dastehen: wen es trifft, was hilft.
+
+    Trägt ein Teil wirklich Landeskoordinaten, nennt der Satz nur solche Teile: Die übrigen stehen bloss des
+    Verschiebens wegen weit weg. Sonst sagt er nur, was sicher ist, nämlich dass die Teile weit weg liegen."""
     import ifcopenshell.util.placement  # noqa: PLC0415
+    from ort_pruefen import im_landesnetz  # noqa: PLC0415 (im selben Ordner)
     grenze = GROSSE_KOORDINATE_M / skala
-    zahl: dict[str, int] = {}
+    land: dict[str, int] = {}
+    fern: dict[str, int] = {}
     rahmen = {z.id() for k in _klassen(modell, "IfcRepresentationContext") for z in modell.traverse(k)}
     for p in _klassen(modell, "IfcProduct"):
         if p.Representation is None:
             continue
         ort = p.ObjectPlacement
-        werte = [k for wurzel in (ort, p.Representation) if wurzel is not None
-                 for z in modell.traverse(wurzel) if z.is_a("IfcCartesianPoint") and z.id() not in rahmen
-                 for k in z.Coordinates]
+        punkte = [q for wurzel in (ort, p.Representation) if wurzel is not None
+                  for z in modell.traverse(wurzel) if any(map(z.is_a, PUNKT_KLASSEN)) and z.id() not in rahmen
+                  for q in ([z.Coordinates] if z.is_a("IfcCartesianPoint") else z.CoordList)]
         if ort is not None and _wandert_mit(p):       # bei einem Kreis gibt es keine Weltlage
-            werte += [zeile[3] for zeile in ifcopenshell.util.placement.get_local_placement(ort)[:3]]
-        if any(abs(w) > grenze for w in werte):
+            punkte.append([zeile[3] for zeile in ifcopenshell.util.placement.get_local_placement(ort)[:3]])
+        weit = [q for q in punkte if any(abs(k) > grenze for k in q)]
+        if weit:
+            zahl = land if any(im_landesnetz(q[0] * skala, q[1] * skala) for q in weit) else fern
             zahl[p.is_a()] = zahl.get(p.is_a(), 0) + 1
+    zahl = land or fern
     n = sum(zahl.values())
-    if n:
-        wer = (("1 Teil trägt" if n == 1 else f"{n} Teile tragen") + " Landeskoordinaten in der eigenen Form oder Lage ("
-               + ", ".join(f"{k} ×{v}" for k, v in sorted(zahl.items())) + ")")
+    klassen = ", ".join(f"{k} ×{v}" for k, v in sorted(zahl.items()))
+    if land:
+        wer = (("1 Teil trägt" if n == 1 else f"{n} Teile tragen") + f" Landeskoordinaten in der eigenen Form oder Lage ({klassen})")
+        rat = "Im CAD diese Teile weglassen oder ohne Landeskoordinaten ausgeben."
+    elif fern:
+        return (("1 Teil liegt" if n == 1 else f"{n} Teile liegen") + f" mehr als 10 km weit weg vom Haus ({klassen}). Vielleicht sind es "
+                "Landeskoordinaten, und die verrieten den Ort. Darum wurde keine Kopie geschrieben. "
+                "Im CAD diese Teile zum Haus rücken oder weglassen.")
     else:
-        wer = "Die Datei trägt Landeskoordinaten ausserhalb der Bauteile"
-    return (wer + ", das verriete den Ort. Darum wurde keine Kopie geschrieben. Im CAD "
-            + ("diese Teile weglassen oder " if n else "") + "ohne Landeskoordinaten ausgeben.")
+        wer, rat = "Die Datei trägt Landeskoordinaten ausserhalb der Bauteile", "Im CAD ohne Landeskoordinaten ausgeben."
+    return f"{wer}, das verriete den Ort. Darum wurde keine Kopie geschrieben. {rat}"
+
+
+def satz_ort(zahl: dict[str, int]) -> str:
+    """Warum es keine Kopie gibt, wenn ihr fertiger Text den Ort noch nennt: Klassen und Anzahlen, nie die Zahl."""
+    n = sum(zahl.values())
+    return (("1 Angabe" if n == 1 else f"{n} Angaben") + " in der Kopie ("
+            + ", ".join(f"{k} ×{v}" for k, v in zahl.items()) + (") verriete den Ort." if n == 1 else ") verrieten den Ort.")
+            + " Darum wurde keine Kopie geschrieben. Im CAD ohne Landeskoordinaten und ohne Lagebezug ausgeben.")
 
 
 def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_aus=None,
                    versatz_schreiben_nach=None) -> dict:
     import ifcopenshell            # noqa: PLC0415 — bewusst lokal: nur in diesem Prozess
     import ifcopenshell.guid       # noqa: PLC0415
+    from ort_pruefen import ort_des_originals, verdaechtig, zusammenzaehlen  # noqa: PLC0415 (im selben Ordner)
 
     # Die Versatzdatei VOR dem Öffnen lesen: eine unlesbare bricht ab, bevor gearbeitet wird.
     vorgabe = versatz_lesen(versatz_lesen_aus) if versatz_lesen_aus else None
     modell = ifcopenshell.open(ein)
     original = Original(modell, ein)
+    skala = _laengen_skala(modell)
+    ort, ortsangaben = {}, {}
+    if ursprung:                                     # ohne Ursprung bleibt die Lage ausdrücklich stehen
+        text = modell.wrapped_data.to_string()
+        ort = ort_des_originals(text, skala)
+        ortsangaben = verdaechtig(text, skala, ort)
+        del text
     schema = _Schema(modell)
     vorher = _zaehlung(modell)
     n_bauteile_vorher = _n_bauteile(modell)
@@ -1105,8 +1146,11 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
 
     # ── 4 · Eigenschaften mit Text.
     for p in _klassen(modell, "IfcProperty"):
-        if _eigenschaft_traegt_text(p):
+        if _eigenschaft_traegt_text(p) or p.id() in ortsangaben:       # oder nennt den Ort als Zahl (A1566)
             weg.entfernen(p)
+    for m in _klassen(modell, "IfcPhysicalSimpleQuantity"):
+        if m.id() in ortsangaben:
+            weg.entfernen(m)
     weg.aufraeumen()
 
     # ── 5 · Namen. Jede Zuweisung zählt als Umbenennung.
@@ -1237,7 +1281,6 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
     # ── 9 · Lage in der Geometrie selbst: Landeskoordinaten verraten den Ort UND brechen
     #       die Kette (float32 in glb und Blender, Auto-Kameras, Geländeerkennung). Mit
     #       `ursprung` wird das ganze Modell an einen lokalen Ursprung geschoben.
-    skala = _laengen_skala(modell)
     if ursprung:
         lage = ursprung_verschieben(modell, skala, vorgabe)
         benutzt = lage.pop("_versatz_m", [0.0, 0.0, 0.0])
@@ -1285,10 +1328,15 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
     try:
         modell.write(str(vorlaeufig))
         geschrieben = ifcopenshell.open(str(vorlaeufig))
-        abweichung = abweichende_bauteile(original, geschrieben, vorlaeufig.read_text(encoding="latin-1").splitlines(),
-                                          [v / skala for v in benutzt])
+        text = vorlaeufig.read_text(encoding="latin-1")
+        abweichung = abweichende_bauteile(original, geschrieben, text.splitlines(), [v / skala for v in benutzt])
         if abweichung:
             return {"status": "abweichung", "error": satz_abweichung(abweichung), "abweichung": abweichung}
+        # Nennt der fertige Text den Ort noch irgendwo, gleich ob verschoben wurde (A1566)? Mit --ohne-ursprung
+        # ist die Kopie ausdrücklich nicht anonym, und der Bericht sagt es.
+        verrat = zusammenzaehlen(verdaechtig(text, skala, ort)) if ursprung else {}
+        if verrat:
+            return {"status": "ort", "error": satz_ort(verrat)}
         # ── 11 · Die Restprüfung, ebenso an der geschriebenen Datei. Das Ziel ersetzen ist der
         #        letzte Schritt: Bricht vorher etwas ab, steht dort keine ungeprüfte Kopie.
         rest = resttexte_zusammenfassen(restpruefung(geschrieben))
