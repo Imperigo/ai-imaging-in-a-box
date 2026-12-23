@@ -45,6 +45,7 @@ Grenzen, ausdrücklich
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import stat
@@ -746,6 +747,27 @@ def _bildname(name) -> str:
     return _angabe(name)
 
 
+def satz_augenhoehe(herkunft) -> str | None:
+    """Ab welcher Höhe die Augenhöhe eines Bildes zählt (A1597), für das PDF und die Seite.
+
+    ``None`` bei einem Bild ohne die Angabe: ein älteres, oder eines ohne erkanntes Gelände.
+    """
+    ab = herkunft.get("augenhoehe_ab") if isinstance(herkunft, dict) else None
+    try:
+        z, ueber, weit = (float(ab[n]) for n in ("z", "ueber_m", "abstand_m"))
+        am_ort = ab["bezug"] == "terrain_an_kamera"
+        if not all(map(math.isfinite, (z, ueber, weit))):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    def m(wert, stellen=2):
+        return f"{round(wert, stellen) + 0.0:.{stellen}f} m".replace(".", ",")
+    wo = "dem Gelände am Standpunkt" if am_ort else f"dem Gelände {m(weit, 1)} neben dem Standpunkt"
+    return (f"Das Auge steht {m(abs(ueber))} {'über' if ueber >= 0 else 'unter'} dem Boden, "
+            f"gezählt ab {wo}, Höhe {m(z)}.")
+
+
 def seitenzahl(projekt: dict) -> int:
     """Wie viele Seiten der Bericht hat: Deckblatt plus eine Seite je Bild."""
     return SEITEN_VOR_DEN_BILDERN + len(_bilder(projekt))
@@ -838,14 +860,18 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
         urteil = "Bild fehlt" if fehlt else "Bild nicht lesbar"
         grund = "Liegt die Datei wieder an ihrem Ort, steht hier das frühere Urteil."
     seite.zeile(_kodiere(f"Urteil: {urteil}"), fett=True, groesse=12, abstand=16)
-    # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen) und Marke.
-    frei = int((seite.platz() - 6 * _ZEILE - 30) // _ZEILE)
+    kamera = satz_augenhoehe(herkunft)
+    # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen, mit der Kamera 7)
+    # und Marke.
+    frei = int((seite.platz() - (8 if kamera else 6) * _ZEILE - 30) // _ZEILE)
     seite.absatz(f"Begründung: {grund}", hoechstens=max(1, frei))
     seite.luecke(6)
     seite.zeile(_kodiere("Herkunft"), fett=True)
     seite.absatz(f"Modell: {_angabe(herkunft.get('backbone'))}", hoechstens=1)
     seite.absatz(f"Fassung: {_fassung(projekt, index, herkunft)}", hoechstens=1)
     seite.absatz(f"Seed: {_angabe(herkunft.get('seed'))}", hoechstens=1)
+    if kamera:
+        seite.absatz(f"Kamera: {kamera}", hoechstens=2)
     seite.luecke(6)
     seite.absatz(f"Marke: {_marke(herkunft)}", fett=True, hoechstens=2)
     return seite

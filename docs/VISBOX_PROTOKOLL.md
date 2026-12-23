@@ -302,9 +302,9 @@ Heim-PC liegt. Öffne die Mappe am Heim-PC selbst, dann findet sie auch dieses G
 
 **Je Bild** (`bilder[]`): `{bild, schicht, zeichen, satz, erzeugt, herkunft, vorhanden, basis,
 score, schwelle, titel, entwurf, variantengruppe, vorher, hinweise, skizze_nicht_angekommen,
-skizze_hinweis, unterlage_hinweis, standpunkt_vorgabe}` (`score` bis `skizze_hinweis` ohne
+skizze_hinweis, unterlage_hinweis, standpunkt_vorgabe, augenhoehe_satz}` (`score` bis `skizze_hinweis` ohne
 `vorher` seit dem 22.09.2026; `vorher` und `unterlage_hinweis` seit dem 23.09.2026;
-`standpunkt_vorgabe` seit dem 08.10.2026).
+`standpunkt_vorgabe` seit dem 08.10.2026; `augenhoehe_satz` seit A1597).
 
 * `zeichen` ist **einer von vier** Werten: `bestanden`, `durchgefallen`, `nicht-gemessen` und
   (seit dem 08.10.2026) `nicht-beurteilbar`. In der Mappe steht dasselbe als
@@ -324,6 +324,9 @@ skizze_hinweis, unterlage_hinweis, standpunkt_vorgabe}` (`score` bis `skizze_hin
 * `herkunft.messung.gesamtwert_anwendbar` (seit dem 08.10.2026): `true`, `false` oder `null` —
   aus der Prüfung, die das Urteil fällte (oder die gerechnet, aber nicht geurteilt hat). `null`:
   keine Prüfung (Entwurf), oder eine, die das Feld nicht meldet; ältere Einträge führen es nicht.
+* `augenhoehe_satz` (seit A1597): ab welcher Höhe die Augenhöhe zählt, gebildet aus
+  `herkunft.augenhoehe_ab` (`{z, abstand_m, bezug, ueber_m}`). **`null`** bei älteren Bildern und
+  ohne erkanntes Gelände. Webseite und PDF zeigen ihn, die App noch nicht.
 * `standpunkt_vorgabe` (seit dem 08.10.2026, Entscheid 73): die Zeile «Kein Standpunkt bestellt —
   von Süden gerechnet.», gelesen aus `herkunft.standpunkt_vorgabe.zeile` (dort `{kamera, satz,
   zeile}` wie im Ergebnis von `POST /api/rechnen`, §3). **`null`**, wenn ein Standpunkt bestellt

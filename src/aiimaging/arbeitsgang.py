@@ -1227,6 +1227,25 @@ MESSFELDER = ("modus_bestellt", "modus_gerechnet", "modus_abweichung",
               "hinweise", "schritte_gerechnet", "geraeteweg")
 
 
+def _augenhoehe_ab(graph, knoten_ergebnisse: dict) -> dict | None:
+    """Der Boden, ab dem die Augenhöhe der Kamera zählt, aus dem Bericht von Blender (A1597).
+
+    ``{z, abstand_m, bezug, ueber_m}``; ``ueber_m`` ist die Höhe des Auges über diesem Boden. ``None``
+    ohne erkanntes Gelände oder aus einem Lauf vor A1596. Nur eine Auskunft: Kein Urteil liest sie.
+    """
+    for kid, knoten in graph.knoten.items():
+        if knoten.art != kette.ART_MULTIPASS:
+            continue
+        kamera = ((knoten_ergebnisse.get(kid) or {}).get("ausgaben") or {}).get("kamera")
+        ab = kamera.get("augenhoehe_ab") if isinstance(kamera, dict) else None
+        try:
+            return {"z": float(ab["z"]), "abstand_m": float(ab["abstand_m"]), "bezug": str(ab["bezug"]),
+                    "ueber_m": round(float(kamera["auge"][2]) - float(ab["z"]), 4)}
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+    return None
+
+
 def _messung_zu(ausgaben: dict) -> dict:
     """Was ein Bildknoten über seinen Lauf gemeldet hat — **jedes Feld, auch das leere.**
 
@@ -2667,6 +2686,7 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
     modus_ungemessen = [kid for kid, m in sorted(messungen.items())
                         if m["modus_abweichung"] is None]
 
+    augenhoehe_ab = _augenhoehe_ab(graph, knoten_ergebnisse)
     vermerkt, namen = 0, []
     for kid in sorted(graph.knoten):
         if not kette._ist_bildart(graph.knoten[kid].art):
@@ -2752,6 +2772,8 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
             # (`projekt.standpunkt_des_bildes`). Bis dahin stand das nirgends am Bild.
             "standpunkt": {n: copy.deepcopy(args[n]) for n in projekt.STANDPUNKT_FELDER_BILD
                            if args.get(n) is not None},
+            # AB WELCHER HOEHE DIE AUGENHOEHE ZAEHLT (A1597), nur wenn Blender ein Gelaende mass.
+            **({"augenhoehe_ab": dict(augenhoehe_ab)} if augenhoehe_ab else {}),
         }
         if plan["nicht_verstanden"]:
             # AM BILD (A1641): Ob die unbekannte Einstellung das Bild ändern würde, weiss diese Fassung nicht.
