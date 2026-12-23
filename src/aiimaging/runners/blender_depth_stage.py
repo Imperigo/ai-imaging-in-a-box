@@ -976,7 +976,7 @@ def _bbox_bauwerk():
     return lo, hi, "", schrumpfung, _namensbefund(gelaende, nach_rolle)
 
 
-def _kamera_setzen(lo, hi, a=None):
+def _kamera_setzen(lo, hi, a=None, boden=None):
     """Die Kamera stellen — auf drei Wegen, und der Bericht sagt, welcher gegriffen hat.
 
     1. **``--auge`` und ``--blick-auf``** — der Aufrufer hat gerechnet, hier wird nur
@@ -991,6 +991,9 @@ def _kamera_setzen(lo, hi, a=None):
     3. **Rückfall** — diagonal von vorn-oben, wie bis zum 18.08.2026 als einziger Weg.
        Nicht komponiert, nur brauchbar. Er greift ohne Angabe und wenn `aiimaging` von
        hier aus nicht erreichbar ist; **beides steht dann im Bericht**.
+
+    ``boden`` ist :func:`_boden_der_szene` (A1596): Mit ihm zählt die Augenhöhe einer abgeleiteten
+    Kamera ab dem Gelände. Ohne ihn, oder mit ``--gelaende-z`` von Hand, bleibt alles beim Alten.
 
     Returns:
         ``(kamera, mitte, spanne, herkunft)`` — ``herkunft`` ist der Block, der in den
@@ -1041,13 +1044,13 @@ def _kamera_setzen(lo, hi, a=None):
             # Befund 22.09.2026 (auf-20260922-137, zwei Deckungsgrade, dieselbe
             # Tiefenkarte): Der Bericht schrieb ihn bis dahin auf JEDEM Weg hinein.
             deckungsgrad = _vorgabe(a, "deckungsgrad", kameras.DECKUNGSGRAD)
-            satz = kameras.kamerasatz(
-                [list(lo), list(hi)], kuerzel=[a.kamera],
+            augenhoehe = _vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M)
+            fest = dict(
+                kuerzel=[a.kamera],
                 brennweite_mm=brennweite,
                 bias_grad=_vorgabe(a, "bias", kameras.BIAS_GRAD),
-                augenhoehe_m=_vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M),
+                augenhoehe_m=augenhoehe,
                 deckungsgrad=deckungsgrad,
-                gelaende_z=getattr(a, "gelaende_z", None),
                 # LANGE, FLACHE BAUWERKE ALS AUSSCHNITT (Entscheid 75, 08.10.2026) — nur,
                 # wenn nach dem BAUWERK gerahmt wird (`--kamera-huellbox`). Auf der
                 # Szenenbox waere eine grosse Gelaendeplatte «lang und flach», und der
@@ -1092,6 +1095,11 @@ def _kamera_setzen(lo, hi, a=None):
                 **({"sicht_frei": _sicht_frei}
                    if os.environ.get("AIIMAGING_FREIE_SICHT") == "1" else {}),
             )
+            von_hand = getattr(a, "gelaende_z", None)
+            satz = kameras.kamerasatz([list(lo), list(hi)], gelaende_z=von_hand, **fest)
+            if boden is not None and von_hand is None:
+                satz = _satz_ueber_dem_boden(kameras, satz, [list(lo), list(hi)], boden,
+                                             augenhoehe, fest)
             k = satz["kameras"][0]
             # Hat die Sichtprüfung die Kamera herangezogen, gilt IHRE Brennweite, nicht
             # die bestellte: Sonst stünde die Kamera näher und das Haus über dem Bildrand.
@@ -1283,6 +1291,124 @@ def _sichtweite_rechnen(herkunft: dict) -> dict:
     return befund
 
 
+def _gelaende_objekte(gelaende_namen=()) -> list:
+    """Die Objekte der Szene, die als Gelände erkannt sind: Name, Form oder ``extras.role``."""
+    maske = _maske_modul()
+    namen = set(gelaende_namen or ())
+    # Die Rollen aus `maske.GELAENDE_ROLLEN` — die eine Stelle; Blenders glTF-Import legt
+    # `extras` als eigene Eigenschaften ans Objekt (`obj["role"]`).
+    rollen = set(getattr(maske, "GELAENDE_ROLLEN", ()) or ())
+    return [obj for obj in bpy.data.objects
+            if getattr(obj, "type", None) == "MESH" and not _ist_kontext(obj)
+            and (obj.name in namen or _rolle_von(obj) in rollen
+                 or (maske is not None and maske.ist_gelaende(obj.name)))]
+
+
+def _weltflaechen(obj) -> list:
+    welt = obj.matrix_world
+    ecken = [welt @ v.co for v in obj.data.vertices]
+    return [[ecken[i] for i in poly.vertices] for poly in obj.data.polygons]
+
+
+def _boden_der_szene(gelaende_namen, haus) -> dict | None:
+    """Das Gelände der Szene für :mod:`aiimaging.kameras` (A1596), ``None`` ohne erkanntes.
+
+    ``haus`` ist ``(lo, hi)`` des Bauwerks ohne Gelände. Kennt der Runner es nicht, besteht die
+    Szene nur aus Gelände, und es gibt kein Haus, auf das der Blick frei sein müsste.
+    """
+    kameras = _kameras_modul()
+    if kameras is None or haus[0] is None:
+        return None
+    dreiecke = kameras.gelaende_dreiecke(
+        f for obj in _gelaende_objekte(gelaende_namen) for f in _weltflaechen(obj))
+    return {"dreiecke": dreiecke, "haus": haus} if dreiecke else None
+
+
+def _satz_ueber_dem_boden(kameras, satz, huelle, boden, augenhoehe, fest) -> dict:
+    """Den Kamerasatz stellen, bis das Auge über dem Gelände steht, ab dem es zählt.
+
+    Mehr als einmal, weil der Standpunkt mit der Höhe leicht wandert und am Hang darum anderes
+    Gelände unter sich hat.
+    """
+    for runde in range(5):
+        auge = satz["kameras"][0]["auge"]
+        b = kameras.boden_fuer_standpunkt(boden["dreiecke"], auge[0], auge[1], boden["haus"],
+                                          augenhoehe_m=augenhoehe)
+        if b is None or (runde == 0 and kameras.augenhoehe_bleibt(auge[2], b["z"], augenhoehe)):
+            return satz
+        if runde and abs(auge[2] - b["z"] - augenhoehe) <= 0.01:
+            return satz
+        satz = kameras.kamerasatz(huelle, gelaende_z=b["z"], gelaende_bezug=b["bezug"], **fest)
+    return satz
+
+
+def _im_koerper(auge, ziel) -> bool:
+    """Steckt das Auge in einem Bauteil? Ein Körper um Auge UND Ziel ist ein Raum und zählt nicht."""
+    import mathutils
+
+    def innen(obj, punkt):
+        zurueck = obj.matrix_world.inverted()
+        start = zurueck @ mathutils.Vector(punkt)
+        if any(not min(e[i] for e in obj.bound_box) < start[i] < max(e[i] for e in obj.bound_box)
+               for i in range(3)):
+            return False
+        # Zwei schräge Strahlen, beide ungerade: Eine offene Fläche gibt sich so nicht als Körper aus.
+        for richtung in ((0.013, 0.029, 1.0), (1.0, 0.017, 0.023)):
+            strahl, ort, n = mathutils.Vector(richtung).normalized(), start.copy(), 0
+            while n < 1000:
+                getroffen, stelle, _normale, _index = obj.ray_cast(ort, strahl)
+                if not getroffen:
+                    break
+                n, ort = n + 1, stelle + strahl * 1e-4
+            if n % 2 == 0:
+                return False
+        return True
+
+    return any(innen(obj, auge) and not innen(obj, ziel) for obj in bpy.data.objects
+               if getattr(obj, "type", None) == "MESH" and not _ist_kontext(obj)
+               and len(obj.data.polygons))
+
+
+def _unterkante_der_flaeche(a) -> float | None:
+    """Die Unterkante, zu der die Fläche die eingetragene Augenhöhe zählt (``grundrissbox``)."""
+    glbbox = _glbbox_modul()
+    try:
+        box = glbbox.grundrissbox(a.glb, up_axis="Z" if a.rotiere_z_up else "Y")["bbox_bauwerk"]
+        return float(box[0][2])
+    except Exception:                                          # noqa: BLE001 — dann ohne Zahl
+        return None
+
+
+def _standpunkt_pruefen(a, kamera, boden) -> dict:
+    """Kein Bild von unter dem Gelände und keines aus einem Bauteil heraus (A1596).
+
+    Gibt zurück, was der Bericht über den Boden sagt. Hält an mit einem Satz, den der Mensch an der
+    Fläche liest und nach dem er handeln kann.
+    """
+    kameras = _kameras_modul()
+    auge, ziel = kamera["auge"], kamera["blick_auf"]
+    befund = {}
+    if kameras is not None and boden is not None and getattr(a, "gelaende_z", None) is None:
+        b = kameras.boden_fuer_standpunkt(
+            boden["dreiecke"], auge[0], auge[1], boden["haus"],
+            augenhoehe_m=kamera.get("augenhoehe_m") or kameras.AUGENHOEHE_M)
+        if kameras.steht_unter_gelaende(boden["dreiecke"], auge, ziel, boden["haus"], b):
+            raise RuntimeError(kameras.satz_unter_gelaende(auge[2], b["z"], _unterkante_der_flaeche(a)))
+        if b is not None:
+            hier = b["bezug"] == "terrain_an_kamera"
+            z, weit = round(b["z"], 4), round(b["abstand_m"], 3)
+            befund = {"gelaende_am_standpunkt_z": z if hier else None,
+                      "gelaende_nahe_z": None if hier else z,
+                      "gelaende_nahe_abstand_m": None if hier else weit,
+                      "augenhoehe_ab": {"z": z, "abstand_m": weit, "bezug": b["bezug"],
+                                        "satz": kameras.satz_augenhoehe_ab(auge[2], b)}}
+    if _im_koerper(auge, ziel):
+        raise RuntimeError("Die Kamera stünde in einem Bauteil des Modells. " + (
+            "Setze den Standpunkt daneben." if kamera["weg"] == "vorgegeben" else
+            "Wähle eine andere Richtung oder einen anderen Abstand."))
+    return befund
+
+
 def _gelaende_am_standpunkt(auge, gelaende_namen=()) -> dict:
     """Die Höhe des Geländes genau unter der Kamera — gemessen, nicht gesetzt.
 
@@ -1295,8 +1421,8 @@ def _gelaende_am_standpunkt(auge, gelaende_namen=()) -> dict:
     dazu ``extras.role`` «ground»/«terrain». Die Rechnung ist
     ``kameras.gelaende_hoehe_am_punkt`` (Regel 4).
 
-    **Nur Bericht:** Die Kamera wird NICHT anders gestellt. Ob das Gelände der Boden der
-    Auto-Kameras sein soll, ist eine Frage an den Owner (nach der Demo, 29.10.2026).
+    **Nur Bericht:** Gestellt wird die Kamera seit A1596 in :func:`_kamera_setzen`, nach
+    ``kameras.boden_fuer_standpunkt``; :func:`_standpunkt_pruefen` trägt dessen Zahlen hier nach.
 
     Nie eine Ausnahme: Ein Bericht ist kein Grund, einen Lauf scheitern zu lassen.
 
@@ -1322,29 +1448,15 @@ def _gelaende_am_standpunkt(auge, gelaende_namen=()) -> dict:
     if kameras is None or not hasattr(kameras, "gelaende_hoehe_am_punkt"):
         return ohne("'aiimaging.kameras' ist von diesem Blender aus nicht erreichbar — "
                     "NICHT GEMESSEN.")
-    maske = _maske_modul()
-    namen = set(gelaende_namen or ())
-    # Die Rollen aus `maske.GELAENDE_ROLLEN` — die eine Stelle; Blenders glTF-Import legt
-    # `extras` als eigene Eigenschaften ans Objekt (`obj["role"]`).
-    rollen = set(getattr(maske, "GELAENDE_ROLLEN", ()) or ())
     try:
         x, y = float(auge[0]), float(auge[1])
-        gefunden = []
-        for obj in bpy.data.objects:
-            if getattr(obj, "type", None) != "MESH" or _ist_kontext(obj):
-                continue
-            rolle = _rolle_von(obj)
-            if (obj.name in namen or rolle in rollen
-                    or (maske is not None and maske.ist_gelaende(obj.name))):
-                gefunden.append(obj)
+        gefunden = _gelaende_objekte(gelaende_namen)
         if not gefunden:
             return ohne("Kein Objekt ist als Gelaende erkannt (Name, Form oder "
                         "extras.role) — NICHT GEMESSEN.")
         hoehe, treffer, alle_flaechen = None, [], []
         for obj in gefunden:
-            welt = obj.matrix_world
-            ecken = [welt @ v.co for v in obj.data.vertices]
-            flaechen = [[ecken[i] for i in poly.vertices] for poly in obj.data.polygons]
+            flaechen = _weltflaechen(obj)
             alle_flaechen.extend(flaechen)
             z = kameras.gelaende_hoehe_am_punkt(flaechen, x, y)
             if z is not None:
@@ -4789,11 +4901,13 @@ def main() -> int:
     # beschreibt, was dasteht; die Kamera rahmt, was gezeigt werden soll.
     kam_lo, kam_hi = (_huellbox_aus_text(a.kamera_huellbox)
                       if getattr(a, "kamera_huellbox", None) else (lo, hi))
-    _, _, _, kamera_herkunft = _kamera_setzen(kam_lo, kam_hi, a)
-    # DAS GELAENDE AM STANDPUNKT, GEMESSEN (Ergebnis auf-20261022-341, a) — nur berichtet; die
-    # Kamera steht, wo sie gestellt wurde. Siehe `_gelaende_am_standpunkt`.
+    # A1596: Das Gelände wird VOR dem Stellen gelesen, die Augenhöhe zählt ab ihm.
+    boden = _boden_der_szene(bau_form.get("gelaende_namen") or (), (bau_lo, bau_hi))
+    _, _, _, kamera_herkunft = _kamera_setzen(kam_lo, kam_hi, a, boden)
+    # DAS GELAENDE AM STANDPUNKT, GEMESSEN (Ergebnis auf-20261022-341, a) — für den Bericht.
     kamera_herkunft.update(_gelaende_am_standpunkt(kamera_herkunft.get("auge"),
                                                    bau_form.get("gelaende_namen") or ()))
+    kamera_herkunft.update(_standpunkt_pruefen(a, kamera_herkunft, boden))
     # DER KONTEXT KOMMT ERST JETZT — nach Hüllbox, Bauwerksbox und Kamera. Alles, was
     # gemessen und gerahmt wird, ist damit schon gerechnet, und zwar an der Szene ohne
     # Splat. Siehe `_kontext_laden`.

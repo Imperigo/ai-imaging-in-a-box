@@ -144,7 +144,7 @@ def test_die_drehung_wird_erst_nach_dem_lesen_der_sonne_gestellt():
     assert welt.index("_himmelsfarben(himmel.image)") < welt.index(
         'abbild.inputs["Rotation"].default_value')
     haupt = quelle[quelle.index("def main()"):]
-    assert haupt.index("_kamera_setzen(kam_lo, kam_hi, a)") < haupt.index("kamera_azimut_grad(")
+    assert haupt.index("_kamera_setzen(kam_lo, kam_hi, a") < haupt.index("kamera_azimut_grad(")
     assert "drehung_grad=None if a.umgebung_drehung is None" in haupt
 
 
