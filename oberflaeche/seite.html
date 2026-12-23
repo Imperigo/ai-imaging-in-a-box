@@ -1531,7 +1531,7 @@ async function oeffnen() {
   if (ordner !== zielMappe() && !await stricheFragen()) return;
   berichtMappe = null;            // gelingt es, gilt der alte Satz neben dem Bericht nicht mehr
   tafel.wechselt = ordner !== zielMappe();
-  if (tafel.wechselt) tafel.stift = null;       // auch der Strich, der gerade angesetzt ist, endet
+  if (tafel.wechselt) tafel.stift = tafel.strich = null;       // auch der Strich, der gerade angesetzt ist, endet
   const lauf = laden(ordner), nr = letzteWahl;
   // Wird inzwischen eine dritte Mappe geoeffnet, gibt erst deren Antwort die Tafel frei.
   try { await lauf; } finally { if (nr === letzteWahl) tafel.wechselt = false; }
@@ -2270,6 +2270,8 @@ function strichbreite(grund, druck, art) {
 
 const tafel = {
   stift: null, letzte: null, gezeichnet: false, radiert: false,
+  /** Der Strich, der gerade gezogen wird, als Kennzeichen an seinen Stuecken; sonst `null`. */
+  strich: null,
   /** Was seit dem letzten Leeren gezogen wurde, Stueck um Stueck, und ab wo davon noch nichts
    *  in der Mappe liegt. So bleibt, was waehrend des Ablegens dazukommt (A1353). */
   zuege: {liste: [], ab: 0},
@@ -2358,6 +2360,7 @@ function zeichenStart(e) {
   // ohne Strich aenderte nichts an der Zeichnung und gab ihr trotzdem einen neuen, und ein
   // zweites «In die Mappe legen» legte eine zweite Datei an. Siehe `zeichenZug`.
   tafel.stift = e.pointerId;
+  tafel.strich = {};
   tafel.letzte = aufTafel(e);
   tafel.arten.add(e.pointerType || "unbekannt");
   if (e.pointerType === "pen") tafel.druckMax = Math.max(tafel.druckMax, e.pressure || 0);
@@ -2375,7 +2378,7 @@ function zeichenZug(e) {
 
   if (e.pointerType === "pen") tafel.druckMax = Math.max(tafel.druckMax, e.pressure || 0);
 
-  const zug = {von: tafel.letzte, bis: jetzt, radiert: tafel.radiert,
+  const zug = {strich: tafel.strich, von: tafel.letzte, bis: jetzt, radiert: tafel.radiert,
                breite: tafel.radiert ? breite * 2.5 : breite};
   tafel.zuege.liste.push(zug);
   zeichneZug(zug);
@@ -2404,7 +2407,7 @@ function zeichneZug(zug) {
 
 function zeichenEnde(e) {
   if (tafel.stift !== e.pointerId) return;
-  tafel.stift = null;
+  tafel.stift = tafel.strich = null;
   tafel.letzte = null;
 }
 
@@ -2432,10 +2435,13 @@ function tafelLeeren() {
 }
 
 /** Von der Tafel nehmen, was in der Mappe liegt: die ersten `bis` Stuecke von `zuege`, wie sie
- *  beim Abschicken dastanden. Was seither dazukam, wird neu gezogen und bleibt (A1353). */
+ *  beim Abschicken dastanden. Was seither dazukam, wird neu gezogen und bleibt (A1353). Lief dabei ein
+ *  Strich weiter, liegt nur sein Anfang in der Mappe: Er bleibt ganz, lieber doppelt als halb (A1483). */
 function tafelAbgelegt(zuege, bis, schluessel) {
   if (tafel.zuege !== zuege) return;               // inzwischen geleert: alles darauf ist neu
-  zuege.ab = Math.max(zuege.ab, bis);
+  const {strich} = zuege.liste[bis - 1] || {};
+  const laeuft = strich && (strich === tafel.strich || strich === zuege.liste[bis]?.strich);
+  zuege.ab = Math.max(zuege.ab, laeuft ? zuege.liste.findIndex((zug) => zug.strich === strich) : bis);
   const rest = zuege.liste.slice(zuege.ab);
   if (!rest.some((zug) => !zug.radiert)) { tafelLeeren(); return; }
   tafelWischen();
