@@ -69,6 +69,7 @@ Was hier NICHT drin ist
 from __future__ import annotations
 
 import hmac
+import math
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -84,7 +85,7 @@ __all__ = [
     "SATZ_FUER_DAS_GERAET_VOM_MAC",
     "STAND_ABGELAUFEN", "STAND_AUFGEBRAUCHT", "STAND_OFFEN", "STAND_VERBRAUCHT",
     "Kopplung", "KopplungError", "Schluessel", "eroeffne", "eroeffne_schluessel", "pruefe",
-    "pruefe_schluessel", "schliesse", "schluessel_gilt", "schluesselstand", "stand",
+    "nimm_schluessel_zurueck", "pruefe_schluessel", "schliesse", "schluessel_gilt", "schluesselstand", "stand",
     "ungenutzt_nach", "koppelbild",
 ]
 
@@ -402,6 +403,16 @@ def schluesselstand(schluessel: Schluessel | None, wert, *, jetzt=None) -> str:
     if schluessel.verbraucht:
         return STAND_VERBRAUCHT
     return STAND_OFFEN if schluessel_gilt(schluessel, jetzt=jetzt) else STAND_ABGELAUFEN
+
+
+def nimm_schluessel_zurueck(schluessel: Schluessel | None, wert, *, jetzt=None) -> str:
+    """**Diesen** Schlüssel sofort ablaufen lassen (A1638); die Antwort ist sein Stand danach.
+
+    Ein neuerer bleibt, wie er ist. Hat sich schon ein Gerät damit verbunden, sagt der Stand das.
+    """
+    if schluesselstand(schluessel, wert, jetzt=jetzt) == STAND_OFFEN:
+        schluessel.faellig = -math.inf
+    return schluesselstand(schluessel, wert, jetzt=jetzt)
 
 
 def schliesse(kopplung: Kopplung) -> None:

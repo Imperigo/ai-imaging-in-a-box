@@ -8,6 +8,7 @@ eine Abhängigkeit ist sie nicht.
 from __future__ import annotations
 
 import base64
+import codecs
 import contextlib
 import fcntl
 import http.client
@@ -324,20 +325,20 @@ class _Fenster:
             stdin=sklave, stdout=sklave, stderr=sklave, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         os.close(sklave)
         self.text = ""
+        # Fortlaufend: Ein Stück kann mitten in einem Zeichen enden.
+        self.leser = codecs.getincrementaldecoder("utf-8")("ignore")
 
     def groesse(self, zeilen, spalten):
         fcntl.ioctl(self.meister, termios.TIOCSWINSZ, struct.pack("HHHH", zeilen, spalten, 0, 0))
 
     def bis(self, bedingung, frist=30.0):
-        ende, roh = time.monotonic() + frist, b""
+        ende = time.monotonic() + frist
         while time.monotonic() < ende and not bedingung(self.text):
             if select.select([self.meister], [], [], 0.2)[0]:
                 try:
-                    roh += os.read(self.meister, 65536)
+                    self.text += self.leser.decode(os.read(self.meister, 65536))
                 except OSError:                      # das andere Ende ist zu
                     break
-                self.text += roh.decode("utf-8", "ignore")
-                roh = b""
         assert bedingung(self.text), self.text[-600:]
         return self.text
 
@@ -658,6 +659,10 @@ def test_ein_rumpf_ohne_ende_haelt_nach_der_absage_niemanden_auf(modul, daheim, 
 def test_eine_absage_zaehlt_nicht_als_draengeln(modul, daheim, monkeypatch):
     """Sonst sperrte ein altes Gerät den Besitzer an derselben Adresse aus (A1571)."""
     assert daheim.verbinde(schluessel=daheim.hole()["schluessel"])[0] == 200
+    ende = time.monotonic() + 5
+    while daheim.server.leitungen._plaetze and time.monotonic() < ende:
+        time.sleep(0.01)                             # sonst zählt noch eine Verbindung von oben mit
+    assert not daheim.server.leitungen._plaetze
     gegangen = []
     monkeypatch.setattr(modul._Leitungen, "_merke", lambda _, platz: gegangen.append(platz.beantwortet))
     assert daheim.verbinde(schluessel="x" * 43)[0] == 403
