@@ -2086,7 +2086,10 @@ def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
     """
     achse = _achse_der_mappe(einfuhr, einstellungen)
     fest = _achse_der_mappe(einfuhr, {})
-    if not glb or (fest and achse == fest):
+    umgewandelt = einfuhr.get("hochachse_quelle") != "erzeuger"
+    # WAS VOR DEM ERSETZEN GALT (A1481); weg, sobald jemand wählt.
+    vorher = einfuhr.get("hochachse_vorher")
+    if not glb or (fest and achse == fest and not vorher):
         return None
     try:
         befund = hochachse.hochachse_aus_geometrie(glb)
@@ -2095,13 +2098,16 @@ def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
     except (glbbox.GlbError, OSError):
         gemessen, warum = None, SATZ_NICHT_LESBAR
 
+    if vorher and achse:
+        return _oben_nach_dem_ersetzen(achse, vorher, gemessen, fest, umgewandelt)
     if achse:
         andere = "Z" if achse == "Y" else "Y"
         if fest:
             # DIE ANGABE WEICHT VON DER UMWANDLUNG AB (A1387) und gilt trotzdem: Sie ist der
             # einzige Weg, wenn schon der Export die Achse falsch nannte. Darum steht sie da.
-            saetze = [f"Gerechnet wird mit {achse} oben, wie angegeben. Beim Umwandeln wurde das "
-                      f"Modell mit {fest} oben gespeichert.",
+            saetze = [f"Gerechnet wird mit {achse} oben, wie angegeben. "
+                      + (f"Beim Umwandeln wurde das Modell mit {fest} oben gespeichert." if umgewandelt
+                         else f"Die Datei nennt {fest} oben."),
                       # OHNE GELÄNDE nimmt die Messung eine grosse Wand für die Platte und bestärkt
                       # dann die falsche Angabe. Von der Form her ist beides nicht zu trennen.
                       f"Die Messung am Gelände spricht für deine Angabe. {SATZ_WAND_TAEUSCHT} "
@@ -2132,8 +2138,53 @@ def oben(glb, einfuhr: dict, einstellungen: dict) -> dict | None:
         saetze = ["Was oben ist, lässt sich an diesem Modell nicht messen.", warum,
                   _hoehensatz(glb), SATZ_WAHL]
         knoepfe = [{"achse": a, "text": f"{a} ist oben"} for a in ("Y", "Z")]
+    if vorher:
+        saetze.insert(0, f"Beim bisherigen Modell war {vorher} oben, die neue Datei nennt keine Hochachse.")
     return {"achse": None, "vorschlag": gemessen, "satz": " ".join(t for t in saetze if t),
             "knoepfe": knoepfe}
+
+
+def _oben_nach_dem_ersetzen(achse: str, vorher: str, gemessen: str | None, fest: str | None,
+                            umgewandelt: bool) -> dict:
+    """Der Teil von :func:`oben` nach dem Ersetzen des Modells (A1481).
+
+    Nennt die neue Datei eine andere Achse als der Architekt, gilt ihre, und es wird gefragt
+    (``aus_der_datei``). Nennt sie keine, gilt seine Angabe weiter, und es steht da; gefragt wird dann
+    nur, wenn die Messung widerspricht.
+    """
+    andere = "Z" if achse == "Y" else "Y"
+    if fest:
+        saetze = [f"Beim bisherigen Modell hast du {vorher} oben gewählt. Die neue Datei "
+                  + (f"wurde beim Umwandeln mit {achse} oben gespeichert" if umgewandelt
+                     else f"nennt {achse} oben") + ", und so wird jetzt gerechnet."]
+    else:
+        saetze = [f"Gerechnet wird weiter mit {achse} oben, wie beim bisherigen Modell angegeben. "
+                  "Die neue Datei nennt keine Hochachse."]
+    if gemessen == achse:
+        saetze.append(f"Die Messung am Gelände sagt auch {achse} oben.")
+    elif gemessen:
+        saetze.append(f"Gemessen am Gelände ist aber {gemessen} oben. {SATZ_WAND_TAEUSCHT}")
+    saetze.append(f"Steht das Haus im Bild nicht aufrecht, wechsle zu {andere} oben.")
+    frage = bool(fest) or gemessen not in (None, achse)
+    return {"achse": achse, "vorschlag": None, "satz": " ".join(saetze),
+            "warnung": frage, "frage": frage, "aus_der_datei": bool(fest),
+            "knoepfe": [{"achse": achse, "text": f"{achse} oben behalten"},
+                        {"achse": andere, "text": f"Zu {andere} oben wechseln"}]}
+
+
+def oben_fuer_knoten(ordner) -> dict | None:
+    """Dieselbe Frage für die Knotenansicht (A1481): derselbe Satz, dieselben Knöpfe wie auf der Seite.
+
+    Nur nach einem Ersetzen und solange die Angabe von der Umwandlung abweicht. ``angabe`` ist, was
+    in den Einstellungen steht; die Ansicht schickt es beim Wählen als ``gesehen`` zurück.
+    """
+    p = projekt.oeffne(ordner)["projekt"]
+    einfuhr, einstellungen = p.get("import") or {}, p.get("einstellungen") or {}
+    if not (einfuhr.get("hochachse_vorher") or _achse_der_mappe(einfuhr, {})):
+        return None
+    glb = projekt.loese_pfad(einfuhr["glb"], ordner) if einfuhr.get("glb") else None
+    frage = oben(str(glb) if glb else None, einfuhr, einstellungen)
+    return {**frage, "angabe": einstellungen.get("up_axis")} if frage else None
 
 
 def _fehlende_bauteile(ordner) -> str:
@@ -3701,6 +3752,7 @@ class Flaeche(BaseHTTPRequestHandler):
                 # WELCHE MAPPE ES IST, ohne Pfad (A1423): Zwei an verschiedenen Orten können gleich
                 # heissen, und beim Laden muss die Antwort an diese gehen.
                 antwort["ort"] = self._ort_fuer(ordner)
+                antwort["oben"] = oben_fuer_knoten(ordner) if antwort["glb"] else None
                 self._sende(antwort)
             elif pfad == WEG_KNOTEN_MODELL_LADEN:
                 self._sende({**modell_laden_sicht(type(self).modell_laden,
@@ -4579,8 +4631,17 @@ class Flaeche(BaseHTTPRequestHandler):
         Ohne ``gesehen`` (das iPad, ein eigenes Skript) gilt wie bisher genau das, was die Anfrage
         nennt; sie nennt nur, was sie setzen will. Nur eine Seite von vor A1338 schickt alle
         Felder, und die wird abgewiesen (:data:`SATZ_ALTE_SEITE`).
+
+        Die Knotenansicht kennt keinen Pfad und nennt ihre Mappe mit ``ort`` (A1481).
         """
         ordner = wunsch.get("ordner") or self.ordner
+        if "ort" in wunsch:
+            ordner = self._ordner_zum_ort(wunsch["ort"])
+            if not ordner:
+                self._fehler(f"Die {NAME} ist neu gestartet und kennt diese Ansicht nicht mehr. Nichts "
+                             "ist geändert.", 409)
+                return
+            ordner = self._fuer_dieses_geraet(ordner)
         if not ordner:
             self._fehler("Kein Projektordner angegeben.")
             return
@@ -4657,6 +4718,8 @@ class Flaeche(BaseHTTPRequestHandler):
                 return
 
         p["einstellungen"] = gemischt
+        if "up_axis" in neu_werte:
+            einfuhr.pop("hochachse_vorher", None)            # beantwortet (A1481)
         try:
             projekt.speichere(p, Path(ordner))
         except projekt.ProjektKollision as fehler:

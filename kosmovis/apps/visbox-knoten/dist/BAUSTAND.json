@@ -4,7 +4,7 @@
   "fester_stand": "77b01a3fb066f3290892e12da90b20c4ea9a4e6c"
  },
  "quelle": {
-  "kosmovis/HERKUNFT.json": "4914083dee53d879b3124ef2a6a285a149c6528e28ee49955862c7d39b4ed469",
+  "kosmovis/HERKUNFT.json": "d8afb6fb8057c7faed2217411f22252750e8faf92d71ca2181c31c4108b3ee2b",
   "kosmovis/apps/kosmo-orbit/package.json": "8a07c2db899a76c6e49f9470e2b82f70dd629e0359b67be7bd587c24e7e31ab8",
   "kosmovis/apps/kosmo-orbit/src/modules/design/island/inhalte/ansicht.tsx": "8071f85b7a38cd1224a19d0fc18dc343a726c4dba2d0796f88fbcf69b7160461",
   "kosmovis/apps/kosmo-orbit/src/modules/design/island/inhalte/austausch.tsx": "c9412a458f6afd6586c7a1d457fd623d93902908a41ced65a7665b388271eb96",
@@ -42,7 +42,7 @@
   "kosmovis/apps/visbox-knoten/src/kopf.tsx": "06d3f7ae4393868fa103d55246be10dacc73623cd386b9309353cc21cbaac925",
   "kosmovis/apps/visbox-knoten/src/kurztasten.ts": "83bc196bbcca5010b7531b7fcb5aa62e7f723b52019157aa31392eae6c4b4f3c",
   "kosmovis/apps/visbox-knoten/src/main.tsx": "dbf41dc61668373e12492935d3c34c3d92db74cba33f3ba23b1f6b09d34b8331",
-  "kosmovis/apps/visbox-knoten/src/mappe.ts": "8fad9d4c7577b58ba7da0ac34d90c01e7c7e2a5ec79d40d14b6a9743860fa304",
+  "kosmovis/apps/visbox-knoten/src/mappe.ts": "674b6b7cf86f109fc9b3c02b038c7d80960b41c02dd2f499cf83062c7def8f58",
   "kosmovis/apps/visbox-knoten/src/thema.ts": "54828ebf8e69c38ad8eafcc6cd75f397c6ca01f5f9e29dfbda7d2732c8b6f785",
   "kosmovis/apps/visbox-knoten/src/visbox.css": "789c7b11fc92e00afc86ba7e794e6978e043a7df469ee339d687cd47c8c6b5c8",
   "kosmovis/apps/visbox-knoten/src/voll-render.ts": "f34cbd6d5f92523bf0206ecc92f7fd34a82893568fd7586283130e7c14239e53",

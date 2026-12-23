@@ -73,7 +73,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from aiimaging import bildlesen, bildschreiben, importeur, kette, projekt, render
+from aiimaging import bildlesen, bildschreiben, contracts, importeur, kette, projekt, render
 # DIE KLASSEN DIREKT, nicht das Modul: `graph` heisst hier unten der GRAPH
 # dieses Laufs, und ein Modulname, den eine lokale Zuweisung verdeckt, ist
 # ein Fehler, der erst beim Aufruf auffaellt.
@@ -243,7 +243,8 @@ def ersetze_modell(wurzel, modell, *, timeout: float | None = None, melder=None,
     ablesbar, ohne dass an einem Bild etwas geändert wird.
 
     **Was sich nicht ändert:** ``bilder``, ``skizzen``, ``laeufe``, ``einstellungen``,
-    ``name``. Kein Bild wird gelöscht und keines umgeschrieben.
+    ``name``. Kein Bild wird gelöscht und keines umgeschrieben. Die eine Ausnahme ist die Hochachse:
+    Steht sie für das neue Modell fest, gilt sie und nicht die Angabe zum alten (:func:`_stelle_achse_um`).
 
     **Abgelehnt ersetzt nichts.** Kommt die neue Datei nicht durch (falsches Format,
     leere Geometrie), bleibt die Mappe, wie sie war — die alte Fassung ist ein brauchbares
@@ -354,6 +355,7 @@ def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _star
                 fassung["pfad"] = projekt.pfad_fuer_die_mappe(aufbewahrt, wurzel)
         if umgewandelt:                 # erst jetzt: vorher kann dort ein Verweis nach aussen liegen
             eintrag["glb"] = projekt.pfad_fuer_die_mappe(ziel, wurzel)
+        _stelle_achse_um(p, eintrag, bericht)
         p["import"] = eintrag
         speichert = True
         pfad = projekt.speichere(p, wurzel)
@@ -387,6 +389,47 @@ def _setze_ein(p: dict, wurzel: Path, modell: Path, bericht: dict, melder, _star
     # AB HIER IST GESPEICHERT: Was sich nicht raeumen laesst, macht das Ersetzen nicht ungeschehen.
     _raeume_vorige(vorige, ziel if ueberzaehlig else None)
     return pfad, bericht
+
+
+def _stelle_achse_um(p: dict, eintrag: dict, bericht: dict) -> None:
+    """Die Hochachse beim Ersetzen (A1481), im selben Speichern wie das neue Modell.
+
+    Die Angabe in den Einstellungen galt dem alten Modell. Steht die Achse des neuen durch die
+    Umwandlung fest und ist sie eine andere, fällt die Angabe weg: Ein Lauf legte das Haus sonst auf
+    die Seite. Nennt die neue Datei keine, bleibt die Angabe.
+
+    Auch eine durchgereichte glb kann sie nennen: Der Einlass kennt Erzeuger, deren Achse gemessen ist
+    (:data:`aiimaging.herkunft.SICHER`).
+
+    ``hochachse_vorher`` im Import sagt der Ansicht, was bisher galt, damit sie es sagt oder fragt.
+    Der Eintrag fällt weg, sobald jemand die Achse wählt.
+    """
+    def gedeutet(angabe):
+        try:
+            return contracts.normalize_up_axis(angabe) if angabe else None
+        except contracts.ContractError:
+            return None
+
+    if (not eintrag.get("hochachse_steht_fest") and bericht.get("weg") == importeur.WEG_DURCHGEREICHT
+            and bericht.get("hochachse_steht_fest") and gedeutet(bericht.get("hochachse"))):
+        eintrag.update(hochachse=gedeutet(bericht["hochachse"]), hochachse_steht_fest=True,
+                       hochachse_quelle="erzeuger")
+    einstellungen, alt = p.get("einstellungen") or {}, p.get("import") or {}
+    fest = gedeutet(eintrag.get("hochachse")) if eintrag.get("hochachse_steht_fest") else None
+    fest_alt = gedeutet(alt.get("hochachse")) if alt.get("hochachse_steht_fest") else None
+    gewaehlt = gedeutet(einstellungen.get("up_axis"))
+    if fest:
+        if gewaehlt == fest:
+            return
+        einstellungen.pop("up_axis", None)
+        # EINE NOCH OFFENE FRAGE BLEIBT OFFEN, wenn vor der Antwort schon die nächste Fassung kommt.
+        vorher = gewaehlt or (alt.get("hochachse_vorher") if fest_alt else None)
+        if vorher and vorher != fest:
+            eintrag["hochachse_vorher"] = vorher
+    else:
+        vorher = gewaehlt or fest_alt or alt.get("hochachse_vorher")
+        if vorher:
+            eintrag["hochachse_vorher"] = vorher
 
 
 def _raeume_vorige(vorige, ueberzaehlig: Path | None) -> None:
