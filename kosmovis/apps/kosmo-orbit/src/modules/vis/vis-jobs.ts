@@ -1207,7 +1207,7 @@ export function fremdnahtSatz(): string {
 
 /**
  * Was am fertigen Bild verlangt wurde und heute keinen Empfaenger hat —
- * Zeilen 50b/53/57/58/59 der Abnahmeliste. Hier stehen KEINE Bedienelemente,
+ * Zeilen 53/57/58/59 der Abnahmeliste. Hier stehen KEINE Bedienelemente,
  * und das ist der Punkt: ein Knopf mit dem Wort «Maske» daneben waere die
  * Attrappe, vor der Muster 11 warnt. Ein Satz, der sagt was fehlt und warum,
  * ist keine.
@@ -1218,39 +1218,36 @@ export interface BildwegOffen {
   readonly warum: string;
 }
 
-// A1631: diese Sätze stehen als Kurzhilfe auf dem Schirm; Belege und Daten stehen darum hier. 53: style.refs am 04.09.2026
-// zurückgezogen, Frage offen. 57: unsere Hälfte seit 21.09.2026 (`bild/bereich.ts`), unbekannte Felder weist die Bildseite
-// seit auf-20260911-103 ab, bestellt als auf-orbit-20260921-01. 59: seit 21.09.2026 in `derive/bauteilmaske.ts`.
+// A1631: diese Sätze stehen als Kurzhilfe auf dem Schirm; die Belege stehen darum hier. Geprüft am Code am 23.12.2026:
+// 53: `kosmo_szene.lies_szene` weist eine nicht leere Liste `style.refs` ab, gesendet wird das Feld seit 04.09.2026 nicht.
+// 57: die Bildseite kennt weder Ausbesserung noch ein Feld dafür (`BEKANNTE_FELDER`), hier fehlt das Werkzeug (`bild/bereich.ts`
+// gibt es nur in KosmoOrbit). 58: «Umriss halten» ist die Vorgabe der Bildseite (`VARIANTEN_VORGABE`), nur mit z-image-turbo; ein Feld
+// für einen gewählten Bereich gibt es nicht. 59: `derive/bauteilmaske.ts` gibt es nur in KosmoOrbit, die Ebene heisst
+// «material-id». 50b (alle Ebenen) ist weg: «Grundlage rendern» bestellt sie mit `render.passes: 'alle'`, sie kommen zurück.
 export const BILDWEG_OFFEN: readonly BildwegOffen[] = [
-  {
-    zeile: '50b',
-    was: 'Alle Ebenen mit ausgeben',
-    warum:
-      'Die Bildseite rechnet Tiefe, Grundbild und Materialflächen zwar mit, behält sie aber. Zurück kommt je Kamera nur ein Bild, das KI-Bild.',
-  },
   {
     zeile: '53',
     was: 'Stil aus Referenzbildern übernehmen',
     warum:
-      'Es ist noch offen, auf welchem Weg fremde Referenzbilder zur Bildseite kommen sollen. Bis dahin liest sie keine und wir senden keine mit.',
+      'Die Bildseite weist Referenzbilder ab, weil keines ihrer Bildmodelle nachweislich eines annimmt. Darum senden wir keine mit.',
   },
   {
     zeile: '57',
     was: 'Etwas nachträglich ins fertige Bild setzen',
     warum:
-      'Der Bereich mit weicher Kante lässt sich hier schon festlegen. Die Bildseite kann aber noch kein Bild stellenweise ausbessern und weist eine solche Bestellung ab.',
+      'Dafür gibt es hier noch kein Werkzeug, und auch die Bildseite kann keine einzelne Stelle im fertigen Bild ausbessern.',
   },
   {
     zeile: '58',
     was: 'Einen Bereich vorgeben, ausserhalb dessen nichts angefasst wird',
     warum:
-      'Der Bereich ist hier gebaut (Rechteck, Bauteil oder ganzes Bild, mit Übergang). Die Bildseite nutzt Masken bisher nur zum Messen, nicht beim Rechnen des Bilds.',
+      'Einen selbst gewählten Bereich nimmt die Bildseite nicht entgegen, und hier gibt es noch kein Werkzeug dafür. Von sich aus hält sie bei Varianten mit Z-Image Turbo nur die Umgebung ausserhalb des Hauses fest.',
   },
   {
     zeile: '59',
     was: 'Im Bild die Fläche eines bestimmten Bauteils finden',
     warum:
-      'Bei der Bildseite lässt sich das nicht bestellen. Es ist auch nicht nötig: Die Fläche wird hier aus dem eigenen Modell gerechnet.',
+      'Dafür gibt es hier noch kein Werkzeug. Die Bildseite trennt die Flächen nur nach Material, nicht nach Bauteil.',
   },
 ];
 

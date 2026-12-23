@@ -113,7 +113,7 @@ describe('A0061 (b) — Bildwerkzeuge ohne belegten Beauty-Eingang im Kern', () 
       const e = wirft(() => execute(doc, 'vis.render', { graphId, nodeId: renderId, backbone: bw }));
       expect(e, bw).toBeInstanceOf(CommandError);
       expect(e.message, bw).toContain(`Bildwerkzeug «${bw}» ist gesperrt`);
-      expect(e.message, bw).toContain('Immer vom Render');
+      expect(e.message, bw).toContain('muss vom Grundbild derselben Kamera ausgehen');
     }
     expect(doc.settings.visRenderAuftrag).toBeUndefined();
     execute(doc, 'vis.render', { graphId, nodeId: renderId, backbone: 'z-image-turbo' });

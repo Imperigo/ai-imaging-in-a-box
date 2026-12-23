@@ -414,6 +414,9 @@ export const BILDWERKZEUG_BEAUTY_EINGANG: Readonly<
  */
 export const VORSCHAU_ABSAGE =
   'Keine Vorschau: gesperrt bis Messung. Ob das schnelle Bild wirklich vom Grundbild ausgeht und dein Gebäude richtig übernimmt, ist noch nicht gemessen. Bitte «Voll» wählen. Nichts wurde bestellt.';
+/** Hängt an der Absage, wenn die alte Wahl an einem Varianten-Knoten steht: ohne Schalter, ein neuer rechnet «Voll». */
+export const VORSCHAU_WEG_VARIANTEN =
+  'Dieser Varianten-Knoten hat keinen Schalter dafür: Bitte einen neuen Varianten-Knoten setzen, er rechnet in «Voll».';
 
 /** Ist dieses Bildwerkzeug bestellbar? Nur mit belegtem Beauty-Eingang; unbekannte Werte sind es nicht. */
 export function bildwerkzeugVomRender(bw: string): boolean {
@@ -767,7 +770,8 @@ export const varianten = registerCommand({
     }
     const a = loeseVariantenAuf(doc, p);
     // A0061: eine alte Wahl am Knoten (Vorschau am Varianten-Knoten, ein gesperrtes Bildwerkzeug am Render-Knoten davor).
-    pruefeVomRenderParams(VARIANTEN_TYP, { guete: a.node.params?.['guete'] });
+    // A1631: am Varianten-Knoten gibt es keinen Schalter «Güte»; der Satz nennt den Weg, den es dort gibt.
+    if (a.node.params?.['guete'] === 'vorschau') throw new CommandError(`${VORSCHAU_ABSAGE} ${VORSCHAU_WEG_VARIANTEN}`);
     pruefeVomRenderParams('render', { backbone: variantenRenderKnoten(a.graph, a.node.id)?.params?.['backbone'] });
     const { standpunkte, stimmungen, entwuerfe } = a.achsen;
     if (stimmungen.length === 0 || entwuerfe.length === 0 || (!a.standpunkteDerGegenseite && standpunkte.length === 0)) {
