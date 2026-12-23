@@ -120,7 +120,7 @@ class _Start:
 
     def reste(self) -> list[str]:
         """Was von dieser Sitzung noch lebt, auch in eigenen Prozessgruppen."""
-        zeilen = subprocess.run(["ps", "-A", "-o", "pid=,sess=,stat=,args="], capture_output=True, text=True).stdout
+        zeilen = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,sess=,stat=,args="], capture_output=True, text=True).stdout
         return [z for z in zeilen.splitlines()
                 if len(t := z.split(None, 3)) > 2 and t[1] == str(self.p.pid) and not t[2].startswith("Z")]
 
