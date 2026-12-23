@@ -86,7 +86,7 @@ from aiimaging.auftrag import NUTZER_ERSATZ, ohne_kennungen
 
 __all__ = [
     "GLB_FEHLT", "GLB_GEAENDERT", "GLB_KEIN_ABDRUCK", "GLB_UNVERAENDERT",
-    "MODELL_FEHLT", "MODELL_NICHT_PRUEFBAR", "MODELL_UNVERAENDERT", "MODELL_VERAENDERT", "BESCHAEDIGT", "SATZ_BESCHAEDIGT", "pfad_brauchbar",
+    "MODELL_FEHLT", "MODELL_NICHT_PRUEFBAR", "MODELL_UNVERAENDERT", "MODELL_VERAENDERT", "BESCHAEDIGT", "SATZ_BESCHAEDIGT", "FELD_ANFANG", "pfad_brauchbar",
     "PROJEKTDATEI", "ProjektError", "ProjektKollision", "SCHEMA",
     "VOLLE_PRUEFUNG_BIS_BYTE", "TITEL_HOECHSTENS",
     "benenne", "fingerabdruck", "glb_abdruck", "glb_stand", "glb_abdruck_nachtragen", "markiere_skizze", "modellfassung", "neu", "neue_fassung",
@@ -429,7 +429,83 @@ def pfad_brauchbar(wert) -> bool:
     return True
 
 
-def _ohne_beschaedigtes(projekt: dict) -> None:
+#: So beginnt der Satz zu einem beschädigten Feld (A1630). Er steht bei den Hinweisen zum Modell und wird nie
+#: mitgespeichert: Er wird beim Öffnen aus :data:`BESCHAEDIGT` neu gebildet.
+FELD_ANFANG = "In der Projektdatei ist das Feld «"
+#: Feld → (Block, in dem es steht, erwartete Form, was deswegen fehlt).
+_FELDER = {
+    "einstellungen": (None, dict, "Es gelten die Vorgaben."),
+    "bilder": (None, list, "Die betroffenen Bilder und ihre Urteile fehlen hier; die Dateien bleiben im Ordner."),
+    "skizzen": (None, list, "Die betroffenen Skizzen fehlen hier; die Dateien bleiben im Ordner."),
+    "modell_fassungen": (None, list, "Angaben zu früheren Fassungen des Modells fehlen."),
+    "import.hinweise": ("import", list, "Die Hinweise vom Laden des Modells fehlen."),
+    "modell.einlass": ("modell", dict, "Die Angaben zur Prüfung beim Laden fehlen."),
+}
+#: Die Form jedes Eintrags in diesen Listen.
+_EINTRAEGE = {"bilder": dict, "skizzen": dict, "modell_fassungen": dict, "import.hinweise": str}
+
+
+def _felder_ohne_beschaedigtes(projekt: dict, weg: dict) -> None:
+    """Die übrigen Felder (A1630): Was nicht die Form hat, kommt weg, heile Einträge bleiben."""
+    for name, (in_block, form, _) in _FELDER.items():
+        block = projekt.get(in_block) if in_block else projekt
+        feld = name.rpartition(".")[2]
+        wert = block.get(feld) if isinstance(block, dict) else None
+        if wert is None:
+            continue
+        if not isinstance(wert, form):
+            weg[name] = block.pop(feld)
+        elif name in _EINTRAEGE:
+            weg.update({f"{name}[{i}]": e for i, e in enumerate(wert) if not isinstance(e, _EINTRAEGE[name])})
+            block[feld] = [e for e in wert if isinstance(e, _EINTRAEGE[name])]
+    for i, fassung in enumerate(projekt.get("modell_fassungen") or []):
+        if fassung.get("pfad") is not None and not pfad_brauchbar(fassung["pfad"]):
+            weg[f"modell_fassungen[{i}].pfad"] = fassung.pop("pfad")
+
+
+def _nenne_beschaedigtes(projekt: dict) -> None:
+    """Je beschädigtem Feld ein Satz bei den Hinweisen zum Modell."""
+    weggelegt = projekt.get(BESCHAEDIGT)
+    if not isinstance(weggelegt, dict):
+        return
+    namen = [n for n in _FELDER if any(str(k).partition("[")[0].partition(" ")[0] == n for k in weggelegt)]
+    if namen:
+        einfuhr = projekt.setdefault("import", {})
+        einfuhr["hinweise"] = [*(einfuhr.get("hinweise") or []),
+                               *(f"{FELD_ANFANG}{n}» beschädigt. {_FELDER[n][2]}" for n in namen)]
+
+
+def _ohne_feldsaetze(projekt: dict) -> dict:
+    einfuhr = projekt.get("import")
+    if not isinstance(einfuhr, dict) or not isinstance(einfuhr.get("hinweise"), list):
+        return projekt
+    bleibt = [h for h in einfuhr["hinweise"] if not (isinstance(h, str) and h.startswith(FELD_ANFANG))]
+    return {**projekt, "import": {**einfuhr, "hinweise": bleibt}}
+
+
+def _sichere_vor_dem_schreiben(ziel: Path) -> None:
+    """Trägt die Datei auf der Platte Beschädigtes, liegt vor dem Überschreiben eine Kopie daneben (A1630)."""
+    try:
+        roh = ziel.read_bytes()
+        alt = json.loads(roh)
+        beschaedigt = _ohne_beschaedigtes(alt)
+    except (OSError, ValueError, AttributeError):
+        return                                               # keine Mappe: dann gibt es nichts zu retten
+    if not beschaedigt:
+        return
+    for nummer in range(1, 1000):
+        kopie = ziel.with_name(f"{ziel.name}.vorher" + (f"-{nummer}" if nummer > 1 else ""))
+        try:
+            with kopie.open("xb") as datei:
+                datei.write(roh)
+            return
+        except FileExistsError:
+            if kopie.is_file() and kopie.read_bytes() == roh:
+                return
+    raise ProjektError("Vor dem Speichern liess sich keine Kopie der beschädigten Projektdatei anlegen.")
+
+
+def _ohne_beschaedigtes(projekt: dict) -> bool:
     """Was in ``modell`` und ``import`` nicht die Form hat, gilt als fehlend (A1553).
 
     Nur im Speicher: Die Datei bleibt beim Öffnen, wie sie ist. Weggelegtes steht unter :data:`BESCHAEDIGT`,
@@ -451,11 +527,20 @@ def _ohne_beschaedigtes(projekt: dict) -> None:
     abdruck = modell.get("abdruck")
     if abdruck is not None and not isinstance(abdruck, dict):
         lege_weg(modell, "modell.abdruck", "abdruck")
+    _felder_ohne_beschaedigtes(projekt, weg)
     if weg:
         frueher = projekt.get(BESCHAEDIGT)
         if frueher is not None and not isinstance(frueher, dict):
             frueher = {"vorher": frueher}
-        projekt[BESCHAEDIGT] = {**(frueher or {}), **weg}
+        alles = dict(frueher or {})
+        for name, wert in weg.items():
+            stelle, nummer = name, 1
+            while stelle in alles and alles[stelle] != wert:  # der erste Schaden bleibt stehen
+                nummer += 1
+                stelle = f"{name} ({nummer})"
+            alles[stelle] = wert
+        projekt[BESCHAEDIGT] = alles
+    return bool(weg)
 
 
 def _angabe_fehlt(projekt: dict) -> bool:
@@ -465,7 +550,7 @@ def _angabe_fehlt(projekt: dict) -> bool:
         return True
     # NACH DEM SPEICHERN ist der Import leer: Das soll weiter zu sehen sein, bis neu geladen ist.
     weggelegt = projekt.get(BESCHAEDIGT)
-    return (isinstance(weggelegt, dict) and any(str(k).startswith("import") for k in weggelegt)
+    return (isinstance(weggelegt, dict) and any(str(k).partition(" ")[0] in ("import", "import.glb") for k in weggelegt)
             and not (projekt.get("import") or {}).get("glb"))
 
 
@@ -1003,7 +1088,8 @@ def _speichere_gesperrt(projekt: dict, wurzel: Path, ziel: Path) -> Path:
     # ALTE MAPPEN BEKOMMEN IHREN ABDRUCK BEIM NAECHSTEN SPEICHERN (A0004) — nur, wenn keiner
     # da ist; ein vorhandener bleibt, sonst gaelte eine von Hand ersetzte glb ab hier als echt.
     glb_abdruck_nachtragen(projekt, wurzel)
-    gesaeubert, ersetzt = _saeubere_mappe(projekt, wurzel, ziel)
+    _sichere_vor_dem_schreiben(ziel)
+    gesaeubert, ersetzt = _saeubere_mappe(_ohne_feldsaetze(projekt), wurzel, ziel)
     gesaeubert["zuletzt_gespeichert"] = _jetzt()
     gesaeubert["regel3_ersetzt"] = ersetzt
     # HOCHGEZAEHLT WIRD AUF DEM, WAS AUF DER PLATTE LIEGT, nicht auf dem eigenen Stand.
@@ -1497,6 +1583,7 @@ def oeffne(wurzel) -> dict:
             f"NICHT versuchsweise gelesen: Was dabei fehlt, fiele niemandem auf.")
 
     _ohne_beschaedigtes(projekt)
+    _nenne_beschaedigtes(projekt)
     modell = projekt.get("modell") or {}
     stand, grund = _modellstand(modell.get("abdruck") or {},
                                 fingerabdruck(loese_pfad(modell.get("pfad"), wurzel)),
