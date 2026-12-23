@@ -131,8 +131,8 @@ import inspect                                                  # noqa: E402
 
 import aiimaging                                                # noqa: E402
 from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts,  # noqa: E402
-                       geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur, kette,
-                       knotenweg, kopplung, mappenpaket, modellladen, projekt, render, seams)
+                       geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur,
+                       kameras, kette, knotenweg, kopplung, mappenpaket, modellladen, projekt, render, seams)
 
 #: Nur die eigene Maschine. Siehe Modulkopf.
 VORGABE_ADRESSE = "127.0.0.1"
@@ -705,7 +705,8 @@ def klartext(text: str | None, ordner=None) -> str | None:
     elif "Blender endete mit Code" in text or "Blender schrieb keinen Report" in text:
         diagnose = _diagnose(text)
         satz = (SATZ_BLENDER_GRAFIK if re.search(r"lib(EGL|GL|X\w*)\b", text) else
-                f"Blender konnte nicht rechnen: {diagnose}." if diagnose else SATZ_BLENDER_ABSTURZ)
+                kameras.satz_zum_standpunkt(text)      # A1596: kein Fehler von Blender
+                or (f"Blender konnte nicht rechnen: {diagnose}." if diagnose else SATZ_BLENDER_ABSTURZ))
     if satz is None:
         return text
     _protokoll(text)
