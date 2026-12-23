@@ -1379,8 +1379,8 @@ def _satz_ueber_dem_boden(kameras, satz, huelle, boden, augenhoehe, fest) -> dic
         return kameras.steht_unter_gelaende(boden["dreiecke"], s["kameras"][0]["auge"], None) is not None
 
     neu, daneben = suche(satz, 5)
-    # Auch wer erst weit hinter dem Rand des Geländes ankommt, zeigt das Haus nur noch als Fleck.
-    weit = abstand(neu) > 1.5 * abstand(satz)
+    # Auch wer ankommt, kann dabei vom Haus weggerückt sein; dann stünde es unnötig klein im Bild.
+    weit = abstand(neu) > 1.1 * abstand(satz)
     if daneben or weit:
         am_haus, rest = suche(kameras.kamerasatz(huelle, **fest, ziel_am_haus=True), 20, am_haus=True)
         if rest < daneben or (weit and not rest and abstand(am_haus) < abstand(neu)):

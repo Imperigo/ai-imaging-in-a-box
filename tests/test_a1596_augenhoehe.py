@@ -365,6 +365,14 @@ def test_am_hang_steht_die_kamera_auf_der_bestellten_hoehe(runner, haus, richtun
     assert abs(k["auge"][1]) <= (2.0 if prozent == 40 else 1.5) * abs(alt["kameras"][0]["auge"][1])
 
 
+@pytest.mark.parametrize("prozent", [5, 8, 10, 15])
+def test_am_sanften_hang_rueckt_die_kamera_nicht_vom_haus_weg(runner, prozent):
+    n = prozent / 100
+    alt, neu = _stelle(runner, _hang(-150, -150 * n, 150, 150 * n), [list(HAUS[0]), list(HAUS[1])],
+                       seitenverhaeltnis=1.5)
+    assert abs(neu["kameras"][0]["auge"][1]) <= 1.1 * abs(alt["kameras"][0]["auge"][1])
+
+
 def test_am_ende_eines_steilen_hangs_bleibt_das_haus_gross(runner):
     """Ohne Ziel am Haus kommt die Suche hier erst hinter dem Rand des Geländes an, auf über 80 m."""
     alt, neu = _stelle(runner, _hang(-60, -15, 60, 15), [list(HAUS[0]), list(HAUS[1])])
