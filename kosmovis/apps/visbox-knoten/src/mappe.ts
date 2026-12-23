@@ -382,8 +382,18 @@ export async function satzZurMappenAntwort(antwort: Response): Promise<string> {
   return satzFuerMenschen(satz) ?? (antwort.status === 404 ? SATZ_OHNE_MAPPE : SATZ_MAPPE_NICHT_LESBAR);
 }
 
-/** Holt die Mappe und legt das Modell an. Gibt den Satz zurück, der dem Menschen sagt, was ist. */
-export async function ladeMappe(): Promise<string> {
+/** Das jüngste `ladeMappe`. Nur seine Antworten gelten. */
+let juengstes = 0;
+
+/**
+ * Holt die Mappe und legt das Modell an. Gibt den Satz zurück, der dem Menschen sagt, was ist.
+ *
+ * A1560: `null`, wenn inzwischen ein jüngeres Lesen begonnen hat. Kam das Modell der ersten Mappe
+ * langsamer als «Datei laden …», legte sich die alte Mappe über die neue: Der Knoten zeigte wieder sie,
+ * und der Satz, wo die bisherigen Bilder sind, war weg.
+ */
+export async function ladeMappe(): Promise<string | null> {
+  const dieses = ++juengstes;
   // Die Mappe, die auf der Visbox-Seite offen war (`?ordner=`), sonst die vom Serverstart.
   let antwort: Response;
   try {
@@ -391,8 +401,10 @@ export async function ladeMappe(): Promise<string> {
   } catch {
     return SATZ_MAPPE_NICHT_LESBAR;
   }
+  if (dieses !== juengstes) return null;
   if (!antwort.ok) return satzZurMappenAntwort(antwort);
   const mappe = (await antwort.json()) as MappeAntwort;
+  if (dieses !== juengstes) return null;
   offeneMappe = mappe.mappe ?? mappe.name ?? null;
   offeneAntwort = mappe;
   raeumeGelegtes();
@@ -417,13 +429,15 @@ export async function ladeMappe(): Promise<string> {
   }
 
   const modell = await fetch(`./modell.glb${location.search}`);
-  if (!modell.ok) {
+  const glb = modell.ok ? await modell.arrayBuffer() : null;
+  if (dieses !== juengstes) return null;
+  if (!glb) {
     // Die glb der vorigen Mappe gilt nicht mehr: das 3D-Fenster sagt «Modell nicht lesbar».
     setzeModellGlb(null);
     setzeModellLadeZustand(zustand);
     return 'Das Modell der Mappe liess sich nicht laden.';
   }
-  setzeModellGlb(await modell.arrayBuffer());
+  setzeModellGlb(glb);
 
   if (!mappe.huellbox_m) {
     setzeModellLadeZustand(zustand);
@@ -515,6 +529,17 @@ function raeumeSatzUnten(): void {
   satzUnten = null;
   schliesser ??= setInterval(() => schliesseAlte(), 500);
   schliesseAlte(true);
+}
+
+/**
+ * A1560: Der Satz beim Öffnen gehört zur Mappe von vorher. Ein Ladeversuch räumt ihn weg wie jeden
+ * alten Satz, sonst steht er noch über dem, der sagt, wo die bisherigen Bilder sind. Steht schon ein
+ * Satz zum Laden da, gilt dieser.
+ */
+export function zeigeOeffnen(satz: string | null): void {
+  if (satz === null || satzUnten !== null) return;
+  satzUnten = satz;
+  meldeUnten(satz);
 }
 
 /**
