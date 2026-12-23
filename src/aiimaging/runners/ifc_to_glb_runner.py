@@ -1029,11 +1029,28 @@ def _welt(ort):
 REST_HOECHSTENS = 0.005
 #: So viele Strahlen je Richtung, und so weit innerhalb des Randes der Öffnung beginnen sie (Meter).
 STRAHLEN = 5
+#: Ab so vielen Paaren aus Strahl und Dreieck wird geteilt (rund 25 MB je Zug).
+GROSS_AB = 100_000
 RAND = 0.01
+
+
+def _nahe(dreiecke, starts, richtung):
+    """Nur die Dreiecke, die von der Richtung der Strahlen aus gesehen in deren Feld liegen."""
+    import numpy as np                                # noqa: PLC0415
+
+    u = np.cross(richtung, (0.0, 0.0, 1.0) if abs(richtung[2]) < 0.9 else (1.0, 0.0, 0.0))
+    quer = np.stack((u, np.cross(richtung, u)), axis=1)
+    quer /= np.linalg.norm(quer, axis=0)
+    d, s = dreiecke @ quer, starts @ quer
+    return dreiecke[((d.max(axis=1) >= s.min(axis=0) - 1e-6) & (d.min(axis=1) <= s.max(axis=0) + 1e-6)).all(axis=1)]
 
 
 def _strecken(dreiecke, starts, richtung) -> list:
     """Je Strahl die Stücke, auf denen er im Körper läuft. ``dreiecke`` ist n × 3 × 3.
+
+    Grosse Netze (eine Decke mit hunderten Bohrungen) gehen Öffnung für Öffnung durch, je mit den
+    Dreiecken in ihrem Feld: Strahlen mal Dreiecke in einem Zug sprengte den Speicher.
+    ``None`` für einen Strahl, der nichts sagen kann.
 
     Gezählt wird die Umlaufzahl. Geht sie am Ende nicht auf (Strahl auf einer Kante, offene Haut),
     sagt der Strahl nichts: lieber still als ein Fehlalarm.
@@ -1043,6 +1060,13 @@ def _strecken(dreiecke, starts, richtung) -> list:
     def kreuz(u, w):                                  # `np.cross` kostet hier ein Vielfaches
         return u[..., [1, 2, 0]] * w[..., [2, 0, 1]] - u[..., [2, 0, 1]] * w[..., [1, 2, 0]]
 
+    if len(starts) > 1 and len(starts) * len(dreiecke) > GROSS_AB:
+        aus = []
+        for i in range(0, len(starts), STRAHLEN * STRAHLEN):
+            teil = starts[i:i + STRAHLEN * STRAHLEN]
+            nah = _nahe(dreiecke, teil, richtung)
+            aus += _strecken(nah, teil, richtung) if len(nah) * len(teil) <= GROSS_AB else _einzeln(nah, teil, richtung)
+        return aus
     a = dreiecke[:, 0]
     e1, e2 = dreiecke[:, 1] - a, dreiecke[:, 2] - a
     p = kreuz(richtung, e2)
@@ -1070,8 +1094,13 @@ def _strecken(dreiecke, starts, richtung) -> list:
             summe += hinein
             if summe == 0:
                 stuecke.append((von, wo))
-        aus[i] = stuecke if summe == 0 else []
+        aus[i] = stuecke if summe == 0 else None
     return aus
+
+
+def _einzeln(dreiecke, starts, richtung) -> list:
+    """Ein Strahl nach dem anderen, wenn auch das Feld einer Öffnung viele Dreiecke hat."""
+    return [_strecken(dreiecke, starts[i:i + 1], richtung)[0] for i in range(len(starts))]
 
 
 def _raster(flach, rand: float):
@@ -1176,11 +1205,15 @@ def _sonde_netz(dreiecke, richtung):
     (x0, y0), (x1, y1) = flach.min(axis=0), flach.max(axis=0)
     punkte = _raster(np.array(((x0, y0), (x1, y0), (x1, y1), (x0, y1))), RAND)
     starts = mitte + punkte[:, :1] * e1 + punkte[:, 1:] * e2
-    return starts, richtung, _strecken(dreiecke, starts, richtung)
+    offen = _strecken(dreiecke, starts, richtung)
+    if not any(offen):
+        return False                                  # kein Strahl trifft die Öffnung: nicht zu prüfen
+    return starts, richtung, offen
 
 
-def _bleibt_zu(netz, sonden: list) -> bool:
-    """Steht auf einem Strahl einer Sonde Material des Bauteils innerhalb ihrer Öffnung?
+def _bleibt_zu(netz, sonden: list) -> bool | None:
+    """Steht auf einem Strahl einer Sonde Material des Bauteils innerhalb ihrer Öffnung? ``None``:
+    Die meisten Strahlen sagen nichts (offenes Netz), es ist nicht geprüft.
 
     Sonden mit derselben Richtung gehen in einem Zug durchs Netz: Der feste Aufwand fällt je
     Bauteil an, nicht je Öffnung.
@@ -1191,14 +1224,19 @@ def _bleibt_zu(netz, sonden: list) -> bool:
     for starts, richtung, offen in sonden:
         schluessel = tuple(np.round(richtung, 9).tolist()) if len(sonden) > 1 else ()
         je_richtung.setdefault(schluessel, []).append((starts, richtung, offen))
+    alle = stumm = 0
     for gruppe in je_richtung.values():
         starts = np.concatenate([g[0] for g in gruppe]) if len(gruppe) > 1 else gruppe[0][0]
         offen = [stuecke for g in gruppe for stuecke in g[2]]
         for im_loch, im_bauteil in zip(offen, _strecken(netz, starts, gruppe[0][1])):
+            alle += 1
+            if im_loch is None or im_bauteil is None:
+                stumm += 1
+                continue
             rest = sum(max(0.0, min(b, d) - max(a, c)) for a, b in im_loch for c, d in im_bauteil)
             if rest > REST_HOECHSTENS:
                 return True
-    return False
+    return None if stumm * 2 > alle else False
 
 
 def _oberstes(bauteil):
@@ -1602,7 +1640,9 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
                 if not getattr(oeffnung, "Representation", None) or not _hat_koerper(oeffnung):
                     continue
                 s = sonde(oeffnung, netz)
-                if s is None:                         # ein Körper ohne Raum zieht nichts ab
+                if s is False:
+                    geprueft_am_koerper = False
+                elif s is None:                       # ein Körper ohne Raum zieht nichts ab
                     am_koerper.add(kennung)
                 else:
                     strahlen.append(s)
@@ -1611,8 +1651,11 @@ def ifc_to_glb(ifc_path: str, glb_path: str, fortschritt=None) -> dict:
             except Exception:                         # noqa: BLE001 — kostet nie ein Modell
                 geprueft_am_koerper = False
         try:
-            if kennung not in am_koerper and _bleibt_zu(netz, strahlen):
-                am_koerper.add(kennung)
+            if kennung not in am_koerper and (zu := _bleibt_zu(netz, strahlen)) is not False:
+                if zu:
+                    am_koerper.add(kennung)
+                else:
+                    geprueft_am_koerper = False
         except MemoryError:
             raise
         except Exception:                             # noqa: BLE001

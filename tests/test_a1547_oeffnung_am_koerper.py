@@ -80,6 +80,10 @@ if was == "heil linienzug":
     for i, s in enumerate((seg, None)):
         kurve = f.createIfcIndexedPolyCurve(pts, s, False)
         loch(i, zug(f.createIfcArbitraryClosedProfileDef("AREA", None, kurve), .5, 2))
+if was == "kernbohrungen":
+    for i in range(300):
+        lage = f.createIfcAxis2Placement3D(P(.2 + .12 * (i % 30) - 2, -.35, .2 + .26 * (i // 30)), D(0, 1, 0), D(1, 0, 0))
+        loch(0, f.createIfcExtrudedAreaSolid(kreis(.05), lage, D(0, 0, 1), .7 * mm))
 # ---- GANZ OFFEN
 if was == "tuer leer tuer":
     loch(0, kiste(0, 1.5, 0, .3, 0, 3), tuer(0, 1.5)); loch(0, kiste(1.5, 2.5, 0, .3, 0, 3))
@@ -93,14 +97,19 @@ f.write(sys.argv[1])
 '''
 
 
-def _lade(tmp_path, was, schema="IFC4", einheit="m", ersetze=None):
+def _lade(tmp_path, was, schema="IFC4", einheit="m", ersetze=None, stoere=""):
     datei = tmp_path / "bau.ifc"
     subprocess.run([_ifc_python(), "-c", DATEI, str(datei), schema, was, einheit], check=True, capture_output=True)
     if ersetze:
         text, n = re.subn(*ersetze, datei.read_text(encoding="utf-8"), count=1)
         assert n == 1
         datei.write_text(text, encoding="utf-8")
-    return seams.ifc_zu_glb(datei, tmp_path / "a.glb")
+    if not stoere:
+        return seams.ifc_zu_glb(datei, tmp_path / "a.glb")
+    start = ("import sys, os; sys.path.insert(0, os.path.dirname(sys.argv[1]))\n"
+             "import ifc_to_glb_runner as r\n" + stoere + "\nsys.exit(r.main(sys.argv[2:]))")
+    return seams.ifc_zu_glb(datei, tmp_path / "a.glb", _starte=lambda cmd, frist: subprocess.run(
+        [_ifc_python(), "-c", start, *cmd[1:]], capture_output=True, text=True, timeout=frist))
 
 
 ZU = ["ueberall hinaus", "schraeg hinaus", "hinaus buendig", "nische an der oeffnung", "drei beruehren sich",
@@ -153,3 +162,23 @@ def test_eine_darstellung_falscher_art_kostet_kein_modell(tmp_path, muster, ersa
     assert b["status"] == "ok" and b["n_elements"] == 4
     assert b["fehlende_bauteile"] == {"IfcWall": 1}
     assert any(w.startswith("Nicht lesbar: 1 Bauteil(e) (1 × IfcWall)") for w in b["warnungen"])
+
+
+@mit_ifc
+def test_viele_bohrungen_sprengen_den_speicher_nicht(tmp_path):
+    """300 Kernbohrungen in einem Bauteil: Strahlen mal Dreiecke in einem Zug brauchte über 2 GB."""
+    b = _lade(tmp_path, "kernbohrungen",
+              stoere="import resource; resource.setrlimit(resource.RLIMIT_AS, (1_500_000_000,) * 2)")
+    assert b["status"] == "ok" and b["ohne_oeffnungen"] == {} and b["oeffnungen_ungeprueft"] is False
+
+
+@mit_ifc
+@pytest.mark.parametrize("stoere", [
+    "def z(*a): raise ValueError\nr._bleibt_zu = z",
+    "r._strecken = lambda d, s, w: [None] * len(s)",
+    "r._oeffnungen_alt = r._oeffnungen\nr._sonde_rechteck = lambda *a: (_ for _ in ()).throw(ValueError())",
+], ids=["die Prüfung bricht ab", "kein Strahl sagt etwas", "die Sonde bricht ab"])
+def test_nicht_geprueft_sieht_nicht_aus_wie_gut(tmp_path, stoere):
+    b = _lade(tmp_path, "heil", stoere=stoere)
+    assert b["status"] == "ok" and b["ohne_oeffnungen"] == {} and b["oeffnungen_ungeprueft"] is True
+    assert any("Öffnungen nicht geprüft" in w for w in b["warnungen"])
