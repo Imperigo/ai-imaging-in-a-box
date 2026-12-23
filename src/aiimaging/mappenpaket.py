@@ -174,6 +174,9 @@ def mappen_am_heim(start=None, zuletzt=None, *, offen=None, rueckfall=None) -> d
 def _auskunft(ordner: Path) -> dict:
     """Was die Liste über eine lesbare Mappe sagt."""
     p = projekt.oeffne(ordner)["projekt"]
+    # IST DER GANZE MODELLBLOCK UNLESBAR, sagt die Liste wie bisher «nicht lesbar» (A1528), bis neu geladen ist.
+    if "modell" in (p.get(projekt.BESCHAEDIGT) or {}) and not (p.get("modell") or {}).get("pfad"):
+        raise projekt.ProjektError(SATZ_NICHT_LESBAR)
     name = p.get("name")
     kaputt = sum(_unbrauchbar(ordner, e[feld])
                  for liste, feld in (("skizzen", "skizze"), ("bilder", "bild"))

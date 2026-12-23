@@ -1112,6 +1112,21 @@ def nebendateien(pfad) -> list[Path] | None:
     return da if all(os.access(d, os.R_OK) for d in da) else None
 
 
+def bilddateien(pfad, neben: list[Path]) -> list[Path] | None:
+    """Die Bilder im Ordner, die eine OBJ oder ein Collada holt; ``neben`` kommt von :func:`nebendateien`.
+    ``None``: zu viele, um sie zu nennen (A1553)."""
+    pfad = Path(pfad)
+    if pfad.suffix.lower() == ".obj":
+        urteile: dict = {}
+        try:
+            return [b for mtl in dict.fromkeys(neben) for b in _mtl_ohne_fremdes(mtl, pfad.parent, urteile)[3]]
+        except _ZuViel:
+            return None
+    return [b for teil in neben for verweis, _ in _collada_bilder(teil)
+            if verweis and not liegt_draussen(verweis, pfad.parent, von=teil.parent)
+            for b in _im_ordner(verweis, teil.parent)]
+
+
 def gltf_bilder_fehlen(pfad) -> int:
     """Wie viele Bilder eine glTF neben sich erwartet, die dort nicht liegen."""
     return len({v for v in _gltf_verweise(pfad) if not _im_ordner(v, Path(pfad).parent)})

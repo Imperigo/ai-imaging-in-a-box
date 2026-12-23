@@ -86,7 +86,7 @@ from aiimaging.auftrag import NUTZER_ERSATZ, ohne_kennungen
 
 __all__ = [
     "GLB_FEHLT", "GLB_GEAENDERT", "GLB_KEIN_ABDRUCK", "GLB_UNVERAENDERT",
-    "MODELL_FEHLT", "MODELL_NICHT_PRUEFBAR", "MODELL_UNVERAENDERT", "MODELL_VERAENDERT",
+    "MODELL_FEHLT", "MODELL_NICHT_PRUEFBAR", "MODELL_UNVERAENDERT", "MODELL_VERAENDERT", "BESCHAEDIGT", "SATZ_BESCHAEDIGT", "pfad_brauchbar",
     "PROJEKTDATEI", "ProjektError", "ProjektKollision", "SCHEMA",
     "VOLLE_PRUEFUNG_BIS_BYTE", "TITEL_HOECHSTENS",
     "benenne", "fingerabdruck", "glb_abdruck", "glb_stand", "glb_abdruck_nachtragen", "markiere_skizze", "modellfassung", "neu", "neue_fassung",
@@ -409,6 +409,64 @@ def _modellstand(gespeichert: dict, jetzt: dict, angabe=None) -> tuple[str, str]
 #: Nummer seiner Fassung und das Zeichen der Laufsperre, unter der ersetzt wird:
 #: ``.modell-vorig-f2-0a1b2c3d.glb`` (:func:`arbeitsgang.ersetze_modell`, A1445).
 VORIGE_GLB = ".modell-vorig"
+
+
+#: Was von Hand in der Projektdatei stand und niemand lesen kann, steht nach dem Speichern hier (A1553).
+BESCHAEDIGT = "beschaedigt"
+SATZ_BESCHAEDIGT = ("Was die Projektdatei zum Modell festhält, fehlt oder ist beschädigt. Ob es noch dasselbe ist, "
+                    "ist nicht geprüft. Nächster Schritt: am Modell-Knoten «Andere Datei …» wählen und das Modell "
+                    "neu laden. Bilder und Skizzen bleiben.")
+
+
+def pfad_brauchbar(wert) -> bool:
+    """Ob sich mit ``wert`` eine Datei suchen lässt: ein Text ohne Nullzeichen, den das Dateisystem schreiben kann."""
+    if not isinstance(wert, str) or "\x00" in wert:
+        return False
+    try:
+        os.fsencode(wert)
+    except ValueError:                        # ein halbes Schriftzeichen
+        return False
+    return True
+
+
+def _ohne_beschaedigtes(projekt: dict) -> None:
+    """Was in ``modell`` und ``import`` nicht die Form hat, gilt als fehlend (A1553).
+
+    Nur im Speicher: Die Datei bleibt beim Öffnen, wie sie ist. Weggelegtes steht unter :data:`BESCHAEDIGT`,
+    damit ein späteres Speichern nichts davon löscht.
+    """
+    weg = {}
+
+    def lege_weg(block, name, schluessel):
+        weg[name] = block.pop(schluessel)
+
+    for name, feld in (("modell", "pfad"), ("import", "glb")):
+        block = projekt.get(name)
+        if block is not None and not isinstance(block, dict):
+            lege_weg(projekt, name, name)
+            projekt[name] = {}
+        elif block and block.get(feld) is not None and not pfad_brauchbar(block[feld]):
+            lege_weg(block, f"{name}.{feld}", feld)
+    modell = projekt.get("modell") or {}
+    abdruck = modell.get("abdruck")
+    if abdruck is not None and not isinstance(abdruck, dict):
+        lege_weg(modell, "modell.abdruck", "abdruck")
+    if weg:
+        frueher = projekt.get(BESCHAEDIGT)
+        if frueher is not None and not isinstance(frueher, dict):
+            frueher = {"vorher": frueher}
+        projekt[BESCHAEDIGT] = {**(frueher or {}), **weg}
+
+
+def _angabe_fehlt(projekt: dict) -> bool:
+    """Fehlt, woran sich das Modell der Mappe wiedererkennen lässt, oder wurde etwas davon weggelegt?"""
+    modell = projekt.get("modell") or {}
+    if not modell.get("pfad") or not (modell.get("abdruck") or {}).get("summe"):
+        return True
+    # NACH DEM SPEICHERN ist der Import leer: Das soll weiter zu sehen sein, bis neu geladen ist.
+    weggelegt = projekt.get(BESCHAEDIGT)
+    return (isinstance(weggelegt, dict) and any(str(k).startswith("import") for k in weggelegt)
+            and not (projekt.get("import") or {}).get("glb"))
 
 
 def _ersetzen_brach_ab(projekt: dict, wurzel: Path) -> bool:
@@ -1438,10 +1496,14 @@ def oeffne(wurzel) -> dict:
             f"Dieses Programm kennt {SCHEMA!r}. Eine Datei aus einer neueren Fassung wird "
             f"NICHT versuchsweise gelesen: Was dabei fehlt, fiele niemandem auf.")
 
+    _ohne_beschaedigtes(projekt)
     modell = projekt.get("modell") or {}
     stand, grund = _modellstand(modell.get("abdruck") or {},
                                 fingerabdruck(loese_pfad(modell.get("pfad"), wurzel)),
                                 modell.get("pfad"))
+    # BEI EINER DATEI, DIE FEHLT, ist das der nähere Satz; ohne Weg gibt es keine, die fehlen könnte.
+    if _angabe_fehlt(projekt) and (stand != MODELL_FEHLT or not modell.get("pfad")):
+        stand, grund = MODELL_NICHT_PRUEFBAR, SATZ_BESCHAEDIGT
     if stand != MODELL_FEHLT and _ersetzen_brach_ab(projekt, wurzel):
         stand, grund = MODELL_VERAENDERT, (
             "Das letzte Ersetzen des Modells ist abgebrochen, bevor es gespeichert war. Bitte die "

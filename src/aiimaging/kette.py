@@ -1349,13 +1349,20 @@ def _ungepruefte_quelle(glb: Path) -> tuple[Path | None, bool]:
     """
     try:
         mappe = json.loads((glb.parent / projekt.PROJEKTDATEI).read_text(encoding="utf-8"))
-        eintrag, modell = mappe["import"], str(mappe["modell"]["pfad"] or "")
-        endung = Path(modell).suffix.lower()
-        if endung not in _MIT_VERWEISEN or Path(str(eintrag["glb"])).name != glb.name:
+        eintrag = mappe["import"]
+        if Path(str(eintrag["glb"])).name != glb.name:
             return None, False
-        damals = mappe["modell"].get("abdruck")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None, False                                   # keine Mappe: dann gilt nur die glb selbst
+    # OHNE LESBARE ANGABE ZUR QUELLE weiss niemand, ob sie auf anderes verwies: nie als geprüft (A1553).
+    block = mappe.get("modell")
+    modell = block.get("pfad") if isinstance(block, dict) else None
+    if not modell or not projekt.pfad_brauchbar(modell):
+        return None, True
+    endung = Path(modell).suffix.lower()
+    if endung not in _MIT_VERWEISEN:
+        return None, False
+    damals = block.get("abdruck")
     try:
         vermerk = _vermerk(glb, damals)
         if vermerk and vermerk.is_file():
@@ -1363,8 +1370,10 @@ def _ungepruefte_quelle(glb: Path) -> tuple[Path | None, bool]:
         quelle = Path(projekt.loese_pfad(modell, glb.parent))
         if endung in (".obj", ".dae") and vermerk and _abdruck(quelle)["summe"] == damals["summe"]:
             # Neuer als die glb: Sie entstand noch aus dem früheren Stand, und den sieht niemand mehr.
-            daneben = einlass.nebendateien(quelle)
-            if daneben is not None and all(d.stat().st_mtime_ns <= _entstanden(eintrag, glb) for d in daneben
+            daneben, bilder = einlass.nebendateien(quelle), None
+            if daneben is not None:
+                bilder = einlass.bilddateien(quelle, daneben)     # auch ein ausgetauschtes Bild zählt (A1553)
+            if bilder is not None and all(d.stat().st_mtime_ns <= _entstanden(eintrag, glb) for d in daneben + bilder
                                            if d.name != quelle.name):
                 return quelle, False
     except (OSError, ValueError, TypeError, AttributeError, expat.ExpatError):
