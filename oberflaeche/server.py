@@ -115,6 +115,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
@@ -132,7 +133,8 @@ import inspect                                                  # noqa: E402
 import aiimaging                                                # noqa: E402
 from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts,  # noqa: E402
                        geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur,
-                       kameras, kette, knotenweg, kopplung, mappenpaket, modellladen, projekt, render, seams)
+                       kameras, kette, knotenweg, kopplung, kosmo_szene, mappenpaket, maske, modellladen,
+                       projekt, render, seams, umfeld)
 
 #: Nur die eigene Maschine. Siehe Modulkopf.
 VORGABE_ADRESSE = "127.0.0.1"
@@ -470,6 +472,8 @@ WEG_PROJEKT = "/api/projekt"
 WEG_WARTESCHLANGE = "/api/warteschlange"
 #: Der Prüfbericht als PDF (A1285) — ebenfalls nur für die Webseite, darum auch nicht in der Tafel.
 WEG_BERICHT = "/api/bericht"
+#: Der Boden an einem Punkt des Grundrisses (A1597), nur für die Webseite, darum nicht in der Tafel.
+WEG_BODEN = "/api/boden"
 WEG_FORTSCHRITT = "/api/fortschritt"
 WEG_BILD = "/bild"
 WEG_ANLEGEN = "/api/anlegen"
@@ -688,6 +692,29 @@ def _satz_zum_pfad(text: str, nummer: int, ordner) -> str:
             "noch einmal.")
 
 
+def _satz_standpunkt(satz: str | None, ordner=None) -> str | None:
+    """Der Satz des Runners zum Standpunkt, mit dem Handgriff, den die Seite hier wirklich bietet (A1597).
+
+    Der Runner nennt eine Augenhöhe ab der Unterkante des Hauses. Die Seite zählt seit A1597 ab dem
+    Gelände: Dieselbe Zahl hier eingetragen stellte das Auge weit über den Boden. Nur wo die Seite das
+    Gelände nicht lesen kann, zählt sie wie der Runner. Dann gilt seine Zahl, und der Knopf fehlt.
+    """
+    if not satz:
+        return None
+    lage, boden = satz.split(". ")[0], None
+    try:
+        auge = _einstellungen_der_mappe(ordner).get("auge") if ordner else None
+        if auge:
+            boden = _boden_der_mappe(ordner, *auge[:2], augenhoehe=kameras.AUGENHOEHE_M, auge_z=auge[2])
+    except (projekt.ProjektError, glbbox.GlbError, OSError, TypeError, ValueError, IndexError) as fehler:
+        _protokoll(f"Boden: {type(fehler).__name__}: {fehler}")
+    if boden and boden["gelaende"] == "unlesbar":
+        return satz
+    if boden and boden["unter"] is not None:
+        return lage + ". Wähle im Abschnitt «Standpunkt» den Knopf «Auf den Boden stellen»."
+    return lage + ". Setze im Abschnitt «Standpunkt» Standort und Blickziel neu."
+
+
 def klartext(text: str | None, ordner=None) -> str | None:
     """Ein Grund aus Bibliothek oder Kette, so wie ihn ein Architekt liest.
 
@@ -705,7 +732,7 @@ def klartext(text: str | None, ordner=None) -> str | None:
     elif "Blender endete mit Code" in text or "Blender schrieb keinen Report" in text:
         diagnose = _diagnose(text)
         satz = (SATZ_BLENDER_GRAFIK if re.search(r"lib(EGL|GL|X\w*)\b", text) else
-                kameras.satz_zum_standpunkt(text)      # A1596: kein Fehler von Blender
+                _satz_standpunkt(kameras.satz_zum_standpunkt(text), ordner)   # A1596: kein Fehler von Blender
                 or (f"Blender konnte nicht rechnen: {diagnose}." if diagnose else SATZ_BLENDER_ABSTURZ))
     if satz is None:
         return text
@@ -1741,6 +1768,124 @@ def grundriss(glb, up_axis) -> dict:
     }
 
 
+#: Das zuletzt gelesene Gelände: ein Eintrag, denn gefragt wird bei jedem Punkt nach demselben Modell.
+_GELAENDE_ZULETZT: list = [None, None]              # Schlüssel und Inhalt
+_GELAENDE_SPERRE = threading.Lock()
+#: Mehr Dreiecke liest die Seite nicht. Darüber sagt sie, dass sich das Gelände nicht lesen lässt.
+GELAENDE_DREIECKE_HOECHSTENS = 1_000_000
+
+
+def _dreiecke_der_knoten(glb, namen, achse) -> list | None:
+    """Die Dreiecke dieser Knoten in Weltmetern mit Z oben, ``None``, wenn eines nicht lesbar ist."""
+    js, binaer = umfeld._glb_teile(glb)
+    if any(glbbox.EXT_INSTANZEN in (k.get("extensions") or {}) for k in js.get("nodes") or ()
+           if str(k.get("name") or "") in namen):
+        return None
+    try:
+        dreiecke = umfeld._dreiecke(js, binaer, namen, hoechstens=GELAENDE_DREIECKE_HOECHSTENS)
+    except (KeyError, ValueError, IndexError, TypeError, struct.error):
+        return None
+    if dreiecke is not None and achse == "Z":       # gelesen wird wie mit Y oben, das geht hier zurück
+        dreiecke = [tuple((x, z, -y) for x, y, z in d) for d in dreiecke]
+    return dreiecke
+
+
+def _gelaende(glb, achse: str) -> dict:
+    """Haus und Gelände des Modells, nach denselben Regeln wie der Runner: Name, Form, ``extras.role``.
+
+    ``dreiecke`` ist leer, wenn kein Gelände erkannt ist, und ``None``, wenn es sich nicht lesen lässt.
+    """
+    stand = os.stat(glb)
+    schluessel = (str(glb), stand.st_mtime_ns, stand.st_size, achse)
+    with _GELAENDE_SPERRE:
+        if _GELAENDE_ZULETZT[0] == schluessel:
+            return _GELAENDE_ZULETZT[1]
+        riss = glbbox.grundrissbox(glb, up_axis=achse)
+        knoten = [(name, *(glbbox.nach_welt(lo, hi, up_axis="Y") if achse == "Y" else (lo, hi)))
+                  for name, lo, hi in glbbox.knotenboxen(*glbbox.lies_gltf_json(glb, mit_bin=True))["knoten"]]
+        rolle = (kosmo_szene.gelaende_in_glb(glb) or {}).get("knoten") or ()
+        namen = {name for name, _, _ in knoten
+                 if name in riss["gelaende_namen"] or name in rolle or maske.ist_gelaende(name)}
+        haus = [k for k in knoten if k[0] not in namen]
+        box = [[f(k[i][a] for k in haus) for a in range(3)] for i, f in ((1, min), (2, max))] if haus else None
+        inhalt = {"glb": glb, "achse": achse, "haus": haus, "box": box,
+                  "unterkante": riss["bbox_bauwerk"][0][2] if riss["bbox_bauwerk"] else None,
+                  "dreiecke": _dreiecke_der_knoten(glb, namen, achse) if namen and haus else []}
+        _GELAENDE_ZULETZT[:] = [schluessel, inhalt]
+        return inhalt
+
+
+def _unter_dem_gelaende(g: dict, auge, boden: dict) -> float | None:
+    """Wie :func:`aiimaging.kameras.steht_unter_gelaende`. Ein Bauteil über dem Auge macht es zum Zimmer."""
+    unter = kameras.steht_unter_gelaende(g["dreiecke"], auge, boden)
+    if unter is None:
+        return None
+    x, y, z = auge
+    darueber = {name for name, lo, hi in g["haus"]
+                if lo[0] <= x <= hi[0] and lo[1] <= y <= hi[1] and hi[2] > z}
+    if not darueber:
+        return unter
+    bauteile = _dreiecke_der_knoten(g["glb"], darueber, g["achse"])
+    if bauteile is None:
+        return None                       # nicht zu klären, also kein Vorschlag; der Lauf prüft selbst
+    decke = next((lage for lage, _ in kameras._schichten(bauteile, x, y) if lage > z), None)
+    return kameras.steht_unter_gelaende(g["dreiecke"], auge, boden, decke)
+
+
+def _auf_dem_gelaende(dreiecke, x: float, y: float) -> list | None:
+    """Der nächste Punkt, unter dem Gelände liegt, auf Zentimeter und ein Stück vom Rand weg."""
+    flach = [d for d in dreiecke if not kameras._steil(d)]
+    nah = kameras.gelaende_naechster_punkt(flach, x, y)
+    if nah is None:
+        return None
+    (px, py), weit = nah["punkt"], nah["abstand_m"] or 1.0
+    # Zuerst geradeaus weiter hinein. An einer spitzen Ecke führt das wieder hinaus, dann ringsum.
+    vor = math.atan2(py - y, px - x)
+    for schritt in (0.5, 0.1, 0.02):
+        for k in (0, 1, -1, 2, -2, 3, -3, 4):
+            w = vor + k * math.pi / 4
+            punkt = [round(px + schritt * math.cos(w), 2), round(py + schritt * math.sin(w), 2)]
+            if kameras.gelaende_hoehe_am_punkt(flach, *punkt) is not None:
+                return punkt
+    return [px, py]
+
+
+def boden_am_punkt(glb, achse, x: float, y: float, *, augenhoehe: float, auge_z: float | None = None) -> dict:
+    """Ab welcher Höhe die Augenhöhe an diesem Punkt des Grundrisses zählt (A1597).
+
+    Dieselbe Rechnung wie beim Rechnen (:func:`aiimaging.kameras.boden_fuer_standpunkt`), hier ohne
+    Blender. Mit ``auge_z`` dazu, ob ein gespeichertes Auge unter dem Gelände steht.
+
+    Returns:
+        ``{gelaende, z, darauf, abstand_m, naechster, unter}``. ``gelaende`` ist ``"da"``, ``"keines"``
+        oder ``"unlesbar"``. Ohne Gelände ist ``z`` die Unterkante des Hauses wie bisher.
+        ``naechster`` nennt neben dem Gelände den nächsten Punkt darauf, ``unter`` die Höhe des
+        Geländes über einem gespeicherten Auge.
+    """
+    g = _gelaende(glb, achse)
+    ohne = {"z": g["unterkante"], "darauf": False, "abstand_m": None, "naechster": None, "unter": None}
+    if g["dreiecke"] is None:
+        return {"gelaende": "unlesbar", **ohne}
+    boden = (kameras.boden_fuer_standpunkt(g["dreiecke"], x, y, g["box"], augenhoehe_m=augenhoehe)
+             if g["dreiecke"] else None)
+    if boden is None:
+        return {"gelaende": "keines", **ohne}
+    darauf = boden["bezug"] == "terrain_an_kamera"
+    return {"gelaende": "da", "z": boden["z"], "darauf": darauf, "abstand_m": boden["abstand_m"],
+            "naechster": None if darauf else _auf_dem_gelaende(g["dreiecke"], x, y),
+            "unter": None if auge_z is None else _unter_dem_gelaende(g, (x, y, auge_z), boden)}
+
+
+def _boden_der_mappe(ordner, x: float, y: float, **angaben) -> dict | None:
+    """:func:`boden_am_punkt` am Modell der Mappe, oder ``None``, wenn sie keinen Grundriss hat."""
+    p = projekt.oeffne(ordner)["projekt"]
+    einfuhr = p.get("import") or {}
+    achse = _achse_der_mappe(einfuhr, p.get("einstellungen") or {})
+    if not einfuhr.get("glb") or not achse:
+        return None
+    return boden_am_punkt(str(projekt.loese_pfad(einfuhr["glb"], ordner)), achse, x, y, **angaben)
+
+
 #: Warum sich nicht messen liess, was oben ist, je ``grund`` aus :mod:`aiimaging.hochachse`.
 #: Eigene Sätze, weil die der Messung für den geschrieben sind, der sie nachrechnet.
 SAETZE_NICHT_MESSBAR = {
@@ -2116,6 +2261,7 @@ def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
       (``projekt.speichere``: daneben, dann umbenannt). Sie laufen ganz draussen.
     * ``GET /api/bericht`` (A1285) liest ebenfalls nur, rechnet aber je Bild bis zu
       einigen Sekunden. Unter der Reihe stünde der Server so lange.
+    * ``GET /api/boden`` (A1597) liest nur das Modell, bei grossem Gelände ebenso lange.
 
     Die Tür läuft für diese Wege ebenfalls draussen: Sie vergleicht für sie nur Kopf und
     Kennwort, und das Gerätebuch hat eine eigene Sperre (siehe :meth:`Flaeche._bediene`).
@@ -2126,7 +2272,7 @@ def ausserhalb_der_reihe(methode: str, pfad: str) -> bool:
         return False
     if pfad in (WEG_KNOTEN_MODELL, WEG_KNOTEN_MAPPE, WEG_KNOTEN_SKIZZE, WEG_BILD,
                 WEG_KNOTEN_STANDPUNKTE, WEG_KNOTEN_MAPPEN, WEG_KNOTEN_MAPPE_PAKET,
-                WEG_KNOTEN_MAPPE_DATEI, WEG_BERICHT):
+                WEG_KNOTEN_MAPPE_DATEI, WEG_BERICHT, WEG_BODEN):
         return True
     teile = [t for t in pfad[len(WEG_BRUECKE):].split("/") if t] \
         if pfad.startswith(WEG_BRUECKE + "/") else []
@@ -2591,6 +2737,9 @@ class Flaeche(BaseHTTPRequestHandler):
         if weg.path == WEG_BERICHT:
             self._bericht(weg)
             return
+        if weg.path == WEG_BODEN:
+            self._boden(weg)
+            return
         methode = WEGTAFEL_LESEN.get(weg.path)
         if methode is None:
             self._fehler(f"Unbekannter Weg: {weg.path}", 404)
@@ -2694,6 +2843,34 @@ class Flaeche(BaseHTTPRequestHandler):
                          f"Versuche es noch einmal.", 500)
             return
         self._sende_datei(roh, "application/pdf", name=berichtsname(ordner))
+
+    def _boden(self, weg) -> None:
+        """``GET /api/boden?ordner=&x=&y=&hoehe=[&z=]``: der Boden an einem Punkt (A1597)."""
+        frage = urllib.parse.parse_qs(weg.query)
+        ordner = (frage.get("ordner") or [None])[0] or self.ordner
+        try:
+            x, y, hoehe = (float(frage[n][0]) for n in ("x", "y", "hoehe"))
+            z = float(frage["z"][0]) if frage.get("z") else None
+            if not all(math.isfinite(w) for w in (x, y, hoehe, z or 0.0)):
+                raise ValueError
+        except (KeyError, ValueError):
+            self._fehler("Für den Boden braucht es x, y und die Augenhöhe in Metern.", 400)
+            return
+        if not ordner:
+            self._fehler("Es ist keine Mappe offen. Öffne zuerst eine.", 404)
+            return
+        try:
+            boden = _boden_der_mappe(ordner, x, y, augenhoehe=hoehe, auge_z=z)
+            if boden is None:
+                self._fehler("Für diese Mappe gibt es keinen Grundriss.", 404)
+                return
+            self._sende(boden)
+        except projekt.ProjektError:
+            self._fehler("Die Mappe ist nicht mehr da oder ihre Projektdatei lässt sich nicht "
+                         "lesen. Öffne die Mappe neu.", 404)
+        except (glbbox.GlbError, OSError) as fehler:
+            _protokoll(f"Boden: {type(fehler).__name__}: {fehler}")
+            self._fehler(SATZ_GRUNDRISS_UNLESBAR, 404)
 
     def _knoten_ordner(self, frage: dict | None):
         """Die Mappe der Knotenansicht: die genannte, sonst die zuletzt auf der Seite
