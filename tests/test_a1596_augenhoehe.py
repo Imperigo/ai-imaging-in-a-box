@@ -490,7 +490,8 @@ def test_der_satz_kommt_ganz_auf_der_flaeche_an(runner):
     runner.bpy.data.meshes = runner.bpy.data.materials = []
     assert runner._satz_der_ausnahme(RuntimeError(satz)) == satz
     gezeigt = server.klartext(f"SeamError: Blender endete mit Code 1:\n{satz}\n(RuntimeError in x.py, Zeile 1)")
-    assert satz.rstrip(".") in gezeigt
+    # Seit A1597 nennt die Seite statt der Zahl des Runners ihren Knopf: Sie zählt ab dem Gelände.
+    assert gezeigt == (satz.split(". ")[0] + ". Setze im Abschnitt «Standpunkt» Standort und Blickziel neu.")
 
 
 # ───────────────────────────────────────────────────────────── derselbe Weg mit echtem Blender

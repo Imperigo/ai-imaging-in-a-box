@@ -91,5 +91,7 @@ def test_die_flaeche_schiebt_es_nicht_auf_blender(satz):
         import server
     finally:
         sys.path.pop(0)
-    assert server.klartext(f"multipass: SeamError: {_fehler(satz)}") == satz
+    # Seit A1597 zählt die Seite ab dem Gelände: Die Zahl des Runners gilt hier nicht. Ohne Mappe auch kein Knopf.
+    assert server.klartext(f"multipass: SeamError: {_fehler(satz)}") == (
+        "Die Kamera stünde 4,6 m unter dem Gelände. Setze im Abschnitt «Standpunkt» Standort und Blickziel neu.")
     assert server.klartext(str(_fehler("Kamera ausserhalb der Szene"))).startswith("Blender konnte nicht rechnen:")
