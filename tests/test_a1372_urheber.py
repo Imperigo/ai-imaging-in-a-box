@@ -111,6 +111,9 @@ ZEILE_UEBERNOMMEN = re.compile(r"^  (@?[\w./-]+) \(in ([a-z-]+) (\d+\.\d+\.\d+)(
 #: Prüfsumme der Boost Software License 1.0 («Boost Software License - Version 1.0» bis zum Schluss).
 BOOST_SUMME = "a796d5730b60337084397744dbaaad751d2995d421f96e8842e4a22007ee284f"
 
+#: Prüfsumme der LICENSE von selfshadow/ltc_code am Commit 31e5e96b, ab «Redistribution and use».
+LTC_SUMME = "e578db2467ae248bc96126fbbe88ffca2a2b466403128604647614ef86250c8c"
+
 
 def _abschnitt(notice: str) -> str:
     return notice.split("Die Knotenansicht im Browser (kosmovis/)", 1)[1].split("\n" + "-" * 80, 1)[0]
@@ -251,14 +254,12 @@ def test_uebernommener_code_traegt_seinen_vermerk():
 
 def test_der_lizenztext_von_ltc_code_liegt_bei():
     """BSD-3-Clause verlangt Bedingungen und Haftungsausschluss auch in gebauter Form, ltc_code dazu die
-    Nennung des Aufsatzes. Rot, solange im NOTICE nur der Vermerk steht."""
-    text = " ".join(_abschnitt(_notice()).split())
-    teil = text[text.index("ltc_code (in three"):]
-    for stueck in ("Redistribution and use in source and binary forms",
-                   "Real-Time Polygonal-Light Shading with Linearly Transformed Cosines",
-                   "EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."):
-        assert stueck in teil, f"Der Lizenztext von ltc_code fehlt im NOTICE («{stueck}»)."
-    assert "OFFEN:" not in teil
+    Nennung des Aufsatzes. Verglichen wird der ganze Text."""
+    notice = _notice()
+    assert _textsumme(notice, "Redistribution and use in source and binary forms",
+                      "EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.") == LTC_SUMME, (
+        "Der Lizenztext von ltc_code fehlt oder ist verändert.")
+    assert "OFFEN:" not in _abschnitt(notice)
 
 
 def test_jeder_eintrag_ist_im_buendel_zu_finden():
