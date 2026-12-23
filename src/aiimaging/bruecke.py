@@ -896,8 +896,10 @@ _IM_ORDNER = os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW")
 
 
 @contextmanager
-def _offener_ordner(ordner: Path, *, auch_verweis: bool = False):
+def _offener_ordner(ordner: Path, *, auch_verweis: bool = False, unter: str | None = None):
     """Den Ordner öffnen und festhalten: Wird er danach ausgetauscht, trifft es uns nicht (A1491).
+
+    ``unter`` ist ein Ordner direkt darin; er entsteht, wenn er fehlt, und gilt dann statt ``ordner``.
 
     Raises:
         OSError: Er fehlt, oder an seiner Stelle liegt ein Verweis.
@@ -905,18 +907,31 @@ def _offener_ordner(ordner: Path, *, auch_verweis: bool = False):
     if not _IM_ORDNER:                     # pragma: no cover  (Windows, siehe :func:`ersetze`)
         if not auch_verweis and (ordner.is_symlink() or getattr(os.path, "isjunction", bool)(ordner)):
             raise OSError(errno.ELOOP, "Der Ordner ist ein Verweis")
+        if unter:
+            (ordner / unter).mkdir(exist_ok=True)
+            with _offener_ordner(ordner / unter):
+                yield None
+            return
         yield None
         return
     griff = os.open(ordner, os.O_RDONLY | os.O_DIRECTORY | (0 if auch_verweis else os.O_NOFOLLOW))
     try:
+        if unter:
+            with suppress(FileExistsError):
+                os.mkdir(unter, dir_fd=griff)
+            oben, griff = griff, os.open(unter, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=griff)
+            os.close(oben)
         yield griff
     finally:
         os.close(griff)
 
 
 @contextmanager
-def ersetze(ziel):
+def ersetze(ziel, *, unter: str | None = None):
     """Eine Datei im Auftragsordner als Ganzes ersetzen: ``with ersetze(ziel) as datei`` (Bytes).
+
+    ``unter``: Sie kommt in diesen Ordner neben ``ziel``. Als Teil von ``ziel`` dürfte er es nicht
+    heissen, denn geprüft wird nur der Ordner, in dem eine Datei liegt, nicht der Weg dorthin.
 
     **Folgt nie einem Verweis (A1491, B5).** Im Auftragsordner schreibt vielleicht noch jemand, etwa
     über einen geteilten Ordner. Die Zwischendatei hat darum jedes Mal einen neuen Namen und wird nur
@@ -927,9 +942,9 @@ def ersetze(ziel):
     zwischen Prüfen und Schreiben aus, hilft das nicht.
     """
     ziel = Path(ziel)
-    with _offener_ordner(ziel.parent) as ordner:
+    with _offener_ordner(ziel.parent, unter=unter) as ordner:
         def ort(name: str):
-            return name if ordner is not None else ziel.parent / name
+            return name if ordner is not None else ziel.parent / (unter or "") / name
         zwischen = ort(f".{secrets.token_hex(8)}.teil")
         griff = os.open(zwischen, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
                         | getattr(os, "O_BINARY", 0), 0o666, dir_fd=ordner)

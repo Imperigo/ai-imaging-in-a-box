@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 from aiimaging import abholer, arbeitsgang, bruecke, eigene_quelle, jobs, knotenweg, projekt, werkzeuge
+import test_skizze_frisch_a0094 as a0094
+import test_skizze_reist_mit as mit
 from test_abholer import _auftrag, _kette, _minimale_glb
 
 
@@ -522,6 +524,88 @@ def test_der_vermerk_der_mappe_fuehrt_nur_in_eine_mappe_mit_dieser_skizze(tmp_pa
     with pytest.raises(abholer.AbholerError, match="steht nicht als Skizze in der Mappe"):
         abholer.skizzenlauf(auftrag, rechne=rechne)
     assert _stand(fremd) == vorher
+
+
+def _mitgereiste_skizze(tmp_path, *, frisch: bool) -> Path:
+    """Ein freigegebener Auftrag aus einer Mappe am Mac: Die Skizze liegt im Auftrag, keine Mappe hier."""
+    szene = a0094._szene(grundlage="frisch" if frisch else None, name=mit.SKIZZE)
+    if not frisch:
+        del szene["cameras"]
+    zettel = knotenweg.lege_an(tmp_path / "ablage", szene, a0094._glb_bytes(), "model.glb", kennung=mit.KENNUNG,
+                               mappe="haus-am-hang", am_mac="haus-am-hang", skizze_anlage=mit._anlage(tmp_path))
+    knotenweg.freigeben(tmp_path / "ablage", mit.KENNUNG, zettel["approval_token"])
+    return tmp_path / "ablage" / mit.KENNUNG
+
+
+@WURZELN
+@pytest.mark.parametrize("frisch", [False, True], ids=["skizzenlauf", "frische-grundlage"])
+@pytest.mark.parametrize("wann", ["beim-anlegen", "beim-rechnen"])
+def test_eine_mitgereiste_skizze_rechnet_nie_im_auftrag(tmp_path, monkeypatch, wurzel, frisch, wann):
+    """Der Ordner der Skizze im Auftrag wird ein Verweis, während die Mappe entsteht oder Blender rechnet."""
+    ordner = _mitgereiste_skizze(tmp_path, frisch=frisch)
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    (fremd / "projekt.json").write_bytes(b"meins")
+    (fremd / "modell.glb").write_bytes(b"meins")
+    vorher, getauscht = _stand(fremd), []
+
+    def tausche() -> None:
+        platz = ordner / knotenweg.ORDNER_SKIZZENMAPPE
+        if platz.is_dir() and not platz.is_symlink():
+            platz.rename(tmp_path / "beiseite")
+        if not platz.is_symlink():
+            platz.symlink_to(fremd, target_is_directory=True)
+        getauscht.append(1)
+
+    if wann == "beim-anlegen":
+        lege_an = arbeitsgang.lege_an
+        monkeypatch.setattr(arbeitsgang, "lege_an", lambda *a, **k: (tausche(), lege_an(*a, **k))[1])
+    _, naehte = a0094._attrappen()
+    if frisch:
+        rechne = naehte["_multipass"]
+        naehte["_multipass"] = lambda *a, **k: (tausche(), rechne(*a, **k))[1]
+    else:
+        del naehte["_rechne_skizze"]
+        tabelle = mit._tabelle(mit._Modell())
+        naehte["_skizzen_ausfuehrer"] = {
+            art: (lambda tat: lambda **k: (tausche(), tat(**k))[1])(tat) for art, tat in tabelle.items()}
+    antwort = abholer.hole_einen(ordner, darf_rechnen=lambda: (True, "frei"), verarbeite=abholer.verarbeiter(
+        out_wurzel=tmp_path / "aus" if wurzel else None, **naehte))
+    assert getauscht and _stand(fremd) == vorher
+    assert antwort["tat"] == abholer.TAT_VERARBEITET, antwort["grund"]
+    assert list(ordner.glob("*.png")), "das Bild kommt trotzdem im Auftrag an"
+
+
+@pytest.mark.parametrize("frisch", [False, True], ids=["skizzenlauf", "frische-grundlage"])
+def test_eine_mitgereiste_skizze_folgt_keinem_verweis_in_der_bildablage(tmp_path, frisch):
+    ordner = _mitgereiste_skizze(tmp_path, frisch=frisch)
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    (tmp_path / "aus").mkdir()
+    (tmp_path / "aus" / ordner.name).symlink_to(fremd, target_is_directory=True)
+    _, naehte = a0094._attrappen()
+    if not frisch:
+        del naehte["_rechne_skizze"]
+    antwort = abholer.hole_einen(ordner, darf_rechnen=lambda: (True, "frei"), verarbeite=abholer.verarbeiter(
+        out_wurzel=tmp_path / "aus", _skizzen_ausfuehrer=mit._tabelle(mit._Modell()), **naehte))
+    assert not list(fremd.iterdir())
+    _verweis_gemeldet(antwort)
+
+
+@WURZELN
+def test_von_der_mitgereisten_skizze_bleibt_im_auftrag_nur_die_projektdatei(tmp_path, wurzel):
+    ordner = _mitgereiste_skizze(tmp_path, frisch=False)
+    _, naehte = a0094._attrappen()
+    del naehte["_rechne_skizze"]
+    antwort = abholer.hole_einen(ordner, darf_rechnen=lambda: (True, "frei"), verarbeite=abholer.verarbeiter(
+        out_wurzel=tmp_path / "aus" if wurzel else None, _skizzen_ausfuehrer=mit._tabelle(mit._Modell()), **naehte))
+    assert antwort["tat"] == abholer.TAT_VERARBEITET, antwort["grund"]
+    platz = ordner / knotenweg.ORDNER_SKIZZENMAPPE
+    assert [p.name for p in platz.rglob("*")] == [projekt.PROJEKTDATEI]
+    text = (platz / projekt.PROJEKTDATEI).read_text(encoding="utf-8")
+    assert str(tmp_path) not in text and "visbox-skizze-" not in text
+    p = projekt.oeffne(platz)["projekt"]
+    assert Path(projekt.loese_pfad(p["modell"]["pfad"], platz)).resolve() == (ordner / "model.glb").resolve()
 
 
 # ================================================================== Satz 3 und 4: was weiter geht

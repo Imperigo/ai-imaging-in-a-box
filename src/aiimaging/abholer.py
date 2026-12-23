@@ -62,6 +62,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from contextlib import suppress
 from pathlib import Path
 
 from . import bruecke, fortschritt, maske as maske_modul
@@ -4266,7 +4267,25 @@ SATZ_SKIZZE_OHNE_MAPPE = (
 KAMERA_SKIZZE = "skizze"
 
 
-def skizzenlauf(auftrag: dict, *, rechne=None, ausfuehrer=None, _lege_an=None,
+_EIGENER_SKIZZENORT: list[tempfile.TemporaryDirectory] = []
+
+
+def _skizzenort(auftrag: dict, out_wurzel) -> Path:
+    """Wo eine mitgereiste Skizze rechnet (A1491): bei den Bildern, nie im Auftrag.
+
+    Ohne ``--out-wurzel`` in einem eigenen Ordner. Der bleibt bis zur nächsten Skizze oder bis zum
+    Ende des Abholers, denn das Bild wird erst nach dem Lauf abgeholt.
+    """
+    from . import knotenweg
+    if out_wurzel:
+        ziel = ausgabeort(auftrag, out_wurzel)
+        pruefe_ausgabeort(ziel, Path(out_wurzel))
+        return ziel / knotenweg.ORDNER_SKIZZENMAPPE
+    _EIGENER_SKIZZENORT[:] = [tempfile.TemporaryDirectory(prefix="visbox-skizze-", ignore_cleanup_errors=True)]
+    return Path(_EIGENER_SKIZZENORT[0].name) / knotenweg.ORDNER_SKIZZENMAPPE
+
+
+def skizzenlauf(auftrag: dict, *, rechne=None, ausfuehrer=None, _lege_an=None, wurzel=None,
                 up_axis: str = ANGENOMMENE_HOCHACHSE) -> dict:
     """Einen Auftrag mit ``skizze`` rechnen — **derselbe Weg wie die Seite**, nicht ein zweiter.
 
@@ -4315,11 +4334,11 @@ def skizzenlauf(auftrag: dict, *, rechne=None, ausfuehrer=None, _lege_an=None,
     aus_anlage = mappe is None
     if mappe is None:
         # DIE SKIZZE REIST MIT (Demobefund 25.10.2026): aus einer Mappe am Mac kam sie im Auftrag
-        # mit — dann wird hier, im Auftrag, eine Mappe daraus gebaut, und es geht weiter wie in
+        # mit — dann wird hier eine Mappe daraus gebaut, und es geht weiter wie in
         # einer Mappe am Heim-PC (Unterlage, Standpunkt vom Bild darunter, Anweisung).
         try:
             mappe = knotenweg.mappe_aus_anlage(
-                auftrag["verzeichnis"], _lege_an=_lege_an,
+                auftrag["verzeichnis"], _lege_an=_lege_an, wurzel=wurzel,
                 up_axis=hochachse)
         except (knotenweg.KnotenwegError, arbeitsgang.ArbeitsgangError,
                 knotenweg.projekt.ProjektError) as fehler:
@@ -4366,6 +4385,9 @@ def skizzenlauf(auftrag: dict, *, rechne=None, ausfuehrer=None, _lege_an=None,
                      ausfuehrer=ausfuehrer, **kettenargumente)
     except arbeitsgang.ArbeitsgangError as fehler:
         raise AbholerError(f"Die Skizze liess sich nicht rechnen: {fehler}") from fehler
+    if aus_anlage:
+        with suppress(OSError, ValueError):                 # nur zum Nachsehen; das Bild kommt anders
+            knotenweg.lege_skizzenstand_ab(auftrag["verzeichnis"], mappe)
 
     lauf = aus.get("lauf") or {}
     knoten = lauf.get("knoten") or {}
@@ -4438,7 +4460,7 @@ def skizzenlauf(auftrag: dict, *, rechne=None, ausfuehrer=None, _lege_an=None,
 ORDNER_SKIZZE_AUF_GRUNDLAGE = "skizze_auf_grundlage"
 
 
-def skizze_fuer_frische_grundlage(auftrag: dict, *, _lege_an=None,
+def skizze_fuer_frische_grundlage(auftrag: dict, *, _lege_an=None, wurzel=None,
                                   up_axis: str = ANGENOMMENE_HOCHACHSE) -> dict:
     """Die Skizze eines Auftrags mit ``skizze.grundlage: "frisch"`` nachschlagen — VOR Blender.
 
@@ -4470,7 +4492,7 @@ def skizze_fuer_frische_grundlage(auftrag: dict, *, _lege_an=None,
         # Die Skizze reist mit (Demobefund 25.10.2026) — wie im Skizzenlauf.
         try:
             mappe = knotenweg.mappe_aus_anlage(
-                auftrag["verzeichnis"], _lege_an=_lege_an,
+                auftrag["verzeichnis"], _lege_an=_lege_an, wurzel=wurzel,
                 up_axis=_glb_hochachse(auftrag.get("hochachse") or up_axis))
         except (knotenweg.KnotenwegError, arbeitsgang.ArbeitsgangError,
                 knotenweg.projekt.ProjektError) as fehler:
@@ -5002,10 +5024,10 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
         # `skizze_fuer_frische_grundlage`.
         frisch = None
         if _kosmo_szene.skizze_ist_frisch(szene.get("skizze")):
-            frisch = skizze_fuer_frische_grundlage(auftrag, up_axis=up_axis)
+            frisch = skizze_fuer_frische_grundlage(auftrag, up_axis=up_axis, wurzel=_skizzenort(auftrag, out_wurzel))
         elif szene.get("skizze") is not None:
             return skizzenlauf(auftrag, rechne=_rechne_skizze, ausfuehrer=_skizzen_ausfuehrer,
-                               up_axis=up_axis)
+                               up_axis=up_axis, wurzel=_skizzenort(auftrag, out_wurzel))
         # DER GELAENDEBEFUND DER SZENE SCHLAEGT DEN SCHALTER DES PROZESSES (22.09.2026).
         #
         # `gelaende_erwartet` hier oben ist `tools/abholen.py --kein-gelaende`: eine

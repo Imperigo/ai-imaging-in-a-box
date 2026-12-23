@@ -43,6 +43,7 @@ import re
 import secrets
 import struct
 import shutil
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -624,7 +625,7 @@ ORDNER_SKIZZE_AM_MAC = ".skizze-am-mac"
 DATEI_ANLAGE = "anlage.json"
 DATEI_ANLAGE_SKIZZE = "skizze.png"
 DATEI_ANLAGE_UNTERLAGE = "unterlage.png"
-#: Die Mappe, die der Abholer im Auftrag aus der Anlage baut.
+#: Die Mappe, die der Abholer aus der Anlage baut: bei den Bildern, im Auftrag nur ihre Projektdatei.
 ORDNER_SKIZZENMAPPE = ".skizzenmappe"
 #: Ein Bild eines Auftrags in der Mappe am Mac: ``bilder/<auftrag>/<kamera>__<ebene>.png``
 #: (``Mappenkern.auftragsweg`` der Mac-App).
@@ -880,8 +881,11 @@ def aufloesung_der_bestellung(ordner) -> dict:
     return {"aufloesung": b, "hoehe": h}
 
 
-def mappe_aus_anlage(ordner, *, up_axis: str = "Y", _lege_an=None) -> Path | None:
-    """Die Mappe für eine mitgereiste Skizze, im Auftrag gebaut — ``None`` ohne Anlage.
+def mappe_aus_anlage(ordner, *, up_axis: str = "Y", wurzel=None, _lege_an=None) -> Path | None:
+    """Die Mappe für eine mitgereiste Skizze, gebaut in ``wurzel`` — ``None`` ohne Anlage.
+
+    **Nie im Auftrag selbst (A1491):** Darin rechnet Blender minutenlang, und wer dort schreiben darf,
+    könnte den Ordner solange durch einen Verweis ersetzen. Ohne ``wurzel`` ein eigener Ordner.
 
     Aus dem Modell des Auftrags (:func:`aiimaging.arbeitsgang.lege_an`, wie «Datei laden …»), mit
     der Skizze unter ihrem Namen, der Unterlage unter ``ueber`` als Bild der Mappe — samt dem
@@ -902,9 +906,8 @@ def mappe_aus_anlage(ordner, *, up_axis: str = "Y", _lege_an=None) -> Path | Non
     angaben = anlage_des_auftrags(ordner)
     if angaben is None:
         return None
-    wurzel = ordner / ORDNER_SKIZZENMAPPE
-    if (wurzel / projekt.PROJEKTDATEI).is_file():
-        return wurzel
+    if wurzel is not None and (Path(wurzel) / projekt.PROJEKTDATEI).is_file():
+        return Path(wurzel)
     name, ueber = angaben.get("name"), angaben.get("ueber")
     for wert in (name, ueber):
         if wert is not None and kosmo_szene.skizzenname_mangel(wert) is not None:
@@ -921,6 +924,7 @@ def mappe_aus_anlage(ordner, *, up_axis: str = "Y", _lege_an=None) -> Path | Non
     except contracts.ContractError as fehler:
         raise KnotenwegError(f"Die Hochachse für die mitgereiste Skizze ist unbrauchbar: "
                              f"{fehler}") from fehler
+    wurzel = Path(wurzel or tempfile.mkdtemp(prefix="visbox-skizze-"))
     einstellungen = {"up_axis": achse} if modell.name == bruecke.DATEI_MODELL else {}
     # DIE AUFLOESUNG DER BESTELLUNG (Ergebnis 368): ohne sie rechnete die Mappe mit der Vorgabe
     # 512 x 512. Das Seitenverhaeltnis kommt danach aus der Unterlage
@@ -948,6 +952,19 @@ def mappe_aus_anlage(ordner, *, up_axis: str = "Y", _lege_an=None) -> Path | Non
                             bemerkung=angaben.get("bemerkung") or "")
     projekt.speichere(p, wurzel)
     return wurzel
+
+
+def lege_skizzenstand_ab(ordner, wurzel) -> None:
+    """Nach dem Lauf: die Projektdatei der Skizzenmappe in den Auftrag, zum Nachsehen, sonst nichts."""
+    p = json.loads((Path(wurzel) / projekt.PROJEKTDATEI).read_text(encoding="utf-8"))
+    for eintrag, feld in ((p.get("modell"), "pfad"), (p.get("import"), "glb"),
+                          *((f, "pfad") for f in p.get("modell_fassungen") or ())):
+        if isinstance(eintrag, dict) and eintrag.get(feld):      # im Auftrag liegt es eine Ebene höher
+            name = Path(str(eintrag[feld])).name
+            if (Path(ordner) / name).is_file():
+                eintrag[feld] = f"../{name}"
+    with bruecke.ersetze(Path(ordner) / projekt.PROJEKTDATEI, unter=ORDNER_SKIZZENMAPPE) as datei:
+        datei.write(json.dumps(p, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
 def _pruefe_skizze(szene: dict, mappe_pfad, *, am_mac: str | None = None) -> str | None:
