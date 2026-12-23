@@ -512,6 +512,49 @@
   "zeile": "2 Vorschläge liegen bereit · Vorschlag abgelehnt"
  },
  {
+  "name": "Lauf abgebrochen",
+  "stand": {
+   "satz": "Lauf abgebrochen",
+   "fest": "Lauf abgebrochen",
+   "karten": []
+  },
+  "ereignisse": [],
+  "zeile": "Lauf abgebrochen"
+ },
+ {
+  "name": "Lauf abgebrochen und angewendet",
+  "stand": {
+   "satz": "Lauf abgebrochen · Vorschlag liegt bereit",
+   "fest": "Lauf abgebrochen",
+   "karten": [
+    "A-1"
+   ]
+  },
+  "ereignisse": [
+   {
+    "art": "karte",
+    "vorschlag": {
+     "kennung": "A-1",
+     "werkzeug": "vis_nodeSchieben",
+     "art": "aendern",
+     "urheber": "assistent",
+     "zusammenfassung": "Knoten «Kamera» verschieben"
+    }
+   },
+   {
+    "art": "entschieden",
+    "kennung": "A-1",
+    "angewendet": true,
+    "ergebnis": {
+     "kennung": "A-1",
+     "ok": true,
+     "text": "ANGEWENDET vom Architekten: …"
+    }
+   }
+  ],
+  "zeile": "Lauf abgebrochen · Angewendet: Knoten «Kamera» verschieben"
+ },
+ {
   "name": "unklar und abgelehnt",
   "stand": {
    "satz": "Stand unklar, bitte im Graphen nachsehen · Vorschlag liegt bereit",

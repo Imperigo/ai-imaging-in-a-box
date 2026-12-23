@@ -329,6 +329,8 @@ public struct Kileistenstand: Equatable, Sendable {
     public private(set) var entscheide: [String: Kartenausgang] = [:]
     /// Was eine Karte vorschlug: Nach dem Entscheid ist sie weg.
     public private(set) var kartensaetze: [String: String] = [:]
+    /// Die offenen Karten, die zu einer anderen als der offenen Mappe gehoeren.
+    public private(set) var ausAndererMappe: Set<String> = []
     /// Was gerade laeuft oder eben endete (fuer den kurzen Nachlauf).
     public private(set) var taetigkeiten: [Kitaetigkeit] = []
     /// Je Urheber der letzte KI-Schritt ohne Karte, den man zuruecknehmen kann.
@@ -361,6 +363,7 @@ public struct Kileistenstand: Equatable, Sendable {
             // als Karte da, nicht im Strom.
             taetigkeiten.removeAll { $0.kennung == karte.kennung }
             entscheide[karte.kennung] = nil
+            ausAndererMappe.remove(karte.kennung)
             kartensaetze[karte.kennung] = karte.zusammenfassung
             // ZURUECKGEGEBEN (die Seite lud neu): an ihrem Platz, nicht hinten angehaengt.
             if let i = karten.firstIndex(where: { $0.kennung == karte.kennung }) {
@@ -390,7 +393,19 @@ public struct Kileistenstand: Equatable, Sendable {
     /// Eine Karte, deren Entscheid nicht ankam (die Knotenansicht kannte sie nicht mehr), faellt weg.
     public mutating func entferne(_ kennung: String) {
         karten.removeAll { $0.kennung == kennung }
-        entscheide[kennung] = .verworfen
+        if entscheide[kennung] == nil { entscheide[kennung] = .verworfen }
+    }
+
+    /// Eine andere Mappe ist offen; `hier` sind die Karten, die zu ihr gehoeren. Die uebrigen bleiben
+    /// liegen, aber **hier** liegt kein Vorschlag bereit: «Anwenden» wiese ihn ab (`Kartenablage`).
+    public mutating func mappeOffen(hier: [String]) {
+        ausAndererMappe = Set(karten.map(\.kennung)).subtracting(hier)
+    }
+
+    /// Was unter der Antwort ueber eine Karte steht; `nil`: Sie liegt bereit. Nach einem Wechsel der
+    /// Mappe «verworfen» wie im Browser, und wieder «bereit», sobald ihre Mappe offen ist.
+    public func ausgang(_ kennung: String) -> Kartenausgang? {
+        entscheide[kennung] ?? (ausAndererMappe.contains(kennung) ? .verworfen : nil)
     }
 
     /// Der Taetigkeitsstrom — **nur, solange die KI arbeitet** (Entscheid 108 C), dazu ein kurzer

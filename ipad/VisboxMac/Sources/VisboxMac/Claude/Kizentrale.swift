@@ -119,6 +119,7 @@ final class Kizentrale: ObservableObject {
     func setzeKartenmappe(_ mappe: Kartenmappe, ordner: URL? = nil) {
         kartenmappe = mappe
         macMappenordner = ordner
+        stand.mappeOffen(hier: ablage.eintraege.filter { $0.mappe == mappe }.map(\.karte.kennung))
         // BEFUND N9 (Mac-Demolauf «Haus am Hang»): Ohne Mappe am Mac blieb der Name der zuletzt
         // offenen Mappe am Mac stehen, bis die Seite bereit war — jetzt leer, bis sie ihn sagt.
         mappenname = ordner.flatMap { Mappenablage.lies($0)?.name }
