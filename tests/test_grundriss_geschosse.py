@@ -90,7 +90,7 @@ def _vergleichsrechnung() -> float:
     return summe
 
 
-def _messe(rechnung, aufwand: float) -> tuple[list, object]:
+def _messe(rechnung, aufwand: float, vergleichen=_vergleichsrechnung) -> tuple[list, object]:
     """Siebenmal ``rechnung``, davor und danach je die Vergleichsrechnung; zurück die Rechenzeiten und das Ergebnis.
 
     ``aufwand`` ist, was die Rechnung höchstens kosten darf, als Vielfaches der Vergleichsrechnung. Sekunden allein
@@ -99,12 +99,15 @@ def _messe(rechnung, aufwand: float) -> tuple[list, object]:
 
     Auch die Rechenzeit schwankt, wenn sich Prozesse einen Kern teilen. Rot ist darum nur, was in beiden Auswertungen zu
     teuer ist: bester gegen besten Lauf (ein einzelner ungestörter Vergleich verzerrt sie) und der Median der Paare
-    (mehrere gestörte Läufe verzerren ihn). Doppelte Arbeit hebt beide."""
-    vergleich, zeiten, ergebnis = [_rechenzeit(_vergleichsrechnung)[0]], [], None
+    (mehrere gestörte Läufe verzerren ihn). Doppelte Arbeit hebt beide.
+
+    ``vergleichen`` ist die Vergleichsrechnung. Je ähnlicher sie der gemessenen ist, desto gleicher trifft beide, was der
+    Rechner sonst tut (A1533)."""
+    vergleich, zeiten, ergebnis = [_rechenzeit(vergleichen)[0]], [], None
     for _ in range(7):
         dauer, ergebnis = _rechenzeit(rechnung)
         zeiten.append(dauer)
-        vergleich.append(_rechenzeit(_vergleichsrechnung)[0])
+        vergleich.append(_rechenzeit(vergleichen)[0])
     paare = [2 * z / (vergleich[k] + vergleich[k + 1]) for k, z in enumerate(zeiten)]
     ist = min(min(zeiten) / min(vergleich), statistics.median(paare))
     assert ist < aufwand, f"Rechenarbeit {ist:.2f}, erlaubt {aufwand} (Vergleich {vergleich}, Zeiten {zeiten})"
@@ -353,14 +356,13 @@ RAUSCHEN_AUFWAND = (0.67, 0.80, 0.77, 1.0, 0.65)
 
 def test_rauschen_in_den_geschossen_bleibt_schnell():
     """Das U mit 4 Geschossen, jede Ecke jedes Dreiecks für sich um 0,1 mm verschoben, nicht geteilt (am Kopf
-    141898de1: 2,9 bis 5,1 s, ``None``): jetzt unter 0,2 s (bester Lauf), und das Ergebnis ist ``None``
-    oder die Vereinigung."""
+    141898de1: 2,9 bis 5,1 s, ``None``): jetzt gilt je Saat die Schranke der Rechenarbeit, und das Ergebnis ist ``None``
+    oder die Vereinigung. Eine feste Sekunde gilt hier nicht: Sie riss, wenn der Rechner beschäftigt war (A1533)."""
     for saat, aufwand in enumerate(RAUSCHEN_AUFWAND):
         rnd = random.Random(3220 + saat)
         dreiecke = [tuple((x + rnd.uniform(-1e-4, 1e-4), y + rnd.uniform(-1e-4, 1e-4), z) for x, y, z in d)
                     for d in _netz([(s, 3.0 * k, 3.0 * k + 3.0) for k in range(4) for s in U])]
-        zeiten, stuecke = _messe(lambda: grundriss.aus_dreiecken(dreiecke), aufwand)
-        assert min(zeiten) < 0.2, (saat, zeiten)
+        _, stuecke = _messe(lambda: grundriss.aus_dreiecken(dreiecke), aufwand)
         assert _gueltig(stuecke, 1400.0), saat
 
 
