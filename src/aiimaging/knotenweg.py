@@ -1355,7 +1355,9 @@ def mappe_fuer_knoten(ordner) -> dict:
     # DER VERMERK DER BOX IST FACHSPRACHE (welche Regel das Gelaende getrennt hat) — er
     # geht mit, aber nicht in `grund`, den die Seite einem Menschen zeigt.
     antwort["huellbox_vermerk"] = box.get("note") or ""
-    antwort["standpunkte"] = heim_standpunkte(glb, achse or "Y", szene_box=box.get("bbox_szene"))
+    # OHNE WARTEN (A1604): Die Seite zeigt das Modell erst mit dieser Antwort. Die genaue Höhe holt der
+    # Knoten «Kamera» danach selbst über `standpunkte_abfrage`.
+    antwort["standpunkte"] = heim_standpunkte(glb, achse or "Y", szene_box=box.get("bbox_szene"), warten=False)
     return antwort
 
 
@@ -1382,7 +1384,7 @@ SEITENVERHAELTNIS_GRENZEN = (0.05, 20.0)
 
 
 def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=None,
-                     seitenverhaeltnis=None) -> dict:
+                     seitenverhaeltnis=None, warten: bool = True) -> dict:
     """Die drei Standpunkte, die der Abholer ohne mitgeschickte Kameras rechnet — VORAB.
 
     **Anlass (Owner-Entscheid 92, 14.10.2026, Blatt 23):** Der Auto-Kamera-Knoten in Visbox
@@ -1395,6 +1397,7 @@ def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=No
     :func:`aiimaging.kameras.kamerasatz` — genau der Aufruf des Blender-Vorlaufs.
 
     **Seit A1604 über dem Gelände** wie im Bild (:func:`aiimaging.gelaende.kamerasatz_ueber_dem_boden`).
+    Mit ``warten=False`` kommen sie bei einem grossen Modell vorerst ohne Gelände, und der Satz sagt es.
 
     **Was der Heim-PC danach noch tut** und hier nicht geht: Er zieht eine verdeckte Kamera
     zurück (``kameras.ziehe_bis_frei``, braucht die Szene in Blender). Der Abstand kann dort
@@ -1470,7 +1473,7 @@ def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=No
         satz = gelaende.kamerasatz_ueber_dem_boden(
             glb, up_axis, box, kuerzel=list(werte["richtungen"]),
             seitenverhaeltnis=verhaeltnis,
-            ausschnitt=bool(rahmung.get("box") or rahmung.get("szene_ist_bauwerk")),
+            ausschnitt=bool(rahmung.get("box") or rahmung.get("szene_ist_bauwerk")), warten=warten,
             **zusatz)
     except ValueError as fehler:
         return {"standpunkte": [], "satz": f"Kein Vorschlag aus dieser Hüllbox: {fehler}"}
@@ -1487,9 +1490,9 @@ def heim_standpunkte(glb, up_axis: str = "Y", *, szene_box=None, kameras_auto=No
                     "begruendung": str(k.get("begruendung") or "")})
     nach = "dem Bauwerk" if rahmung.get("box") else "der ganzen Szene"
     return {"standpunkte": aus,
-            "satz": f"Rechnet der Heim-PC aus der Hüllbox ({nach}) — Vorschau." + (
-                " Das Gelände lässt sich hier nicht lesen, die Höhe der Kamera kann im Bild abweichen."
-                if satz["gelaende"] == "unlesbar" else ""),
+            "satz": f"Rechnet der Heim-PC aus der Hüllbox ({nach}) — Vorschau." + {
+                "unlesbar": " Das Gelände lässt sich hier nicht lesen, die Höhe der Kamera kann im Bild abweichen.",
+                "offen": " Die Höhe über dem Gelände wird noch gerechnet."}.get(satz["gelaende"], ""),
             "seitenverhaeltnis": round(verhaeltnis, 6)}
 
 

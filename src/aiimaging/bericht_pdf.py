@@ -498,10 +498,16 @@ def _bildname(name) -> str:
 
 
 def satz_augenhoehe(herkunft) -> str | None:
-    """Ab welcher Höhe die Augenhöhe eines Bildes zählt (A1597), für das PDF und die Seite.
+    """Ab welcher Höhe die Augenhöhe eines Bildes zählt (A1597), für das PDF und die Seite. Steckt die
+    Kamera in einem Teil des Modells, steht das davor (A1604).
 
-    ``None`` bei einem Bild ohne die Angabe: ein älteres, oder eines ohne erkanntes Gelände.
+    ``None`` bei einem Bild ohne diese Angaben: ein älteres, oder eines ohne erkanntes Gelände.
     """
+    im_koerper = herkunft.get("im_koerper") if isinstance(herkunft, dict) else None
+    return " ".join(s for s in (im_koerper, _satz_boden(herkunft)) if isinstance(s, str) and s) or None
+
+
+def _satz_boden(herkunft) -> str | None:
     ab = herkunft.get("augenhoehe_ab") if isinstance(herkunft, dict) else None
     try:
         z, ueber, weit = (float(ab[n]) for n in ("z", "ueber_m", "abstand_m"))

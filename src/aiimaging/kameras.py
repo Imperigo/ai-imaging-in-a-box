@@ -104,6 +104,7 @@ from __future__ import annotations
 import functools
 import itertools
 import math
+import re
 import time
 
 from .torwaechter import _lies_bbox
@@ -522,6 +523,62 @@ def gelaende_dreiecke(flaechen) -> list:
     return aus
 
 
+class Gelaendenetz(list):
+    """Die Dreiecke des Geländes mit einem Gitter im Grundriss (A1604).
+
+    Es bleibt eine Liste in derselben Reihenfolge und ergibt dieselben Zahlen. Nur sucht, wer nach einem
+    Punkt oder einer Strecke fragt, nicht jedes Mal alle Dreiecke ab.
+    """
+
+    def __init__(self, dreiecke=()):
+        super().__init__(dreiecke)
+        self.merk: dict = {}
+        self._felder: dict = {}
+        self._gross: list[int] = []
+        kaesten = [(min(a[0], b[0], c[0]), min(a[1], b[1], c[1]), max(a[0], b[0], c[0]), max(a[1], b[1], c[1]))
+                   for a, b, c in self]
+        self.rand = tuple(f((k[i] for k in kaesten), default=0.0) for i, f in enumerate((min, min, max, max)))
+        weite = max(self.rand[2] - self.rand[0], self.rand[3] - self.rand[1])
+        self._feld = max(weite / max(1, min(512, int(math.sqrt(len(self) / 2.0)))), 1e-3)
+        for n, (x0, y0, x1, y1) in enumerate(kaesten):
+            i0, j0, i1, j1 = self._nummer(x0, 0), self._nummer(y0, 1), self._nummer(x1, 0), self._nummer(y1, 1)
+            if (i1 - i0 + 1) * (j1 - j0 + 1) > 256:
+                self._gross.append(n)           # liegt fast überall und wird immer mitgeprüft
+                continue
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    self._felder.setdefault((i, j), []).append(n)
+
+    def _nummer(self, wert: float, achse: int) -> int:
+        return math.floor((wert - self.rand[achse]) / self._feld)
+
+    def _aus(self, felder) -> list:
+        nummern = set(self._gross)
+        for f in felder:
+            nummern.update(self._felder.get(f, ()))
+        return [self[n] for n in sorted(nummern)]
+
+    def im_rechteck(self, x0: float, y0: float, x1: float, y1: float) -> list:
+        """Alle Dreiecke, die das Rechteck berühren, und einige daneben."""
+        x0, y0, x1, y1 = (max(x0, self.rand[0]), max(y0, self.rand[1]), min(x1, self.rand[2]), min(y1, self.rand[3]))
+        # Ein Feld mehr nach jeder Seite: Wer genau auf einer Gitterlinie steht, zählt so immer mit.
+        return self._aus((i, j) for i in range(self._nummer(x0, 0) - 1, self._nummer(x1, 0) + 2)
+                         for j in range(self._nummer(y0, 1) - 1, self._nummer(y1, 1) + 2))
+
+    def an_der_strecke(self, von, nach) -> list:
+        """Alle Dreiecke in den Feldern, durch die die Strecke führt, und in den Feldern daneben."""
+        (x0, y0), (x1, y1) = sorted((tuple(von[:2]), tuple(nach[:2])))
+        felder = set()
+        for i in range(max(self._nummer(x0, 0) - 1, -1), min(self._nummer(x1, 0) + 1, self._nummer(self.rand[2], 0) + 1) + 1):
+            links, rechts = (self.rand[0] + (i + k) * self._feld for k in (-1, 2))
+            a, b = (min(max((g - x0) / (x1 - x0), 0.0), 1.0) if x1 - x0 > 1e-12 else k
+                    for g, k in ((links, 0.0), (rechts, 1.0)))
+            unten, oben = sorted((y0 + a * (y1 - y0), y0 + b * (y1 - y0)))
+            felder.update((i, j) for j in range(self._nummer(max(unten, self.rand[1]), 1) - 1,
+                                                self._nummer(min(oben, self.rand[3]), 1) + 2))
+        return self._aus(felder)
+
+
 def _grundriss_flaeche(d) -> float:
     a, b, c = d
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
@@ -537,6 +594,8 @@ def _steil(d) -> bool:
 def _schichten(dreiecke, x: float, y: float) -> list:
     """Jede Geländefläche über und unter ``(x, y)``: ``[(z, steil)]``, von unten nach oben."""
     aus = {}
+    if isinstance(dreiecke, Gelaendenetz):
+        dreiecke = dreiecke.im_rechteck(x, y, x, y)
     for d in dreiecke:
         z = gelaende_hoehe_am_punkt((d,), x, y)
         if z is not None:
@@ -549,6 +608,8 @@ def _entlang(dreiecke, von, nach) -> list:
     (x0, y0), (x1, y1) = von[:2], nach[:2]
     links, rechts, unten, oben = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
     dx, dy, aus = x1 - x0, y1 - y0, []
+    if isinstance(dreiecke, Gelaendenetz):
+        dreiecke = dreiecke.an_der_strecke((x0, y0), (x1, y1))
     for d in dreiecke:
         (ax, ay, _), (bx, by, _), (cx, cy, _) = d
         if (max(ax, bx, cx) < links or min(ax, bx, cx) > rechts
@@ -610,10 +671,14 @@ def _boden_am_haus(dreiecke, haus) -> float | None:
     ein tiefer Rest verschiebt den Median nicht.
     """
     (x0, y0), (x1, y1) = haus[0][:2], haus[1][:2]
+    netz = dreiecke if isinstance(dreiecke, Gelaendenetz) else None
+    if netz is not None and (x0, y0, x1, y1) in netz.merk:
+        return netz.merk[x0, y0, x1, y1]
     mitte = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
     werte = []
     for weite in (10.0, 30.0, 100.0):
-        nah = [d for d in dreiecke
+        nah = [d for d in (dreiecke if netz is None else
+                           netz.im_rechteck(x0 - weite, y0 - weite, x1 + weite, y1 + weite))
                if max(p[0] for p in d) >= x0 - weite and min(p[0] for p in d) <= x1 + weite
                and max(p[1] for p in d) >= y0 - weite and min(p[1] for p in d) <= y1 + weite]
         neu = []
@@ -631,7 +696,10 @@ def _boden_am_haus(dreiecke, haus) -> float | None:
         werte = neu or werte
         if len(werte) >= 8:
             break
-    return sorted(werte)[len(werte) // 2] if werte else None
+    ergebnis = sorted(werte)[len(werte) // 2] if werte else None
+    if netz is not None:
+        netz.merk[x0, y0, x1, y1] = ergebnis
+    return ergebnis
 
 
 def _hausmitte(dreiecke, haus) -> tuple:
@@ -675,11 +743,13 @@ def _ist_boden_ums_haus(dreiecke, von, z: float, haus) -> bool:
 
     So unterscheidet sich der Boden unter einem Vordach von einer Schicht unter der Erde: Geht man auf
     ihm ums Haus, liegt er meist unter freiem Himmel, die Schicht nie. Gegangen wird 5, 10 und 20 m
-    vor der Hauskante, also ausserhalb des Lochs, das im Gelände oft um das Haus ausgespart ist.
+    vor der Hauskante, also ausserhalb des Lochs, das im Gelände oft um das Haus ausgespart ist. Steht
+    man weiter weg, auch auf dieser Weite: Ein grosser Aushub kann über die 20 m hinausreichen.
     """
     mitte = [(float(haus[0][i]) + float(haus[1][i])) / 2.0 for i in range(2)]
+    weg_vom_haus = max(abs(von[i] - mitte[i]) - (float(haus[1][i]) - float(haus[0][i])) / 2.0 for i in range(2))
     gegangen = False
-    for weite in (5.0, 10.0, 20.0):
+    for weite in (5.0, 10.0, 20.0, *([weg_vom_haus] if weg_vom_haus > 20.0 else [])):
         (x0, y0), (x1, y1) = ([float(haus[k][i]) + s * weite for i in range(2)] for k, s in ((0, -1), (1, 1)))
         r = [von[0] - mitte[0], von[1] - mitte[1]]
         if math.hypot(*r) < 1e-9:
@@ -738,10 +808,11 @@ def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *, augenhoehe_m: f
                  hier[-1][0])
         return {"z": z, "abstand_m": 0.0, "bezug": "terrain_an_kamera"}
     # Ein Dachgarten liegt auf jeder Blicklinie zum Haus und ist kein Boden für die Kamera.
-    dreiecke = [d for d in dreiecke
-                if min(p[2] for p in d) < float(haus[1][2]) - _UNTER_DEM_DACH_M
-                or any(not float(haus[0][i]) <= p[i] <= float(haus[1][i]) for p in d for i in range(2))]
-    nah = _entlang(dreiecke, ort, mitte)
+    def kein_dachgarten(d):
+        return (min(p[2] for p in d) < float(haus[1][2]) - _UNTER_DEM_DACH_M
+                or any(not float(haus[0][i]) <= p[i] <= float(haus[1][i]) for p in d for i in range(2)))
+
+    nah = [d for d in _entlang(dreiecke, ort, mitte) if kein_dachgarten(d)]
 
     def oberste(t):
         lagen = _schichten(nah, *(ort[i] + t * (mitte[i] - ort[i]) for i in range(2)))
@@ -770,7 +841,21 @@ def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *, augenhoehe_m: f
                 t, z = halb, o[0]
         weite = math.hypot(mitte[0] - ort[0], mitte[1] - ort[1])
         return {"z": z, "abstand_m": t * weite, "bezug": "gelaende_in_der_naehe"}
-    raender = [n for d in dreiecke if not _steil(d) and (n := gelaende_naechster_punkt((d,), *ort))]
+    def raender_von(dreiecke):
+        return [n for d in dreiecke if not _steil(d) and kein_dachgarten(d)
+                and (n := gelaende_naechster_punkt((d,), *ort))]
+
+    if isinstance(dreiecke, Gelaendenetz):
+        # Von innen nach aussen, bis das nächste Gelände sicher im abgesuchten Rechteck liegt.
+        ganz = max(abs(ort[i % 2] - r) for i, r in enumerate(dreiecke.rand))
+        weit = min(ganz, 5.0)
+        while True:
+            raender = raender_von(dreiecke.im_rechteck(*(o - weit for o in ort), *(o + weit for o in ort)))
+            if weit >= ganz or (raender and min(n["abstand_m"] for n in raender) + 0.02 < weit):
+                break
+            weit = min(ganz, 2.0 * weit)
+    else:
+        raender = raender_von(dreiecke)
     if not raender:
         return None
     bester = min(raender, key=lambda n: (round(n["abstand_m"], 2), -n["z"]))
@@ -796,6 +881,9 @@ def satz_ueber_dem_boden(satz, huelle, boden, augenhoehe, fest) -> dict:
         for runde in range(runden + 1):
             auge = satz["kameras"][0]["auge"]
             b = boden_fuer_standpunkt(boden["dreiecke"], auge[0], auge[1], boden["haus"], augenhoehe_m=augenhoehe)
+            if b is not None:
+                # Auf den Millimeter: Am steilen Hang wüchse ein Lesefehler sonst mit jeder Runde.
+                b = {**b, "z": round(b["z"], 3)}
             if b is None or (runde == 0 and augenhoehe_bleibt(auge[2], b["z"], augenhoehe)):
                 return satz, 0.0
             daneben = abs(auge[2] - b["z"] - augenhoehe)
@@ -868,19 +956,9 @@ def _raumwinkel(d, p) -> float:
     return math.atan2(_punkt(a, _kreuz(b, c)), unten) / (2.0 * math.pi)
 
 
-def in_geschlossenem_koerper(dreiecke, punkt) -> bool:
-    """Steckt ``punkt`` in der Masse eines geschlossenen Körpers (A1604)?
-
-    ``dreiecke`` sind die eines Objekts, in Weltmetern. Ein geschlossener Körper umgibt den Punkt ganz,
-    eine offene Fläche nie, und ein Hohlraum hebt seine Hülle auf: Wer im Zimmer steht, steht frei. Wo
-    die Seiten nicht stimmen oder jede Fläche doppelt liegt, zählt, wie oft ein Strahl die Hülle trifft.
-    """
-    p = [float(v) for v in punkt]
-    dreiecke = [d for d in dreiecke if any(v > 0.0 for v in map(abs, _kreuz(_minus(d[1], d[0]), _minus(d[2], d[0]))))]
-    ueber = [d for d in dreiecke if max(e[2] for e in d) > p[2]
-             and all(min(e[i] for e in d) <= p[i] <= max(e[i] for e in d) for i in range(2))]
-    if not ueber:
-        return False
+def _zusammenhang(dreiecke) -> list:
+    """Die zusammenhängenden Teile eines Netzes: je Teil die Dreiecke, ob ihre Seiten stimmen und ob
+    jede Kante eine gerade Zahl von Dreiecken hat."""
     ecken: dict = {}
     wurzel: list[int] = []
 
@@ -890,6 +968,7 @@ def in_geschlossenem_koerper(dreiecke, punkt) -> bool:
         return n
 
     nummern = []
+    dreiecke = [d for d in dreiecke if any(v > 0.0 for v in map(abs, _kreuz(_minus(d[1], d[0]), _minus(d[2], d[0]))))]
     for d in dreiecke:
         drei = [ecken.setdefault(tuple(round(v, 4) for v in e), len(ecken)) for e in d]
         wurzel.extend(range(len(wurzel), len(ecken)))
@@ -899,30 +978,50 @@ def in_geschlossenem_koerper(dreiecke, punkt) -> bool:
     teile: dict = {}
     for d, drei in zip(dreiecke, nummern):
         teile.setdefault(finde(drei[0]), []).append((d, drei))
-    umgeben, treffer = 0, [0] * len(_STRAHLEN)
+    aus = []
     for teil in teile.values():
         kanten: dict = {}
         for _, (a, b, c) in teil:
             for von, nach in ((a, b), (b, c), (c, a)):
                 kanten.setdefault(frozenset((von, nach)), [0, 0])[von < nach] += 1
-        volumen = sum(_punkt(_minus(d[0], p), _kreuz(_minus(d[1], p), _minus(d[2], p))) for d, _ in teil) / 6.0
-        flaeche = sum(_laenge(_kreuz(_minus(d[1], d[0]), _minus(d[2], d[0]))) for d, _ in teil) / 2.0
-        leer = abs(volumen) <= KOERPER_DUENN_M / 2.0 * flaeche
-        umgibt = sum(_raumwinkel(d, p) for d, _ in teil)
+        aus.append(([d for d, _ in teil], all(hin == her for hin, her in kanten.values()),
+                    not any((hin + her) % 2 for hin, her in kanten.values())))
+    return aus
+
+
+def in_geschlossenem_koerper(dreiecke, punkt, teile=None) -> bool:
+    """Steckt ``punkt`` in der Masse eines geschlossenen Körpers (A1604)?
+
+    ``dreiecke`` sind die eines Objekts, in Weltmetern. Ein geschlossener Körper umgibt den Punkt ganz,
+    eine offene Fläche nie, und ein Hohlraum hebt seine Hülle auf: Wer im Zimmer steht, steht frei. Wo
+    die Seiten nicht stimmen oder jede Fläche doppelt liegt, zählt, wie oft ein Strahl die Hülle trifft.
+    Wer mehrere Punkte fragt, gibt ``teile`` aus :func:`_zusammenhang` mit.
+    """
+    p = [float(v) for v in punkt]
+    if not any(max(e[2] for e in d) > p[2] and all(min(e[i] for e in d) <= p[i] <= max(e[i] for e in d) for i in range(2))
+               for d in dreiecke):
+        return False
+    umgeben, treffer = 0, [0] * len(_STRAHLEN)
+    for teil, richtig, geschlossen in _zusammenhang(dreiecke) if teile is None else teile:
+        umgibt = sum(_raumwinkel(d, p) for d in teil)
         if round(umgibt) and abs(umgibt - round(umgibt)) < 1e-3:
             umgeben += round(umgibt)
             continue
-        # Stimmen die Seiten überall und es bleibt Inhalt, liegt der Punkt draussen, ohne weitere
-        # Rechnung. Sonst zählen die Strahlen, sofern die Hülle geschlossen ist: Dann hat jede Kante eine gerade Zahl von Dreiecken.
-        richtig = all(hin == her for hin, her in kanten.values())
-        if (richtig and not leer) or any((hin + her) % 2 for hin, her in kanten.values()):
+        if not geschlossen:
             continue
+        # Stimmen die Seiten überall und es bleibt Inhalt, liegt der Punkt draussen, ohne weitere
+        # Rechnung. Sonst zählen die Strahlen: Die Hülle ist geschlossen, jede Kante hat eine gerade Zahl von Dreiecken.
+        if richtig:
+            volumen = sum(_punkt(_minus(d[0], p), _kreuz(_minus(d[1], p), _minus(d[2], p))) for d in teil) / 6.0
+            flaeche = sum(_laenge(_kreuz(_minus(d[1], d[0]), _minus(d[2], d[0]))) for d in teil) / 2.0
+            if abs(volumen) > KOERPER_DUENN_M / 2.0 * flaeche:
+                continue
         # Nur so lang wie nötig: `_trifft` übergeht den Anfang der Strecke.
-        lang = 1.0 + max(math.dist(p, e) for d, _ in teil for e in d)
+        lang = 1.0 + max(math.dist(p, e) for d in teil for e in d)
         for n, r in enumerate(_STRAHLEN):
             ende = [p[i] + lang * r[i] for i in range(3)]
             weiten = []
-            for d, _ in teil:
+            for d in teil:
                 if _trifft(d, p, ende):
                     quer = _kreuz(_minus(d[1], d[0]), _minus(d[2], d[0]))
                     weiten.append(_punkt(quer, _minus(d[0], p)) / _punkt(quer, r))
@@ -940,11 +1039,61 @@ _STRAHLEN = tuple((v * a, v * b, v * c) for v in (1, -1)
 KOERPER_DUENN_M = 0.001
 
 
+_RAUM = re.compile(r"\s*(ifc)?(spaces?|raum|räume|raeume|rooms?|zimmer|zone)(?![a-zäöü])", re.IGNORECASE)
+
+
+def ist_raumname(name) -> bool:
+    """Heisst das Teil wie ein Raum («Raum_101», «IfcSpace_12»)? Dann ist es Luft und keine Masse."""
+    return _RAUM.match(str(name)) is not None
+
+
+def ist_huelle(dreiecke, teile) -> bool:
+    """Umschliesst dieser geschlossene Körper den grössten Teil des übrigen Modells (A1604)?
+
+    So stehen Himmelskugel, Baufeld, Dunst und ein Haus ohne Wandstärke im Modell. ``teile`` sind die
+    übrigen Teile als ``(kasten, ecken)``, ``ecken`` eine Funktion ohne Angaben. Gewogen wird nach dem
+    Inhalt der Kästen, unter den fünf grössten. Ein Teil zählt, wenn es im
+    Grundriss ganz und in der Höhe um seine Mitte im Körper liegt: Ein Haus im Baufeld reicht mit dem
+    Keller oft unten hinaus.
+    """
+    def inhalt(k):
+        return math.prod(max(k[1][i] - k[0][i], 0.001) for i in range(3))
+
+    lo, hi = eigen = [[f(e[i] for d in dreiecke for e in d) for i in range(3)] for f in (min, max)]
+    # Eine Hülle um diese Hülle zählt nicht, und fast gleich gross ist es dasselbe Teil ein zweites Mal.
+    grosse = sorted((t for t in teile if inhalt(t[0]) <= 0.9 * inhalt(eigen)
+                     or any(t[0][0][i] > lo[i] + 0.01 or t[0][1][i] < hi[i] - 0.01 for i in range(3))),
+                    key=lambda t: -inhalt(t[0]))[:5]
+    halb, drin, zusammen = 0.5 * sum(inhalt(k) for k, _ in grosse), 0.0, None
+    for k, hole in grosse:
+        if any(k[0][i] < lo[i] - 0.01 or k[1][i] > hi[i] + 0.01 for i in range(2)):
+            continue
+        ecken = hole()
+        mitte = [(k[0][i] + k[1][i]) / 2.0 for i in range(3)]
+        rand = [f(ecken, key=lambda e: e[i]) for i in range(2) for f in (min, max)]
+        # Leicht nach innen gerückt, damit ein Teil an der Hülle nicht auf ihrer Fläche liegt.
+        zusammen = zusammen or _zusammenhang(dreiecke)
+        if all(in_geschlossenem_koerper(dreiecke, [mitte[i] + 0.98 * (e[i] - mitte[i]) for i in range(2)]
+                                        + [mitte[2] + s * (k[1][2] - k[0][2])], zusammen)
+               for e in rand for s in (-0.15, 0.15)):
+            drin += inhalt(k)
+            if drin > halb:
+                return True
+    return False
+
+
 def satz_im_koerper(name) -> str:
     """Warum es kein Bild gibt, wenn das Auge in einem Teil des Modells steckt (A1604)."""
     name = " ".join(str(name).split())
     name = name if len(name) <= 60 else name[:59] + "…"
     return f"{SATZ_STANDPUNKT_ANFANG}mitten in «{name}». Setze den Standpunkt daneben, dann gibt es ein Bild."
+
+
+def warnung_im_koerper(name) -> str:
+    """Der Satz am Bild, wenn die Kamera in einem Teil steckt und trotzdem etwas anderes sieht (A1604)."""
+    name = " ".join(str(name).split())
+    name = name if len(name) <= 60 else name[:59] + "…"
+    return f"Die Kamera steht mitten in «{name}», das kann Teile des Bildes verdecken."
 
 
 def _meter(wert: float) -> str:

@@ -5,8 +5,10 @@ Umfelds stellen damit dieselbe Kamera wie der Blender-Runner. Gerechnet wird in 
 """
 from __future__ import annotations
 
+import copy
 import os
 import struct
+import sys
 import threading
 
 from . import glbbox, kameras, kosmo_szene, maske, umfeld
@@ -34,13 +36,25 @@ def dreiecke_der_knoten(glb, namen, achse) -> list | None:
     return dreiecke
 
 
+#: Schon gerechnete Kameras über dem Gelände, je Modell und Einstellung, die neuesten zuletzt.
+_GERECHNET: dict = {}
+_GERECHNET_HOECHSTENS = 32
+_RECHNET = threading.Lock()
+#: Bis zu dieser Dateigrösse rechnet auch, wer nicht warten will. Das sind höchstens Zehntelsekunden.
+KLEIN_BYTE = 500_000
+
+
+def _schluessel(glb, achse) -> tuple:
+    stand = os.stat(glb)
+    return str(glb), stand.st_mtime_ns, stand.st_size, achse
+
+
 def lies(glb, achse: str) -> dict:
     """Haus und Gelände des Modells, nach denselben Regeln wie der Runner: Name, Form, ``extras.role``.
 
     ``dreiecke`` ist leer, wenn kein Gelände erkannt ist, und ``None``, wenn es sich nicht lesen lässt.
     """
-    stand = os.stat(glb)
-    schluessel = (str(glb), stand.st_mtime_ns, stand.st_size, achse)
+    schluessel = _schluessel(glb, achse)
     with _SPERRE:
         if _ZULETZT[0] == schluessel:
             return _ZULETZT[1]
@@ -55,17 +69,49 @@ def lies(glb, achse: str) -> dict:
         inhalt = {"glb": glb, "achse": achse, "haus": haus, "box": box,
                   "unterkante": riss["bbox_bauwerk"][0][2] if riss["bbox_bauwerk"] else None,
                   "dreiecke": dreiecke_der_knoten(glb, namen, achse) if namen and haus else []}
+        if inhalt["dreiecke"]:
+            inhalt["dreiecke"] = kameras.Gelaendenetz(inhalt["dreiecke"])
         _ZULETZT[:] = [schluessel, inhalt]
         return inhalt
 
 
-def kamerasatz_ueber_dem_boden(glb, achse: str, box, *, kuerzel, **fest) -> dict:
+def kamerasatz_ueber_dem_boden(glb, achse: str, box, *, kuerzel, warten: bool = True, **fest) -> dict:
     """:func:`aiimaging.kameras.kamerasatz`, mit jeder Kamera über dem Gelände wie im Runner.
 
     Ohne erkanntes oder lesbares Gelände ist es der Satz wie bisher. ``gelaende`` sagt, was galt:
     ``da``, ``keines`` oder ``unlesbar``.
+
+    Gerechnet wird je Modell und Einstellung einmal, auch wenn mehrere zugleich fragen. Mit
+    ``warten=False`` kommt bei einem grossen Modell, das noch nicht gerechnet ist, sofort der Satz ohne
+    Gelände, ebenso, solange eine andere Rechnung läuft, und ``gelaende`` ist ``offen``.
     """
     satz = kameras.kamerasatz(box, kuerzel=list(kuerzel), **fest)
+    try:
+        # Der Satz ohne Gelände trägt jede Einstellung, auch die nicht genannten Vorgaben.
+        schluessel = (*_schluessel(glb, achse), repr((box, satz)))
+    except OSError:
+        return {**satz, "gelaende": "unlesbar"}
+    if (da := _GERECHNET.get(schluessel)) is not None:
+        return copy.deepcopy(da)
+    if not warten and (schluessel[2] > KLEIN_BYTE or _RECHNET.locked()):
+        return {**satz, "gelaende": "offen"}
+    with _RECHNET:
+        if (da := _GERECHNET.get(schluessel)) is None:
+            # Solange hier gerechnet wird, kommen die übrigen Anfragen des Servers zehnmal öfter dran.
+            # Sonst wartete die Übertragung des Modells bei jedem Stück 5 ms.
+            takt = sys.getswitchinterval()
+            sys.setswitchinterval(min(takt, 0.0005))
+            try:
+                da = _rechne(satz, glb, achse, box, kuerzel, fest)
+            finally:
+                sys.setswitchinterval(takt)
+            _GERECHNET[schluessel] = da
+            while len(_GERECHNET) > _GERECHNET_HOECHSTENS:
+                _GERECHNET.pop(next(iter(_GERECHNET)))
+        return copy.deepcopy(da)
+
+
+def _rechne(satz, glb, achse, box, kuerzel, fest) -> dict:
     try:
         g = lies(glb, achse)
     except (glbbox.GlbError, OSError, ValueError):

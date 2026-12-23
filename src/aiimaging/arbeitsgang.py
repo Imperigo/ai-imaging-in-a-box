@@ -1012,6 +1012,16 @@ def _augenhoehe_ab(graph, knoten_ergebnisse: dict) -> dict | None:
     return None
 
 
+def _im_koerper(graph, knoten_ergebnisse: dict) -> str | None:
+    """Der Satz aus Blender, wenn die Kamera in einem Teil des Modells steckt und doch etwas sieht (A1604)."""
+    for kid, knoten in graph.knoten.items():
+        if knoten.art == kette.ART_MULTIPASS:
+            kamera = ((knoten_ergebnisse.get(kid) or {}).get("ausgaben") or {}).get("kamera")
+            satz = kamera.get("im_koerper") if isinstance(kamera, dict) else None
+            return satz if isinstance(satz, str) and satz else None
+    return None
+
+
 def _messung_zu(ausgaben: dict) -> dict:
     """Was ein Bildknoten über seinen Lauf gemeldet hat — **jedes Feld, auch das leere.**
 
@@ -2346,6 +2356,7 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
                         if m["modus_abweichung"] is None]
 
     augenhoehe_ab = _augenhoehe_ab(graph, knoten_ergebnisse)
+    im_koerper = _im_koerper(graph, knoten_ergebnisse)
     vermerkt, namen = 0, []
     for kid in sorted(graph.knoten):
         if not kette._ist_bildart(graph.knoten[kid].art):
@@ -2433,6 +2444,8 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
                            if args.get(n) is not None},
             # AB WELCHER HOEHE DIE AUGENHOEHE ZAEHLT (A1597), nur wenn Blender ein Gelaende mass.
             **({"augenhoehe_ab": dict(augenhoehe_ab)} if augenhoehe_ab else {}),
+            # DIE KAMERA STECKT IN EINEM TEIL (A1604): Das Bild ist gerechnet, der Satz steht dabei.
+            **({"im_koerper": im_koerper} if im_koerper else {}),
         }
         if plan["skizze"] is not None:
             # WORAUS ES ENTSTAND. Die Skizze nennt ihr Bild (`ergebnis`), das Bild seine

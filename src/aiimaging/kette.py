@@ -1558,6 +1558,9 @@ def _fuehre_multipass(*, knoten: Knoten, eingaben: list[dict], out_dir: Path) ->
         urteil = glbbox.rahmungsbox(glb_path, up_axis=geometrie.get("up_axis") or "Y")
         if urteil["box"] is not None:
             weiter["kamera_huellbox"] = urteil["box"]
+        elif urteil.get("szene_ist_bauwerk"):
+            # Wie im Abholer: Sonst zeigt die Vorschau eine andere Kamera als das Bild (A1604).
+            weiter["kamera_ausschnitt"] = True
         rahmung_vermerk = {"nach": urteil["nach"], "grund": urteil["grund"]}
 
     bericht = seams.glb_zu_multipass(
