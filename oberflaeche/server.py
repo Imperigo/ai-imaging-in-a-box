@@ -1511,6 +1511,8 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         # Zeile der Bibliothek, oder `None` — dann steht unter dem Bild nichts. Ein eigenes
         # Feld, damit Seite und App nicht in der Herkunft suchen muessen.
         "standpunkt_vorgabe": _standpunkt_zeile(eintrag),
+        # AB WELCHER HÖHE DIE AUGENHÖHE ZÄHLT (A1597), derselbe Satz wie im PDF.
+        "augenhoehe_satz": bericht_pdf.satz_augenhoehe(eintrag.get("herkunft")),
         **_hinweise_zum_bild(eintrag),
     }
 

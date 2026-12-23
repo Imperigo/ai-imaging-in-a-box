@@ -1334,6 +1334,7 @@ function zeigeBilder(d) {
     // DIREKT UNTER DEM BILD: von wo gerechnet wurde, wenn niemand es sagte (Entscheid 73).
     const standpunkt = standpunktZeile(b);
     if (standpunkt) karte.append(standpunkt);
+    if (b.augenhoehe_satz) karte.append(feld("div", "satz augenhoehe", b.augenhoehe_satz));
 
     if (b.basis) {
       const u = b.basis.geometrie_bestanden;
