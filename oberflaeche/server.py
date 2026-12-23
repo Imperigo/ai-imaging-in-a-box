@@ -545,8 +545,23 @@ LANGSAMSTES_LADEN = 10_000
 #: So viele Verbindungen ohne Anmeldung dürfen zugleich offen sein, an beiden Servern zusammen (A1487).
 #: Sechs Fenster mit je sechs Leitungen haben mehrfach Platz, und für Mappen bleiben Dateien übrig.
 LEITUNGEN_HOECHSTENS = 96
-#: So lange behält eine neue Verbindung ihren Platz auch im Andrang, um sich anzumelden.
+#: So lange behält eine neue Verbindung ihren Platz auch im Andrang, um sich anzumelden. Dafür wartet die
+#: Annahme je Verbindung nur den Bruchteil, der auf einen Platz fällt (A1571).
 LEITUNG_SCHONFRIST_S = 0.1
+#: Wer im Andrang weicht, hat am meisten offen oder zuletzt verbraucht (A1571): Verbindungen, die weichen
+#: mussten oder ohne Antwort endeten. Wer eine Absage bekam, gehört nicht dazu, sonst
+#: sperrte eine vergessene offene Seite den Besitzer aus. Gezählt werden höchstens so viele, und in so
+#: vielen Sekunden sind sie verfallen, laufend und nicht erst nach Ruhe.
+VERBRAUCHT_HOECHSTENS, VERBRAUCHT_ZEIT_S = 20, 10.0
+#: Dieser Teil aller Plätze zählt nicht, bei 96 sind es acht: Ein Browser öffnet sechs vor der Anmeldung.
+UEBLICHER_TEIL = 12
+#: Wer so lange offen hält, ohne sich anzumelden, zählt wie einer mit so vielen Verbindungen mehr. Eine
+#: Anmeldung ist auch über eine träge verschlüsselte Leitung vorher da.
+LEITUNG_ALT_S, LEITUNG_ALT_ZAEHLT = 3.0, 8
+#: Von einer Adresse, die sich so kurz zuvor angemeldet hat, weichen so viele Verbindungen zuletzt.
+BEWAEHRT_S, BEWAEHRT_HOECHSTENS = 3600.0, 12
+#: Ab so vielen Adressen zugleich nennt das Protokoll die Verzögerung.
+VIELE_ADRESSEN = 60
 
 # DIE KNOTENANSICHT (E26, 24.09.2026) — und warum ihre Wege NICHT in den Tafeln stehen.
 #
@@ -2619,53 +2634,91 @@ class _Platz:
 
     def __init__(self, leitung, adresse=""):
         self.leitung, self.adresse, self.seit = leitung, adresse, time.monotonic()
-        self.fest = self.am_rechner = self.beendet = False
+        self.fest = self.am_rechner = self.beantwortet = self.beendet = False
 
 
 class _Leitungen:
     """Die offenen Verbindungen beider Server. Kommt eine zu viel, weicht eine ohne Anmeldung.
 
-    Es ist die älteste des Geräts, das am meisten offen hat. So hat der Besitzer Zeit, sich anzumelden,
-    auch über eine träge verschlüsselte Leitung. Über Tailscale kommt jede Anfrage von 127.0.0.1; dort
-    ist es die älteste von allen, und sicher ist nur, wer angemeldet ist.
+    Es ist die älteste des Geräts, das am meisten offen hat oder zuletzt verbraucht hat. So hat der
+    Besitzer Zeit, sich anzumelden, auch über eine träge verschlüsselte Leitung und neben vielen Adressen,
+    die je nur wenige halten (A1571). Über Tailscale kommt jede Anfrage von 127.0.0.1; dort ist es die
+    älteste von allen, und sicher ist nur, wer angemeldet ist.
     """
 
     def __init__(self):
         self._sperre, self._plaetze = threading.Lock(), {}
-        self._gemeldet = -math.inf
+        self._gemeldet = self._gezaehlt = self._viele_zuletzt = -math.inf
+        #: Je Adresse: wie viele Verbindungen zuletzt verbraucht waren, und wann die letzte.
+        self._verbraucht: dict = {}
+        #: Je Adresse: wann zuletzt eine angemeldete Verbindung endete.
+        self._bewaehrt: dict = {}
 
     def nimm(self, leitung, adresse="") -> None:
         """Einen Platz belegen. Läuft beim Annehmen: Die kurze Pause bremst nur den Andrang."""
-        if (pause := self._zu_jung()) > 0:
-            time.sleep(pause)
         with self._sperre:
-            if platz := self._wer_weicht():
-                self._beende(platz)
             self._plaetze[leitung] = _Platz(leitung, adresse)
+            voll = self._wer_weicht() is not None
+        if voll:
+            time.sleep(LEITUNG_SCHONFRIST_S / LEITUNGEN_HOECHSTENS)
+            with self._sperre:
+                if platz := self._wer_weicht():      # in der Pause ist vielleicht einer gegangen
+                    self._beende(platz)
 
     def _wer_weicht(self) -> _Platz | None:
-        """Die nächste, die Platz macht; ``None``, solange noch einer frei ist."""
+        """Die nächste, die Platz macht; ``None``, solange alle Platz haben."""
         fremde = [p for p in self._plaetze.values() if not (p.fest or p.beendet)]
-        if len(fremde) < LEITUNGEN_HOECHSTENS:
+        if len(fremde) <= LEITUNGEN_HOECHSTENS:
             return None
-        je_geraet = collections.Counter(p.adresse for p in fremde)
-        return min(fremde, key=lambda p: (-je_geraet[p.adresse], p.seit))
+        jetzt, offen = time.monotonic(), collections.Counter(p.adresse for p in fremde)
+        bewaehrt = {a for a, zahl in offen.items() if zahl <= BEWAEHRT_HOECHSTENS
+                    and jetzt - self._bewaehrt.get(a, -math.inf) < BEWAEHRT_S}
+        last = {a: max(0, zahl + self._zuletzt_verbraucht(a, jetzt) - LEITUNGEN_HOECHSTENS // UEBLICHER_TEIL)
+                for a, zahl in offen.items()}
+        return min(fremde, key=lambda p: (
+            p.adresse in bewaehrt,
+            -last[p.adresse] - LEITUNG_ALT_ZAEHLT * (jetzt - p.seit >= LEITUNG_ALT_S), p.seit))
 
-    def _zu_jung(self) -> float:
-        """Wie lange die nächste, die weicht, noch geschont ist."""
-        with self._sperre:
-            platz = self._wer_weicht()
-            return platz.seit + LEITUNG_SCHONFRIST_S - time.monotonic() if platz else 0.0
+    def _zuletzt_verbraucht(self, adresse, jetzt: float) -> int:
+        zahl, zuletzt = self._verbraucht.get(adresse, (0, jetzt))
+        return max(0, math.ceil(zahl - (jetzt - zuletzt) * VERBRAUCHT_HOECHSTENS / VERBRAUCHT_ZEIT_S))
+
+    def _merke(self, platz: _Platz) -> None:
+        """Was von dieser Verbindung für die nächsten ihrer Adresse zählt."""
+        jetzt = time.monotonic()
+        if platz.fest:
+            self._bewaehrt[platz.adresse] = jetzt
+        if platz.fest or platz.beantwortet and not platz.beendet:
+            return
+        if len(self._verbraucht) >= 4096:            # sonst füllt den Speicher, wer Adressen erfindet
+            self._verbraucht = {a: w for a, w in self._verbraucht.items() if jetzt - w[1] < 1.0}
+        zahl = min(self._zuletzt_verbraucht(platz.adresse, jetzt) + 1, VERBRAUCHT_HOECHSTENS)
+        self._verbraucht[platz.adresse] = zahl, jetzt
 
     def _beende(self, platz: _Platz) -> None:
         platz.beendet = True
         with contextlib.suppress(OSError):
             # Am TLS vorbei: Dessen `shutdown` nähme dem lesenden Faden die Verschlüsselung weg.
             socket.socket.shutdown(platz.leitung, socket.SHUT_RDWR)
-        if time.monotonic() - self._gemeldet > 60:
-            self._gemeldet = time.monotonic()
+        jetzt = time.monotonic()
+        if jetzt - self._gemeldet > 60:
+            self._gemeldet = jetzt
             _protokoll("Sehr viele offene Verbindungen ohne Anmeldung. Die ältesten werden beendet, "
                        "angemeldete Geräte haben weiter Platz.")
+        if jetzt - self._gezaehlt > 1:               # Zählen kostet, und einmal je Sekunde reicht
+            self._gezaehlt = jetzt
+            self._melde_viele(jetzt)
+
+    def _melde_viele(self, jetzt: float) -> None:
+        """Einmal je Andrang. Ein neuer ist es erst nach zehn Minuten Ruhe."""
+        adressen = {p.adresse for p in self._plaetze.values() if not p.fest}
+        adressen.update(a for a, (_, zuletzt) in self._verbraucht.items() if jetzt - zuletzt < VERBRAUCHT_ZEIT_S)
+        if len(adressen) < VIELE_ADRESSEN:
+            return
+        if jetzt - self._viele_zuletzt > 600:
+            _protokoll(f"Die Verbindungen kommen von {len(adressen)} Adressen zugleich. Bis das nachlässt, kann "
+                       "eine Anmeldung länger dauern oder erst nach mehreren Versuchen gelingen.")
+        self._viele_zuletzt = jetzt
 
     def platz(self, leitung) -> _Platz | None:
         with self._sperre:
@@ -2682,7 +2735,8 @@ class _Leitungen:
     def gib(self, leitung) -> None:
         """Vor dem Schliessen. Danach kann :meth:`_beende` keine fremde Verbindung mehr treffen."""
         with self._sperre:
-            self._plaetze.pop(leitung, None)
+            if platz := self._plaetze.pop(leitung, None):
+                self._merke(platz)
 
 
 class _MitPlatz:
@@ -3193,6 +3247,12 @@ class Flaeche(BaseHTTPRequestHandler):
         """Die Platte hat nicht mitgemacht: eine Antwort statt einer abgerissenen Verbindung."""
         _protokoll(f"{type(fehler).__name__}: {fehler}")
         self._fehler(davor + satz_dateifehler(fehler.errno), 500)
+
+    def send_response(self, code, message=None) -> None:
+        """Wer eine Antwort bekommt, auch eine Absage, hat nicht gedrängelt (A1571)."""
+        if self._platz is not None:
+            self._platz.beantwortet = code != 408    # 408: Die Anfrage kam nie ganz
+        super().send_response(code, message)
 
     def end_headers(self) -> None:
         """**Keine fremde Seite zeigt diese Fläche in einem Rahmen** (A1285): Ein Klick in einem
@@ -5584,10 +5644,11 @@ class Visboxserver(_MitPlatz, ThreadingHTTPServer):
     """Der Server der Fläche, mit Platz für viele neue Verbindungen auf einmal (A1447).
 
     Python lässt nur fünf anstehen. Die nächste verwirft das Betriebssystem, und der Browser versucht
-    es erst nach einer Sekunde wieder. 128 ist, was macOS von sich aus höchstens zulässt.
+    es erst nach einer Sekunde wieder. Drängelt jemand, stehen mehrere hundert an (A1571). macOS lässt von
+    sich aus höchstens 128 zu und kürzt die Zahl selbst.
     """
 
-    request_queue_size = 128
+    request_queue_size = 1024
 
 
 #: Der Anschluss des verschlüsselten Zuhörers im Heimnetz (``--heimnetz``, Entscheid 83b) —
