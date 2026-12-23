@@ -31,7 +31,7 @@
  * Was KosmoOrbit dort zeigt und Visbox nicht hat, steht mit Grund in `kosmovis/UI_AUSNAHMEN.json`;
  * die Probe `tests/test_kosmovis_ui_gleichheit.py` hält beides zusammen.
  */
-import { useLayoutEffect } from 'react';
+import { Fragment, useLayoutEffect, type ReactNode } from 'react';
 import { KIcon } from '@kosmo/ui';
 import { WerkzeugPalette } from '../../kosmo-orbit/src/shell/werkzeug-palette/WerkzeugPalette';
 import { registrierePalettenQuelle, type PalettenGruppe } from '../../kosmo-orbit/src/shell/werkzeug-palette/werkzeug-palette';
@@ -313,6 +313,113 @@ export function VisboxClaude() {
   );
 }
 
+// ------------------------------------------------------------------ die Antwort von Lot, lesbar (A1551)
+
+/** Fett, kursiv und Code in einer Zeile. Ein Zeichen ohne Gegenstück bleibt stehen, wie es ist. */
+const AUSZEICHNUNG =
+  /`([^`\n]+)`|\*\*(?=\S)([^*\n]*[^*\s])\*\*|(?<!\w)__(?=\S)([^_\n]*[^_\s])__(?!\w)|(?<![\w*])\*(?=[^\s*])([^*\n]*[^*\s])\*(?![\w*])|(?<!\w)_(?=[^\s_])([^_\n]*[^_\s])_(?!\w)/g;
+
+function zeile(text: string): ReactNode[] {
+  const raus: ReactNode[] = [];
+  let ab = 0;
+  for (const m of text.matchAll(AUSZEICHNUNG)) {
+    if (m.index > ab) raus.push(text.slice(ab, m.index));
+    const fett = m[2] ?? m[3];
+    raus.push(
+      m[1] !== undefined ? <code key={m.index}>{m[1]}</code>
+      : fett !== undefined ? <strong key={m.index}>{fett}</strong>
+      : <em key={m.index}>{m[4] ?? m[5]}</em>,
+    );
+    ab = m.index + m[0].length;
+  }
+  if (ab < text.length) raus.push(text.slice(ab));
+  return raus;
+}
+
+const PUNKT = /^(\s*)(?:[-*+•]|(\d{1,9})[.)])\s+(\S.*)$/;
+const TITEL = /^\s{0,3}#{1,6}\s+(\S.*)$/;
+const TRENNLINIE = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
+
+/** Die Liste ab Zeile `ab`; tiefer Eingerücktes ist eine Liste im Punkt davor. Liefert auch die Zeile danach. */
+function liste(zeilen: readonly string[], ab: number, tiefe = 0): [ReactNode, number] {
+  const kopf = PUNKT.exec(zeilen[ab]!)!;
+  const einzug = kopf[1]!.length;
+  const gezaehlt = kopf[2] !== undefined;
+  const punkte: ReactNode[] = [];
+  let i = ab;
+  while (i < zeilen.length) {
+    const m = PUNKT.exec(zeilen[i]!);
+    if (!m || m[1]!.length < einzug || (m[2] !== undefined) !== gezaehlt) break;
+    const inhalt: ReactNode[] = zeile(m[3]!);
+    const nr = i;
+    i += 1;
+    while (i < zeilen.length) {
+      const innen = PUNKT.exec(zeilen[i]!);
+      // Höchstens vier Stufen tief: Danach stehen die Punkte nebeneinander.
+      if (innen && innen[1]!.length > einzug && tiefe < 3) {
+        const [unter, weiter] = liste(zeilen, i, tiefe + 1);
+        inhalt.push(<Fragment key={`l${i}`}>{unter}</Fragment>);
+        i = weiter;
+      } else if (!innen && /^\s+\S/.test(zeilen[i]!)) {
+        inhalt.push(<Fragment key={`z${i}`}>{'\n'}{zeile(zeilen[i]!.trim())}</Fragment>);
+        i += 1;
+      } else if (zeilen[i]!.trim() === '' && PUNKT.test(zeilen[i + 1] ?? '')) {
+        i += 1; // eine Leerzeile zwischen zwei Punkten trennt die Liste nicht
+      } else break;
+    }
+    punkte.push(<li key={nr} {...(gezaehlt ? { value: Number(m[2]) } : {})}>{inhalt}</li>);
+  }
+  return [gezaehlt ? <ol key={ab}>{punkte}</ol> : <ul key={ab}>{punkte}</ul>, i];
+}
+
+/**
+ * Eine Antwort von Lot, lesbar gezeichnet: Absätze, Listen, Titel, fett, kursiv, Code. Lot schreibt
+ * Markdown, und das Feld zeigte die Sterne roh.
+ *
+ * **Nichts aus der Antwort wird ausgeführt.** Hier entstehen nur die Elemente, die in dieser Datei stehen,
+ * und jeder Buchstabe geht als Text hinein, nie als HTML. Links und Bilder zeichnet es bewusst nicht: Ein
+ * Bild aus der Antwort fragte eine fremde Adresse, ein Link trüge jedes Ziel. Beides steht als Text da.
+ */
+export function LotText({ text }: { text: string }) {
+  const zeilen = text.replace(/\r\n?/g, '\n').split('\n');
+  const raus: ReactNode[] = [];
+  let absatz: string[] = [];
+  const schliesse = (): void => {
+    if (absatz.length > 0) raus.push(<p key={`p${raus.length}`}>{absatz.flatMap((z, i) => (i > 0 ? ['\n', <Fragment key={i}>{zeile(z)}</Fragment>] : [<Fragment key={i}>{zeile(z)}</Fragment>]))}</p>);
+    absatz = [];
+  };
+  for (let i = 0; i < zeilen.length; ) {
+    const z = zeilen[i]!;
+    const titel = TITEL.exec(z);
+    if (/^\s*```/.test(z)) {
+      schliesse();
+      let ende = i + 1;
+      while (ende < zeilen.length && !/^\s*```/.test(zeilen[ende]!)) ende += 1;
+      raus.push(<pre key={`c${i}`}>{zeilen.slice(i + 1, ende).join('\n')}</pre>);
+      i = ende + 1;
+    } else if (TRENNLINIE.test(z) || z.trim() === '') {
+      schliesse();
+      i += 1;
+    } else if (titel) {
+      schliesse();
+      raus.push(<p key={`t${i}`}><strong>{titel[1]!.trimEnd().replace(/\s#+$/, '').replace(/\*\*/g, '')}</strong></p>);
+      i += 1;
+    } else if (PUNKT.test(z)) {
+      schliesse();
+      const [l, weiter] = liste(zeilen, i);
+      raus.push(<Fragment key={`l${i}`}>{l}</Fragment>);
+      i = weiter;
+    } else {
+      absatz.push(z.trimEnd());
+      i += 1;
+    }
+  }
+  schliesse();
+  return <div className="lot-text">{raus}</div>;
+}
+
+const zeichneAntwort = (text: string): ReactNode => <LotText text={text} />;
+
 /**
  * Das Gesprächsfeld des Assistenten (S3) — in der Wurzel, wie `KosmoPanel` in KosmoOrbit in `<main>`
  * der `.app-wurzel` steht (die Regeln `.app-wurzel:has(.kp-panel--seitenfenster)` brauchen das).
@@ -321,5 +428,5 @@ export function VisboxClaude() {
 export function VisboxAssistent() {
   const offen = useKosmoGespraech((z) => z.ansicht === 'gross');
   if (!offen) return null;
-  return <KosmoPanel sichtbar station="vis" onClose={() => zeigeKosmo('zu')} ohneMotorSatz={OHNE_APP_ASSISTENT} />;
+  return <KosmoPanel sichtbar station="vis" onClose={() => zeigeKosmo('zu')} ohneMotorSatz={OHNE_APP_ASSISTENT} zeichneAntwort={zeichneAntwort} />;
 }

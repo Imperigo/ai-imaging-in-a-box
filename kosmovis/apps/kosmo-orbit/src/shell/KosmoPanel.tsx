@@ -33,7 +33,7 @@
  * Zeitleiste, Motor-Einstellungen) und was unten steht (Feedback, Anhang, Mikrofon, Zuruf), hat in
  * Visbox keinen Gegenstand — benannt in `kosmovis/UI_AUSNAHMEN.json`.
  */
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Hairline, KButton, KIcon, useBewegung } from '@kosmo/ui';
 import { KosmoKopfOrb } from './kosmo-fenster/KosmoKopfOrb';
 import { kosmoZustandAusStatus } from './kosmo-eck-orb/KosmoEckOrb';
@@ -55,6 +55,8 @@ export interface KosmoPanelProps {
   ohneMotorSatz?: string;
   /** Wo das Modell rechnet (Marke im Kopf). */
   ort?: string;
+  /** Wie der Wirt eine Antwort zeichnet (A1551); ohne: als blosser Text. Was der Mensch schrieb, bleibt, wie er es schrieb. */
+  zeichneAntwort?: (text: string) => ReactNode;
 }
 
 /** Die offenen Karten des Assistenten im Werkzeugsatz — neu gelesen bei «karte» und «entschieden». */
@@ -84,7 +86,7 @@ export function feldNachApp(jetzt: string, gesendet: string | null, vonApp: stri
   return null;
 }
 
-export function KosmoPanel({ sichtbar = true, onClose, ohneMotorSatz, ort = 'Heim-PC' }: KosmoPanelProps) {
+export function KosmoPanel({ sichtbar = true, onClose, ohneMotorSatz, ort = 'Heim-PC', zeichneAntwort }: KosmoPanelProps) {
   const g = useKosmoGespraech();
   const kiKarten = useAssistentenKarten();
   const zustand = useKosmoStatus((s) => s.zustand);
@@ -157,7 +159,7 @@ export function KosmoPanel({ sichtbar = true, onClose, ohneMotorSatz, ort = 'Hei
             data-testid="assistent-beitrag"
             data-von={b.von}
           >
-            {b.text}
+            {b.von === 'assistent' && zeichneAntwort ? zeichneAntwort(b.text) : b.text}
           </div>
         ))}
         {g.wartet && (
