@@ -500,6 +500,19 @@ def restpruefung(modell) -> list[tuple[str, str]]:
     return funde
 
 
+def _zeilen(wert):
+    """Alle Zeilen, die ein Attributwert nennt, auch in verschachtelten Listen."""
+    if isinstance(wert, (tuple, list)):
+        for w in wert:
+            yield from _zeilen(w)
+    elif hasattr(wert, "is_a") and wert.id():
+        yield wert
+
+
+#: So viele Farben, Ebenen und Benennungen hat ein Körper höchstens; wen mehr Zeilen nennen, der ist geteilt.
+ZUSAETZE_HOECHSTENS = 16
+
+
 class _Entferner:
     """Entfernt Entitäten und merkt sich, wer auf sie zeigte.
 
@@ -528,14 +541,15 @@ class _Entferner:
                 self.betroffen.add(i.id())
         except Exception:                             # noqa: BLE001
             pass
-        # Die Platzierung VOR der API lösen: Deren Aufräumen nimmt eine Richtung mit, die sich das
-        # Teil mit der Wand darunter teilt, und die Wand steht in der Kopie dann verdreht (A1509).
+        # Lage und Form VOR der API lösen: Deren Aufräumen nimmt Zeilen mit, die sich das Teil mit
+        # der Wand teilt. Die Wand stünde in der Kopie verdreht (A1509) oder verlöre ihre Form (A1526).
         # Das gilt auch für seine Öffnungen und Anschlüsse, die die API mit ihm entfernt.
         for teil in (*self._geht_mit(produkt), produkt):
-            ort = getattr(teil, "ObjectPlacement", None)
-            if ort is not None:
-                teil.ObjectPlacement = None
-                self._unbenutztes(ort)
+            for attribut in ("ObjectPlacement", "Representation"):
+                wurzel = getattr(teil, attribut, None)
+                if wurzel is not None:
+                    setattr(teil, attribut, None)
+                    self._unbenutztes(wurzel)
         try:
             import ifcopenshell.api.root  # noqa: PLC0415
             ifcopenshell.api.root.remove_product(self.modell, product=produkt)
@@ -558,10 +572,32 @@ class _Entferner:
                 e = self.modell.by_id(offen.pop())
             except RuntimeError:
                 continue
-            if self.modell.get_total_inverses(e):
+            if e.is_a("IfcRepresentationContext"):
                 continue
-            offen += {t.id() for t in e if hasattr(t, "is_a") and t.id()}
+            # Eine Richtung nennen oft Zehntausende: Zählen geht schnell, die Liste ansehen nicht.
+            wie_oft = self.modell.get_total_inverses(e)
+            if wie_oft > ZUSAETZE_HOECHSTENS:
+                continue
+            zusaetze = [v for v in self.modell.get_inverse(e) if self._nur_zusatz(v, e)] if wie_oft else []
+            if wie_oft > len(zusaetze):
+                continue
+            offen += {t.id() for t in _zeilen(tuple(e))}
             self.modell.remove(e)
+            for v in zusaetze:
+                if v.is_a("IfcPresentationLayerAssignment"):
+                    self.betroffen.add(v.id())
+                else:
+                    offen.append(v.id())
+
+    def _nur_zusatz(self, v, e) -> bool:
+        """Braucht ``v`` die Zeile ``e`` nur, um sie zu färben, einzuordnen oder zu benennen?"""
+        if v.is_a("IfcPresentationLayerAssignment"):
+            return True
+        for klasse, attribut in (("IfcStyledItem", "Item"), ("IfcShapeAspect", "PartOfProductDefinitionShape"),
+                                 ("IfcIndexedColourMap", "MappedTo"), ("IfcIndexedTextureMap", "MappedTo")):
+            if v.is_a(klasse):
+                return getattr(v, attribut, None) == e and not self.modell.get_total_inverses(v)
+        return False
 
     @staticmethod
     def _geht_mit(produkt) -> list:
@@ -802,19 +838,64 @@ FORM_KLASSEN = ("IfcObjectPlacement", "IfcRepresentationItem", "IfcProfileDef", 
                 "IfcUnitAssignment", "IfcNamedUnit", "IfcMeasureWithUnit")
 
 
-def abweichende_bauteile(original, kopie, versatz=(0.0, 0.0, 0.0)) -> dict[str, int]:
+def _nr(e):
+    return None if e is None else e.id()
+
+
+def _schnitte(modell) -> set[tuple]:
+    return {(_nr(v.RelatingBuildingElement), _nr(v.RelatedOpeningElement))
+            for v in _klassen(modell, "IfcRelVoidsElement")}
+
+
+def _ohne_text(zeile: str) -> str:
+    """Die Zeile, jeder Text darin wie leer: Ihn zu tilgen ändert keine Form."""
+    return re.sub(r"'(?:[^']|'')*'", "$", zeile)
+
+
+class Original:
+    """Was der Vergleich am Ende vom Original wissen muss, festgehalten VOR der ersten Änderung (A1526)."""
+
+    def __init__(self, modell, pfad: str):
+        self.pfad = pfad
+        self.zeilen = set(modell.wrapped_data.to_string().splitlines())
+        self.teile = {p.id(): (p.is_a(), _nr(p.ObjectPlacement), _nr(p.Representation))
+                      for p in _klassen(modell, "IfcProduct")}
+        self.schnitte = _schnitte(modell)
+        #: Die obersten Platzierungen: Punkt und die Zeilen beider Richtungen.
+        self.oberste = {}
+        for ort in _klassen(modell, "IfcLocalPlacement"):
+            lage = ort.RelativePlacement
+            if ort.PlacementRelTo is None and lage is not None:
+                richtungen = ((_nr(lage.RefDirection), _nr(lage.Axis)) if lage.is_a("IfcAxis2Placement3D")
+                              else (None, None))
+                self.oberste[ort.id()] = [*lage.Location.Coordinates, 0.0][:3], richtungen
+        self._modell = None
+        self._ohne_text = None
+
+    def gleich_bis_auf_text(self, zeile: str) -> bool:
+        if self._ohne_text is None:
+            self._ohne_text = {_ohne_text(z) for z in self.zeilen if "'" in z}
+        return _ohne_text(zeile) in self._ohne_text
+
+    def by_id(self, nr: int):
+        """Die Zeile selbst. Selten gebraucht, darum wird die Datei erst hier noch einmal gelesen."""
+        if self._modell is None:
+            import ifcopenshell  # noqa: PLC0415
+            self._modell = ifcopenshell.open(self.pfad)
+        return self._modell.by_id(nr)
+
+
+def abweichende_bauteile(original: Original, kopie, zeilen, versatz=(0.0, 0.0, 0.0)) -> dict[str, int]:
     """Was in der Kopie anders steht oder anders geformt ist als im Original: ``{Klasse: Anzahl}`` (A1526).
 
-    Verglichen wird Zeile für Zeile: Die Kopie behält die Nummern des Originals, und gleiche
-    Zeilen ergeben dieselbe Lage und dieselbe Form. Das ist strenger als ein Vergleich der
-    fertigen Eckpunkte und kostet einen Bruchteil davon.
+    ``kopie`` ist die geschriebene Datei, ``zeilen`` ihr Text. Verglichen wird Zeile für Zeile: Die
+    Kopie behält die Nummern des Originals, und gleiche Zeilen ergeben dieselbe Lage und dieselbe
+    Form. Das ist strenger als ein Vergleich der fertigen Eckpunkte und kostet einen Bruchteil davon.
 
     Erlaubt sind drei Unterschiede: der gemeinsame ``versatz`` (Modelleinheiten) an den obersten
     Platzierungen, getilgter Text, und eine Beschriftung, die aus einer Darstellung verschwand.
     ``{"": 1}`` heisst: Einheit oder Achsen weichen ab, und kein einzelnes Bauteil ist schuld.
     """
-    schema = _Schema(original)
-    nr = lambda e: None if e is None else e.id()      # noqa: E731
     anders: set[int] = set()
     verschoben: set[int] = set()                      # die neuen Zeilen der obersten Platzierungen
     if any(versatz):
@@ -823,18 +904,10 @@ def abweichende_bauteile(original, kopie, versatz=(0.0, 0.0, 0.0)) -> dict[str, 
                 continue
             neu = ort.RelativePlacement
             verschoben |= {ort.id(), neu.id(), neu.Location.id()}
-            try:
-                vorher = original.by_id(ort.id())
-                alt = vorher.RelativePlacement
-                soll = [*alt.Location.Coordinates, 0.0][:3]
-                gleich = vorher.PlacementRelTo is None and all(
-                    abs(a - v - b) <= 1e-9 * max(1.0, abs(a))
-                    for a, v, b in zip(soll, versatz, neu.Location.Coordinates, strict=True)) and (
-                    nr(neu.RefDirection), nr(neu.Axis)) == (
-                    (nr(alt.RefDirection), nr(alt.Axis)) if alt.is_a("IfcAxis2Placement3D") else (None, None))
-            except Exception:                         # noqa: BLE001 — nicht vergleichbar heisst: anders
-                gleich = False
-            if not gleich:
+            soll, richtungen = original.oberste.get(ort.id(), (None, None))
+            if soll is None or richtungen != (_nr(neu.RefDirection), _nr(neu.Axis)) or any(
+                    abs(a - v - b) > 1e-9 * max(1.0, abs(a))
+                    for a, v, b in zip(soll, versatz, neu.Location.Coordinates, strict=True)):
                 anders.add(ort.id())
 
     def gleiche_zeile(e) -> bool:
@@ -842,44 +915,39 @@ def abweichende_bauteile(original, kopie, versatz=(0.0, 0.0, 0.0)) -> dict[str, 
             o = original.by_id(e.id())
         except Exception:                             # noqa: BLE001 — eine Zeile, die es nicht gab
             return False
-        if str(o) == str(e):
-            return True
         if o.is_a() != e.is_a():
             return False
-        texte = {i for i, *_ in schema.textattribute(o.is_a())}
         for i, (a, b) in enumerate(zip(o, e, strict=True)):
-            if a == b or str(a) == str(b) or (i in texte and any(True for _ in _texte_im_wert(a))):
+            if str(a) == str(b) or isinstance(a, str):
                 continue
-            if e.is_a("IfcRepresentation") and o.attribute_name(i) == "Items" and [nr(x) for x in b or ()] == [
-                    nr(x) for x in a if x.is_a() not in ENTFERNEN_KLASSEN]:
+            if e.is_a("IfcRepresentation") and o.attribute_name(i) == "Items" and [_nr(x) for x in b or ()] == [
+                    _nr(x) for x in a if x.is_a() not in ENTFERNEN_KLASSEN]:
                 continue
             return False
         return True
 
-    ohne = verschoben | {e.id() for e in _klassen(kopie, "IfcStyledItem")}
-    for klasse in FORM_KLASSEN:
-        for e in _klassen(kopie, klasse):
-            if e.id() not in ohne and not gleiche_zeile(e):
-                anders.add(e.id())
+    formt: dict[str, bool] = {}                       # je Klasse: bestimmt sie Lage oder Form?
+    for zeile in zeilen:
+        if zeile in original.zeilen or not zeile.startswith("#"):
+            continue
+        nummer, _, rest = zeile[1:].partition("=")
+        klasse = rest.partition("(")[0]
+        if formt.get(klasse) is False:
+            continue
+        if formt.get(klasse) and original.gleich_bis_auf_text(zeile):
+            continue
+        e = kopie.by_id(int(nummer))
+        if klasse not in formt:
+            formt[klasse] = not e.is_a("IfcStyledItem") and any(e.is_a(k) for k in FORM_KLASSEN)
+        if formt[klasse] and e.id() not in verschoben and not gleiche_zeile(e):
+            anders.add(e.id())
 
     teile = {p.id(): p for p in _klassen(kopie, "IfcProduct")}
-    betroffen: set[int] = set()
-    for i, p in teile.items():
-        try:
-            o = original.by_id(i)
-            gleich = (o.is_a() == p.is_a() and nr(o.ObjectPlacement) == nr(p.ObjectPlacement)
-                      and nr(o.Representation) == nr(p.Representation))
-        except Exception:                             # noqa: BLE001
-            gleich = False
-        if not gleich:
-            betroffen.add(i)
+    betroffen = {i for i, p in teile.items()
+                 if original.teile.get(i) != (p.is_a(), _nr(p.ObjectPlacement), _nr(p.Representation))}
     # Eine Öffnung, die ihre Wand nicht mehr ausschneidet, ändert deren Form.
-    schnitte = {(nr(v.RelatingBuildingElement), nr(v.RelatedOpeningElement))
-                for v in _klassen(kopie, "IfcRelVoidsElement")}
-    for v in _klassen(original, "IfcRelVoidsElement"):
-        paar = nr(v.RelatingBuildingElement), nr(v.RelatedOpeningElement)
-        if paar not in schnitte and paar[0] in teile and paar[1] in teile:
-            betroffen.add(paar[0])
+    betroffen |= {wand for wand, oeffnung in original.schnitte - _schnitte(kopie)
+                  if wand in teile and oeffnung in teile}
     if anders:                                        # nur jetzt lohnt die Suche, wen es trifft
         for i, p in teile.items():
             if i not in betroffen and any(
@@ -911,6 +979,7 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
     # Die Versatzdatei VOR dem Öffnen lesen: eine unlesbare bricht ab, bevor gearbeitet wird.
     vorgabe = versatz_lesen(versatz_lesen_aus) if versatz_lesen_aus else None
     modell = ifcopenshell.open(ein)
+    original = Original(modell, ein)
     schema = _Schema(modell)
     vorher = _zaehlung(modell)
     n_bauteile_vorher = _n_bauteile(modell)
@@ -1160,7 +1229,8 @@ def neutralisieren(ein: str, aus: str, *, ursprung: bool = True, versatz_lesen_a
     try:
         modell.write(str(vorlaeufig))
         geschrieben = ifcopenshell.open(str(vorlaeufig))
-        abweichung = abweichende_bauteile(ifcopenshell.open(ein), geschrieben, [v / skala for v in benutzt])
+        abweichung = abweichende_bauteile(original, geschrieben, vorlaeufig.read_text(encoding="latin-1").splitlines(),
+                                          [v / skala for v in benutzt])
         if abweichung:
             return {"status": "abweichung", "error": satz_abweichung(abweichung), "abweichung": abweichung}
         # ── 11 · Die Restprüfung, ebenso an der geschriebenen Datei. Das Ziel ersetzen ist der
