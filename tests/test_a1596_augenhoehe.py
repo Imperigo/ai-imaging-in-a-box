@@ -91,6 +91,73 @@ def test_welcher_boden_zaehlt(name, flaechen, ort, z, hier):
     assert (b["abstand_m"] == 0) is hier
 
 
+TIEF = ((-6.0, -5.0, -7.0), (6.0, 5.0, 4.0))     # Pavillon mit Tiefgarage: mehr unter als über dem Boden
+ZWEI_LAGEN = _ring(7, 60, 0) + _platte(-60, -60, 60, 60, -5)
+
+
+@pytest.mark.parametrize("name, flaechen", [
+    ("Körper bis -10", _ringkoerper(7, 60, -10, 0)),
+    ("Körper ohne Aussparung", _quader((-60, -60, -10), (60, 60, 0))),
+    ("zwei Flächen", ZWEI_LAGEN),
+    ("zwei Flächen, oben ein grosses Loch", _ring(8, 60, 0) + _platte(-60, -60, 60, 60, -5)),
+    ("dazu eine Platte an einer Seite", ZWEI_LAGEN + _quader((-20, 6, 3), (20, 30, 3.3))),
+    ("Geländerand beim Haus", _ringkoerper(7, 15, -10, 0)),
+    ("zwei Flächen, die obere fehlt im Norden", _platte(-60, -60, 60, -7, 0) + _platte(-60, -7, -7, 60, 0)
+     + _platte(7, -7, 60, 60, 0) + _platte(-60, -60, 60, 60, -5)),
+])
+@pytest.mark.parametrize("ort", [(0, -30), (25, -25), (-35, 10)])
+def test_tiefe_untergeschosse_ziehen_den_boden_nicht_hinab(name, flaechen, ort):
+    """Fund der Leserin: Die Mitte der ganzen Box läge hier selbst unter dem Boden."""
+    dreiecke = kameras.gelaende_dreiecke(flaechen)
+    boden = kameras.boden_fuer_standpunkt(dreiecke, *ort, TIEF)
+    assert boden["z"] == pytest.approx(0.0, abs=0.02), name
+    for z in (-1.0, -5.4, -8.3):
+        assert kameras.steht_unter_gelaende(dreiecke, (*ort, z), boden) == pytest.approx(0.0, abs=0.02), z
+    assert kameras.steht_unter_gelaende(dreiecke, (*ort, 1.7), boden) is None
+
+
+DACHGARTEN = _quader((-5, -4, 7.5), (5, 4, 7.8))
+
+
+@pytest.mark.parametrize("name, flaechen, haus, ort", [
+    ("Dachgarten, Gelände am Standpunkt", _platte(-60, -60, 60, 60, 0) + DACHGARTEN, HAUS, (0, -30)),
+    ("Dachgarten, Loch am Standpunkt", _ring(7, 15, 0) + DACHGARTEN, HAUS, (0, -30)),
+    ("Dachgarten, Gelände nur daneben", _platte(8, -20, 40, 20, 0) + DACHGARTEN, HAUS, (0, -30)),
+    ("Dachgarten und tiefer Rest", _ring(7, 12, 0) + _platte(-1, -34, 1, -32, -9) + DACHGARTEN, HAUS, (0, -60)),
+    ("Haus auf Stützen", _platte(-60, -60, 60, 60, 0), ((-6, -5, 3), (6, 5, 10)), (0, -30)),
+    ("Haus auf Stützen, Gelände nur beim Haus", _platte(-15, -15, 15, 15, 0), ((-6, -5, 3), (6, 5, 10)), (0, -30)),
+    ("Terrasse vor dem Haus", _platte(-60, -60, 60, 60, 0) + _quader((-6, -9, 3), (6, -5, 3.3)), HAUS, (0, -30)),
+    ("Terrasse vor dem Haus mit Tiefgarage", _platte(-60, -60, 60, 60, 0) + _quader((-6, -9, 2), (6, -5, 2.3)),
+     TIEF, (0, -30)),
+])
+def test_dachgarten_stuetzen_und_terrasse_sind_nicht_der_boden(name, flaechen, haus, ort):
+    dreiecke = kameras.gelaende_dreiecke(flaechen)
+    boden = kameras.boden_fuer_standpunkt(dreiecke, *ort, haus)
+    assert boden["z"] == pytest.approx(0.0, abs=0.02), name
+    assert kameras.steht_unter_gelaende(dreiecke, (*ort, 1.7), boden) is None
+
+
+@pytest.mark.parametrize("dicke", [0.3, 1.0, 1.5, 1.7, 3.0])
+def test_auf_einer_duennen_platte_zaehlt_die_oberseite(dicke):
+    for ug in (0, 7):
+        haus = ((-6, -5, -dicke - ug), (6, 5, 4))
+        boden = _boden(_quader((-60, -60, -dicke), (60, 60, 0)), 0, -30, haus)
+        assert boden["z"] == pytest.approx(0.0, abs=0.001), ug
+
+
+def test_gelaende_nur_unter_dem_haus_bleibt_der_boden():
+    assert _boden(_platte(-5, -4, 5, 4, 0) + DACHGARTEN, 0, -30)["z"] == 0
+
+
+def test_im_verschuetteten_haus_bleibt_das_ziel_im_haus():
+    dreiecke = kameras.gelaende_dreiecke(_platte(-60, -60, 60, 60, 12))
+    assert HAUS[0][2] < kameras._hausmitte(dreiecke, HAUS)[2] < HAUS[1][2]
+
+
+def test_nur_ein_dachgarten_ist_kein_gelaende():
+    assert _boden(DACHGARTEN, 0, -30) is None
+
+
 def test_der_abstand_ist_der_zum_rand_des_benutzten_gelaendes():
     assert _boden(_ring(7, 15, 0), 0, -30)["abstand_m"] == pytest.approx(15.0, abs=0.01)
     assert _boden(_platte(20, -20, 40, 20, 1), 0, 0)["abstand_m"] == pytest.approx(20.0)
@@ -114,25 +181,33 @@ def test_auch_eine_bestellte_tiefe_augenhoehe_bleibt_nicht_unter_einem_meter_ste
 
 # ───────────────────────────────────────────────────────────── unter dem Gelände
 
-@pytest.mark.parametrize("name, flaechen, auge, ziel, unten", [
-    ("im Geländekörper", _ringkoerper(7, 60, -10, 0), (0, -30, -5.6), (0, 0, 4), True),
-    ("unter der Haut, Blick durchs Loch", _ring(7, 60, 0), (0, -9, -5.6), (0, 0, 4), True),
-    ("neben dem Gelände, tiefer", _ring(7, 15, 0), (0, -30, -5.6), (0, 0, 4), True),
-    ("waagrecht unter der Erde", _platte(-60, -60, 60, 60, 0), (0, -30, -5), (0, -20, -5), True),
-    ("tief unten, Blick vom Haus weg", _ring(7, 15, 0), (0, -80, -30), (0, -90, -30), True),
-    ("auf dem Boden", _ringkoerper(7, 60, -10, 0), (0, -30, 1.7), (0, 0, 4), False),
-    ("im Keller", _ringkoerper(7, 60, -10, 0), (-3, -3, -1.4), (3, 3, -1.5), False),
-    ("im Keller unter durchlaufendem Gelände", _platte(-60, -60, 60, 60, 0), (-3, -3, -1.4),
-     (3, 3, -1.5), False),
-    ("talwärts vor dem Rand, Haus sichtbar", _ring(7, 15, 0), (0, -80, -1.0), (0, 0, 4), False),
+HANG = _hang(-60, 6, 60, -6)
+
+
+@pytest.mark.parametrize("name, flaechen, auge, bauteil_z, soll", [
+    ("im Geländekörper", _ringkoerper(7, 60, -10, 0), (0, -30, -5.6), None, 0),
+    ("im Geländekörper, 1,7 m über seiner Unterseite", _ringkoerper(7, 60, -10, 0), (0, -30, -8.3), None, 0),
+    ("unter der Haut", _platte(-60, -60, 60, 60, 0), (0, -30, -5), None, 0),
+    ("knapp unter der Haut", _platte(-60, -60, 60, 60, 0), (0, -30, -0.2), None, 0),
+    ("neben dem Gelände, tiefer", _ring(7, 15, 0), (0, -30, -5.6), None, 0),
+    ("neben dem Gelände, 0,4 m tiefer", _ring(7, 15, 0), (0, -80, -0.4), None, None),
+    ("neben dem Gelände, 1 m tiefer", _ring(7, 15, 0), (0, -80, -1.0), None, 0),
+    ("auf dem Boden", _ringkoerper(7, 60, -10, 0), (0, -30, 1.7), None, None),
+    ("hoch über dem Boden", _platte(-60, -60, 60, 60, 0), (0, -30, 9), None, None),
     ("unter einer Platte", _platte(-60, -60, 60, 60, 0) + _quader((-20, -60, 3), (20, -10, 3.3)),
-     (0, -20, 1.7), (0, 0, 4), False),
+     (0, -20, 1.7), None, None),
+    ("im Zimmer unten, Gelände ausgeschnitten", _ringkoerper(7, 60, -10, 0), (-3, -3, -1.4), -0.3, None),
+    ("im Zimmer unten, Gelände läuft durch", _platte(-60, -60, 60, 60, 0), (-3, -3, -1.4), -0.3, None),
+    ("unter dem Gelände, darüber ein Dach", _platte(-60, -60, 60, 60, 0), (0, -30, -3), 8.0, 0),
+    ("unter dem Hang", HANG, (0, -24, -0.6), None, 2.4),
+    ("auf dem Hang", HANG, (0, -24, 4.1), None, None),
+    ("ohne Boden", [], (0, -24, -9), None, None),
 ])
-def test_wann_die_kamera_unter_dem_gelaende_steht(name, flaechen, auge, ziel, unten):
+def test_wann_die_kamera_unter_dem_gelaende_steht(name, flaechen, auge, bauteil_z, soll):
     dreiecke = kameras.gelaende_dreiecke(flaechen)
-    haus = ((-6.0, -5.0, -3.3), HAUS[1]) if "Keller" in name else HAUS
-    boden = kameras.boden_fuer_standpunkt(dreiecke, *auge[:2], haus)
-    assert kameras.steht_unter_gelaende(dreiecke, auge, ziel, haus, boden) is unten, name
+    boden = kameras.boden_fuer_standpunkt(dreiecke, *auge[:2], HAUS)
+    ist = kameras.steht_unter_gelaende(dreiecke, auge, boden, bauteil_z)
+    assert ist is None if soll is None else ist == pytest.approx(soll, abs=0.02), name
 
 
 def test_der_satz_nennt_die_zahl_fuer_das_feld_der_flaeche():
@@ -207,8 +282,9 @@ def runner(monkeypatch):
     spez = importlib.util.spec_from_file_location("blender_pruefling_1596", RUNNER)
     modul = importlib.util.module_from_spec(spez)
     spez.loader.exec_module(modul)
-    monkeypatch.setattr(modul, "_im_koerper", lambda auge, ziel: False)
     monkeypatch.setattr(modul, "_unterkante_der_flaeche", lambda a: 0.0)
+    modul.bauteil_ueber_echt = modul._bauteil_ueber
+    monkeypatch.setattr(modul, "_bauteil_ueber", lambda auge, gelaende: None)
     modul.bpy.data.objects = []
     return modul
 
@@ -244,6 +320,45 @@ def test_am_hang_wandert_der_standpunkt_mit_bis_die_hoehe_stimmt(runner):
     assert z - (-y * 0.25) == pytest.approx(AUGE, abs=0.02)
 
 
+@pytest.mark.parametrize("kante", [-26, -29, -32, -38])
+def test_an_einer_stufe_gilt_die_hoehere(runner, kante):
+    """Oben auf 0, unten beim Haus auf -2: Die Kamera endet nie unter der oberen Stufe."""
+    stufe = _platte(-60, kante, 60, 60, -2) + _platte(-60, -120, 60, kante, 0)
+    _alt, neu = _stelle(runner, stufe, [[-6, -5, 0], [6, 5, 8]])
+    x, y, z = neu["kameras"][0]["auge"]
+    assert z - (0 if y < kante else -2) >= 1.6
+    dreiecke = kameras.gelaende_dreiecke(stufe)
+    assert kameras.steht_unter_gelaende(dreiecke, (x, y, z), None) is None
+
+
+def test_springt_der_boden_hin_und_her_bleibt_die_hoehere_kamera(runner, monkeypatch):
+    lagen = iter([-2.0, 0.0] * 5)
+    monkeypatch.setattr(kameras, "boden_fuer_standpunkt", lambda *a, **k: {
+        "z": next(lagen), "abstand_m": 0.0, "bezug": "terrain_an_kamera"})
+    _alt, neu = _stelle(runner, _platte(-60, -60, 60, 60, -2), [[-6, -5, 5], [6, 5, 8]])
+    assert neu["gelaende_z"] == 0.0
+
+
+def test_laege_die_neue_kamera_unter_gelaende_bleibt_die_bisherige(runner, monkeypatch):
+    monkeypatch.setattr(kameras, "boden_fuer_standpunkt", lambda *a, **k: {
+        "z": -9.0, "abstand_m": 0.0, "bezug": "terrain_an_kamera"})
+    alt, neu = _stelle(runner, _platte(-90, -90, 90, 90, 0), [list(HAUS[0]), list(HAUS[1])])
+    assert neu is alt
+
+
+def test_der_strahl_nach_oben_ueberspringt_gelaende_und_kontext(runner):
+    lagen = [(2.0, _mesh("Gelaende", [])), (3.0, _mesh("Splat", [])), (5.0, _mesh("Decke", []))]
+    runner._ist_kontext = lambda obj: obj.name == "Splat"
+
+    def strahl(_tiefe, von, _richtung):
+        z, obj = next(((z, o) for z, o in lagen if z > von[2]), (0, None))
+        return obj is not None, (0, 0, z), None, 0, obj, None
+
+    runner.bpy.context.scene.ray_cast = strahl
+    assert runner.bauteil_ueber_echt((0, 0, 0), {"Gelaende"}) == 5.0
+    assert runner.bauteil_ueber_echt((0, 0, 6), {"Gelaende"}) is None
+
+
 def _args(**k):
     return SimpleNamespace(**{"gelaende_z": None, "glb": "x.glb", "rotiere_z_up": False, **k})
 
@@ -260,6 +375,8 @@ def test_ein_gesetzter_standpunkt_unter_dem_gelaende_haelt_an(runner):
     befund = runner._standpunkt_pruefen(_args(), _kamera([0, -30, 1.7]), boden)
     assert befund["augenhoehe_ab"]["z"] == 0 and befund["gelaende_am_standpunkt_z"] == 0
     assert "am Standpunkt" in befund["augenhoehe_ab"]["satz"]
+    vorgabe = runner._standpunkt_pruefen(_args(), _kamera([0, -30, -5.6], "abgeleitet"), boden)
+    assert "5.60 m unter dem Gelände" in vorgabe["augenhoehe_ab"]["satz"], "kein Halt, aber die wahre Höhe"
 
 
 def test_die_gelaendehoehe_von_hand_geht_vor(runner):
@@ -274,13 +391,6 @@ def test_ohne_erkanntes_gelaende_gibt_es_keinen_boden(runner):
     assert runner._standpunkt_pruefen(_args(), _kamera([0, -30, -50]), None) == {}
     runner.bpy.data.objects = [_mesh("gelaende", _platte(-9, -9, 9, 9, 0))]
     assert runner._boden_der_szene((), (None, None)) is None, "nur Gelände, kein Haus"
-
-
-@pytest.mark.parametrize("weg, rat", [("vorgegeben", "daneben"), ("abgeleitet", "andere Richtung")])
-def test_im_bauteil_haelt_er_an_und_sagt_was_zu_tun_ist(runner, monkeypatch, weg, rat):
-    monkeypatch.setattr(runner, "_im_koerper", lambda auge, ziel: True)
-    with pytest.raises(RuntimeError, match=f"in einem Bauteil des Modells.*{rat}"):
-        runner._standpunkt_pruefen(_args(), _kamera([0, -30, 1.7], weg), None)
 
 
 def test_der_satz_kommt_ganz_auf_der_flaeche_an(runner):
@@ -311,6 +421,29 @@ def _glb(ziel, koerper):
     modul = importlib.util.module_from_spec(spez)
     spez.loader.exec_module(modul)
     ziel.write_bytes(modul.baue_glb([(n, (a[0], a[2], -b[1]), (b[0], b[2], -a[1])) for n, a, b in koerper]))
+    return ziel
+
+
+def _flaechen_glb(ziel, netze: dict):
+    """``netze``: Name zu Vierecken in Weltmetern mit Z oben. Für offene Flächen wie einen Hang."""
+    import json
+    import struct
+    daten, sichten, zugriffe, gitter = b"", [], [], []
+    for flaechen in netze.values():
+        ecken = [(x, z, -y) for f in flaechen for a in ((0, 1, 2), (0, 2, 3)) for x, y, z in (f[i] for i in a)]
+        block = b"".join(struct.pack("<3f", *e) for e in ecken)
+        sichten.append({"buffer": 0, "byteOffset": len(daten), "byteLength": len(block)})
+        zugriffe.append({"bufferView": len(sichten) - 1, "componentType": 5126, "count": len(ecken), "type": "VEC3",
+                         "min": [min(e[i] for e in ecken) for i in range(3)],
+                         "max": [max(e[i] for e in ecken) for i in range(3)]})
+        gitter.append({"primitives": [{"attributes": {"POSITION": len(zugriffe) - 1}}]})
+        daten += block
+    js = json.dumps({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(netze)))}],
+                     "nodes": [{"name": n, "mesh": i} for i, n in enumerate(netze)], "meshes": gitter,
+                     "accessors": zugriffe, "bufferViews": sichten, "buffers": [{"byteLength": len(daten)}]}).encode()
+    js += b" " * (-len(js) % 4)
+    ziel.write_bytes(struct.pack("<4sIIII", b"glTF", 2, 28 + len(js) + len(daten), len(js), 0x4E4F534A) + js
+                     + struct.pack("<II", len(daten), 0x004E4942) + daten)
     return ziel
 
 
@@ -349,12 +482,65 @@ def test_echt_die_genannte_zahl_eingetragen_steht_ueber_dem_boden(tmp_path):
 
 
 @echt
-def test_echt_im_nachbarhaus_gibt_es_kein_bild_im_keller_schon(tmp_path):
-    glb = _glb(tmp_path / "m.glb", _szene(60))
-    # Ein Körper um Auge und Ziel ist ein Raum: Innenansicht, kein Halt.
-    assert _rechne(glb, tmp_path / "aus", auge=(-3, -3, 1.5), blick_auf=(3, 3, 1.5))["auge"][2] == 1.5
-    with pytest.raises(seams.SeamError, match="in einem Bauteil des Modells"):
-        _rechne(glb, tmp_path / "aus", auge=(-35, -30, 1.7), blick_auf=(0, 0, 4))
+def test_echt_mit_tiefgarage_steht_die_kamera_ueber_dem_boden(tmp_path):
+    szene = [t for t in _szene(60) if t[0] != "Wand"] + [("Wand", *TIEF)]
+    glb = _glb(tmp_path / "m.glb", szene)
+    assert _rechne(glb, tmp_path / "aus", kamera="s")["auge"][2] == pytest.approx(1.7, abs=0.01)
+    with pytest.raises(seams.SeamError, match="mindestens 8,7 m"):
+        _rechne(glb, tmp_path / "aus", auge=(0, -30, -5.4), blick_auf=(0, 0, -1.5))
+    assert _rechne(glb, tmp_path / "aus", auge=(0, -30, 1.7), blick_auf=(0, 0, -1.5))["auge"][2] == 1.7
+
+
+@pytest.fixture
+def grundstueck(tmp_path):
+    """Haus am Hang mit Zimmer im Untergeschoss, Mauern an den Ecken: Die Box reicht über alles."""
+    hang = [[(x, y, -y * 0.15) for x, y in ((a, c), (b, c), (b, d), (a, d))]
+            for a, b, c, d in ((-60, 60, -60, -7), (-60, 60, 7, 60), (-60, -7, -7, 7), (7, 60, -7, 7))]
+    ug = [t for lo, hi in (((-6, -5, -3.3), (6, 5, -3)), ((-6, -5, -0.3), (6, 5, 0)), ((-6, -5, -3), (-5.7, 5, -0.3)),
+                           ((5.7, -5, -3), (6, 5, -0.3))) for t in _quader(lo, hi)]
+    ecken = _quader((-49, -27, -5), (-48, -26, 6)) + _quader((48, 26, -5), (49, 27, 1))
+    return _flaechen_glb(tmp_path / "g.glb", {"Wand": _quader(*HAUS), "UG": ug, "Mauer": ecken, "Gelaende": hang,
+                                              "Gelaende Wiese": [[(-59, -59, 8.7), (59, -59, 8.7), (59, -30, 4.4),
+                                                                  (-59, -30, 4.4)]]})
+
+
+@echt
+def test_echt_weite_huellbox_am_hang(tmp_path, grundstueck):
+    """Beide Funde vom echten Projekt: keine Absage über dem Hang, eine unter ihm."""
+    aus = tmp_path / "aus"
+    for ort in ((0, -20), (12, -20), (-20, 15)):
+        boden = -ort[1] * 0.15
+        with pytest.raises(seams.SeamError, match="unter dem Gelände") as f:
+            _rechne(grundstueck, aus, auge=(*ort, boden - 4), blick_auf=(0, 0, 4))
+        zahl = float(re.search(r"mindestens ([\d,]+) m", str(f.value))[1].replace(",", "."))
+        unterkante = glbbox.grundrissbox(grundstueck, up_axis="Y")["bbox_bauwerk"][0][2]
+        auge = _rechne(grundstueck, aus, auge=(*ort, unterkante + zahl), blick_auf=(0, 0, 4))["auge"]
+        assert auge[2] - boden == pytest.approx(1.7, abs=0.06)
+    for richtung in ("s", "sSE"):
+        kamera = _rechne(grundstueck, aus, kamera=richtung)
+        assert kamera["auge"][2] - kamera["augenhoehe_ab"]["z"] == pytest.approx(1.7, abs=0.5)
+    assert _rechne(grundstueck, aus, auge=(-3, -3, -1.4), blick_auf=(3, 3, -1.5))["auge"][2] == -1.4
+
+
+@echt
+def test_echt_ein_dachgarten_ist_nicht_der_boden(tmp_path):
+    glb = _glb(tmp_path / "m.glb", _szene(15) + [("gelaende dachgarten", (-5, -4, 8.0), (5, 4, 8.2))])
+    assert _rechne(glb, tmp_path / "aus", kamera="s")["auge"][2] == pytest.approx(1.7, abs=0.01)
+
+
+@echt
+@pytest.mark.parametrize("gelaende", ["ausgeschnitten", "durchlaufend"])
+def test_echt_das_zimmer_im_untergeschoss_gibt_ein_bild(tmp_path, gelaende):
     keller = [("Boden", (-6, -5, -3.3), (6, 5, -3)), ("Decke", (-6, -5, -0.3), (6, 5, 0))]
-    glb = _glb(tmp_path / "k.glb", _szene(60) + keller)
+    szene = _szene(60) if gelaende == "ausgeschnitten" else [
+        ("Wand", *HAUS), ("gelaende", (-60, -60, -0.02), (60, 60, 0))]
+    glb = _glb(tmp_path / "k.glb", szene + keller)
     assert _rechne(glb, tmp_path / "aus", auge=(-3, -3, -1.4), blick_auf=(3, 3, -1.5))["auge"][2] == -1.4
+
+
+@echt
+def test_echt_zwei_flaechen_mit_tiefgarage(tmp_path):
+    glb = _flaechen_glb(tmp_path / "z.glb", {"Wand": _quader(*TIEF), "Gelaende": ZWEI_LAGEN})
+    assert _rechne(glb, tmp_path / "aus", kamera="s")["auge"][2] == pytest.approx(1.7, abs=0.01)
+    with pytest.raises(seams.SeamError, match="mindestens 8,7 m"):
+        _rechne(glb, tmp_path / "aus", auge=(0, -30, -5.4), blick_auf=(0, 0, -1.5))

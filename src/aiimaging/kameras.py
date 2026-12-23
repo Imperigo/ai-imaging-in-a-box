@@ -510,6 +510,8 @@ GELAENDE_STEIL = 1.0
 _SPIEL_BODENLINIE_M = 0.1
 _SPIEL_NAEHE_M = 5.0
 _UEBER_DEM_HAUSFUSS_M = 0.5
+_HAUS_MINDESTENS_M = 0.5
+_UNTER_DEM_DACH_M = 2.5
 
 
 def gelaende_dreiecke(flaechen) -> list:
@@ -602,8 +604,47 @@ def _sieht(dreiecke, von, nach) -> bool:
     return True
 
 
-def _hausmitte(haus) -> tuple:
-    return tuple((float(haus[0][i]) + float(haus[1][i])) / 2.0 for i in range(3))
+def _boden_am_haus(dreiecke, haus) -> float | None:
+    """Auf welcher Höhe das Gelände rund ums Haus liegt: der Median aus 16 Richtungen.
+
+    Je Richtung zählt die oberste Fläche nahe der Hauskante. Eine Platte auf einer Seite oder
+    ein tiefer Rest verschiebt den Median nicht.
+    """
+    (x0, y0), (x1, y1) = haus[0][:2], haus[1][:2]
+    mitte = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    werte = []
+    for weite in (10.0, 30.0, 100.0):
+        nah = [d for d in dreiecke
+               if max(p[0] for p in d) >= x0 - weite and min(p[0] for p in d) <= x1 + weite
+               and max(p[1] for p in d) >= y0 - weite and min(p[1] for p in d) <= y1 + weite]
+        neu = []
+        for k in range(16):
+            c, s = math.cos(k * math.pi / 8), math.sin(k * math.pi / 8)
+            kante, ende = (min(((x1 - x0) / 2.0 + w) / abs(c) if abs(c) > 1e-9 else math.inf,
+                               ((y1 - y0) / 2.0 + w) / abs(s) if abs(s) > 1e-9 else math.inf)
+                           for w in (0.1, weite))
+            strahl = _entlang(nah, mitte, (mitte[0] + c * ende, mitte[1] + s * ende))
+            lagen = [_schichten(strahl, mitte[0] + c * r, mitte[1] + s * r)
+                     for r in (kante + i * (ende - kante) / 20.0 for i in range(21))]
+            oben = [lage[-1][0] for lage in lagen if lage]
+            if oben:
+                neu.append(max(oben))
+        werte = neu or werte
+        if len(werte) >= 8:
+            break
+    return sorted(werte)[len(werte) // 2] if werte else None
+
+
+def _hausmitte(dreiecke, haus) -> tuple:
+    """Die Mitte des Hausteils über dem Gelände.
+
+    Nicht die Mitte der ganzen Box: Mit tiefen Untergeschossen liegt die selbst unter dem Boden, und
+    eine Kamera in der Erde «sähe» das Haus.
+    """
+    lo, hi = [[float(v) for v in p] for p in haus]
+    boden = _boden_am_haus(dreiecke, (lo, hi))
+    fuss = lo[2] if boden is None else max(lo[2], min(boden, hi[2] - _HAUS_MINDESTENS_M))
+    return ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (fuss + hi[2]) / 2.0)
 
 
 def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *,
@@ -625,12 +666,18 @@ def boden_fuer_standpunkt(dreiecke, x: float, y: float, haus, *,
         ``{z, abstand_m, bezug}`` oder ``None`` ohne Geländefläche. ``bezug`` ist
         ``terrain_an_kamera`` oder ``gelaende_in_der_naehe``.
     """
-    ort, mitte = (float(x), float(y)), _hausmitte(haus)
+    ort, mitte = (float(x), float(y)), _hausmitte(dreiecke, haus)
     hier = _schichten(dreiecke, *ort)
     if hier:
-        z = next((z for z, _ in hier[:-1]
-                  if _sieht(dreiecke, (*ort, z + augenhoehe_m), mitte)), hier[-1][0])
+        # Unter einer Fläche, die näher als die Augenhöhe darüber liegt, steht niemand: Es ist die
+        # Unterseite einer dünnen Platte.
+        z = next((z for (z, _), (darueber, _) in zip(hier, hier[1:])
+                  if darueber > z + augenhoehe_m and _sieht(dreiecke, (*ort, z + augenhoehe_m), mitte)), hier[-1][0])
         return {"z": z, "abstand_m": 0.0, "bezug": "terrain_an_kamera"}
+    # Ein Dachgarten liegt auf jeder Blicklinie zum Haus und ist kein Boden für die Kamera.
+    dreiecke = [d for d in dreiecke
+                if min(p[2] for p in d) < float(haus[1][2]) - _UNTER_DEM_DACH_M
+                or any(not float(haus[0][i]) <= p[i] <= float(haus[1][i]) for p in d for i in range(2))]
     nah = _entlang(dreiecke, ort, mitte)
 
     def oberste(t):
@@ -676,20 +723,27 @@ def augenhoehe_bleibt(auge_z: float, boden_z: float, augenhoehe_m: float) -> boo
             and abs(ueber - float(augenhoehe_m)) <= AUGENHOEHE_SPIEL_M + AUGENHOEHE_TOLERANZ_M)
 
 
-def steht_unter_gelaende(dreiecke, auge, blick_auf, haus, boden: dict | None) -> bool:
-    """Steht das Auge so unter dem Gelände, dass das Bild das Haus nicht zeigt?
+def steht_unter_gelaende(dreiecke, auge, boden: dict | None, bauteil_z: float | None = None) -> float | None:
+    """Steht das Auge unter dem Gelände? Dann die Höhe dieses Geländes, sonst ``None``.
 
-    Tiefer als das Gelände allein genügt nicht: Im Keller und talwärts vor dem Rand des
-    modellierten Geländes ist die Sicht frei. Darum zählt der Blick, von ausserhalb des Hauses auf das
-    Ziel und auf das Haus. Im Haus darf nur keine Geländefläche zwischen Auge und Ziel liegen.
+    1. Liegt 1 bis 2,5 m unter dem Auge Gelände, steht es darauf, auch unter einer Platte. Im Inneren
+       eines Geländekörpers gilt das nicht; dort liegt eine ungerade Zahl von Flächen darüber.
+    2. Kommt nach oben zuerst ein Bauteil (``bauteil_z``), ist es ein Innenraum.
+    3. Kommt zuerst Gelände, steht das Auge darunter.
+    4. Liegt keines darüber, gilt ``boden``, das nächste Gelände: mehr als 0,5 m darunter.
     """
-    if boden is None or float(auge[2]) >= boden["z"]:
-        return False
-    auge = tuple(float(v) for v in auge)
-    ziel = tuple(float(v) for v in blick_auf)
-    if all(float(haus[0][i]) <= auge[i] <= float(haus[1][i]) for i in range(3)):
-        return _versperrt(dreiecke, auge, ziel)
-    return not (_sieht(dreiecke, auge, ziel) and _sieht(dreiecke, auge, _hausmitte(haus)))
+    z = float(auge[2])
+    lagen = [lage for lage, _ in _schichten(dreiecke, float(auge[0]), float(auge[1]))]
+    ueber, unter = [lage for lage in lagen if lage > z], [lage for lage in lagen if lage <= z]
+    if unter and 1.0 <= z - unter[-1] <= 2.5 and len(ueber) % 2 == 0:
+        return None
+    if bauteil_z is not None and (not ueber or bauteil_z < ueber[0]):
+        return None
+    if ueber:
+        return max(ueber[0], boden["z"] if boden else ueber[0])
+    if boden is None or boden["z"] - z <= 0.5:
+        return None
+    return boden["z"]
 
 
 def _meter(wert: float) -> str:
