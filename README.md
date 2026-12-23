@@ -249,6 +249,7 @@ sie nicht.
 
 ```
 python3 tools/make_test_ifc.py build/testbau.ifc
+python3 tools/demohaus_glb.py build/haus-am-hang.glb   # das Haus aus dem gezeigten Lauf, bytegleich
 ```
 
 **Environment hinter der Prozessgrenze anlegen.** `ifcopenshell` steht unter LGPL und
