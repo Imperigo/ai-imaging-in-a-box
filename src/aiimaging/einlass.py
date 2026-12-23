@@ -1091,6 +1091,27 @@ def bereite_vor(pfad, buehne) -> dict:
             **(bereite(pfad, buehne) if bereite else {})}
 
 
+def nebendateien(pfad) -> list[Path] | None:
+    """Was über eine OBJ oder ein Collada mitentscheidet: ihre Materialdateien, seine Teile. ``None``: Eine
+    genannte fehlt oder lässt sich nicht lesen. Nur für Verweise, die drinnen bleiben."""
+    pfad = Path(pfad)
+    if pfad.suffix.lower() == ".obj":
+        # Eine Zeile hat mehrere Lesarten: Es genügt, dass eine davon da ist.
+        namen = _obj_materialdateien(pfad)
+        da = [z for n in namen or () for z in _im_ordner(n, pfad.parent)]
+        if not da:
+            with pfad.open("rb") as datei, mmap.mmap(datei.fileno(), 0, access=mmap.ACCESS_READ) as roh:
+                return None if roh.find(b"mtllib") >= 0 else []
+    else:
+        da, offen = [], [pfad]
+        while offen:
+            teil = Path(os.path.normpath(offen.pop().absolute()))
+            if teil not in da:
+                da.append(teil)
+                offen += [z for v in _xml_verweise(teil, ".dae") for z in _im_ordner(v, teil.parent)]
+    return da if all(os.access(d, os.R_OK) for d in da) else None
+
+
 def gltf_bilder_fehlen(pfad) -> int:
     """Wie viele Bilder eine glTF neben sich erwartet, die dort nicht liegen."""
     return len({v for v in _gltf_verweise(pfad) if not _im_ordner(v, Path(pfad).parent)})

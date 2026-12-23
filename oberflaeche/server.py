@@ -2143,6 +2143,15 @@ def _fehlende_bauteile(ordner) -> str:
                  and h.startswith(seams.FEHLT_ANFANG) and seams.FEHLT_ENDE in h), "")
 
 
+def _mit_grenze(einfuhr: dict, glb) -> dict:
+    """Der Import mit dem Satz, dass ein älteres Modell hier nicht zu prüfen ist (A1519).
+
+    Einmal je Mappe, bei den Hinweisen zum Modell. Er steht nicht in der Mappe; nach dem Neuladen
+    ist er weg."""
+    satz = kette.satz_nicht_geprueft(glb)
+    return {**einfuhr, "hinweise": [*(einfuhr.get("hinweise") or ()), satz]} if satz else einfuhr
+
+
 def _ohne_achsenhinweise(einfuhr: dict) -> dict:
     """Der Import ohne die zwei Sätze zur Achse, die :func:`oben` ersetzt.
 
@@ -2247,7 +2256,7 @@ def sicht(ordner) -> dict:
             "einlass": (p.get("modell") or {}).get("einlass") or {},
             "fassung": projekt.modellfassung(p),
         },
-        "import": _ohne_achsenhinweise(einfuhr),
+        "import": _mit_grenze(_ohne_achsenhinweise(einfuhr), glb),
         # WAS IST OBEN? (A1198) Der Vorschlag vor dem ersten Rechnen, mit seinen Knoepfen.
         "oben": oben(glb, einfuhr, p.get("einstellungen") or {}),
         "einstellungen": p.get("einstellungen") or {},
