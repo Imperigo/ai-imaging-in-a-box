@@ -69,12 +69,14 @@ Aufruf (immer über `aiimaging.seams`, nicht von Hand):
 from __future__ import annotations
 
 import colorsys
+import errno
 import json
 import math
 import os
 import re
 import sys
 import time
+import traceback
 from pathlib import Path
 
 import bpy  # noqa: E402  — nur innerhalb von Blender vorhanden; siehe Modul-Docstring
@@ -5131,5 +5133,132 @@ def main() -> int:
     return 0 if fehler is None else 1
 
 
+#: So lang wird der Satz einer Ausnahme höchstens; gekürzt wird am Satzende. Die Oberfläche
+#: zeigt 200 Zeichen.
+SATZ_HOECHSTENS = 200
+
+#: Hier steht der Satz einer Ausnahme. NICHT im ``blender-report.json``: Die Studien unter
+#: ``tools/`` nehmen einen Report, der da ist, als gelungenen Lauf.
+FEHLER_DATEI = "blender-fehler.json"
+
+SATZ_DATEI = ("Eine Datei liess sich nicht lesen oder schreiben. Prüfe, ob sie noch am selben Ort "
+              "liegt und du darauf zugreifen darfst.")
+
+
+def _namen_der_szene() -> list[tuple[str, str]]:
+    """``(Name, Ersatz)`` je Objekt, Netz und Material, die längsten zuerst — nur für den Satz."""
+    paare: dict[str, str] = {}
+    for sammlung, ersatz in (("objects", "ein Bauteil"), ("meshes", "ein Bauteil"),
+                             ("materials", "ein Material")):
+        try:
+            for d in getattr(bpy.data, sammlung):
+                paare.setdefault(" ".join(str(d.name).split()), ersatz)
+        except Exception:                                # noqa: BLE001 — dann ohne diese Namen
+            continue
+    paare.pop("", None)
+    return sorted(paare.items(), key=lambda p: len(p[0]), reverse=True)
+
+
+def _ohne_genaue_namen(text: str, namen) -> str:
+    """Namen in Anführung und Namen mit Schrägstrich: vor den Pfaden, sonst zerlegt sie das Muster."""
+    for name, ersatz in namen:
+        for wort in (repr(name), f"'{name}'", f'"{name}"', f"«{name}»"):
+            text = text.replace(wort, ersatz)
+        if len(name) >= 4 and re.search(r"[/\\]", name):
+            text = text.replace(name, ersatz)
+    return text
+
+
+def _ohne_dateien(text: str) -> str:
+    """Pfade werden «eine Datei». Zuerst die aus dem Aufruf: Nur dort ist ein Leerzeichen im Pfad
+    sicher als Teil des Pfads zu erkennen."""
+    for wert in sorted({w for w in sys.argv if re.search(r"[/\\]", w)}, key=len, reverse=True):
+        teile = [t for t in re.split(r"[/\\]+", wert) if t]
+        if not teile:
+            continue
+        pfad = r"[/\\]*" + r"[/\\]+".join(map(re.escape, teile)) + r"(?:[/\\][^\s'\"»,;]*)?"
+        text = re.sub(rf"(['\"«]?){pfad}['\"»]?", "eine Datei", text)
+        if "." in teile[-1]:                             # der Dateiname allein
+            text = re.sub(rf"['\"«]?(?<!\w){re.escape(teile[-1])}(?!\w)['\"»]?", "eine Datei", text)
+    text = re.sub(r"""(?<!\w)(['"])[^'"]*[/\\][^'"]*\1(?!\w)""", "eine Datei", text)
+    # Ohne Anführung bis zum letzten Trenner: lieber ein Wort zu viel weg als ein Name zu wenig.
+    return re.sub(r"""(?<![\w/\\])(?:[A-Za-z]:[/\\]|\\\\|~?/)(?=\S)(?:[^'"»,;]*[/\\])?[^\s'"»,;]*""",
+                  "eine Datei", text)
+
+
+def _ohne_namen(text: str, namen) -> str:
+    """Namen ohne Anführung werden «ein Bauteil» oder «ein Material».
+
+    Aber nur, was kein Wort und keine Zahl des Satzes sein kann: Bauteile heissen auch «1», «-»
+    oder «Szene». Ein blosses Wort gilt hinter «Object», «Mesh» und «Material» als Name.
+    """
+    for name, ersatz in namen:
+        if name not in text:
+            continue
+        eigen = len(name) >= 4 and re.search(r"[^\W\d_]", name) and not name.isalpha()
+        vorne = r"(?<![\w.-])" if eigen else r"(?:(?<=\b[Oo]bject )|(?<=\b[Mm]esh )|(?<=\b[Mm]aterial ))"
+        text = re.sub(rf"{vorne}{re.escape(name)}(?![\w-])", lambda _t: ersatz, text)
+    return re.sub(r"""['"«]?\bIfc[A-Z][A-Za-z0-9]*_[^\s'"»]*['"»]?""", "ein Bauteil", text)
+
+
+def _satz_der_ausnahme(fehler: BaseException) -> str:
+    """Was die Ausnahme sagt, in einer Zeile, ohne Pfade und ohne Namen aus dem Modell (A1587).
+
+    Nur ein Satz von uns oder von Blender kommt durch. Ein Programmfehler (``KeyError``, kaputtes
+    JSON) nennt allein seinen Typ; die Oberfläche sagt dann, dass Blender abgebrochen ist.
+    """
+    if isinstance(fehler, OSError):
+        # Die volle Platte behält ihre Nummer: An ihr erkennt die Oberfläche sie.
+        return (f"[Errno {fehler.errno}] {fehler.strerror}"
+                if fehler.errno in (errno.ENOSPC, errno.EDQUOT) else SATZ_DATEI)
+    typ = type(fehler)
+    text = str(fehler).strip()
+    if not text or not (typ in (RuntimeError, ValueError) or typ.__module__.startswith("aiimaging")):
+        return typ.__name__
+    if "Traceback (most recent call last)" in text:
+        # Ein Operator (etwa der glTF-Import) reicht den ganzen Traceback als Text weiter.
+        zeilen = [z.strip() for z in text.splitlines()
+                  if z.strip() and not z.strip().startswith("Location:")]
+        text = re.sub(r"^[\w.]*(?:Error|Exception):\s*", "", zeilen[-1])
+    text = " ".join(re.sub(r"^Error:\s*", "", text).split())
+    namen = _namen_der_szene()
+    text = _ohne_namen(_ohne_dateien(_ohne_genaue_namen(text, namen)), namen)
+    if len(text) > SATZ_HOECHSTENS:
+        ende = max(text.rfind(z, 0, SATZ_HOECHSTENS) for z in (". ", "? ", "! "))
+        text = text[:ende + 1] if ende > 0 else text[:SATZ_HOECHSTENS - 1] + "…"
+    return text
+
+
+def _ausnahme_melden(fehler: BaseException) -> int:
+    """Eine Ausnahme wird eine Fehlerdatei mit ihrem Satz und der Code 1 (A1587).
+
+    Blender endet nach einer Ausnahme im Skript mit 0. Bis dahin hiess ein Abbruch darum
+    «Blender schrieb keinen Report (Code 0)», und die Ursache stand nirgends. Der Traceback geht
+    weiter nach stderr, für den Lauf von Hand; in die Datei kommen nur Dateiname und Zeile. Lässt
+    sie sich nicht schreiben, steht auf stderr allein der Satz: Dann liest ihn die Naht von dort.
+    """
+    satz = _satz_der_ausnahme(fehler)
+    stellen = traceback.extract_tb(fehler.__traceback__)
+    eintrag = {"error": satz, "error_typ": type(fehler).__name__,
+               "error_stelle": (f"{Path(stellen[-1].filename).name}, Zeile {stellen[-1].lineno}"
+                                if stellen else None)}
+    try:
+        (Path(_argumente().out) / FEHLER_DATEI).write_text(
+            json.dumps(eintrag, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        print(f"{satz}\n{_satz_der_ausnahme(e)}", file=sys.stderr)
+    else:
+        traceback.print_exception(type(fehler), fehler, fehler.__traceback__)
+    return 1
+
+
+def _lauf() -> int:
+    """:func:`main` mit einem Ende, das nach aussen stimmt."""
+    try:
+        return main()
+    except Exception as fehler:                          # noqa: BLE001 — jede wird gemeldet
+        return _ausnahme_melden(fehler)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_lauf())

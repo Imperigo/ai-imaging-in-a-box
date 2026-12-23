@@ -1532,6 +1532,24 @@ def _fehlertext(ergebnis, bericht=None) -> str:
     return "\n".join(teile)[:800] or "(keine Ausgabe)"
 
 
+#: Hier hinterlässt der Blender-Runner den Satz einer Ausnahme (``FEHLER_DATEI`` dort).
+BLENDER_FEHLER_DATEI = "blender-fehler.json"
+
+
+def _satz_der_ausnahme(out_dir) -> str | None:
+    """Der Satz einer Ausnahme, die der Blender-Runner selbst gemeldet hat — sonst ``None`` (A1587).
+
+    Er steht dann allein da. Daneben auf stderr liegt der Traceback derselben Ausnahme, mit
+    Pfaden und Bauteilnamen, und dazu Blenders Warnungen: Das eine gehört in keinen Satz, das
+    andere verdeckt ihn. ``error_stelle`` nennt Datei und Zeile für den, der sucht.
+    """
+    try:
+        f = json.loads((Path(out_dir) / BLENDER_FEHLER_DATEI).read_text(encoding="utf-8"))
+        return f"{f['error']}\n({f['error_typ']} in {f['error_stelle']})"
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def ifc_raeume(ifc_path, *, timeout: float = GESAMTFRIST_IFC_S, _starte=None) -> dict:
     """Räume (``IfcSpace``) aus einer IFC — über den Subprozess im `.venv-ifc`.
 
@@ -2194,6 +2212,7 @@ def glb_zu_multipass(glb_path, out_dir, *, up_axis, aufloesung: int = 512,
     # Beleg fuer ihren Inhalt. Darum wird hier abgeraeumt statt geprueft.
     bericht = out_dir / "blender-report.json"
     bericht.unlink(missing_ok=True)
+    (out_dir / BLENDER_FEHLER_DATEI).unlink(missing_ok=True)
     # DER HERZSCHLAG DES VORLAUFS MUSS MIT WEG, und das ist mehr als Ordnung.
     #
     # `out_dir` wird ueblicherweise wiederverwendet. Blieb die alte `herzschlag.txt`
@@ -2251,7 +2270,7 @@ def glb_zu_multipass(glb_path, out_dir, *, up_axis, aufloesung: int = 512,
         # ungelesen daneben. Dieselbe Lage wie bei ifcopenshell, eine Ebene hoeher.
         raise SeamError(
             f"Blender endete mit Code {ergebnis.returncode}:\n"
-            f"{_fehlertext(ergebnis, bericht)}"
+            f"{_satz_der_ausnahme(out_dir) or _fehlertext(ergebnis, bericht)}"
         )
     if not bericht.exists():
         # HIER ausdruecklich OHNE `bericht`: Die Datei fehlt ja gerade, das ist der

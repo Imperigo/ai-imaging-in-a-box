@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import runpy
 import struct
 import sys
 import time
@@ -18,6 +20,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+
+from test_a0851_klick_zum_bild import server_modul  # noqa: F401 (Vorrichtung)
 
 from aiimaging import (abholer, bildlesen, bildschreiben, fenster_bauteile, formkandidaten, maske,
                        material_id, seams, varianten)
@@ -108,6 +112,16 @@ def test_die_zweite_farbfolge_gibt_jede_farbe_einmal_und_endet_laut():
                 for i in range(n)}) == n >= 100_000
     with pytest.raises(material_id.MaterialIdError):
         material_id.weitere_kennfarbe(n)
+
+
+def test_sind_beide_farbfolgen_leer_nennt_der_plan_den_naechsten_schritt(runner, monkeypatch):
+    monkeypatch.setattr(material_id, "WEITERE_KENNFARBEN", 50)
+    objekte = [{"name": f"T{i:05d}", "mesh": f"m{i}", "slots": [], "ifc": True} for i in range(1352)]
+    plan = lambda n: material_id.plane_material_ids(                          # noqa: E731
+        objekte[:n], runner._id_farbe_srgb, material_id.weitere_kennfarbe)
+    assert len(plan(1351)["tabelle"]) == 1351
+    with pytest.raises(material_id.MaterialIdError, match="'T01351'.*Nächster Schritt"):
+        plan(1352)
 
 
 def test_zwanzigtausend_kennungen_sind_unter_zwei_sekunden_geplant(runner):
@@ -247,3 +261,155 @@ def test_ein_haus_mit_1501_bauteilen_bekommt_sein_grundbild(tmp_path):
     platten = {tuple(e["farbe_srgb_8bit"]) for e in tabelle if "Platte" in e["name"]}
     assert platten <= im_bild, f"{len(platten - im_bild)} Platten fehlen im Bild"
     assert maske.bauwerksmaske(gelesen, tabelle)["n_unbekannt"] == 0
+
+
+# ── Satz 5: scheitert der Lauf, steht da, woran ───────────────────────────────────────
+
+NAME = "IfcBeam_Unterzug Hof/Ost_2x7"
+SATZ = ("Keine freie Kennfarbe mehr für ein Bauteil (Eintrag 1301): So viele Bauteile lassen sich in "
+        "einem Bild nicht unterscheiden. Nächster Schritt: das Modell in mehrere Dateien teilen.")
+
+
+@pytest.fixture
+def gescheitert(runner, monkeypatch, tmp_path, capsys):
+    """Der Runner scheitert mit einer Ausnahme; zurück kommen Code, Fehlerdatei und stderr."""
+    def fahre(fehler, out=tmp_path):
+        monkeypatch.setattr(runner, "bpy", SimpleNamespace(data=SimpleNamespace(
+            objects=[SimpleNamespace(name=n) for n in (
+                NAME, "Haus", "Szene", "1", "-", "1301", "Bestand Müller", "Wand \"A\" 'b'")],
+            meshes=[SimpleNamespace(name="netz-7")], materials=[SimpleNamespace(name="Beton roh")])))
+        monkeypatch.setattr(sys, "argv", ["blender", "--", "--glb", GLB, "--out", str(out),
+                                          "--kontext-ply", "/daten/Bestand Müller.ply"])
+        monkeypatch.setattr(runner, "main", mock.Mock(side_effect=fehler))
+        code = runner._lauf()
+        datei = Path(out) / "blender-fehler.json"
+        return (code, json.loads(datei.read_text(encoding="utf-8")) if datei.is_file() else None,
+                capsys.readouterr().err)
+    return fahre
+
+
+GLB = "C:/Users/user/Büro Haus/modell.glb"
+
+
+def _zu_viele() -> material_id.MaterialIdError:
+    """Die echte Ausnahme aus dem Plan, mit dem Namen des Bauteils darin."""
+    objekte = [{"name": f"A{i:05d}", "mesh": f"m{i}", "slots": [], "ifc": True} for i in range(1301)]
+    objekte.append({"name": NAME, "mesh": "m", "slots": [], "ifc": True})
+    with pytest.raises(material_id.MaterialIdError) as f:
+        material_id.plane_material_ids(
+            objekte, lambda i: (1.0, min(i, 1300) // 256 / 255.0, min(i, 1300) % 256 / 255.0))
+    assert NAME in str(f.value)
+    return f.value
+
+
+def test_eine_ausnahme_endet_mit_code_1_und_ihrem_satz(gescheitert, tmp_path):
+    code, datei, err = gescheitert(_zu_viele())
+    assert code == 1 and datei["error"] == SATZ
+    assert datei["error_typ"] == "MaterialIdError"
+    assert re.search(r"\.py, Zeile \d+$", datei["error_stelle"])
+    assert "Traceback" in err, "die Spur für den Lauf von Hand bleibt auf stderr"
+    assert not (tmp_path / "blender-report.json").exists(), \
+        "die Studien nehmen einen Report, der da ist, als gelungenen Lauf"
+
+
+def test_das_skript_selbst_endet_mit_code_1(monkeypatch, tmp_path):
+    """Der Aufruf unter ``__main__``, so wie Blender das Skript startet."""
+    bpy = mock.MagicMock()
+    bpy.ops.import_scene.gltf.side_effect = RuntimeError("Error: Bad glTF")
+    monkeypatch.setitem(sys.modules, "bpy", bpy)
+    monkeypatch.setattr(sys, "argv", ["blender", "--", "--glb", "a.glb", "--out", str(tmp_path)])
+    with pytest.raises(SystemExit) as ende:
+        runpy.run_path(str(RUNNER), run_name="__main__")
+    assert ende.value.code == 1
+    assert json.loads((tmp_path / "blender-fehler.json").read_text("utf-8"))["error"] == "Bad glTF"
+
+
+def test_ohne_fehlerdatei_steht_der_satz_auf_stderr(gescheitert, tmp_path):
+    code, datei, err = gescheitert(_zu_viele(), out=tmp_path / "fehlt")
+    assert code == 1 and datei is None
+    assert err.startswith(SATZ) and "Traceback" not in err and str(tmp_path) not in err
+
+
+@pytest.mark.parametrize("fehler, satz", [
+    (RuntimeError("keine Mesh-Geometrie in der Szene"), "keine Mesh-Geometrie in der Szene"),
+    (RuntimeError(f"Error: Cannot read file '{GLB}': No such file"),
+     "Cannot read file eine Datei: No such file"),
+    (RuntimeError(r"Error: Cannot save C:\Users\user\Büro Haus\modell.glb\beauty_.png"),
+     "Cannot save eine Datei"),
+    (RuntimeError(f"Error: Python: Traceback (most recent call last):\n  File \"{GLB}\", line 7, in x\n"
+                  f"ImportError: Bad glTF: {GLB}\nLocation: /a/b.py:3\n"), "Bad glTF: eine Datei"),
+    (RuntimeError("Kein Bild unter /srv/Büro Haus/x/b.png"), "Kein Bild unter eine Datei"),
+    (RuntimeError("Kein Bild unter '/srv/Büro Haus/b.png'"), "Kein Bild unter eine Datei"),
+    (RuntimeError("foo 'a' und b/c 'd'"), "foo 'a' und b/c 'd'"),
+    (RuntimeError("'Bestand Müller.ply' ist kein 3DGS-Splat"), "eine Datei ist kein 3DGS-Splat"),
+    (RuntimeError("Der PLY-Import von 'Bestand Müller.ply' ergab 1 Objekt(e)"),
+     "Der PLY-Import von eine Datei ergab 1 Objekt(e)"),
+    (RuntimeError("--auge ohne --blick-auf: (Eintrag 1301)"), "--auge ohne --blick-auf: (Eintrag 1301)"),
+    (RuntimeError("«Haus» trägt 'Beton roh' an netz-7"), "ein Bauteil trägt ein Material an ein Bauteil"),
+    (RuntimeError("Object Haus has no data"), "Object ein Bauteil has no data"),
+    (RuntimeError(f"{NAME!r} und {chr(34)}{NAME}{chr(34)}"), "ein Bauteil und ein Bauteil"),
+    (RuntimeError(f"{'Wand ' + chr(34) + 'A' + chr(34) + ' ' + chr(39) + 'b' + chr(39)!r} ist leer"),
+     "ein Bauteil ist leer"),
+    (RuntimeError("IfcWall_Sued_3f ist leer"), "ein Bauteil ist leer"),
+    (KeyError(NAME), "KeyError"),
+    (json.JSONDecodeError("Expecting value", "x", 0), "JSONDecodeError"),
+    (MemoryError(), "MemoryError"),
+    (OSError(28, "No space left on device", GLB), "[Errno 28] No space left on device"),
+    (FileNotFoundError(2, "No such file", GLB), "Eine Datei liess sich nicht lesen oder schreiben. "
+     "Prüfe, ob sie noch am selben Ort liegt und du darauf zugreifen darfst."),
+])
+def test_der_satz_nennt_weder_pfad_noch_bauteil(gescheitert, fehler, satz):
+    assert gescheitert(fehler)[1]["error"] == satz
+
+
+def test_ein_langer_satz_endet_am_satzende(gescheitert):
+    text = gescheitert(RuntimeError("Der erste Satz steht ganz da. " + "Lang " * 60))[1]["error"]
+    assert text == "Der erste Satz steht ganz da."
+
+
+@pytest.mark.parametrize("ursache, zeigt", [
+    ("kennfarben", f"Blender konnte nicht rechnen: {SATZ}"),
+    ("platte", "kein Platz mehr"), ("programm", "Blender ist beim Rechnen abgebrochen"),
+    ("datei", "Blender konnte nicht rechnen: Eine Datei liess sich nicht lesen")])
+def test_die_visbox_zeigt_den_satz_und_nicht_den_traceback(
+        gescheitert, server_modul, monkeypatch, tmp_path, ursache, zeigt):
+    fehler = {"kennfarben": _zu_viele, "platte": lambda: OSError(28, "No space left", GLB),
+              "programm": lambda: KeyError(NAME), "datei": lambda: FileNotFoundError(2, "x", GLB)}[ursache]()
+    _code, datei, err = gescheitert(fehler)
+    monkeypatch.setenv("AIIMAGING_BLENDER", sys.executable)
+    ziel = tmp_path / "aus"
+
+    def starte(cmd, frist):
+        (ziel / "blender-fehler.json").write_text(json.dumps(datei), encoding="utf-8")
+        return SimpleNamespace(returncode=1, stdout="", stderr=err)
+
+    with pytest.raises(seams.SeamError) as f:
+        seams.glb_zu_multipass("haus.glb", ziel, up_axis="Y", _starte=starte)
+    text = str(f.value)
+    assert text.startswith(f"Blender endete mit Code 1:\n{datei['error']}\n({datei['error_typ']} in ")
+    assert NAME not in text and "Traceback" not in text and "Büro" not in text
+    assert zeigt in server_modul.klartext(f"multipass: SeamError: {text}")
+
+    # Der nächste Lauf im selben Ordner erbt den Satz nicht.
+    with pytest.raises(seams.SeamError) as f:
+        seams.glb_zu_multipass("haus.glb", ziel, up_axis="Y", _starte=lambda cmd, frist: SimpleNamespace(
+            returncode=1, stdout="", stderr="Cycles: out of memory"))
+    assert str(f.value) == "Blender endete mit Code 1:\nCycles: out of memory"
+
+
+@pytest.mark.skipif(not _mit_blender(), reason="kein Blender in dieser Umgebung")
+@pytest.mark.parametrize("inhalt, wort", [("leer", "keine Mesh-Geometrie in der Szene"), ("kaputt", "")])
+def test_das_echte_blender_endet_mit_code_1(tmp_path, inhalt, wort):
+    glb = tmp_path / "Haus am Hang.glb"
+    if inhalt == "leer":
+        text = b'{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"n"}]}'
+        text += b" " * (-len(text) % 4)
+        glb.write_bytes(struct.pack("<III", 0x46546C67, 2, 20 + len(text))
+                        + struct.pack("<II", len(text), 0x4E4F534A) + text)
+    else:
+        glb.write_bytes(b"kein glb")
+    with pytest.raises(seams.SeamError) as f:
+        seams.glb_zu_multipass(glb, tmp_path / "aus", up_axis="Y", aufloesung=64, samples=1)
+    kopf, satz, _stelle = str(f.value).splitlines()
+    assert kopf == "Blender endete mit Code 1:" and satz and wort in satz
+    assert str(tmp_path) not in str(f.value) and "Hang" not in str(f.value)

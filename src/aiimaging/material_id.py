@@ -132,7 +132,10 @@ def plane_material_ids(objekte: Sequence[dict], farbe_fuer: Callable[[int], Sequ
 
     def freie_farbe():
         for _ in range(FARBSUCHE_HOECHSTENS):
-            farbe = tuple(float(k) for k in palette[0](folge[0]))[:3]
+            try:
+                farbe = tuple(float(k) for k in palette[0](folge[0]))[:3]
+            except MaterialIdError:      # die Farbfolge ist zu Ende; der Satz kommt unten
+                return None
             folge[0] += 1
             if _acht_bit(farbe) not in belegt:
                 return farbe
@@ -145,9 +148,9 @@ def plane_material_ids(objekte: Sequence[dict], farbe_fuer: Callable[[int], Sequ
             farbe = freie_farbe()
         if farbe is None:
             raise MaterialIdError(
-                f"Keine freie Kennfarbe mehr für '{name}' (Eintrag {len(tabelle)}): Die Palette "
-                f"wiederholt sich in 8 Bit. So viele Kennungen lassen sich nicht eindeutig "
-                f"färben — teilen sich die Objekte kein Material?")
+                f"Keine freie Kennfarbe mehr für '{name}' (Eintrag {len(tabelle)}): So viele "
+                f"Bauteile lassen sich in einem Bild nicht unterscheiden. Nächster Schritt: das "
+                f"Modell in mehrere Dateien teilen.")
         acht = _acht_bit(farbe)
         belegt.add(acht)
         index = len(tabelle)
