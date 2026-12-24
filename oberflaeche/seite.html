@@ -91,6 +91,8 @@
                 width: min(520px, calc(100vw - 32px)); border-color: var(--ungemessen); box-shadow: 0 8px 32px #000a; }
   #abgemeldet p { margin: 0 0 12px; overflow-wrap: anywhere; }
   #abgemeldet button { min-height: 44px; }
+  /* IN EINEM OFFENEN DIALOG (A1699) steht der Hinweis zuoberst darin. Dahinter waere er nicht zu bedienen. */
+  dialog > #abgemeldet { position: static; transform: none; width: auto; margin: 0 0 16px; box-shadow: none; }
   #strichfrage button:focus { outline: 2px solid var(--schrift); outline-offset: 2px; }
   /* DER GRUND EINES LAUFS kommt aus der Bibliothek und kann lange Wörter tragen (A1195). */
   #laufsatz { overflow-wrap: anywhere; }
@@ -391,6 +393,7 @@
 <!-- EIN NEUES GERAET KOPPELN (A1529): das Bild vom Heim-PC. Es steht nur da, solange der Link gilt. -->
 <dialog id="koppelbild" aria-labelledby="koppeltitel">
   <h2 id="koppeltitel">Gerät koppeln</h2>
+  <p id="koppelwarnung" class="meldung" role="alert" hidden></p>
   <p id="koppelsatz" role="status"></p>
   <div id="koppelcode" hidden></div>
   <p id="koppelort"></p>
@@ -571,6 +574,8 @@ function feld(tag, klasse, text) {
 // anmeldet. Ein Ausfall des Netzes und ein Neustart sind keine Absage: Nur 401 zaehlt.
 const SATZ_ABGEMELDET = "Der Heim-PC nimmt das Kennwort dieses Fensters nicht mehr an. Melde dich neu an. " +
                         "Was du hier eingetragen hast, bleibt stehen.";
+const SATZ_WIEDER_ANGEMELDET = "Das ging nicht, weil das Kennwort dieses Fensters nicht mehr galt. " +
+                               "Jetzt bist du wieder angemeldet. Versuch es noch einmal.";
 const ABSAGEN_HOECHSTENS = 2;
 const netz = fetch;
 let absagen = 0;
@@ -584,13 +589,45 @@ fetch = async (...anfrage) => {
     if (++absagen >= ABSAGEN_HOECHSTENS && $("abgemeldet").hidden) {
       $("abgemeldetsatz").textContent = SATZ_ABGEMELDET;
       $("abgemeldet").hidden = false;
+      hinweisBleibtBedienbar();
     }
   } else if (antwort.ok) {
-    absagen = 0;
-    $("abgemeldet").hidden = true;
+    wiederAngemeldet();
   }
   return antwort;
 };
+
+/** Der Hinweis geht, und wo sein Satz sonst noch steht, stimmt er nicht mehr (A1699). */
+function wiederAngemeldet() {
+  absagen = 0;
+  if ($("abgemeldet").hidden) return;
+  $("abgemeldet").hidden = true;
+  dialogWaechter.disconnect();
+  document.body.prepend($("abgemeldet"));
+  const texte = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texte.nextNode()) {
+    const text = texte.currentNode;
+    if (text.parentElement !== $("abgemeldetsatz") && text.data.includes(SATZ_ABGEMELDET)) {
+      text.data = text.data.replace(SATZ_ABGEMELDET, SATZ_WIEDER_ANGEMELDET);
+    }
+  }
+}
+
+/** Ein offener Dialog sperrt alles ausserhalb: Solange der Hinweis steht und einer offen ist, steht er
+ *  darin (A1699). Verborgen bleibt er draussen, sonst zaehlt sein Knopf in jedem Dialog mit. */
+let dialogWaechter = null;
+function hinweisHin(offener) {
+  const ort = offener || document.querySelector("dialog[open]") || document.body;
+  if ($("abgemeldet").parentElement !== ort) ort.prepend($("abgemeldet"));
+}
+function hinweisBleibtBedienbar() {
+  dialogWaechter = dialogWaechter || new MutationObserver((was) =>
+    hinweisHin(was.map((w) => w.target).findLast((dialog) => dialog.open)));
+  for (const dialog of document.querySelectorAll("dialog")) {
+    dialogWaechter.observe(dialog, {attributes: true, attributeFilter: ["open"]});
+  }
+  hinweisHin();
+}
 
 /** Eine Anfrage am Riegel vorbei: Auf die Absage zeigt der Browser sein Anmeldefenster, und was dort
  *  stimmt, gilt danach fuer das ganze Fenster. Die Seite wird nicht neu geladen. */
@@ -599,8 +636,7 @@ async function neuAnmelden() {
   try {
     const antwort = await netz("/api/fortschritt");
     if (antwort.ok) {
-      absagen = 0;
-      $("abgemeldet").hidden = true;
+      wiederAngemeldet();
       fortschrittHolen();
     } else {
       $("abgemeldetsatz").textContent = antwort.status === 401
@@ -3519,6 +3555,22 @@ function koppelAus(satz) {
   if (lauf) koppelZurueck(lauf, koppelNr);
 }
 
+/** Mit einem weggelegten Link hat sich noch ein Geraet verbunden (A1699). Das steht auch neben einem neuen
+ *  Bild und bleibt, bis man das Fenster schliesst. War es schon zu, geht es dafuer auf. */
+function koppelVerbraucht() {
+  const satz = "Der Link war schon verbraucht: Ein Gerät hat sich damit verbunden.";
+  const weg = "War es keines von deinen, trenne es am Heim-PC: das Kennwort mit --kennwort-erneuern erneuern und den " +
+              "Dienst neu starten (betrieb/README.md, «Gerät verloren?»).";
+  const zu = !$("koppelbild").open;
+  if (zu) {
+    $("koppelbild").showModal();
+    $("koppelneu").hidden = false;
+    $("koppelsatz").textContent = satz;
+  }
+  $("koppelwarnung").textContent = zu ? weg : satz.replace("Der Link", "Der vorige Link") + " " + weg;
+  $("koppelwarnung").hidden = false;
+}
+
 /** Fragt, bis der Dienst es bestaetigt oder der Link abgelaufen ist. Solange er vielleicht noch gilt,
  *  steht das da, mit der Zeit; war das Fenster schon zu, geht es dafuer wieder auf. Schliesst man es dann,
  *  bleibt es zu. */
@@ -3542,7 +3594,7 @@ async function koppelZurueck(lauf, nr) {
     } catch (fehler) {
       // Keine Bestaetigung: Der Satz unten sagt es.
     }
-    if (stand === "verbraucht") { erledigt(); sage("Der Link war schon verbraucht: Ein Gerät hat sich damit verbunden."); return; }
+    if (stand === "verbraucht") { erledigt(); koppelVerbraucht(); return; }
     if (stand === "abgelaufen") { erledigt(); if (gesagt) sage("Der Link gilt nicht mehr."); return; }
     if (performance.now() >= lauf.ende) { erledigt(); if (gesagt) sage("Der Link ist abgelaufen."); return; }
     sage(`Der Heim-PC hat nicht bestätigt, dass der Link ungültig ist. Er gilt noch höchstens ${koppelRest(lauf)}. ` +
@@ -3602,7 +3654,7 @@ async function koppelHolen() {
 $("koppeln").addEventListener("click", () => { $("koppelbild").showModal(); koppelHolen(); });
 $("koppelneu").addEventListener("click", koppelHolen);
 $("koppelzu").addEventListener("click", () => $("koppelbild").close());
-$("koppelbild").addEventListener("close", () => koppelAus(""));
+$("koppelbild").addEventListener("close", () => { $("koppelwarnung").hidden = true; koppelAus(""); });
 // NEU LADEN, WEGGEHEN, REITER ZU. Holt «Zurück» die Seite aus dem Speicher, steht das da.
 globalThis.addEventListener?.("pagehide", () => koppelAus("Du hast die Seite verlassen. Das Bild ist darum weg."));
 $("koppelkopie").addEventListener("click", async () => {
