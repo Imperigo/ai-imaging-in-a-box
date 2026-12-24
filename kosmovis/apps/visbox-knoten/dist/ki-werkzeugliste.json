@@ -759,7 +759,7 @@
     "guete:voll"
    ],
    "parameterHilfe": {
-    "guete": "Keine Vorschau: gesperrt bis Messung. Seit A0051b startet die Vorschau an der Brücke vom Grundbild (immer Z-Image Turbo, weniger Schritte); ob das Beauty-Render dabei ankommt, ist am Heim-PC noch nicht gemessen (Owner-Entscheid «Immer vom Render», 31.10.2026). Jedes KI-Bild startet vom Beauty-Render derselben Kamera — «Voll» wählen. Nichts wurde bestellt."
+    "guete": "Keine Vorschau: gesperrt bis Messung. Ob das schnelle Bild wirklich vom Grundbild ausgeht und dein Gebäude richtig übernimmt, ist noch nicht gemessen. Bitte «Voll» wählen. Nichts wurde bestellt."
    }
   },
   {
@@ -861,7 +861,7 @@
     "guete:voll"
    ],
    "parameterHilfe": {
-    "guete": "Keine Vorschau: gesperrt bis Messung. Seit A0051b startet die Vorschau an der Brücke vom Grundbild (immer Z-Image Turbo, weniger Schritte); ob das Beauty-Render dabei ankommt, ist am Heim-PC noch nicht gemessen (Owner-Entscheid «Immer vom Render», 31.10.2026). Jedes KI-Bild startet vom Beauty-Render derselben Kamera — «Voll» wählen. Nichts wurde bestellt."
+    "guete": "Keine Vorschau: gesperrt bis Messung. Ob das schnelle Bild wirklich vom Grundbild ausgeht und dein Gebäude richtig übernimmt, ist noch nicht gemessen. Bitte «Voll» wählen. Nichts wurde bestellt."
    }
   }
  ]
