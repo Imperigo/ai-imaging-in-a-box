@@ -17,7 +17,7 @@ Vorgabe gehalten:
   eine Wand unter dem Haus, oder Tiefe und Umriss passen nicht und die Form bestätigt das Haus nicht.
 
 **Die Grenzen sind geeicht, aber an wenigen Bildern** (Heim-PC, 23.12.2026, zwei Projekte): 11 gute, 4 falsche, 105
-sicher falsche Gegenproben. Bei :data:`GUT_AB` sind alle vier falschen und drei gute «unsicher», keine Gegenprobe ist
+sicher falsche Gegenproben. Damit sind alle vier falschen und vier gute «unsicher», keine Gegenprobe ist
 «gut».
 
 Reine Standardbibliothek. Die Rechnung ist dieselbe wie im Messwerkzeug der Eichung (``anhang/20261224-A1592/messen.py``
@@ -38,10 +38,11 @@ GUT_AB = 0.71
 #: Darunter ist es ein anderes Haus. Kein echtes Bild lag tiefer als 0,580; 118 von 120 Gegenproben liegen unter 0,60.
 ANDERES_UNTER = 0.56
 #: Der Verlauf unter dem Haus: 1 = kommt nach unten näher wie der Boden im Modell, 0 = bleibt stehen wie eine Wand.
-#: Gemalte Verlängerungen: 0,01 bis 0,03. Boden: ab 0,85, ein gutes Bild 0,27.
+#: Gemalte Verlängerungen: 0,01 bis 0,03, um ein halbes Geschoss 0,20 bis 0,23. Boden: ab 0,85, gute Bilder bis
+#: 0,33 und eines 0,27. Das eine ist lieber «unsicher», als dass eine Verlängerung «gut» heisst.
 BODEN_AB = 0.5
 WAND_UNTER = 0.08
-WAND_VERDACHT_UNTER = 0.15
+WAND_VERDACHT_UNTER = 0.3
 
 KOPF = {
     GUT: "Grobprüfung gut: Form und Lage stimmen, Einzelheiten bitte selbst ansehen.",

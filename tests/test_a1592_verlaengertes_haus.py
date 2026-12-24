@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 import shutil
 from functools import lru_cache
 from pathlib import Path
@@ -259,7 +260,7 @@ def test_an_den_bildern_vom_geraet_ist_kein_falsches_haus_gut():
     assert set(je["anderes"].values()) == {haustreue.UNSICHER} and len(je["anderes"]) == 4
     assert set(je["unbrauchbar"].values()) == {haustreue.UNSICHER}
     gut = list(je["fast"].values())
-    assert gut.count(haustreue.GUT) == 8 and gut.count(haustreue.UNSICHER) == 3
+    assert gut.count(haustreue.GUT) == 7 and gut.count(haustreue.UNSICHER) == 4
 
 
 def test_vertauscht_gespiegelt_und_verschoben_ist_nie_gut():
@@ -270,7 +271,9 @@ def test_vertauscht_gespiegelt_und_verschoben_ist_nie_gut():
 
 @pytest.mark.parametrize("ohne,mit,wert,verlauf,erwartet", [
     (True, None, 0.80, 1.0, haustreue.GUT),
-    (True, None, 0.80, 0.27, haustreue.GUT),              # ein gutes Bild vom Gerät
+    (True, None, 0.80, 0.33, haustreue.GUT),              # das tiefste gute Bild der Gegenlesung
+    (True, None, 0.80, 0.27, haustreue.UNSICHER),         # ein gutes Bild vom Gerät, lieber einmal zu viel
+    (True, None, 0.80, 0.23, haustreue.UNSICHER),         # ein halbes Geschoss tiefer (Gegenlesung: 0,20 bis 0,23)
     (False, True, 0.80, 0.9, haustreue.GUT),              # nur mit Trennhilfe, aber darunter liegt sicher Boden
     (False, True, 0.80, 0.27, haustreue.UNSICHER),
     (True, None, 0.80, None, haustreue.UNSICHER),         # der Verlauf ist nicht lesbar
@@ -370,6 +373,96 @@ def test_unsicher_ist_im_auftrag_weder_erfolg_noch_fehler(einer):
     grund = ergebnis["qa"]["verdict"]["reason"]
     assert urteil["begruendung"] in grund and "heisst hier nicht durchgefallen, sondern unsicher" in grund
     assert "20 %" not in grund, "das Haus ist gross genug, der alte Satz wäre falsch"
+
+
+# ------------------------------------------------------------------- Runde 2: der Satz des ganzen Auftrags
+VARIANTEN_DIFF = Path(__file__).resolve().parents[1] / "kosmovis/apps/kosmo-orbit/src/modules/vis/varianten-diff.ts"
+
+
+def _wort_der_knotenansicht(ergebnis) -> str:
+    """Wie ``qaUrteil`` in varianten-diff.ts, mit den Marken, die dort stehen."""
+    quelle = VARIANTEN_DIFF.read_text(encoding="utf-8")
+    marke = re.search(r"NICHT_BEURTEILBAR_MARKE = '([^']+)'", quelle)[1]
+    keine = re.findall(r"'([^']+)'", re.search(r"KEIN_DURCHFALLEN_MARKEN[^=]*= \[([^\]]+)\]", quelle)[1])
+    urteil = ergebnis["qa"]["verdict"]
+    if urteil["passed"]:
+        return "bestanden"
+    if marke in urteil["reason"]:
+        return "nicht-beurteilbar"
+    return "ohne-qa" if any(m in urteil["reason"] for m in keine) else "durchgefallen"
+
+
+@pytest.mark.parametrize("fall, wort", [("richtig", "bestanden"), ("gespiegelt", "nicht-beurteilbar"),
+                                        ("leeres Grundstück", "durchgefallen")])
+def test_die_knotenansicht_sagt_dasselbe_wie_die_mappe(einer, fall, wort):
+    urteil, ergebnis = einer.abholer(einer.male("ki", BILDER[fall], UEBERALL))
+    assert _wort_der_knotenansicht(ergebnis) == wort
+    if fall != "richtig":
+        assert urteil["begruendung"].rstrip(".") in ergebnis["qa"]["verdict"]["reason"]
+
+
+def _kamera_urteil(name, stufe, score):
+    satz = {"gut": haustreue.KOPF["gut"], "unsicher": f"{haustreue.KOPF['unsicher']} {haustreue.GRUND_FORM_UNKLAR}",
+            "anderes_haus": f"{haustreue.KOPF['anderes_haus']} {haustreue.GRUND_FORM}"}.get(stufe)
+    return {"kamera": name, "status": "ok" if score else "nicht_gemessen", "score": score, "schwelle": 0.65,
+            "geom_iou": score, "spearman": score and -score, "anteil_soll": 0.4, "begruendung": satz or "Nichts gemessen.",
+            "bestanden": {"gut": True, "anderes_haus": False}.get(stufe), "gesamtwert_anwendbar": stufe != "unsicher",
+            "paarurteil": {"zustaendig": True, "bestanden": True}, **({"haustreue": {"stufe": stufe}} if stufe else {})}
+
+
+GUT_, UNSICHER_, ANDERES_ = ("Süd", "gut", 0.70), ("Ost", "unsicher", 0.90), ("Nord", "anderes_haus", 0.98)
+OHNE_ = ("West", None, None)
+
+
+@pytest.mark.parametrize("kameras, schwaechste, wort", [
+    ((GUT_, ANDERES_), "Nord", "durchgefallen"),
+    ((GUT_, UNSICHER_), "Ost", "nicht-beurteilbar"),
+    ((UNSICHER_, ANDERES_), "Nord", "durchgefallen"),
+    ((OHNE_, ANDERES_), "Nord", "durchgefallen"),
+    ((GUT_, UNSICHER_, OHNE_, ANDERES_), "Nord", "durchgefallen"),
+    ((GUT_, ("Ost", "gut", 0.80)), "Süd", "bestanden"),
+])
+def test_ein_falsches_haus_unter_mehreren_besteht_nie(kameras, schwaechste, wort):
+    for reihe in (kameras, kameras[::-1]):
+        urteile = [_kamera_urteil(*k) for k in reihe]
+        schlecht = abholer._schlechtestes(urteile)
+        assert schlecht["kamera"] == schwaechste
+        ergebnis = kosmo_szene.als_ergebnis(
+            "a", [], geometrie_urteil=schlecht, je_kamera=[{"kamera": u["kamera"], "geometrie_urteil": u} for u in urteile])
+        assert _wort_der_knotenansicht(ergebnis) == wort
+        grund = ergebnis["qa"]["verdict"]["reason"]
+        assert grund.startswith(f"Kamera '{schwaechste}': Anderes Haus") is (wort == "durchgefallen"), grund
+
+
+@pytest.mark.parametrize("ohne_trennhilfe, stufe", [(True, haustreue.GUT), (False, haustreue.UNSICHER)])
+def test_der_abholer_misst_ein_zweites_mal_ohne_trennhilfe(monkeypatch, ohne_trennhilfe, stufe):
+    """Verlauf 0,4: Das genügt nur, wenn der Score auch ohne die Hilfe besteht, die eine Wand mit abzöge."""
+    gefragt = []
+
+    def messen(bild, soll, **kw):
+        gefragt.append("trennhilfe" in kw)
+        return {"bestanden": ohne_trennhilfe}
+    monkeypatch.setattr(tiefenschaetzer, "qa_gegen_soll", messen)
+    monkeypatch.setattr(tiefenschaetzer, "naehe", lambda png, **kw: png)
+    monkeypatch.setattr(haustreue, "messe", lambda *a: {"wert": 0.8})
+    monkeypatch.setattr(haustreue, "_haus", lambda *a: [])
+    monkeypatch.setattr(haustreue, "_platz_darunter", lambda *a: True)
+    monkeypatch.setattr(haustreue, "boden_verlauf", lambda karte, *a: 1.0 if karte == "cycles" else 0.4)
+    monkeypatch.setattr(messboden, "mit_messboden", lambda *a: (None, None))
+    urteil = abholer.haustreue_der_kamera(
+        {"status": "ok", "bestanden": True, "begruendung": ""}, bild_png="ki", bericht={"beauty_png": "cycles"}, soll=[1.0],
+        maske=[True], breite=1, hoehe=1, trennhilfe=[1.0], ausblenden=None, schwelle=0.65, modell=lambda p: [])
+    assert gefragt == [False] and urteil["haustreue"]["stufe"] == stufe
+
+
+@pytest.mark.parametrize("stufe, bestanden", [("gut", False), ("gut", None), ("unsicher", True), ("anderes_haus", None)])
+def test_eine_stufe_die_nicht_zum_urteil_gehoert_kommt_nicht_auf_die_seite(tmp_path, monkeypatch, stufe, bestanden):
+    monkeypatch.syspath_prepend(str(FLAECHE))
+    import server
+    eintrag = {"bild": "b.png", "geometrie_bestanden": bestanden, "score": 0.9, "schwelle": 0.65,
+               "herkunft": {"grund": "Ein Satz.", "messung": {"stufe": stufe}}}
+    assert haustreue.stufe_von(eintrag) == stufe
+    assert "stufe" not in server._bild_fuer_die_flaeche(eintrag)
 
 
 def test_unter_einem_fuenftel_bleibt_der_satz_zum_hausanteil():

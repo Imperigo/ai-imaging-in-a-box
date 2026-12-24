@@ -9404,9 +9404,20 @@ def _schlechtestes(urteile: list[dict]) -> dict | None:
     verschwinden. Ein Auftrag ist so gut wie sein schwächstes Bild.
 
     Urteile ohne Wert (``score is None`` — die Messung ist gar nicht gelaufen) gelten als
-    die schlechtesten überhaupt: *ungemessen* ist nicht *in Ordnung*.
+    schlechter als jeder Wert: *ungemessen* ist nicht *in Ordnung*. Davor steht nur ein erkanntes
+    anderes Haus (A1592), denn das ist sicher falsch. Die Stufe geht dem Score vor: Falsche Häuser
+    lagen am Gerät im Score über guten, und der Auftrag hiess trotzdem «bestanden».
     """
     if not urteile:
         return None
-    return min(urteile, key=lambda u: (u.get("score") is not None,
-                                       u.get("score") if u.get("score") is not None else 0.0))
+    from aiimaging import haustreue
+
+    def rang(u):
+        stufe, score = (u.get("haustreue") or {}).get("stufe"), u.get("score")
+        if stufe == haustreue.ANDERES_HAUS:
+            return 0, score or 0.0
+        if score is None:
+            return 1, 0.0
+        return (2 if stufe == haustreue.UNSICHER else 3), score
+
+    return min(urteile, key=rang)

@@ -6101,6 +6101,10 @@ def geometrie_satz(fid, schwelle, urteil=None) -> str:
     return satz + "".join(f" — {z}" for z in zusaetze)
 
 
+#: Daran erkennt die Knotenansicht am Grund des Laufs, dass ``passed: false`` kein Durchfallen ist.
+MARKE_NICHT_BEURTEILBAR = "NICHT BEURTEILBAR"
+
+
 def _lage_ohne_urteil(geometrie_urteil: dict) -> str:
     """WARUM ein Geometrieurteil ``bestanden: None`` traegt — der Satz fuer ``reason``.
 
@@ -6118,7 +6122,10 @@ def _lage_ohne_urteil(geometrie_urteil: dict) -> str:
                 "nicht anwendbar.")
     if geometrie_urteil.get("gesamtwert_anwendbar") is False and _haus_gross_genug(geometrie_urteil):
         # A1592: gemessen, das Haus ist gross genug, aber die Pruefung ist sich nicht sicher.
-        return (f"{geometrie_urteil.get('begruendung') or 'Unsicher, bitte ansehen.'} 'passed: false' "
+        # Die Marke in Grossbuchstaben liest die Knotenansicht (varianten-diff.ts); ohne sie hiesse es dort
+        # «durchgefallen».
+        return (f"{MARKE_NICHT_BEURTEILBAR} (Form und Lage): "
+                f"{geometrie_urteil.get('begruendung') or 'Unsicher, bitte ansehen.'} 'passed: false' "
                 f"heisst hier nicht durchgefallen, sondern unsicher.")
     if geometrie_urteil.get("gesamtwert_anwendbar") is False:
         # Owner-Entscheid 08.10.2026 (Visbox-Entscheid 70): unter 20 % Gebaeudeanteil ist
@@ -6156,7 +6163,7 @@ def _lage_ohne_urteil(geometrie_urteil: dict) -> str:
             "nicht durchgefallen, sondern ungeprueft — ein Lauf fehlt.")
 
 
-def _vorbehalte_je_kamera(je_kamera, gesamt) -> list[str]:
+def _vorbehalte_je_kamera(je_kamera, gesamt, durchgefallen: bool = False) -> list[str]:
     """Je Kamera mit ``bestanden: None`` der Satz, warum ihr ``passed: false`` kein
     Durchfallen ist.
 
@@ -6166,6 +6173,8 @@ def _vorbehalte_je_kamera(je_kamera, gesamt) -> list[str]:
             und damit schon die Auskunft *nicht gemessen*; er braucht keinen Satz.
         gesamt: das Gesamturteil, **wenn** es selbst schon seinen Lagesatz traegt — dann
             steht dieselbe Kamera nicht ein zweites Mal da. Sonst ``None``.
+        durchgefallen: das Gesamturteil ist gemessen und durchgefallen. Dann steht die Marke hier klein,
+            sonst läse die Knotenansicht den ganzen Lauf als «nicht beurteilbar» (A1592).
 
     **Durchsicht 22.09.2026, und warum ``passed`` dort nicht ``null`` wird:** Eine
     gemessene Kamera ohne Maskenweg (``bestanden: None``) kam in ``qa_je_kamera`` mit
@@ -6188,8 +6197,10 @@ def _vorbehalte_je_kamera(je_kamera, gesamt) -> list[str]:
         name = eintrag.get("kamera") or urteil.get("kamera")
         if schon_genannt is not None and name == schon_genannt:
             continue
-        saetze.append(f"UNGEPRUEFT bei Kamera {str(name)!r} (qa_je_kamera): "
-                      f"{_lage_ohne_urteil(urteil)}")
+        lage = _lage_ohne_urteil(urteil)
+        if durchgefallen:
+            lage = lage.replace(MARKE_NICHT_BEURTEILBAR, MARKE_NICHT_BEURTEILBAR.capitalize())
+        saetze.append(f"UNGEPRUEFT bei Kamera {str(name)!r} (qa_je_kamera): {lage}")
     return saetze
 
 
@@ -6704,10 +6715,17 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
     #   nicht gemessen  -> einen Lauf nachholen
     #   nicht zustaendig -> andere Szene oder anderer Schaetzer
     #   Rahmung zu weit  -> naeher heranfahren
-    lage = None
+    lage = anderes = None
     if qa.get("geometry") and geometrie_urteil.get("bestanden") is None:
         lage = _lage_ohne_urteil(geometrie_urteil)
         teile.insert(0, lage)
+    elif (qa.get("geometry") and geometrie_urteil.get("bestanden") is False
+          and (geometrie_urteil.get("haustreue") or {}).get("stufe") == "anderes_haus"):
+        # A1592: Der Score kann über der Schwelle liegen. Ohne den Satz stünde neben `passed: false` ein
+        # Widerspruch. Bei mehreren Kameras gehört dazu, welche.
+        wo = f"Kamera {str(geometrie_urteil.get('kamera'))!r}: " if len(je_kamera or ()) > 1 else ""
+        anderes = wo + geometrie_urteil["begruendung"].rstrip(".")
+        teile.insert(0, anderes)
 
     # DAS LOCH, DAS OFFEN BLEIBT — und darum im Vertragsgrund steht.
     #
@@ -6747,7 +6765,8 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
     saetze = _widersprueche_je_kamera(je_kamera, _geo if gesamt_widerspricht else None)
     # UND DER VORBEHALT JE KAMERA, deren `passed: false` kein Durchfallen ist — siehe
     # `_vorbehalte_je_kamera`. Die Kamera des Gesamtsatzes hat ihren Satz schon (`lage`).
-    saetze += _vorbehalte_je_kamera(je_kamera, _geo if lage is not None else None)
+    saetze += _vorbehalte_je_kamera(je_kamera, _geo if lage is not None else None,
+                                    durchgefallen=_geo.get("bestanden") is False)
     # UND DIE KAMERAS, DEREN geom_iou NICHTS MISST (auf-20261001-230) — ein Vorbehalt an
     # der Zahl, darum in `reason`: Er sagt, warum `geom_iou` leer ist, wo es sonst stuende.
     randlos = _randlose_kameras(geometrie_urteil, je_kamera)
@@ -6756,7 +6775,7 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
                       f"{SATZ_GEOM_IOU_RANDLOS}")
     if saetze:
         # Hinter den Satz der schlechtesten Kamera, nicht davor: Er ordnet den Auftrag ein.
-        stelle = 1 if (gesamt_widerspricht or lage is not None) else 0
+        stelle = 1 if (gesamt_widerspricht or lage is not None or anderes is not None) else 0
         teile[stelle:stelle] = saetze
 
     # DER UMGEKEHRTE FALL: KEIN SCORE, ABER EIN MASKENWEG — Demolauf 14, 01.09.2026.
