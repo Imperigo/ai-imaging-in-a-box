@@ -200,6 +200,7 @@ class _Seite:
         self.y = _HOEHE - _RAND
         self.bild: str | None = None   # Name der Bildressource, wenn es eine gibt
         self.ohne: str | None = None   # "fehlt" oder "unlesbar", wenn es kein Bild gibt
+        self.rest: list[bytes] = []    # Zeilen der Hinweise, die auf Folgeseiten gehören
 
     def platz(self) -> float:
         return self.y - _UNTEN
@@ -721,9 +722,100 @@ def _bildname(name) -> str:
     return _angabe(name)
 
 
-def seitenzahl(projekt: dict) -> int:
-    """Wie viele Seiten der Bericht hat: Deckblatt plus eine Seite je Bild."""
-    return SEITEN_VOR_DEN_BILDERN + len(_bilder(projekt))
+# ---------------------------------------------------------------------------------------------
+# Die Vorbehalte am Bild (A1659)
+# ---------------------------------------------------------------------------------------------
+
+SATZ_NICHT_GEMESSEN = "Hinweise der Bildstufe: nicht gemessen."
+
+#: Der Benutzerordner darf Leerzeichen tragen; er fällt, bevor der Rest des Weges gekürzt wird.
+_HEIM = re.compile(r"(?:/home/|/Users/|\\Users\\)[^/\\'\"«»\n]+(?=[/\\])", re.IGNORECASE)
+#: Die Ordner eines absoluten Weges (``/…``, ``C:\\…``, ``\\\\rechner\\…``, ``file:…``). «16/9» und «km/h» sind keiner.
+_WEG = re.compile(r"(?:\bfile:/*|(?<![\w.])(?:[a-z]:[/\\]|\\\\|/))(?:[^\s'\"«»/\\]*[/\\])+", re.IGNORECASE)
+
+
+def _ohne_weg(text: str) -> str:
+    """Von jedem absoluten Weg bleibt nur der Dateiname (Regel 3)."""
+    return _WEG.sub("", _HEIM.sub("/n", text))
+
+
+def _vorbehalte(eintrag: dict) -> list[str]:
+    """Jeder Satz, den die Web-Seite an diesem Bild zeigt, in ihrer Reihenfolge.
+
+    Gegenstück zu ``_hinweise_zum_bild`` und ``_standpunkt_zeile`` im Server der Web-Seite;
+    ``tests/test_a1659_bericht_vorbehalt.py`` hält beide gleich. Ohne Messung der Bildstufe steht
+    das da: Die leere Liste (nichts zu melden) lässt die Seite, wie sie ist.
+    """
+    from aiimaging import kette  # noqa: PLC0415
+
+    def teil(wo, name):
+        return wo.get(name) if isinstance(wo, dict) else None
+
+    herkunft = eintrag.get("herkunft") if isinstance(eintrag.get("herkunft"), dict) else {}
+    roh = teil(herkunft.get("messung"), "hinweise")
+    gemessen = isinstance(roh, (list, tuple))
+    saetze = [str(h) for h in roh if h not in (None, "")] if gemessen else [SATZ_NICHT_GEMESSEN]
+    weitere = []
+    if teil(herkunft.get("standpunkt_skizze"), "von") == "mappe":
+        weitere.append(teil(herkunft.get("standpunkt_skizze"), "zeile"))
+    unterlage = herkunft.get("unterlage") if herkunft.get("skizze") else None
+    if isinstance(unterlage, dict):
+        grund = unterlage.get("grund") if isinstance(unterlage.get("grund"), str) else None
+        if unterlage.get("gestreckt") is True:
+            weitere.append(grund or "Die Skizze wurde auf ihre Unterlage GESTRECKT — sie hat nicht "
+                                    "dasselbe Seitenverhältnis wie das Bild.")
+        elif "bild" in unterlage and unterlage.get("bild") is None:
+            weitere.append(grund or "Ohne Unterlage gezeichnet — gerechnet auf neutralem Grau.")
+    fremd = herkunft.get("nicht_verstanden")
+    if isinstance(fremd, list) and fremd:
+        weitere.append(kette.satz_nicht_verstanden(fremd, am_bild=True))
+    weitere.append(teil(herkunft.get("standpunkt_vorgabe"), "zeile"))
+    for satz in weitere:
+        if isinstance(satz, str) and satz.strip() and satz not in saetze:
+            saetze.append(satz)
+    return [_ohne_weg(s) for s in saetze]
+
+
+#: Was unter den Hinweisen für die Marke frei bleibt: Abstand und zwei Zeilen.
+_PLATZ_MARKE = 6 + 2 * _ZEILE
+
+
+def _schreibe_vorbehalte(seite: _Seite, eintrag: dict) -> list[bytes]:
+    """Die Sätze vor die Marke, so weit Platz ist. Zurück kommen die Zeilen für die Folgeseiten."""
+    zeilen = [roh for satz in _vorbehalte(eintrag) for roh in _umbrechen(satz, 10.0)]
+    if not zeilen:
+        return []
+    seite.luecke(6)
+    passt = max(0, int((seite.platz() - _PLATZ_MARKE) // _ZEILE))
+    for roh in zeilen[:passt]:
+        seite.zeile(roh)
+    return zeilen[passt:]
+
+
+def _mit_folgeseiten(seite: _Seite, nummer: str) -> list[_Seite]:
+    """Die Bildseite und, was von den Hinweisen nicht auf sie passte. Nichts wird gekürzt."""
+    seiten, offen = [seite], list(seite.rest)
+    while offen:
+        blatt = _Seite()
+        blatt.zeile(_kodiere(f"{nummer} · Hinweise (Fortsetzung)"), fett=True, groesse=14, abstand=18)
+        blatt.luecke(8)
+        while offen and blatt.platz() >= _ZEILE:
+            blatt.zeile(offen.pop(0))
+        seiten.append(blatt)
+    return seiten
+
+
+def seitenzahl(projekt: dict, wurzel=None) -> int:
+    """Wie viele Seiten der Bericht hat: Deckblatt plus eine Seite je Bild.
+
+    Mit ``wurzel`` zählen die Folgeseiten für lange Hinweise mit; ob es welche braucht, hängt an
+    der Höhe des Bildes.
+    """
+    bilder = _bilder(projekt)
+    if wurzel is None:
+        return SEITEN_VOR_DEN_BILDERN + len(bilder)
+    return SEITEN_VOR_DEN_BILDERN + sum(
+        len(_mit_folgeseiten(_bildseite(projekt, i, e, Path(wurzel), {}), "")) for i, e in enumerate(bilder))
 
 
 def _bilder(projekt: dict) -> list:
@@ -820,6 +912,7 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     seite.absatz(f"Modell: {_angabe(herkunft.get('backbone'))}", hoechstens=1)
     seite.absatz(f"Fassung: {_fassung(projekt, index, herkunft)}", hoechstens=1)
     seite.absatz(f"Seed: {_angabe(herkunft.get('seed'))}", hoechstens=1)
+    seite.rest = _schreibe_vorbehalte(seite, eintrag)
     seite.luecke(6)
     seite.absatz(f"Marke: {_marke(herkunft)}", fett=True, hoechstens=2)
     return seite
@@ -842,10 +935,18 @@ def baue(projekt: dict, wurzel) -> bytes:
         raise BerichtError(f"Ein Projekt ist ein Wörterbuch — war {type(projekt).__name__}.")
     wurzel = Path(wurzel)
     bilder_res: dict[str, dict] = {}
-    seiten = []
-    for index, eintrag in enumerate(_bilder(projekt)):
-        seiten.append(_bildseite(projekt, index, eintrag, wurzel, bilder_res))
-    seiten.insert(0, _deckblatt(projekt, [s.ohne for s in seiten]))
+    seiten, ohne, folge = [], [], False
+    bilder = _bilder(projekt)
+    for index, eintrag in enumerate(bilder):
+        seite = _bildseite(projekt, index, eintrag, wurzel, bilder_res)
+        ohne.append(seite.ohne)
+        blaetter = _mit_folgeseiten(seite, f"Bild {index + 1} von {len(bilder)}")
+        folge = folge or len(blaetter) > 1
+        seiten.extend(blaetter)
+    deckblatt = _deckblatt(projekt, ohne)
+    if folge:
+        deckblatt.absatz("Wo die Hinweise zu einem Bild nicht auf seine Seite passen, stehen sie auf Folgeseiten.")
+    seiten.insert(0, deckblatt)
 
     objekte: list[bytes] = []          # Objekt n steht an Stelle n-1
 

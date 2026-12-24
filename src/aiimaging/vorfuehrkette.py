@@ -432,7 +432,7 @@ class _Lauf:
                                       "denselben Befehl noch einmal fahren, hilft das nicht, mit --neu.")
         ziel = bericht_pdf.erzeuge(self.wurzel)
         self.bericht = True
-        self.fertig(f"Bericht geschrieben: {ziel.name}, {bericht_pdf.seitenzahl(p)} Seiten")
+        self.fertig(f"Bericht geschrieben: {ziel.name}, {bericht_pdf.seitenzahl(p, self.wurzel)} Seiten")
 
     def abschluss(self, ergebnis: str, was: str) -> None:
         """Die letzte Zeile: ihr Beginn und ihre Dauer sind die des ganzen Laufs."""
