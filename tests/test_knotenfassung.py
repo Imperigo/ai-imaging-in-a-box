@@ -130,6 +130,7 @@ HOCHGEZAEHLT_A0065 = {kette.ART_RENDER, kette.ART_NACHRENDER}
 #: A1403 (22.12.2026): multipass hochgezählt — seit A1394 und A1397 wird ein Modell mit Z oben bei
 #: gleichen Parametern anders gerahmt, und ein alter Treffer zeigte das falsche Bild weiter.
 #: A1596 (23.12.2026): noch einmal, weil die Kamera seither über dem Gelände steht.
+#: A1753 (24.12.2026): noch einmal, zusammen für A1705 und A1777 (Kuppel ohne Fleck).
 HOCHGEZAEHLT_A1403 = {kette.ART_MULTIPASS}
 #: A1591 (23.12.2026): qa hochgezählt. Fällt ein Bild durch, misst die Prüfung ein zweites Mal ohne
 #: den gemalten Boden, und ein alter Treffer zeigte weiter das alte Urteil.
@@ -145,7 +146,7 @@ def test_heute_steht_jede_art_auf_der_anfangsfassung():
     assert all(f == FASSUNG_ANFANG for a, f in FASSUNGEN.items()
                if a not in HOCHGEZAEHLT), FASSUNGEN
     assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 1 for a in HOCHGEZAEHLT_A0065), FASSUNGEN
-    assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 2 for a in HOCHGEZAEHLT_A1403), FASSUNGEN
+    assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 3 for a in HOCHGEZAEHLT_A1403), FASSUNGEN
     assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 2 for a in HOCHGEZAEHLT_A1591), FASSUNGEN
 
 

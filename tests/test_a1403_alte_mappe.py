@@ -79,6 +79,20 @@ def test_eine_alte_mappe_rechnet_blender_und_alles_danach_einmal_neu(alte_mappe)
     assert danach.aufrufe == [], "nur einmal neu"
 
 
+def test_auch_eine_mappe_der_0_4_0_rechnet_einmal_neu(tmp_path):
+    """Die 0.4.0 steht beim Blender-Schritt auf +2. Seither sind Kuppeln ohne Fleck (A1705, A1777)."""
+    mappe = _anlegen(tmp_path)
+    with pytest.MonkeyPatch.context() as frueher:
+        frueher.setitem(kette.FASSUNGEN, kette.ART_MULTIPASS, FASSUNG_ANFANG + 2)
+        arbeitsgang.rechne(mappe, ausfuehrer=Bank(30).tabelle())
+    bank = Bank(200)
+    arbeitsgang.rechne(mappe, ausfuehrer=bank.tabelle())
+    assert bank.aufrufe == NEU_AB
+    danach = Bank(99)
+    arbeitsgang.rechne(mappe, ausfuehrer=danach.tabelle())
+    assert danach.aufrufe == [], "nur einmal neu"
+
+
 def _png_bytes(ort, ton):
     datei = ort / f"ton{ton}.png"
     _png(datei, ton)
