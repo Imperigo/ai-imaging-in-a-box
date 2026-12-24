@@ -70,6 +70,17 @@ def test_ein_falsches_bekommt_eine_absage_und_keine_abgerissene_leitung(heim, ge
     assert _antwort(anschluss, f"visbox:{gesetzt}".encode()) == 200, "der Dienst läuft weiter"
 
 
+@pytest.mark.parametrize("gesetzt, aehnlich", [
+    ("ﬁligran-am-see-12", "filigran-am-see-12"), ("ein-ｂreites-wort", "ein-breites-wort"),
+    ("haus²-am-schönen-see", "haus2-am-schönen-see")], ids=["Ligatur", "breites Zeichen", "hochgestellt"])
+def test_was_nur_aehnlich_aussieht_gilt_nicht_als_gleich(heim, gesetzt, aehnlich):
+    """Vereinheitlicht wird die Schreibweise (NFC), nicht das Aussehen (NFKC)."""
+    anschluss = heim(gesetzt)
+    assert _antwort(anschluss, f"visbox:{gesetzt}".encode()) == 200
+    assert _antwort(anschluss, f"visbox:{aehnlich}".encode()) == 401
+    assert _antwort(heim(aehnlich), f"visbox:{gesetzt}".encode()) == 401
+
+
 @pytest.mark.parametrize("weg", ["schalter", "datei"])
 def test_der_echte_befehl_nimmt_es_auf_beiden_wegen(tmp_path, weg):
     datei = tmp_path / "wort"
