@@ -2394,6 +2394,12 @@ def _glb_laden(pfad) -> dict:
                 if daten.nodes[nummer].skin is not None:
                     daten.nodes[nummer].skin = haeute.index(daten.nodes[nummer].skin)
 
+        def gather_import_decode_primitive(self, _netz, stueck, _haut, gltf):
+            try:
+                _ohne_leere_dreiecke(gltf, stueck)
+            except Exception as fehler:                      # noqa: BLE001
+                print(f"[aiimaging] Dreiecke ohne Fläche bleiben: {fehler!r}")   # dann liest Blender alles wie bisher
+
         def gather_import_material_after_hook(self, aus_der_datei, _ecken, material, _gltf):
             gemerkt.append((material, aus_der_datei.name))
 
@@ -2406,6 +2412,42 @@ def _glb_laden(pfad) -> dict:
         if lader is not None:
             del lader.glTF2ImportUserExtension
     return {material.name: str(name or "") for material, name in gemerkt}
+
+
+def _ohne_leere_dreiecke(gltf, stueck) -> None:
+    """Lässt beim Einlesen Dreiecke ohne Fläche weg, wenn das Stück eigene Normalen mitbringt (A1777).
+
+    An der Spitze einer Kuppel sind sie üblich und unsichtbar. Blender verliert dort aber die Normalen der sichtbaren
+    Nachbarn, je nach Lage und Fassung: Die Spitze bekam einen Fleck. Formziele und Häute können ein solches Dreieck
+    noch aufziehen, solche Stücke bleiben, wie sie sind."""
+    import copy
+
+    import numpy as np
+    from io_scene_gltf2.io.imp.gltf2_io_binary import BinaryData
+    felder, daten = stueck.attributes, gltf.data
+    if stueck.mode not in (None, 4) or stueck.targets or "NORMAL" not in felder or "JOINTS_0" in felder:
+        return
+    ecken = BinaryData.decode_accessor(gltf, felder["POSITION"], cache=True)
+    folge = (np.arange(len(ecken)) if stueck.indices is None
+             else BinaryData.decode_accessor(gltf, stueck.indices).reshape(-1))
+    folge = folge[:len(folge) // 3 * 3].reshape(-1, 3)
+    a, b, c = (ecken[folge[:, k]].astype("f8") for k in range(3))
+    # Genau null, ohne Spielraum: Nur solche stören Blender, und ein noch so schmales sichtbares Dreieck bleibt.
+    bleibt = folge[np.cross(b - a, c - a).any(axis=1)]
+    if len(bleibt) in (0, len(folge)):
+        return
+    alle, rest = ecken[folge.reshape(-1)], ecken[bleibt.reshape(-1)]
+    if (alle.min(0) != rest.min(0)).any() or (alle.max(0) != rest.max(0)).any():
+        return                                               # sonst änderte sich die Hüllbox
+    roh = bleibt.astype("<u4").tobytes()
+    puffer, sicht, liste = (copy.copy(x[0]) for x in (daten.buffers, daten.buffer_views, daten.accessors))
+    gltf.buffers[len(daten.buffers)] = memoryview(roh)
+    sicht.buffer, sicht.byte_offset, sicht.byte_length, sicht.byte_stride = len(daten.buffers), 0, len(roh), None
+    liste.buffer_view, liste.byte_offset, liste.count = len(daten.buffer_views), 0, bleibt.size
+    liste.component_type, liste.type, liste.sparse, liste.normalized = 5125, "SCALAR", None, None
+    stueck.indices = len(daten.accessors)
+    for wohin, was in ((daten.buffers, puffer), (daten.buffer_views, sicht), (daten.accessors, liste)):
+        wohin.append(was)
 
 
 def _texturen_liegen_quer(a) -> bool:
