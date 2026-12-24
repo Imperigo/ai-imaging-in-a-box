@@ -159,6 +159,7 @@ def test_faellt_ein_bild_durch_rechnet_die_kette_die_trennhilfe_wie_der_abholer(
 
 
 # ------------------------------------------------------------------------------------- Satz 2
+@pytest.mark.usefixtures("haus_gefunden")
 @mit_und_ohne_boden
 def test_das_richtige_haus_faellt_nie_durch(stand, boden):
     urteil = stand.kette(stand.bild_von("richtig", boden))
@@ -299,6 +300,7 @@ def test_eine_alte_mappe_urteilt_neu_und_rechnet_kein_bild_neu(mappe):
 
 
 # ------------------------------------------------------------------------- Der Satz am Bild
+@pytest.mark.usefixtures("haus_gefunden")
 def test_am_bild_steht_nicht_beurteilbar_mit_dem_satz_und_ohne_zahl(mappe, tmp_path, monkeypatch):
     stand = Pruefstand(tmp_path, monkeypatch, 1.7)
     urteil = stand.kette(stand.bild_von("richtig", UEBERALL))

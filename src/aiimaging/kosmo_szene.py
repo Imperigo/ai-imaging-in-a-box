@@ -6044,6 +6044,11 @@ def _lage_ohne_urteil(geometrie_urteil: dict) -> str:
                 "folgt absichtlich nicht dem Modell; die Geometriepruefung beantwortet hier "
                 "die falsche Frage. 'passed: false' heisst hier nicht durchgefallen, sondern "
                 "nicht anwendbar.")
+    haus = _haus_im_bild(geometrie_urteil)
+    if haus is not None and (haus.get("werte") or {}).get("tiefe_bestanden") is not None:
+        # DIE TIEFE URTEILTE, DAS HAUS NICHT (A1806): offen, nicht gemessen oder eine Vorschau ohne Mangel.
+        return (f"GEOMETRIE: {haus['wort']}. {haus['satz']} 'passed: false' heisst hier nicht durchgefallen, "
+                f"sondern ohne Urteil «bestanden».")
     if geometrie_urteil.get("gesamtwert_anwendbar") is False:
         # Owner-Entscheid 08.10.2026 (Visbox-Entscheid 70): unter 20 % Gebaeudeanteil ist
         # der Gesamtwert nicht anwendbar. `passed` bleibt im fremden Vertrag ein
@@ -6194,6 +6199,31 @@ def keine_gemeinsame_silhouette(urteil) -> bool:
             and not isinstance(iou, bool) and iou == 0)
 
 
+def _haus_im_bild(urteil) -> dict | None:
+    """Das Urteil über das Haus im Bild (``geometrie_qa.geometrieurteil``), oder ``None`` bei älteren Urteilen."""
+    haus = urteil.get(geometrie_qa.FELD_GEOMETRIE) if isinstance(urteil, dict) else None
+    return haus if isinstance(haus, dict) and haus.get("wort") else None
+
+
+def _haeuser_je_kamera(geometrie_urteil, je_kamera) -> list[tuple[str, dict]]:
+    """``(kamera, haus)`` je geprüftem Bild; ohne ``je_kamera`` das eine Gesamturteil."""
+    paare = [(e.get("kamera"), e.get("geometrie_urteil")) for e in je_kamera or () if isinstance(e, dict)]
+    if not any(_haus_im_bild(u) for _, u in paare):
+        paare = [((geometrie_urteil or {}).get("kamera"), geometrie_urteil)]
+    return [(str(name), haus) for name, u in paare if (haus := _haus_im_bild(u)) is not None]
+
+
+def _geometrie_eintragen(ergebnis: dict, haeuser, verdict: dict) -> None:
+    """Zwei Angaben in die Datei (A1806): ``geometrie`` je Bild und ``bildqualitaet``. Nie eine Summe."""
+    if not haeuser:
+        return
+    ergebnis[geometrie_qa.FELD_GEOMETRIE] = [dict(haus, kamera=name) for name, haus in haeuser]
+    ergebnis[geometrie_qa.FELD_BILDQUALITAET] = geometrie_qa.bildqualitaet()
+    for satz in sorted({h["vorbehalt"] for _, h in haeuser if h.get("vorbehalt")}):
+        if satz not in verdict.setdefault("hinweise", []):
+            verdict["hinweise"].append(satz)
+
+
 def _score_besteht_maske_widerspricht(urteil) -> bool:
     """Besteht der Score, waehrend das Paarurteil des Maskenwegs gemessen durchfaellt?
 
@@ -6203,7 +6233,10 @@ def _score_besteht_maske_widerspricht(urteil) -> bool:
     if not isinstance(urteil, dict):
         return False
     paar = urteil.get("paarurteil")
-    return (urteil.get("bestanden") is True and isinstance(paar, dict)
+    # Seit A1806 kann `bestanden` am Haus haengen; der Widerspruch steckt in der Tiefe und bleibt sichtbar.
+    haus = _haus_im_bild(urteil)
+    score_besteht = (haus.get("werte") or {}).get("tiefe_bestanden") if haus else urteil.get("bestanden")
+    return (score_besteht is True and isinstance(paar, dict)
             and paar.get("bestanden") is False)
 
 
@@ -6234,8 +6267,10 @@ def _widersprueche_je_kamera(je_kamera, gesamt) -> list[str]:
         paar = urteil.get("paarurteil") or {}
         saetze.append(
             f"SCORE BESTEHT, MASKENWEG WIDERSPRICHT bei Kamera {str(name)!r}: Score "
-            f"{urteil.get('score')}, rho_maske {paar.get('rho')}. 'passed: true' dieser "
-            f"Kamera heisst: der Score besteht — nicht, dass dort ueberhaupt gebaut wurde.")
+            f"{urteil.get('score')}, rho_maske {paar.get('rho')}. " + (
+                "'passed: true' dieser Kamera heisst: der Score besteht — nicht, dass dort ueberhaupt "
+                "gebaut wurde." if urteil.get("bestanden") is True
+                else "Der Score allein ist dort kein Beleg fuer das Haus."))
     return saetze
 
 
@@ -6633,6 +6668,12 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
         lage = _lage_ohne_urteil(geometrie_urteil)
         teile.insert(0, lage)
 
+    # DAS HAUS IST FALSCH, AUCH WENN DIE TIEFE LOBT (A1806): je Kamera, was fehlt oder erfunden ist.
+    haeuser = [] if uebersprungen else _haeuser_je_kamera(geometrie_urteil, je_kamera)
+    for name, haus in reversed(haeuser):
+        if haus.get("bestanden") is False and (haus.get("werte") or {}).get("tiefe_bestanden") is not False:
+            teile.insert(0, f"GEOMETRIE: {haus['wort']}, Kamera {name!r}: {'; '.join(haus['funde'])}.")
+
     # DAS LOCH, DAS OFFEN BLEIBT — und darum im Vertragsgrund steht.
     #
     # Owner-Entscheid 26.08.2026: Ein durchgefallenes Paarurteil sperrt das Tor (noch)
@@ -6653,8 +6694,9 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
             "SCORE BESTEHT, MASKENWEG WIDERSPRICHT: Das Tor liest den Score, und der "
             "kann bei viel Boden hoch bleiben, obwohl das Bauwerk fehlt (gemessen: "
             "Score 0.951, geom_iou 1.000, rho_maske -0.018 bei VOLLSTAENDIG "
-            "verschwundenem Bauwerk). 'passed: true' heisst hier: der Score besteht — "
-            "nicht, dass ueberhaupt gebaut wurde."))
+            "verschwundenem Bauwerk). " + (
+                "'passed: true' heisst hier: der Score besteht — nicht, dass ueberhaupt gebaut wurde."
+                if _geo.get("bestanden") is True else "Der Score allein ist hier kein Beleg fuer das Haus.")))
 
     # DERSELBE WIDERSPRUCH AN JEDER ANDEREN KAMERA — Durchsicht 22.09.2026.
     #
@@ -6893,6 +6935,7 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
         "qa": qa,
         "hinweise": tuple(hinweise),
     }
+    _geometrie_eintragen(ergebnis, haeuser, qa["verdict"])
     if zeiten:
         ergebnis["timings"] = dict(zeiten)
 

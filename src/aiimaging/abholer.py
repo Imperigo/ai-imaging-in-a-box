@@ -3283,6 +3283,43 @@ def deckung_der_kamera(ki_png, grundbild_png, maske=None, bericht=None) -> dict 
     return urteil if urteil.get("kanten_iou") is not None else None
 
 
+def multipass_mit_bauteilen(glb_path, out_dir, **einstellungen) -> dict:
+    """``seams.glb_zu_multipass`` samt Bauteilpass, mit derselben Herzschlagwache wie ohne (A1806).
+
+    Für den Abholer und die Mappe. Ohne Material-ID gibt es keinen Bauteilpass; das Bild heisst dann «nicht gemessen».
+    """
+    from . import bauteilsuche, seams  # noqa: PLC0415
+    if einstellungen.get("material_id") is False or einstellungen.get("_starte") is not None:
+        return seams.glb_zu_multipass(glb_path, out_dir, **einstellungen)
+    takt = einstellungen.get("herzschlag_takt_s", seams.HERZSCHLAG_TAKT_S)
+
+    def starte(cmd, frist):
+        if takt is None or str(seams.BLENDER_RUNNER) not in cmd:
+            return seams._default_starte(cmd, frist)                                         # noqa: SLF001
+        # Erst hier, denn der alte Herzschlag ist nun gelöscht. Der zweite Prozess (Tiefe) hat keinen.
+        wache = fortschritt.wache_fuer_datei(
+            Path(out_dir) / seams.HERZSCHLAG_DATEI, frist_s=seams.HERZSCHLAG_AUSFAELLE * takt,
+            anlauf_s=seams.anlauf_frist_s(), name="Herzschlag des Blender-Laufs")
+        return seams.starter_mit_wache(wache, takt_s=min(seams.TAKT_S, takt))(cmd, frist)
+
+    return seams.glb_zu_multipass(glb_path, out_dir, _starte=bauteilsuche.starte_mit_bauteilen(starte),
+                                  **einstellungen)
+
+
+def geometrie_der_kamera(ki_png, bericht, tiefe: dict, *, deckung=None, fenster=None, maske=None,
+                         vorschau: bool = False) -> dict:
+    """``geometrie_qa.geometrieurteil`` zu einem fertigen Bild. Nie eine Ausnahme: Was nicht messbar ist, steht als
+    «nicht gemessen» da, und dann besteht das Bild nicht."""
+    from . import bauteilsuche, geometrie_qa  # noqa: PLC0415
+    try:
+        teile = bauteilsuche.suche(ki_png, bericht or {}, maske=maske)
+    except Exception as fehler:        # noqa: BLE001
+        teile = {"gemessen": False, "bestanden": None,
+                 "grund": f"Die Bauteilsuche ist gescheitert ({type(fehler).__name__})."}
+    return geometrie_qa.geometrieurteil(tiefe, bauteile=teile, kanten=deckung, fenster=fenster, vorschau=vorschau,
+                                        datum=time.strftime("%Y-%m-%d"))
+
+
 def _bestandsnamen(bestand) -> tuple:
     """Die Knotennamen des Bestands (``kosmo_szene.bestand_in_glb``) — leer ohne Bestand."""
     return tuple((bestand or {}).get("namen") or ()) if isinstance(bestand, dict) else ()
@@ -4788,7 +4825,7 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
     from . import belichtung as _bel
     from . import bildlesen, bildschreiben, geometrie_qa, render, seams, tiefenschaetzer
 
-    multipass = _multipass or seams.glb_zu_multipass
+    multipass = _multipass or multipass_mit_bauteilen
     # Die Splat-Bruecke (Entscheid 79, 13.10.2026) — als Naht, damit der Netz-Weg ohne GPU
     # und ohne `.venv-splat` pruefbar ist.
     kontext_vorbereiten = _kontext_vorbereiten or seams.kontext_vorbereiten
@@ -5942,6 +5979,10 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                                          maskenbefund.get("maske"))
             if fenster is not None:
                 urteil[_kosmo_szene.URTEIL_FENSTER] = fenster
+            # DAS HAUS IM BILD (A1806): Ein Mangel an Bauteilen, Fenstern oder Kanten schlägt die Tiefennote.
+            haus = geometrie_der_kamera(ergebnis.get("bild_png"), bericht, urteil, deckung=deckung,
+                                        fenster=fenster, maske=maskenbefund.get("maske"), vorschau=vorschau)
+            urteil.update({geometrie_qa.FELD_GEOMETRIE: haus, "bestanden": haus["bestanden"]})
             if farbvermerk is not None:
                 # Nur mit Schalter — ohne ihn traegt das Urteil keinen neuen Schluessel.
                 urteil[URTEIL_FARBABGLEICH] = farbvermerk
@@ -8997,5 +9038,8 @@ def _schlechtestes(urteile: list[dict]) -> dict | None:
     """
     if not urteile:
         return None
+    # Seit A1806 kann ein Bild mit guter Tiefennote durchfallen: Unter den gemessenen geht es darum vor.
+    rang = {False: 0, None: 1}
     return min(urteile, key=lambda u: (u.get("score") is not None,
+                                       rang.get(u.get("bestanden"), 2) if u.get("geometrie") else 2,
                                        u.get("score") if u.get("score") is not None else 0.0))

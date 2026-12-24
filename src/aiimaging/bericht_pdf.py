@@ -54,6 +54,8 @@ import time
 import zlib
 from pathlib import Path
 
+from . import geometrie_qa
+
 __all__ = ["BERICHTSDATEI", "SEITEN_VOR_DEN_BILDERN", "BerichtError", "baue", "erzeuge",
            "main", "seitenzahl"]
 
@@ -431,6 +433,9 @@ SATZ_GROB = "Die Prüfung ist grob. Vergleiche das Bild selbst mit deinem Modell
 def _urteilswort(eintrag: dict) -> str:
     """Das Urteil, wie es im Bericht steht. :func:`_urteil` behält seine Wörter, denn die
     Vorführkette zählt mit ihnen."""
+    haus = geometrie_qa.zwei_angaben(eintrag)[geometrie_qa.FELD_GEOMETRIE]
+    if haus and not haus["frueher"]:
+        return haus["wort"]
     wort = _urteil(eintrag)
     if wort == "nicht gemessen":
         # Gemessen, aber ohne Urteil: dasselbe Zeichen, an dem die Seite es erkennt.
@@ -513,14 +518,18 @@ def _deckblatt(projekt: dict, ohne: list) -> _Seite:
     bilder = _bilder(projekt)
     zahl = {BESTANDEN: 0, DURCHGEFALLEN: 0}
     fehlen, unlesbar = ohne.count("fehlt"), ohne.count("unlesbar")
+    offen = vorschau = 0
     for eintrag, mangel in zip(bilder, ohne):
         # OHNE BILD KEIN URTEIL (A1361, A1374): Es zählt in keiner der beiden Zahlen.
         if mangel:
             continue
         wort = _urteilswort(eintrag) if isinstance(eintrag, dict) else ""
+        wort = BESTANDEN if wort == geometrie_qa.STAND_BESTANDEN else wort
         if wort in zahl:
             zahl[wort] += 1
-    rest = len(bilder) - zahl[BESTANDEN] - zahl[DURCHGEFALLEN] - fehlen - unlesbar
+        offen += wort == geometrie_qa.WORT_OFFEN
+        vorschau += wort.startswith("Vorschau")
+    rest = len(bilder) - zahl[BESTANDEN] - zahl[DURCHGEFALLEN] - fehlen - unlesbar - offen - vorschau
     seite = _Seite()
     seite.zeile(_kodiere("Prüfbericht"), fett=True, groesse=20, abstand=22)
     seite.luecke(10)
@@ -529,6 +538,8 @@ def _deckblatt(projekt: dict, ohne: list) -> _Seite:
     seite.absatz(f"{len(bilder)} {'Bild' if len(bilder) == 1 else 'Bilder'}. "
                  f"Grobprüfung: {zahl[BESTANDEN]} bestanden, {zahl[DURCHGEFALLEN]} durchgefallen, "
                  f"{rest} ohne Urteil"
+                 + (f", {offen} offen (bitte ansehen)" if offen else "")
+                 + (f", {vorschau} Vorschau" if vorschau else "")
                  + (f", {fehlen} ohne Bilddatei (Bild fehlt)" if fehlen else "")
                  + (f", {unlesbar} mit unlesbarer Bilddatei (Bild nicht lesbar)" if unlesbar else "")
                  + ".")
@@ -578,10 +589,23 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
         # Ohne Bild kein Urteil (A1361). «nicht gemessen» und «Entwurf» behaupten keines.
         urteil = "Bild fehlt" if fehlt else "Bild nicht lesbar"
         grund = "Liegt die Datei wieder an ihrem Ort, steht hier das frühere Urteil."
-    seite.zeile(_kodiere(f"Urteil: {urteil}"), fett=True, groesse=12, abstand=16)
+    # ZWEI ANGABEN, NIE EINE SUMME (A1806). Ein älteres Bild behält sein Urteil, mit Datum und Verfahren von damals.
+    angaben = geometrie_qa.zwei_angaben(eintrag)
+    haus = None if seite.ohne else angaben[geometrie_qa.FELD_GEOMETRIE]
+    neu = haus is not None and not haus["frueher"]
+    if neu:
+        grund = "; ".join(haus["funde"]) or haus["satz"]
+    seite.zeile(_kodiere(f"{'Geometrie' if neu else 'Urteil'}: {urteil}"), fett=True, groesse=12, abstand=16)
     # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen) und Marke.
-    frei = int((seite.platz() - 6 * _ZEILE - 30) // _ZEILE)
+    # Dazu die Bildqualität und das Verfahren, je bis zu zwei Zeilen, und der Vorbehalt.
+    frei = int((seite.platz() - (6 + 2 + (2 if haus else 0) + (2 if neu else 0)) * _ZEILE - 30) // _ZEILE)
     seite.absatz(f"Begründung: {grund}", hoechstens=max(1, frei))
+    if neu and haus["vorbehalt"]:
+        seite.absatz(haus["vorbehalt"], hoechstens=2)
+    if haus:
+        seite.absatz(f"{'Damaliges Urteil' if haus['frueher'] else 'Geprüft'}: {geometrie_qa.tag(haus['datum'])}, "
+                     f"Verfahren: {haus['verfahren']}", hoechstens=2)
+    seite.absatz(f"Bildqualität: {angaben[geometrie_qa.FELD_BILDQUALITAET]['wort']}", fett=True, hoechstens=2)
     seite.luecke(6)
     seite.zeile(_kodiere("Herkunft"), fett=True)
     seite.absatz(f"Modell: {_angabe(herkunft.get('backbone'))}", hoechstens=1)

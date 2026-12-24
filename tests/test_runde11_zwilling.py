@@ -122,6 +122,7 @@ def test_der_zwilling_steht_in_verdict_reason(tmp_path, monkeypatch):
     assert _grund(nachher).count("identische Soll-Karte") == 1
 
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_mit_zwilling_aendert_sich_nur_verdict_reason(tmp_path, monkeypatch):
     """Score, ``passed``, ``qa_je_kamera``, ``lieferstatus`` und sein Grund — die ganze
     Datei bis auf ``verdict.reason`` ist dieselbe wie vorher."""

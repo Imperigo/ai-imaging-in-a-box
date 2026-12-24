@@ -130,7 +130,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import inspect                                                  # noqa: E402
 
 import aiimaging                                                # noqa: E402
-from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts,  # noqa: E402
+from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts, geometrie_qa,  # noqa: E402
                        geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur,
                        kameras, kette, knotenweg, kopplung, mappenpaket, modellladen, projekt, render, seams)
 
@@ -1439,11 +1439,21 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         # DER GRUND KOMMT AUS DEM EINTRAG, nicht aus einem Satz hier. Ein allgemeiner
         # Satz an dieser Stelle waere bequem und in der Haelfte der Faelle falsch.
         satz = (eintrag.get("herkunft") or {}).get("grund") or "NICHT GEMESSEN."
+    # ZWEI ANGABEN (A1806): das Haus im Bild und die Bildqualitaet, nie eine Summe. Offen und Vorschau tragen
+    # das Zeichen «nicht-beurteilbar», denn aeltere Apps kennen kein neues; das genaue Wort steht im Feld.
+    angaben = geometrie_qa.zwei_angaben(eintrag)
+    haus = angaben["geometrie"] if vorhanden is not False and lesbar is not False else None
+    if haus and not haus["frueher"]:
+        satz = haus["satz"] + (f" {haus['vorbehalt']}" if haus["vorbehalt"] else "")
+        if urteil is None and haus["stand"] != geometrie_qa.STAND_NICHT_GEMESSEN:
+            zeichen = "nicht-beurteilbar"
     return {
         "bild": eintrag.get("bild"),
         "schicht": eintrag.get("schicht"),
         "zeichen": zeichen,
         "satz": satz,
+        "geometrie": haus,
+        "bildqualitaet": angaben["bildqualitaet"],
         "erzeugt": eintrag.get("erzeugt"),
         # WANN ZULETZT VERMERKT (A0851 Runde 2, Mangel 2): ein Neuvermerk laesst den Eintrag an
         # seiner Stelle und setzt nur diese Zeit neu. Die Seite waehlt danach das juengste Bild;

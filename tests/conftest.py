@@ -254,3 +254,18 @@ def paarurteil_urteilt(monkeypatch):
     """
     from aiimaging import geometrie_qa
     monkeypatch.setattr(geometrie_qa, "PAARURTEIL_URTEILT", True)
+
+
+@pytest.fixture
+def haus_gefunden(monkeypatch):
+    """A1806: Bauteile und Kanten sind gemessen und heil; die Tiefe, die die Probe prüft, entscheidet weiter allein.
+
+    Für ältere Proben, deren Attrappe weder Bauteilpass noch lesbares Bild hat. Ohne beides heisst seither kein Bild
+    «bestanden»; das prüft ``tests/test_a1806_geometrie_faellt_durch.py``.
+    """
+    from aiimaging import abholer, geometrie_qa
+
+    def heil(_ki, _bericht, tiefe, *, vorschau=False, **_k):
+        return geometrie_qa.geometrieurteil(tiefe, bauteile={"gemessen": True, "bestanden": True},
+                                            kanten={"kanten_iou": 0.7, "schwelle": 0.25}, vorschau=vorschau)
+    monkeypatch.setattr(abholer, "geometrie_der_kamera", heil)

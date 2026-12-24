@@ -140,6 +140,7 @@ def _von_der_platte(wurzel) -> dict:
 
 # ------------------------------------------------ (a) · der Grund steht am Bild
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_der_satz_der_geometriepruefung_steht_am_bild(mappe):
     """Der Wächter für Befund (a): gemessen, bestanden — und der Grund steht da.
 

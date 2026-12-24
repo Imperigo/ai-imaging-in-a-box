@@ -151,6 +151,8 @@
                                       border-style: dotted; }
   .rahmen.entwurf .auflage { color: var(--entwurf); }
   .rahmen .auflage { z-index: 2; }
+  .rahmen .auflage .angabe { display: block; color: var(--leise); }
+  ul.funde { margin: 4px 0 0; padding-left: 18px; }
   .rahmen .auflage .zweit { display: block; font-weight: 600; color: var(--durchgefallen); }
   .zahl { font-variant-numeric: tabular-nums; }
   /* KEIN STANDPUNKT BESTELLT (Entscheid 73, Blatt 16): eine Auskunft, kein Vorbehalt —
@@ -520,7 +522,9 @@ function fassungssatz(b) {
 
 /** Der Satz zum Urteil; bei einem frueheren Modell sagt er, fuer welches er gilt. */
 function urteilssatz(b) {
-  return istFrueher(b) && bildDa(b) ? "Für Fassung " + b.modell_fassung + ": " + b.satz : b.satz;
+  const g = bildDa(b) ? haus(b) : null;
+  const satz = g ? "Geometrie: " + g.wort + (g.funde.length ? "" : ". " + g.satz) : b.satz;
+  return istFrueher(b) && bildDa(b) ? "Für Fassung " + b.modell_fassung + ": " + satz : satz;
 }
 
 /** Das Wort zum Zeichen des Servers; der Bericht als PDF nennt dieselben (`bericht_pdf._urteilswort`). */
@@ -535,10 +539,35 @@ function urteilswort(zeichen) {
   }[zeichen] || zeichen;
 }
 
+/** Das Urteil über das Haus im Bild (A1806), oder null bei einem älteren Bild: Das behält seinen Satz von damals. */
+function haus(b) { return b.geometrie && !b.geometrie.frueher ? b.geometrie : null; }
+
+/** «2026-12-24T…» als «24.12.2026». */
+function tag(zeit) {
+  const t = /^(\d{4})-(\d\d)-(\d\d)/.exec(zeit || "");
+  return t ? t[3] + "." + t[2] + "." + t[1] : "Datum unbekannt";
+}
+
+/** Zwei Angaben unter dem Satz: die Funde am Haus und die Bildqualität. Nie eine Summe. */
+function angabenZeilen(b) {
+  if (!bildDa(b)) return [];
+  const zeilen = [], g = b.geometrie, neu = haus(b);
+  if (neu && neu.funde.length) {
+    const ul = feld("ul", "satz zahl funde");
+    for (const f of neu.funde) ul.append(feld("li", null, f));
+    zeilen.push(ul);
+  }
+  if (neu && neu.vorbehalt) zeilen.push(feld("div", "satz zahl", neu.vorbehalt));
+  if (g) zeilen.push(feld("div", "satz zahl",
+    (neu ? "Geprüft " : "Damaliges Urteil vom ") + tag(g.datum) + ", Verfahren: " + g.verfahren + "."));
+  if (b.bildqualitaet) zeilen.push(feld("div", "satz zahl qualitaet", "Bildqualität: " + b.bildqualitaet.wort));
+  return zeilen;
+}
+
 /** DIE DREI ZEICHEN. Hier steht keine Bedingung darueber, OB etwas gemessen wurde —
  *  das hat der Server aus der Bibliothek geholt. Hier wird nur angezeigt. */
 function zeichenFuer(bild) {
-  const beschriftung = urteilswort(bild.zeichen);
+  const beschriftung = haus(bild) ? "Geometrie: " + haus(bild).wort : urteilswort(bild.zeichen);
   if (!bildDa(bild)) return feld("span", "zeichen " + bild.zeichen,
                                  bild.vorhanden === false ? "Bild fehlt" : "Bild nicht lesbar");
   // DER ENTWURF IST NICHT GEMESSEN — und sagt, warum (Entscheid 30). Die Klasse
@@ -548,7 +577,8 @@ function zeichenFuer(bild) {
   }
   // FARBE, WORT UND ZAHL (Entscheid 16). Die Zahl steht nur da, wo die Pruefung eine
   // geliefert hat — ein fehlender Wert bleibt fehlend und wird nicht zu 0.
-  const zahl = zahlText(bild.score, bild.schwelle);
+  // Seit A1806 ohne Zahl: Die Tiefennote allein ist nicht das Urteil. Sie steht in der Karte.
+  const zahl = haus(bild) ? null : zahlText(bild.score, bild.schwelle);
   if (istFrueher(bild)) {
     return feld("span", "zeichen frueher", "zu Fassung " + bild.modell_fassung + " · " +
                 beschriftung + (zahl ? " · " + zahl.score : ""));
@@ -1029,15 +1059,17 @@ function bildrahmen(ordner, b) {
   // DIE AUFLAGE STEHT IMMER DA, auch am bestandenen Bild und auch an der Luecke.
   // Kein Abzeichen sieht aus wie kein Problem.
   if (b.entwurf === true && bildDa(b) && !istFrueher(b)) rahmen.classList.add("entwurf");
-  b = {...b, satz: urteilssatz(b)};
-  const zahl = zahlText(b.score, b.schwelle);
+  const g = bildDa(b) && b.entwurf !== true ? haus(b) : null;
+  b = {...b, satz: g ? kurzeFunde(g) : urteilssatz(b)};
+  const zahl = g ? null : zahlText(b.score, b.schwelle);
   const auflage = feld("div", "auflage", zeichenwort(b) +
     (zahl ? " · " + zahl.score + (zahl.schwelle ? " (Schwelle " + zahl.schwelle + ")" : "") : "") +
-    " · " + b.satz + (b.zeichen === "bestanden" && bildDa(b) && !istFrueher(b) ? " " + SATZ_GROB : ""));
+    " · " + b.satz + (!g && b.zeichen === "bestanden" && bildDa(b) && !istFrueher(b) ? " " + SATZ_GROB : ""));
   if (istFrueher(b) && bildDa(b)) {
     auflage.append(feld("span", "zweit", "Geladen ist Fassung " + heutigeFassung +
                         ". Das Urteil galt dem Modell von damals."));
   }
+  if (g && b.bildqualitaet) auflage.append(feld("span", "angabe", "BILDQUALITÄT: " + b.bildqualitaet.wort));
   // UND DER HINWEIS, DASS DIE SKIZZE NICHT ANKAM, AUF DEM BILD — nicht nur in der Karte.
   // Wer das Bild weiterreicht, reicht sonst ein Text-zu-Bild-Ergebnis als Bearbeitung
   // seiner Zeichnung weiter.
@@ -1051,11 +1083,20 @@ function bildrahmen(ordner, b) {
 /** Am bestandenen Bild (A1593). Nicht bei einem frueheren Modell: «dein Modell» waere das falsche. */
 const SATZ_GROB = "Die Prüfung ist grob. Vergleiche das Bild selbst mit deinem Modell.";
 
+/** Auf dem Bild stehen höchstens zwei Funde, alle stehen in der Karte darunter. */
+function kurzeFunde(g) {
+  if (!g.funde.length) return g.satz;
+  const mehr = g.funde.length - 2;
+  return g.funde.slice(0, 2).map((f) => f.replace(/ \(.*\)$/, "")).join("; ") +
+    (mehr > 0 ? "; " + mehr + (mehr === 1 ? " weiterer Fund" : " weitere Funde") : "");
+}
+
 function zeichenwort(b) {
   if (!bildDa(b)) return b.vorhanden === false ? "BILD FEHLT" : "BILD NICHT LESBAR";
   // «GROB GEPRÜFT» laese sich als Urteil ueber das Modell, das heute geladen ist (A1339).
   if (istFrueher(b)) return "GEHÖRT ZU FASSUNG " + b.modell_fassung;
   if (b.entwurf === true) return "ENTWURF — NICHT GEPRÜFT";
+  if (haus(b)) return "GEOMETRIE: " + haus(b).wort;
   return {
     "bestanden": "GROB GEPRÜFT",
     "durchgefallen": "DURCHGEFALLEN",
@@ -1305,9 +1346,11 @@ function zeigeBilder(d) {
     const zahl = zahlText(b.score, b.schwelle);
     if (zahl) {
       karte.append(feld("div", "satz zahl",
-        "Wie gut das Bild zur Geometrie passt: " + zahl.score +
+        (haus(b) ? "Tiefe für sich allein: " : "Wie gut das Bild zur Geometrie passt: ") + zahl.score +
         (zahl.schwelle ? " — Schwelle " + zahl.schwelle : " — Schwelle nicht gemeldet")));
     }
+
+    karte.append(...angabenZeilen(b));
 
     // SKIZZE NICHT ANGEKOMMEN — als Meldung, nicht als Fussnote. Der ganze Satz kommt
     // aus der Bibliothek; hier wird nur erkannt, DASS er da ist (der Server sagt es).
@@ -1327,7 +1370,8 @@ function zeigeBilder(d) {
       const u = b.basis.geometrie_bestanden;
       // Ohne geerbtes Urteil gilt das Zeichen am Bild selbst: Es kennt «nicht beurteilbar».
       const selbst = d.bilder.find((x) => x.bild === b.basis.bild);
-      const wort = urteilswort(u === true ? "bestanden" : u === false ? "durchgefallen"
+      const g = selbst && bildDa(selbst) ? haus(selbst) : null;
+      const wort = g ? "Geometrie " + g.wort : urteilswort(u === true ? "bestanden" : u === false ? "durchgefallen"
         : selbst && selbst.zeichen === "nicht-beurteilbar" ? selbst.zeichen : "nicht-gemessen");
       const block = feld("div", "basis");
       block.append(feld("div", null,

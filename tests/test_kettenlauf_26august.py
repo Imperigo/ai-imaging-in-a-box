@@ -136,6 +136,7 @@ def _lauf(tmp_path, ordner, attrappen, **kw):
 # Der gesunde Lauf — alle Riegel offen
 # ======================================================================================
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_ein_gesunder_auftrag_laeuft_durch_alle_acht_riegel(tmp_path):
     """**Die wichtigste Prüfung dieser Datei.** Acht Riegel, die einzeln greifen, könnten
     sich zusammen den Weg versperren — und dann läge der Fehler in keinem von ihnen."""

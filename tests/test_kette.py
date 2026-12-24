@@ -916,6 +916,7 @@ def test_nicht_bestandenes_gate_ist_ein_ergebnis_und_kein_fehlschlag(tmp_path, m
     assert ausgaben["score"] is not None and ausgaben["score"] < 0.65
 
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_bestandenes_gate_bei_treuer_schaetzung(tmp_path, monkeypatch):
     """Die Gegenprobe: Eine perfekt treue (invertierte) Schätzung besteht.
 

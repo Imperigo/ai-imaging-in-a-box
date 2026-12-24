@@ -778,6 +778,7 @@ def test_nicht_verlangt_und_nicht_gemessen_sind_zweierlei():
     assert ohne_rahmen is not None and ohne_rahmen["gemessen"] is False
 
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_eine_gerissene_belichtung_haelt_den_auftrag_nicht_auf(tmp_path):
     """Ein Bild, das die Belichtung reisst, ist ein Befund und kein Fehler.
 

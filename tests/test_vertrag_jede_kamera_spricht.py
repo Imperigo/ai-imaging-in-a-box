@@ -25,6 +25,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from aiimaging import abholer, bruecke, eigene_quelle, jobs, werkzeuge
 
 from test_abholer import _auftrag, _kette, _minimale_glb
@@ -111,6 +113,7 @@ def _vertragsdatei(tmp_path, *, eingang, uebersicht, soll=None, gemessen=None) -
 # (a) Nicht nur die schlechteste Kamera spricht
 # --------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_der_widerspruch_der_nicht_schlechtesten_kamera_steht_im_vertragsgrund(tmp_path):
     """Der Kernfall: Die SCHLECHTERE Kamera besteht sauber, die BESSERE traegt den
     Widerspruch. Vor dem 22.09.2026 stand davon nichts in ``verdict.reason``."""
@@ -126,6 +129,7 @@ def test_der_widerspruch_der_nicht_schlechtesten_kamera_steht_im_vertragsgrund(t
     assert "Kamera 'Eingang'" not in grund
 
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_ohne_widerspruch_schweigt_der_satz_je_kamera(tmp_path):
     """Die Gegenprobe: Zwei saubere Kameras, kein Satz."""
     erg = _vertragsdatei(tmp_path, eingang=SAUBER, uebersicht=dict(SAUBER, score=0.80))
@@ -237,6 +241,7 @@ def test_eine_andere_kamera_ohne_maske_zaehlt_nicht_als_durchgefallen(tmp_path):
     assert not tore["reason"].startswith("NICHT BESTANDEN wegen")
 
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_der_widerspruch_der_schlechtesten_kamera_steht_genau_einmal(tmp_path):
     """Traegt die SCHLECHTESTE Kamera den Widerspruch, spricht der Gesamtsatz fuer sie —
     und der Satz je Kamera nennt sie nicht ein zweites Mal."""
@@ -260,6 +265,7 @@ def test_ein_paarurteil_ohne_entscheid_widerspricht_nicht(tmp_path):
     assert "MASKENWEG WIDERSPRICHT" not in erg["qa"]["verdict"]["reason"]
 
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_geometry_gates_kommt_auch_ueber_die_eigene_ablage_an(tmp_path, monkeypatch):
     """Der zweite Weg: ein ueber den MCP-Einlass bestellter Auftrag, abgeholt aus der
     eigenen Ablage und ueber ``eigene_quelle.schreibe_ergebnis`` geschrieben. Der
@@ -339,6 +345,7 @@ def test_eine_gemessene_kamera_ohne_maske_traegt_ihren_vorbehalt(tmp_path):
     assert "Kamera 'Eingang'" not in grund
 
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_der_vorbehalt_der_schlechtesten_kamera_steht_nur_einmal(tmp_path):
     """Ist die maskenlose Kamera die schlechteste, traegt der Gesamtsatz ihren Vorbehalt
     schon — ein zweiter Satz je Kamera waere dieselbe Auskunft doppelt."""

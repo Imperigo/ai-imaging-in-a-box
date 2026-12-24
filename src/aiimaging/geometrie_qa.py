@@ -4425,3 +4425,174 @@ def sprungordnung(soll: Sequence[float], ist: Sequence[float], *, breite: int,
         warnungen.append("Ohne Horizontzeile zählt an der Kontur nur die Oberkante.")
     ergebnis.update(anteil=round(sum(alle) / len(alle), 4), gemessen=True)
     return ergebnis
+
+
+# --------------------------------------------------------------------------------------
+# Das Urteil über das Haus im Bild (A1806): Tiefe, Bauteile, Fenster und Kanten zusammen
+# --------------------------------------------------------------------------------------
+#
+# Anlass: Am 24.12.2026 bestand ein Schrägdach auf einem Flachdachhaus mit Tiefe 0,954. Ein schönes
+# Bild mit falschem Haus heisst seither nie «bestanden». Die Bildqualität steht daneben, nie darin.
+
+STAND_BESTANDEN = "bestanden"
+STAND_DURCHGEFALLEN = "durchgefallen"
+STAND_OFFEN = "offen"
+STAND_NICHT_GEMESSEN = "nicht gemessen"
+WORT_OFFEN = "offen, bitte ansehen"
+WORT_VORSCHAU = "Vorschau, Geometrie geprüft"
+WORT_VORSCHAU_UNGEPRUEFT = "Vorschau, Geometrie nicht gemessen"
+VERFAHREN_HAUS = "Tiefe, Bauteile, Fenster und Kanten"
+VERFAHREN_FRUEHER = "nur Tiefe, ohne Bauteilsuche"
+QUALITAET_OFFEN = "noch nicht beurteilt"
+#: Unter diesem Schlüssel steht das Urteil: am Kameraurteil und in der Herkunft eines Bildes der Mappe.
+FELD_GEOMETRIE = "geometrie"
+FELD_BILDQUALITAET = "bildqualitaet"
+
+_BEFUND_WORT = {"fehlt": "fehlt", "veraendert": "verändert"}
+
+
+def _ist_zahl(wert) -> bool:
+    """Eine endliche Zahl. NaN liegt unter keiner Schwelle und käme sonst als «gehalten» durch."""
+    return isinstance(wert, (int, float)) and not isinstance(wert, bool) and math.isfinite(wert)
+
+
+def _komma(zahl, stellen: int = 2) -> str:
+    """Gekürzt statt gerundet: 0,2499 unter der Schwelle 0,25 darf nicht als 0,25 dastehen."""
+    if not _ist_zahl(zahl):
+        return "?"
+    faktor = 10 ** stellen
+    return f"{math.floor(float(zahl) * faktor + 1e-9) / faktor:.{stellen}f}".replace(".", ",")
+
+
+def geometrieurteil(tiefe: dict | None, *, bauteile: dict | None = None, kanten: dict | None = None,
+                    fenster: dict | None = None, vorschau: bool = False, datum: str | None = None) -> dict:
+    """Folgt das Haus im Bild dem Modell? Ein gemessener Mangel genügt, auch bei guter Tiefennote.
+
+    Args:
+        tiefe: das Urteil der Tiefenprüfung (``bestanden``, ``score``, ``schwelle``).
+        bauteile: ``bauteilsuche.suche``.
+        kanten: ``varianten.deckung_aus_bildern``.
+        fenster: ``varianten.fenster_aus_bildern``, oder ``None`` ohne Glas.
+        vorschau: Eine Vorschau heisst nie «bestanden».
+
+    Returns:
+        ``{stand, wort, bestanden, satz, funde, bauteile, erfunden, ungeklaert, vorschau, vorbehalt, verfahren,
+        datum, werte}``. ``bestanden`` ist ``None`` bei «offen», «nicht gemessen» und einer Vorschau ohne Mangel.
+        Keine Schwelle steht hier: Jede Messung bringt ihre eigene mit.
+    """
+    tiefe, teile = tiefe or {}, bauteile or {}
+    funde, luecken = [], []
+    betroffen = [{k: b.get(k) for k in ("kennung", "art", "lage", "befund", "grund")}
+                 for b in teile.get("bauteile") or () if b.get("befund") in _BEFUND_WORT]
+    erfunden = [{k: f.get(k) for k in ("art", "an", "ort", "anzahl")} for f in teile.get("erfunden") or ()]
+    for b in betroffen:
+        funde.append(f"{b['kennung']} {_BEFUND_WORT[b['befund']]}" + (f" ({b['grund']})" if b["grund"] else ""))
+    for f in erfunden:
+        funde.append(f"erfunden: {f['art']} ({f['ort']})")
+    if teile.get("bestanden") is False and not funde:
+        funde.append("Kein Bauteil des Hauses ist im Bild wiederzufinden")
+    if fenster:
+        if fenster.get("gehalten") is False:
+            funde.append(f"Fenster: nur {_komma(fenster.get('anteil'))} der Glasfläche gehalten, "
+                         f"Schwelle {_komma(fenster.get('schwelle'))}")
+        elif fenster.get("bauteil_uebermalt"):
+            funde.append(str(fenster.get("bauteil_hinweis") or "Ein Fenster ist übermalt"))
+        elif fenster.get("gehalten") is None and "Zu wenig Glas im Bild" not in str(fenster.get("grund")):
+            luecken.append("Fenster")
+    iou, grenze = (kanten or {}).get("kanten_iou"), (kanten or {}).get("schwelle")
+    if (kanten or {}).get("warnung") is not True and not (_ist_zahl(iou) and _ist_zahl(grenze)):
+        luecken.append("Kanten")
+    # ``warnung`` urteilt vor dem Runden: 0,24996 steht in der Datei als 0,25 und liegt doch darunter.
+    elif (kanten or {}).get("warnung") is True or iou < grenze:
+        funde.append(f"Kanten am Haus {_komma(iou)}, Schwelle {_komma(grenze)}" if _ist_zahl(iou) and iou < grenze
+                     else "Kanten am Haus unter der Schwelle")
+    if tiefe.get("bestanden") is False:
+        funde.append("Tiefe" + (f" {_komma(tiefe['score'])}, Schwelle {_komma(tiefe['schwelle'])}"
+                                if _ist_zahl(tiefe.get("score")) and _ist_zahl(tiefe.get("schwelle"))
+                                else " nicht bestanden"))
+    ungeklaert = list(teile.get("ungeklaert") or ())
+    if tiefe.get("bestanden") is None:
+        luecken.append("Tiefe")
+    if teile.get("gemessen") is not True:
+        luecken.insert(0, "Bauteile")
+
+    if funde:
+        stand, bestanden = STAND_DURCHGEFALLEN, False
+        satz = "; ".join(funde) + "."
+    elif "Bauteile" in luecken:
+        stand, bestanden = STAND_NICHT_GEMESSEN, None
+        satz = f"Bauteile nicht gemessen: {teile.get('grund') or 'Der Lauf hat keinen Bauteilpass.'}"
+    elif ungeklaert:
+        stand, bestanden = STAND_OFFEN, None
+        satz = f"Nicht messbar, bitte ansehen: {', '.join(ungeklaert)}."
+    elif luecken == ["Tiefe"] and tiefe.get("begruendung"):
+        stand, bestanden, satz = STAND_OFFEN, None, str(tiefe["begruendung"])
+    elif luecken:
+        stand, bestanden = STAND_OFFEN, None
+        satz = f"Ohne Urteil von: {', '.join(luecken)}. Die Bauteile sind gefunden, bitte das Bild ansehen."
+    else:
+        stand, bestanden = STAND_BESTANDEN, True
+        satz = "Alle messbaren Bauteile gefunden, nichts erfunden."
+    if stand == STAND_NICHT_GEMESSEN:
+        wort = WORT_VORSCHAU_UNGEPRUEFT if vorschau else STAND_NICHT_GEMESSEN
+    elif vorschau:
+        wort = WORT_VORSCHAU
+        if bestanden:
+            bestanden, satz = None, "Keine Abweichung gefunden."
+    else:
+        wort = WORT_OFFEN if stand == STAND_OFFEN else stand
+    # ``vorbehalt`` gehört in jeder Anzeige neben ``satz``: Er sagt, was auch ein «bestanden» offen lässt.
+    vorbehalt = teile.get("vorbehalt")
+    return {"stand": stand, "wort": wort, "bestanden": bestanden,
+            "satz": satz,
+            "funde": funde, "bauteile": betroffen, "erfunden": erfunden, "ungeklaert": ungeklaert,
+            "nicht_gemessen": luecken, "vorschau": bool(vorschau), "vorbehalt": vorbehalt,
+            "verfahren": VERFAHREN_HAUS, "datum": datum,
+            "werte": {"tiefe": tiefe.get("score"), "tiefe_bestanden": tiefe.get("bestanden"), "kanten": iou,
+                      "fenster": (fenster or {}).get("anteil")}}
+
+
+def bildqualitaet(angabe=None) -> dict:
+    """Die zweite Angabe neben der Geometrie: ``{wort, von, datum}``. Ohne Urteil «noch nicht beurteilt».
+
+    ``angabe`` ist ``{"urteil": Text, "von": "mensch" | "ki", "datum": …}``. Nur ``von: "mensch"`` steht ohne
+    Zusatz da; alles andere heisst KI-Urteil oder «Herkunft unbekannt».
+    """
+    text = angabe.get("urteil") if isinstance(angabe, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return {"wort": QUALITAET_OFFEN, "von": None, "datum": None}
+    von = angabe.get("von")
+    zusatz = {"mensch": "", "ki": "KI-Urteil: "}.get(von if isinstance(von, str) else None,
+                                                    "Herkunft unbekannt: ")
+    return {"wort": zusatz + text.strip(), "von": von if von in ("mensch", "ki") else None,
+            "datum": angabe.get("datum")}
+
+
+def zwei_angaben(eintrag: dict) -> dict:
+    """``{"geometrie": …, "bildqualitaet": …}`` zu einem Bild der Mappe, für Seite und Bericht.
+
+    Ein Eintrag von vor A1806 behält sein Urteil: ``geometrie`` trägt dann ``frueher: True`` mit Datum und dem
+    Verfahren von damals. Ohne Urteil ist ``geometrie`` ``None``, und die Anzeige bleibt bei ihrem bisherigen Satz.
+    """
+    herkunft = eintrag.get("herkunft") if isinstance(eintrag.get("herkunft"), dict) else {}
+    block, urteil = herkunft.get(FELD_GEOMETRIE), eintrag.get("geometrie_bestanden")
+    if isinstance(block, dict) and block.get("wort"):
+        geometrie = {**{k: block.get(k) for k in ("stand", "wort", "satz", "vorbehalt", "verfahren", "datum")},
+                     "vorschau": block.get("vorschau") is True, "funde": [str(f) for f in block.get("funde") or ()],
+                     "frueher": False}
+    elif (urteil is True or urteil is False) and eintrag.get("entwurf") is not True:
+        geometrie = {"stand": STAND_BESTANDEN if urteil else STAND_DURCHGEFALLEN, "wort": None, "satz": None,
+                     "vorbehalt": None, "verfahren": VERFAHREN_FRUEHER,
+                     "datum": eintrag.get("zuletzt_vermerkt") or eintrag.get("erzeugt"),
+                     "vorschau": False, "funde": [], "frueher": True}
+    else:
+        geometrie = None
+    return {FELD_GEOMETRIE: geometrie, FELD_BILDQUALITAET: bildqualitaet(herkunft.get(FELD_BILDQUALITAET))}
+
+
+def tag(zeit) -> str:
+    """«24.12.2026» aus einem Zeitstempel, sonst «Datum unbekannt»."""
+    teile = str(zeit or "")[:10].split("-")
+    if len(teile) == 3 and all(t.isdigit() for t in teile):
+        return ".".join(reversed(teile))
+    return "Datum unbekannt"

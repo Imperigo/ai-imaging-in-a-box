@@ -71,7 +71,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from aiimaging import bildlesen, bildschreiben, importeur, kette, projekt, render
+from aiimaging import bildlesen, bildschreiben, geometrie_qa, importeur, kette, projekt, render
 # DIE KLASSEN DIREKT, nicht das Modul: `graph` heisst hier unten der GRAPH
 # dieses Laufs, und ein Modulname, den eine lokale Zuweisung verdeckt, ist
 # ein Fehler, der erst beim Aufruf auffaellt.
@@ -2412,6 +2412,10 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
             "standpunkt": {n: copy.deepcopy(args[n]) for n in projekt.STANDPUNKT_FELDER_BILD
                            if args.get(n) is not None},
         }
+        haus = ((knoten_ergebnisse.get(qa_id) or {}).get("ausgaben") or {}).get(geometrie_qa.FELD_GEOMETRIE)
+        if isinstance(haus, dict):
+            # DAS HAUS IM BILD (A1806), mit Funden, Verfahren und Datum. Ein Eintrag ohne ihn ist aelter.
+            herkunft[geometrie_qa.FELD_GEOMETRIE] = copy.deepcopy(haus)
         if plan["skizze"] is not None:
             # WORAUS ES ENTSTAND. Die Skizze nennt ihr Bild (`ergebnis`), das Bild seine
             # Skizze — ein Verweis in nur einer Richtung waere von der anderen Seite

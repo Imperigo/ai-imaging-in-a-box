@@ -322,7 +322,10 @@ FASSUNGEN: dict[str, int] = {
     # nicht mehr ab der Unterkante der Huellbox. Ein alter Treffer zeigte das Haus weiter von unten.
     # Ansage an den Heim-PC: jede Mappe und der Speicher des Abholers rechnen den Blender-Schritt und
     # alles danach beim naechsten Mal einmal neu.
-    ART_MULTIPASS: FASSUNG_ANFANG + 2,
+    # A1806, 24.12.2026: noch einmal, weil der Blender-Schritt nun den Bauteilpass mitschreibt. Ohne ihn hiesse
+    # jedes Bild «nicht gemessen». Ansage an den Heim-PC: jede Mappe und der Speicher des Abholers rechnen
+    # den Blender-Schritt und alles danach beim naechsten Mal einmal neu.
+    ART_MULTIPASS: FASSUNG_ANFANG + 3,
     # A0065 (G-A0051 R4, Mangel 3), 31.10.2026: hochgezaehlt, weil seit A0051b/c und A0065 ein
     # Render- oder Nachrender-Knoten bei GLEICHEN Parametern kein Bild mehr liefert, wenn der
     # Beauty-Render nicht ankam (Engstelle in `render.rendere`, Nachrender nur fuer Skizzen). Ein
@@ -334,7 +337,8 @@ FASSUNGEN: dict[str, int] = {
     # weiter «durchgefallen» an einem richtigen Bild. Hinter der Pruefung steht kein Knoten,
     # darum rechnet nur sie neu, kein Bild und kein Blender.
     # Ansage an den Heim-PC: jede Mappe prueft ihre Bilder beim naechsten Lauf einmal neu.
-    ART_QA: FASSUNG_ANFANG + 1,
+    # A1806, 24.12.2026: noch einmal, weil Bauteile, Fenster und Kanten nun mitentscheiden.
+    ART_QA: FASSUNG_ANFANG + 2,
     ART_BILDQUELLE: FASSUNG_ANFANG,
     ART_NACHRENDER: FASSUNG_ANFANG + 1,
 }
@@ -1560,7 +1564,8 @@ def _fuehre_multipass(*, knoten: Knoten, eingaben: list[dict], out_dir: Path) ->
             weiter["kamera_huellbox"] = urteil["box"]
         rahmung_vermerk = {"nach": urteil["nach"], "grund": urteil["grund"]}
 
-    bericht = seams.glb_zu_multipass(
+    from aiimaging import abholer  # noqa: PLC0415 — oertlich, der Abholer bindet dieses Modul ein
+    bericht = abholer.multipass_mit_bauteilen(
         glb_path, out_dir,
         up_axis=geometrie.get("up_axis"),
         aufloesung=p["aufloesung"], samples=p["samples"],
@@ -2239,6 +2244,16 @@ def qa_ausfuehrer(*, modell=None, _lader=None) -> Callable[..., dict]:
                     urteil = dict(urteil, bestanden=None, gesamtwert_anwendbar=False,
                                   begruendung=SATZ_NUR_MIT_TRENNHILFE)
         messboden["score_ohne_trennhilfe"] = urteil["score"]
+        # DAS HAUS IM BILD (A1806): derselbe Blick wie im Abholer. Ein Mangel schlaegt die Tiefennote.
+        from aiimaging import abholer  # noqa: PLC0415 — oertlich, siehe oben
+        flaeche = maskenbefund.get("maske")
+        haus = abholer.geometrie_der_kamera(
+            bild_png, multipass, urteil, maske=flaeche,
+            deckung=abholer.deckung_der_kamera(bild_png, multipass.get("beauty_png"), flaeche, multipass),
+            fenster=abholer.fenster_der_kamera(bild_png, multipass, flaeche))
+        if haus["bestanden"] is not urteil["bestanden"]:
+            urteil = dict(urteil, bestanden=haus["bestanden"], begruendung=haus["satz"])
+        urteil = dict(urteil, **{geometrie_qa.FELD_GEOMETRIE: haus})
         # `bestanden` aus `urteil` ist und bleibt das EIGENE Urteil dieses Bildes.
         # Daneben steht die Basis — bei einem Layer-1-Bild üblicherweise `None`, denn es
         # IST die Basis und hat keine unter sich.
