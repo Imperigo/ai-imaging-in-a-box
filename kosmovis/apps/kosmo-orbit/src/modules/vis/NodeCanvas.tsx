@@ -122,7 +122,7 @@ import {
 import { abonniereSkizzen, freigabeZeile, SKIZZE_IPAD_TYP, skizzeAlsBildQuelle, skizzenQuelle, skizzenStand, skizzenWahl } from './skizze-quelle';
 import { angezeigtesWerkzeug, bestelltesWerkzeugZusatz, skizzeAnweisung, skizzeFuehrtZeile } from './skizze-fuehrt';
 import { LIZENZ_MELDUNG_MS, qaUrteil, lieferStatusKurz, lieferVorbehalt, lizenzAblageZusatz, lizenzAusQuelle, quelleAusLauf, type KuratierKartenDaten, type KuratierQuelle, type LizenzAngabe } from './varianten-diff';
-import { LizenzOffenMarke } from './LizenzMarke';
+import { LizenzOffenMarke, lizenzOffenWahlMarke } from './LizenzMarke';
 import { GueteMarke, istVorschau } from './GueteMarke';
 import { ModusMarke } from './ModusMarke';
 import { FreiesBildMarke } from './FreiesBildMarke';
@@ -3414,9 +3414,13 @@ function RenderBedienung({
             <option value="">Z-Image Turbo — Vorgabe</option>
             {/* A0061 (Owner-Entscheid «Immer vom Render», 31.10.2026): ein Bildwerkzeug ohne belegten Beauty-Eingang
                 ist nicht waehlbar — es steht mit seiner Marke da, damit sichtbar bleibt, warum. */}
+            {/* A1525: wie A0501 in KosmoOrbit, aber nur an waehlbaren Werkzeugen — ein gesperrtes laesst sich nicht
+                waehlen und bleibt, wie es war. Faellt seine Sperre, steht die Marke ohne weiteres Zutun. */}
             {BILDWERKZEUG_IDS.map((id) => (
               <option key={id} value={id} disabled={!bildwerkzeugVomRender(id)}>
-                {bildwerkzeugVomRender(id) ? BILDWERKZEUG_TEXTE[id].name : `${BILDWERKZEUG_TEXTE[id].name} — ${BILDWERKZEUG_GESPERRT_MARKE}`}
+                {bildwerkzeugVomRender(id)
+                  ? (lizenzOffenWahlMarke(id) ?? BILDWERKZEUG_TEXTE[id].name)
+                  : `${BILDWERKZEUG_TEXTE[id].name} — ${BILDWERKZEUG_GESPERRT_MARKE}`}
               </option>
             ))}
           </KSelect>

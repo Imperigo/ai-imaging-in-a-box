@@ -1,6 +1,22 @@
 import { KTooltip } from '@kosmo/ui';
 import { lizenzOffenGrund, lizenzOffenKurz, lizenzOffenSatz, type LizenzAngabe } from './varianten-diff';
+import { LIZENZ_OFFEN_BILDWERKZEUGE } from './lizenz-angabe';
+import { BILDWERKZEUG_TEXTE, type Bildwerkzeug } from './vis-jobs';
 import './vis-visual.css';
+
+function istLizenzOffenesWerkzeug(id: string | undefined): id is (typeof LIZENZ_OFFEN_BILDWERKZEUGE)[number] {
+  return id !== undefined && (LIZENZ_OFFEN_BILDWERKZEUGE as readonly string[]).includes(id);
+}
+
+/**
+ * A0501: die Marke in einer Option der Auswahl «Bildwerkzeug» — die kurze Form der `LizenzOffenMarke`
+ * («⚠ Qwen-Image 2.1: Lizenz offen»), als Text, weil eine Option nur Text traegt. `null` fuer ein
+ * Werkzeug ohne offene Lizenz. Sperrt nichts, blendet nichts aus.
+ */
+export function lizenzOffenWahlMarke(id: Bildwerkzeug | ''): string | null {
+  if (!istLizenzOffenesWerkzeug(id)) return null;
+  return `⚠ ${lizenzOffenKurz({ lizenzOffen: true, engineUsed: BILDWERKZEUG_TEXTE[id].name })}`;
+}
 
 /**
  * P-LIZENZMARKE Schritt 2 (Owner-Entscheid E154 (4), 06.10.2026: «Anzeigen,
