@@ -9,6 +9,7 @@ import signal
 import socket
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -157,6 +158,10 @@ def test_zuruecknehmen_trifft_nur_den_eigenen_schluessel_und_nur_angemeldet(dahe
     assert daheim.verbinde(schluessel=daheim.hole()["schluessel"])[0] == 200, "ein neuer Link geht"
 
 
+def _weg(_sekunden):
+    raise OSError("weg")
+
+
 @pytest.mark.parametrize("stelle", ["zeichnen", "wegnehmen"])
 def test_auch_wenn_es_an_unerwarteter_stelle_endet(modul, daheim, monkeypatch, stelle):
     """Ein Fehler beim Zeichnen und ein Signal genau beim Wegnehmen lassen weder Bild noch Schlüssel zurück."""
@@ -178,7 +183,8 @@ def test_auch_wenn_es_an_unerwarteter_stelle_endet(modul, daheim, monkeypatch, s
     monkeypatch.setattr(modul.os, "get_terminal_size", lambda *_: os.terminal_size((100, 60)))
     monkeypatch.setattr(modul.sys, "stdout", Schirm)
     if stelle == "wegnehmen":
-        monkeypatch.setattr(modul.time, "sleep", lambda _: (_ for _ in ()).throw(OSError("weg")))
+        # Nur im Befehl (A1729): Im selben Prozess wartet der Dienst mit ``time.sleep`` auf Tailscale.
+        monkeypatch.setattr(modul, "time", SimpleNamespace(**{**vars(time), "sleep": _weg}))
         assert modul._koppeln_am_heim_pc(daheim.datei, daheim.anschluss, None) == 0
     else:
         with pytest.raises(ValueError, match="Probe"):
