@@ -108,6 +108,14 @@ def test_ein_treues_bild_besteht_und_jedes_bauteil_ist_gefunden(bericht):
     assert {k for k, b in _befund(e).items() if b == "gefunden"} == set(HAUS) - {"Gelaende", "Kachel"}
 
 
+def test_jedes_urteil_sagt_dass_der_eigenschatten_nicht_geprueft_ist(bericht):
+    """G-A1805 R4: Auch neben «bestanden» muss der Vorbehalt stehen."""
+    for formen, stand in ((_formen(), True), (_formen(ohne=("Stuetze_1",)), False)):
+        e = _suche(bericht, formen)
+        assert e["bestanden"] is stand and "Eigenschatten sind nicht geprüft" in e["vorbehalt"]
+    assert suche.suche("egal.png", {})["vorbehalt"] is None        # nicht gemessen ist schon gesagt
+
+
 def test_zu_kleines_ist_nicht_messbar_und_nie_gefunden(bericht):
     for formen in (_formen(), _formen(ohne=("Kachel",))):
         b = next(b for b in _suche(bericht, formen)["bauteile"] if b["kennung"] == "Kachel")
