@@ -54,10 +54,10 @@ def _liefere(ordner: Path, *arten: str, wiederverwendet: bool) -> None:
 class _Ansicht:
     """Der Server mit eigener Ablage und ein Tab mit der Knotenansicht."""
 
-    def __init__(self, browser, server_modul, ort: Path, groesse=(1440, 900), thema="paper"):  # noqa: F811
+    def __init__(self, browser, server_modul, ort: Path, groesse=(1440, 900), thema="paper", schrift="normal"):  # noqa: F811
         self.browser, self.ablage = browser, ort / "ablage"
         self.ablage.mkdir()
-        self.groesse, self.thema, self.bekannt = groesse, thema, set()
+        self.groesse, self.thema, self.schrift, self.bekannt = groesse, thema, schrift, set()
         self.server = server_modul.baue_server(ordner=str(_mappe(ort)), anschluss=0, ablage=str(self.ablage))
 
     def __enter__(self):
@@ -65,7 +65,8 @@ class _Ansicht:
         self.tab, self.kennung = self.browser.neuer_tab()
         self.tab.fenster(*self.groesse)
         self.tab.rufe("Page.enable")
-        self.tab.rufe("Page.addScriptToEvaluateOnNewDocument", source=f"localStorage.setItem('kosmo.thema', '{self.thema}')")
+        self.tab.rufe("Page.addScriptToEvaluateOnNewDocument", source=f"""localStorage.setItem('kosmo.thema', '{self.thema}');
+            localStorage.setItem('kosmo.anzeige', '{{"schrift":"{self.schrift}","bewegung":"geraet"}}');""")
         self.oeffne()
         return self
 
@@ -157,6 +158,43 @@ def test_browser_die_grosse_ansicht_passt_ohne_scrollen(browser, server_modul, t
             const r = document.querySelector('[data-testid="render-ebene-exportieren"]').getBoundingClientRect();
             return [k.scrollHeight - k.clientHeight, k.scrollWidth - k.clientWidth, r.bottom - innerHeight]; })()""")
         assert mass[0] <= 0 and mass[1] <= 0 and mass[2] <= 0, mass
+
+
+def _im_knoten(a: _Ansicht, *testids: str) -> None:
+    """Jede Zeile liegt ganz im Körper des Knotens, unter dem Bild, und ist nicht gekürzt."""
+    rand, bild, *zeilen = a.tab.werte("""(() => { const b = document.querySelector('[data-testid="render-hauptbild"]');
+        return [b.closest('.vis-node-koerper'), b, ...%s.map((t) => document.querySelector(`[data-testid="${t}"]`))]
+          .map((e) => { const r = e.getBoundingClientRect();
+            return [r.top, r.bottom, e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight]; }); })()""" % json.dumps(testids))
+    assert rand[3] <= 0, f"der Körper schneidet {rand[3]} px ab"
+    assert bild[1] - bild[0] >= 20, f"vom Bild bleibt zu wenig: {bild}"
+    for testid, z in zip(testids, zeilen):
+        assert bild[1] - 0.5 <= z[0] and z[1] <= rand[1] + 0.5, f"{testid} {z} liegt nicht zwischen Bild {bild} und Rand {rand}"
+    assert zeilen[0][2] <= 0, f"die Zeile ist gekürzt: {zeilen[0]}"
+
+
+@pytest.mark.parametrize("schrift", ["klein", "normal", "gross"])
+@pytest.mark.parametrize("groesse", [(1024, 640), (1440, 900)], ids=["klein", "gross"])
+def test_browser_bei_jeder_schrift_steht_die_zeile_im_knoten(browser, server_modul, tmp_path, groesse, schrift):  # noqa: F811
+    with _Ansicht(browser, server_modul, tmp_path, groesse, schrift=schrift) as a:
+        assert a.tab.werte("document.documentElement.dataset.schrift ?? 'normal'") == schrift
+        # Nach dem ersten Lauf ist der Knoten noch ohne «Verlauf», also am knappsten.
+        a.bestelle("render-grundlage", "schoenbild", "tiefe", "material-id", wiederverwendet=False)
+        a.warte_text("render-ebenen", "Tiefe · Materialflächen")
+        _im_knoten(a, "render-ebenen")
+        a.bestelle("render-ausfuehren", "schoenbild", wiederverwendet=True)
+        a.warte_text("render-ebenen", "Älter: Tiefe · Materialflächen")
+        _im_knoten(a, "render-ebenen", "render-verlauf")
+        # Die ältere Ebene hat den längsten Satz.
+        for art in ("tiefe", "material-id"):
+            a.klicke(f"render-ebene-{art}")
+            a.tab.warte_auf("document.querySelector('[data-testid=\"render-ebene-bild\"]')?.naturalWidth === 320")
+            mass = a.tab.werte("""(() => { const k = document.querySelector('.k-dialog-koerper');
+                return [k.scrollHeight - k.clientHeight, k.scrollWidth - k.clientWidth]; })()""")
+            assert max(mass) <= 0, f"die grosse Ansicht scrollt: {mass}"
+            a.tab.werte("document.querySelector('[data-testid=\"render-ebene-exportieren\"]').dispatchEvent("
+                        "new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+            a.tab.warte_auf("!document.querySelector('[data-testid=\"render-ebene-gross\"]')")
 
 
 @pytest.mark.parametrize("name", ["Suedost.png", "Suedost__tiefe.png", "Suedost__material-id.png"])

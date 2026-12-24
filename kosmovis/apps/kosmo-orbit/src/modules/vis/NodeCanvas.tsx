@@ -3113,9 +3113,16 @@ const HIMMEL_TEXTE: Record<(typeof HIMMEL_ARTEN)[number], string> = {
  *    der breiteste Wähler damit den ganzen Körper mitnimmt. Die Höhe war
  *    gemessen worden, die Breite nicht.
  */
-function Zeile({ id, children, title }: { id: string; children: ReactNode; title?: string }): ReactNode {
+/**
+ * A1657 Runde 2: Bei grosser Schrift sind die Zeilen des Render-Knotens zusammen höher als sein Körper, und was unten
+ * steht, fiele weg. Steht ein Bild da, gibt es den Überstand ab: Die Zeilen behalten ihre Höhe, das Bild wird kleiner.
+ */
+const NACHGIEBIG: CSSProperties = { display: 'flex', flexDirection: 'column', minHeight: 0 };
+const BILD_MINDESTENS = 16;
+
+function Zeile({ id, children, title, nachgiebig }: { id: string; children: ReactNode; title?: string; nachgiebig?: boolean }): ReactNode {
   return (
-    <div data-zeile={id} style={{ minWidth: 0 }} {...(title !== undefined ? { title } : {})}>
+    <div data-zeile={id} style={{ minWidth: 0, ...(nachgiebig ? NACHGIEBIG : {}) }} {...(title !== undefined ? { title } : {})}>
       {children}
     </div>
   );
@@ -3285,6 +3292,8 @@ export interface EbeneAmBild {
   aelter: boolean;
   /** Mit dem Bild bestellt, aber nicht geliefert. */
   bestellt: boolean;
+  /** Ein früherer Auftrag antwortete nicht: Ob es die Ebene gibt, ist offen. */
+  offen?: boolean;
 }
 
 /**
@@ -3318,6 +3327,7 @@ export async function ebenenZumBild(
   const grundlage = eigen.grundlage?.id;
   if (!grundlage) return aus;
   const gemerkt = ebenenLaeufe(params)[grundlage];
+  let offen = false;
   for (const jobId of new Set([...(gemerkt ? [gemerkt] : []), ...fruehere])) {
     if (aus.every((e) => e.fund)) break;
     if (jobId === bild.jobId) continue;
@@ -3326,7 +3336,8 @@ export async function ebenenZumBild(
       r = (await holen(jobId)).result;
     } catch (err) {
       if (err instanceof BridgeHttpError && err.status === 404) continue; // aufgeräumt: dort liegt nichts mehr
-      throw err;
+      offen = true; // antwortet nicht: Ein anderer Auftrag kann die Ebene trotzdem haben
+      continue;
     }
     if (r?.grundlage?.id !== grundlage) continue;
     for (const e of aus) {
@@ -3334,7 +3345,7 @@ export async function ebenenZumBild(
       if (da?.datei) Object.assign(e, { fund: { jobId, datei: da.datei, bedeutung: da.bedeutung }, aelter: true });
     }
   }
-  return aus;
+  return offen ? aus.map((e) => (e.fund ? e : { ...e, offen })) : aus;
 }
 
 /** Was die Ebene zeigt, und wenn sie nicht aus dem Lauf des Bildes stammt, woher. */
@@ -3348,12 +3359,15 @@ function ebeneSatz(e: EbeneAmBild): string {
   const meter = (m: number) => m.toLocaleString('de-CH', { maximumFractionDigits: 1 });
   const zeigt =
     e.art === 'material-id'
-      ? 'Jedes Material hat eine eigene Farbe, der Hintergrund ist schwarz. So wählst du im Bildprogramm eine Fläche aus.'
+      ? 'Jedes Material hat eine eigene Farbe (ohne Material jedes Bauteil), der Hintergrund ist schwarz. So wählst du im Bildprogramm eine Fläche aus.'
       : b && 'min_m' in b
         ? `Hell ist nah, dunkel ist fern: ${meter(b.min_m)} bis ${meter(b.max_m)} m von der Kamera. Der Hintergrund ist schwarz.`
         : 'Hell ist nah, dunkel ist fern. Der Hintergrund ist schwarz.';
   return e.aelter ? `${zeigt} Älter als das Bild: aus dem früheren Lauf derselben Grundlage.` : zeigt;
 }
+
+/** Unter dem Bild stehen zwei Zeilen Satz und der Knopf, auch bei grosser Schrift ohne Scrollen. */
+const EBENE_GROSS_H = 'calc(100vh - 250px)';
 
 /** Eine Ebene gross, mit «Exportieren» im Original. Per Portal wie `BildPaarGross`, ausserhalb der gezoomten Ebene. */
 function EbeneGross({ ebene, fund, onClose }: { ebene: EbeneAmBild; fund: NonNullable<EbeneAmBild['fund']>; onClose: () => void }) {
@@ -3372,7 +3386,7 @@ function EbeneGross({ ebene, fund, onClose }: { ebene: EbeneAmBild; fund: NonNul
     >
       <KDialog titel={name} onClose={onClose} breite={GROSS_BREITE} data-testid="render-ebene-gross">
         <div className="vis-gross-bild-hoch">
-          <BridgeBild jobId={fund.jobId} imageName={fund.datei} alt={name} testid="render-ebene-bild" className="vis-img-full" />
+          <BridgeBild jobId={fund.jobId} imageName={fund.datei} alt={name} testid="render-ebene-bild" className="vis-img-full" style={{ maxHeight: EBENE_GROSS_H }} />
         </div>
         <div className="vis-ablage-zeile">
           <div className="vis-ablage-satz" data-testid="render-ebene-satz">
@@ -3438,15 +3452,16 @@ function EbenenZeile({
   const gezeigt = ebenen?.find((e) => e.art === offen);
   let inhalt: ReactNode;
   if (ebenen === undefined) return null;
-  if (ebenen === null) {
-    inhalt = <>Ebenen nicht erreichbar · {knopf('nochmals', 'render-ebenen-nochmals', () => setVersuch((v) => v + 1))}</>;
+  const nochmals = knopf('nochmals', 'render-ebenen-nochmals', () => setVersuch((v) => v + 1));
+  if (ebenen === null || ebenen.every((e) => e.offen)) {
+    inhalt = <>Ebenen nicht erreichbar · {nochmals}</>;
   } else {
     const gruppen = [
       { wort: '', liste: ebenen.filter((e) => e.fund && !e.aelter) },
       { wort: 'Älter: ', liste: ebenen.filter((e) => e.fund && e.aelter) },
-      { wort: 'Fehlt: ', liste: ebenen.filter((e) => !e.fund) },
+      { wort: 'Fehlt: ', liste: ebenen.filter((e) => !e.fund && !e.offen) },
     ].filter((g) => g.liste.length > 0);
-    inhalt = gruppen.map((g, i) => (
+    const gelistet = gruppen.map((g, i) => (
       <span key={g.wort}>
         {i > 0 && ' · '}
         {g.wort}
@@ -3466,10 +3481,11 @@ function EbenenZeile({
         ))}
       </span>
     ));
+    inhalt = ebenen.some((e) => e.offen) ? <>{gelistet} · Rest offen, {nochmals}</> : gelistet;
   }
   return (
     <>
-      <div data-testid="render-ebenen" className="vis-node-grundlage" style={{ ...KLEMME_EINZEILIG, height: LIZENZ_ZEILE_H }}>
+      <div data-testid="render-ebenen" className="vis-node-grundlage" style={{ ...KLEMME_EINZEILIG, height: LIZENZ_ZEILE_H, flexShrink: 0 }}>
         {inhalt}
       </div>
       {gezeigt?.fund && <EbeneGross ebene={gezeigt} fund={gezeigt.fund} onClose={() => setOffen(null)} />}
@@ -4248,6 +4264,7 @@ function NodeKoerper({
       const liefer = status === 'fertig' ? lieferStatusKurz(lauf?.lieferstatus) : undefined;
       // P-LIZENZMARKE Schritt 2: traegt das fertige Bild eine offene Lizenz?
       // Dann steht die Marke unter dem Bild (Zeile `bild`).
+      const bildSteht = status === 'fertig' && !!lauf?.jobId && !!lauf.bild;
       const lizenzOffenAmBild = status === 'fertig' && lauf?.lizenzOffen === true;
       // Runde 29 (Integrator): ging ein Splat nicht als Umgebung mit, sagt der Lauf es
       // (`umgebungFehlt`) — eine Zeile ueber dem Bildplatz, solange der Lauf steht. Der
@@ -4367,7 +4384,11 @@ function NodeKoerper({
        * stillschweigend in Kauf genommen.
        */
       return (
-        <div className="vis-node-render-wrap" onPointerDown={(e) => e.stopPropagation()}>
+        <div
+          className="vis-node-render-wrap"
+          onPointerDown={(e) => e.stopPropagation()}
+          {...(bildSteht ? { style: { display: 'flex', flexDirection: 'column' as const, maxHeight: '100%' } } : {})}
+        >
           <RenderBedienung
             params={params}
             param={param}
@@ -4605,8 +4626,8 @@ function NodeKoerper({
             </div>
           </Zeile>
 
-          <Zeile id="bild">
-            <div className={umgebungFehlt ? 'vis-node-bildplatz--umgebung-fehlt' : undefined}>
+          <Zeile id="bild" nachgiebig={bildSteht}>
+            <div className={umgebungFehlt ? 'vis-node-bildplatz--umgebung-fehlt' : undefined} style={bildSteht ? NACHGIEBIG : undefined}>
             {umgebungFehlt && (
               <KTooltip text={`Ohne Umgebung: ${umgebungFehlt}`}>
                 <div className="vis-bild-kachel-qa-vorbehalt vis-node-umgebung-fehlt" data-testid="render-umgebung-fehlt">
@@ -4640,7 +4661,7 @@ function NodeKoerper({
                 <div
                   className={`vis-hauptbild${bildPaar ? ' vis-hauptbild--paar' : ''}${bildPaar && bildPaar.ansicht !== 'nur-grundbild' && istVorschau(lauf) ? ' vis-hauptbild--vorschau' : ''}`}
                   data-testid="render-hauptbild"
-                  style={{ height: 110 - (lizenzOffenAmBild ? LIZENZ_SATZ_H : 0) - (umgebungFehlt ? LIZENZ_ZEILE_H : 0) - (ebenenStehen === lauf.jobId ? LIZENZ_ZEILE_H : 0) }}
+                  style={{ flexShrink: 1, minHeight: BILD_MINDESTENS, height: 110 - (lizenzOffenAmBild ? LIZENZ_SATZ_H : 0) - (umgebungFehlt ? LIZENZ_ZEILE_H : 0) - (ebenenStehen === lauf.jobId ? LIZENZ_ZEILE_H : 0) }}
                   {...(bildPaar
                     ? {
                         'data-ansicht': bildPaar.ansicht,

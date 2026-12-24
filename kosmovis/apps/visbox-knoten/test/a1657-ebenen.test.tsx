@@ -118,7 +118,7 @@ const klick = async (id: string) => {
 describe('A1657: je Ebene ein Eintrag, der sie zeigt und sichert', () => {
   it.each([
     ['tiefe', 'Tiefe', 'Hell ist nah, dunkel ist fern: 6 bis 27.7 m von der Kamera. Der Hintergrund ist schwarz.'],
-    ['material-id', 'Materialflächen', 'Jedes Material hat eine eigene Farbe, der Hintergrund ist schwarz. So wählst du im Bildprogramm eine Fläche aus.'],
+    ['material-id', 'Materialflächen', 'Jedes Material hat eine eigene Farbe (ohne Material jedes Bauteil), der Hintergrund ist schwarz. So wählst du im Bildprogramm eine Fläche aus.'],
   ])('«%s» öffnet gross und sichert die Datei des Auftrags', async (art, name, satz) => {
     auftraege[BILD] = ergebnis(['schoenbild', 'tiefe', 'material-id']);
     await zeige(lauf(BILD));
@@ -158,6 +158,44 @@ describe('A1657: je Ebene ein Eintrag, der sie zeigt und sichert', () => {
     auftraege[BILD] = ergebnis(['tiefe', 'material-id']);
     await zeige(lauf(BILD));
     expect(parseInt(q('render-hauptbild')!.style.height) + parseInt(q('render-ebenen')!.style.height)).toBe(110);
+  });
+
+  it('ohne Meterangabe bleibt der Satz zur Tiefe wahr: hell ist nah', async () => {
+    const tiefe = MUSTER.ebenen.find((e) => e['art'] === 'tiefe' && e['kamera'] === 'Suedost')!;
+    auftraege[BILD] = ergebnis([], GL, { ebenen: [{ ...tiefe, bedeutung: null }] });
+    await zeige(lauf(BILD));
+    await klick('render-ebene-tiefe');
+    expect(q('render-ebene-satz')!.textContent).toBe('Hell ist nah, dunkel ist fern. Der Hintergrund ist schwarz.');
+  });
+
+  it('wechselt das Bild, gilt weder die alte Zeile noch eine späte Antwort zum alten Bild', async () => {
+    const holen = globalThis.fetch;
+    const spaet: Array<() => void> = [];
+    let halte = false;
+    vi.stubGlobal('fetch', (url: string) =>
+      halte && !String(url).includes('/artifacts/') ? new Promise((ja) => spaet.push(() => ja(holen(url)))) : holen(url),
+    );
+    const DRITTER = 'vis-1790000300-cccccc';
+    const wechsle = async (jobId: string) => {
+      act(() => useVisRuntime.setState({ laeufe: { [nodeId]: lauf(jobId) } }));
+      await ruhe();
+    };
+    auftraege[FRUEHER] = ergebnis(['tiefe', 'material-id']);
+    auftraege[BILD] = ergebnis(['tiefe'], ANDERE);
+    auftraege[DRITTER] = ergebnis([], null);
+    await zeige(lauf(FRUEHER));
+    expect(zeile()).toBe('Tiefe · Materialflächen');
+    halte = true;
+    await wechsle(BILD);
+    expect(q('render-ebenen')).toBeNull();
+    await wechsle(DRITTER);
+    expect(spaet).toHaveLength(2);
+    await act(async () => void spaet[1]!());
+    await ruhe();
+    expect(zeile()).toBe('Fehlt: Tiefe · Materialflächen');
+    await act(async () => void spaet[0]!());
+    await ruhe();
+    expect(zeile()).toBe('Fehlt: Tiefe · Materialflächen');
   });
 
   it('solange keine Antwort da ist, steht keine Zeile da, und das Bild behält seine Höhe', async () => {
@@ -222,12 +260,32 @@ describe('A1657: was fehlt oder älter ist, steht da', () => {
     await zeige(lauf(BILD), [lauf(FRUEHER)]);
     expect(zeile()).toBe('Ebenen nicht erreichbar · nochmals');
   });
+
+  it('antwortet nur der frühere Auftrag nicht, bleibt die eigene Ebene offen und der Rest steht als offen da', async () => {
+    auftraege[BILD] = ergebnis(['schoenbild', 'tiefe']);
+    auftraege[FRUEHER] = 503;
+    await zeige(lauf(BILD), [lauf(FRUEHER)]);
+    expect(zeile()).toBe('Tiefe · Rest offen, nochmals');
+    expect(q('render-ebene-tiefe')).not.toBeNull();
+    auftraege[FRUEHER] = ergebnis(['material-id']);
+    await klick('render-ebenen-nochmals');
+    expect(zeile()).toBe('Tiefe · Älter: Materialflächen');
+  });
+
+  it('antwortet ein früherer Auftrag nicht, hat aber ein anderer die Ebenen, gelten die', async () => {
+    const DRITTER = 'vis-1790000050-cccccc';
+    auftraege[BILD] = ergebnis(['schoenbild']);
+    auftraege[FRUEHER] = 503;
+    auftraege[DRITTER] = ergebnis(['tiefe', 'material-id']);
+    await zeige(lauf(BILD), [lauf(FRUEHER), lauf(DRITTER)]);
+    expect(zeile()).toBe('Älter: Tiefe · Materialflächen');
+  });
 });
 
 describe('A1657: nach dem Neuladen', () => {
-  it('der Auftrag, der die Ebenen brachte, steht am Knoten, ohne Rückgängig-Schritt', async () => {
+  /** Ein Auftrag kommt in der offenen Knotenansicht zurück. */
+  async function kommtZurueck(): Promise<void> {
     vi.useFakeTimers();
-    auftraege[FRUEHER] = ergebnis(['schoenbild', 'tiefe', 'material-id']);
     const l = lauf(FRUEHER, { status: 'gesendet', gestartetUm: Date.now(), stufe: 'grundlage' });
     useVisRuntime.setState({ laeufe: { [nodeId]: l } });
     container = document.createElement('div');
@@ -235,7 +293,32 @@ describe('A1657: nach dem Neuladen', () => {
     root = createRoot(container);
     act(() => root!.render(<NodeCanvas graphId={graphId} />));
     await act(async () => void (await vi.advanceTimersByTimeAsync(6000)));
-    expect(JSON.parse(String(params()['ebenenLauf']))).toEqual({ [GL]: FRUEHER });
+    expect(useVisRuntime.getState().laeufe[nodeId]!.status).toBe('fertig');
+  }
+  const setze = (p: Record<string, unknown>) =>
+    useProject.getState().runCommand('vis.nodeParametrieren', { graphId, nodeId, params: p });
+
+  it('der Auftrag, der die Ebenen brachte, steht am Knoten; frühere Grundlagen bleiben gemerkt', async () => {
+    setze({ ebenenLauf: JSON.stringify({ [ANDERE]: BILD }) });
+    auftraege[FRUEHER] = ergebnis(['schoenbild', 'tiefe', 'material-id']);
+    await kommtZurueck();
+    expect(JSON.parse(String(params()['ebenenLauf']))).toEqual({ [ANDERE]: BILD, [GL]: FRUEHER });
+  });
+
+  it('Merken ist kein Schritt für Rückgängig: Strg+Z nimmt die letzte Änderung des Architekten zurück', async () => {
+    setze({ preset: 'final' });
+    auftraege[FRUEHER] = ergebnis(['tiefe', 'material-id']);
+    await kommtZurueck();
+    expect(params()['ebenenLauf']).toBeDefined();
+    act(() => void useProject.getState().undo());
+    expect(params()['preset']).not.toBe('final');
+  });
+
+  it('ein Auftrag ohne Tiefe und Materialflächen verdrängt den gemerkten nicht', async () => {
+    setze({ ebenenLauf: JSON.stringify({ [GL]: BILD }) });
+    auftraege[FRUEHER] = ergebnis(['schoenbild']);
+    await kommtZurueck();
+    expect(JSON.parse(String(params()['ebenenLauf']))).toEqual({ [GL]: BILD });
   });
 
   it('ohne Verlauf findet der Knoten sie über die gemerkte Kennung', async () => {
