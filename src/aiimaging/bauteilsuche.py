@@ -396,6 +396,8 @@ def _laengsseite_weg(seiten: dict, weg: list) -> bool:
 
 
 #: «Nicht messbar», obwohl der Grundrender das Bauteil klar zeigt: Der Zweifel kommt aus dem KI-Bild.
+#: Steht bei jedem gemessenen Urteil, auch bei einem bestandenen, bis die Suche auch im Schatten sieht (A1817).
+VORBEHALT = "Fassaden im Eigenschatten sind nicht geprüft, dort bitte selbst ansehen."
 #: Bei diesen Arten bleibt das Bild dann offen. Sockel, Mauern und Sprossen heben sich auch in treuen Bildern oft
 #: kaum ab; sie stehen nur unter «nicht messbar».
 ARTEN_OFFEN = (ART_OEFFNUNG, ART_STUETZE, ART_VORDACH, ART_DACHKANTE)
@@ -1438,7 +1440,8 @@ def suche(bild_png, bericht: dict, *, maske=None, grund_png=None) -> dict:
 
     Returns:
         ``{gemessen, grund, bestanden, bauteile: [{kennung, art, lage, befund, grund, ort, n_punkte}],
-        erfunden: [{art, an, ort, kasten}], ungeklaert: [kennung], dach: [...]}``.
+        erfunden: [{art, an, ort, kasten}], ungeklaert: [kennung], dach: [...], vorbehalt}``.
+        ``vorbehalt`` ist :data:`VORBEHALT`, sobald gemessen wurde: Er gehört neben jedes «bestanden».
         ``bestanden`` ist ``None``, wenn nicht gemessen wurde oder das Bild offen ist; ``grund`` sagt es.
         ``ungeklaert``: Was der Grundrender klar zeigt und das KI-Bild nicht. Es heisst «nicht messbar», und ohne
         einen Mangel ist das Bild offen, nie bestanden. Verdecktes, zu Kleines und Abgewandtes zählt nicht
@@ -1446,7 +1449,7 @@ def suche(bild_png, bericht: dict, *, maske=None, grund_png=None) -> dict:
     """
     def nicht(grund):
         return {"gemessen": False, "grund": grund, "bestanden": None, "bauteile": [], "erfunden": [], "ungeklaert": [],
-                "dach": []}
+                "dach": [], "vorbehalt": None}
     if not bericht.get("bauteil_id_png"):
         return nicht(bericht.get("bauteil_grund") or "Der Lauf hat keinen Bauteilpass.")
     try:
@@ -1528,7 +1531,7 @@ def suche(bild_png, bericht: dict, *, maske=None, grund_png=None) -> dict:
     offen = treu and bool(ungeklaert)
     return {"gemessen": True, "grund": f"offen, bitte ansehen: {', '.join(ungeklaert)}" if offen else None,
             "bestanden": None if offen else treu,
-            "bauteile": bauteile, "erfunden": erfunden, "ungeklaert": ungeklaert,
+            "bauteile": bauteile, "erfunden": erfunden, "ungeklaert": ungeklaert, "vorbehalt": VORBEHALT,
             "dach": [dict(d, kennung=namen[k]) for k, d in daecher.items()]}
 
 
