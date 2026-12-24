@@ -476,13 +476,30 @@ def test_ein_bild_in_neuer_groesse_nimmt_die_striche_nicht_mit(frisch, dienst):
         _zeichne(tab)
         _gespeichert(tab)
         (mappe / _bilder(mappe)[0]).write_bytes(_anderes_png(640, 360))
-        tab.werte("document.getElementById('unterlagenbild').src = tafel.unterlagenWeg + '&neu=1'")
+        tab.werte("document.getElementById('unterlagenbild').src = "
+                  "tafel.unterlagenWeg.replace(/&stand=[^&]*/, '') + '&neu=1'")
         tab.warte_auf(f"{PUNKTE} === 0")
         tab.warte_auf(f"{ANGEBOTE} === 1")
         assert "nicht mehr dasselbe" in tab.werte(ANGEBOT)
         _klicke(tab, ZEIGEN)
         tab.warte_auf(f"{PUNKTE} > 0 && {ANGEBOTE} === 0")
         _gespeichert(tab, 1)
+
+
+def test_wieder_geholte_striche_wachsen_mit_dem_ausgetauschten_bild(frisch, dienst):
+    """Naht A1485 und A1523: Geholte Striche stehen nur als Bild auf der Tafel. Kommt das Bild darunter
+    in anderer Grösse, bleiben sie trotzdem, zusammen mit dem, was seither dazukam."""
+    adresse, mappe = dienst
+    n = _hinterlasse(frisch, adresse)
+    with _seite(frisch, adresse) as tab:
+        tab.warte_auf(f"{ANGEBOTE} === 1")
+        _klicke(tab, ZEIGEN)
+        tab.warte_auf(f"{PUNKTE} === {n} && {ANGEBOTE} === 0")
+        breite = tab.werte("document.getElementById('tafel').width")
+        (mappe / _bilder(mappe)[0]).write_bytes(_anderes_png(2 * breite, 2 * breite))
+        tab.werte("bilderPruefen()")
+        tab.warte_auf(f"document.getElementById('tafel').width === {2 * breite}")
+        assert tab.werte(PUNKTE) > n and tab.werte("stricheOffen()") is True
 
 
 def test_ein_strich_waehrend_noch_geschrieben_wird_kommt_dazu(frisch, dienst):

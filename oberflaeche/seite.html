@@ -2395,6 +2395,8 @@ const tafel = {
   /** Was seit dem letzten Leeren gezogen wurde, Stueck um Stueck, und ab wo davon noch nichts
    *  in der Mappe liegt. So bleibt, was waehrend des Ablegens dazukommt (A1353). */
   zuege: {liste: [], ab: 0},
+  /** Wieder geholte Striche als Bild (A1523), bis sie in der Mappe liegen; sonst `null`. */
+  geholt: null,
   /** Der Weg des Bildes, das gerade unter der Tafel liegt — `null`, solange keines. */
   unterlagenWeg: null,
   /** Sein Name, wie er in der Auswahl steht. */
@@ -2466,6 +2468,8 @@ function tafelGroesse() {
       zug.von = mit(zug.von); zug.bis = mit(zug.bis); zug.breite *= Math.sqrt(sx * sy);
     }
     if (tafel.letzte) tafel.letzte = mit(tafel.letzte);
+    // WIEDER GEHOLTE STRICHE STEHEN NICHT IN `zuege` (A1523): Sie kommen als Bild zurueck und wachsen so mit.
+    if (tafel.geholt) geholtesZeichnen();
     tafel.zuege.liste.slice(tafel.zuege.ab).forEach(zeichneZug);
     tafel.schluessel = null;
     return;
@@ -2589,6 +2593,7 @@ function tafelAbgelegt(zuege, bis, schluessel) {
   const {strich} = zuege.liste[bis - 1] || {};
   const laeuft = strich && (strich === tafel.strich || strich === zuege.liste[bis]?.strich);
   zuege.ab = Math.max(zuege.ab, laeuft ? zuege.liste.findIndex((zug) => zug.strich === strich) : bis);
+  tafel.geholt = null;                             // auch das liegt jetzt in der Mappe
   const rest = zuege.liste.slice(zuege.ab);
   if (!rest.some((zug) => !zug.radiert)) { tafelLeeren(); return; }
   tafelWischen();
@@ -2601,6 +2606,7 @@ function tafelAbgelegt(zuege, bis, schluessel) {
  *  geleert wird: von Hand (`tafelLeeren`) und durch eine neue Groesse (`tafelGroesse`). */
 function tafelVergessen() {
   tafel.gezeichnet = false;
+  tafel.geholt = null;
   tafel.zuege = {liste: [], ab: 0};
   // EINE NEUE ZEICHNUNG BEKOMMT EINEN NEUEN SCHLUESSEL — siehe `skizzeAblegen`.
   tafel.schluessel = null;
@@ -2797,6 +2803,13 @@ async function zwischenstaendeZeigen(vorsatz, versuch = 0) {
   if (neu.innerHTML !== $("zwischenstaende").innerHTML) $("zwischenstaende").replaceChildren(...neu.childNodes);
 }
 
+/** Die wieder geholten Striche in der Groesse der Tafel zeichnen. */
+function geholtesZeichnen() {
+  const t = $("tafel"), c = t.getContext("2d");
+  c.globalCompositeOperation = "source-over";
+  c.drawImage(tafel.geholt, 0, 0, t.width, t.height);
+}
+
 /** Auf die Tafel damit. Der alte Eintrag geht erst, wenn der eigene geschrieben ist. */
 async function zwischenstandHolen(id, mappe) {
   if (!await stricheFragen()) return;
@@ -2823,9 +2836,8 @@ async function zwischenstandHolen(id, mappe) {
     if (weg !== tafel.unterlagenWeg || mappe !== offenerOrdner) return;
   }
   if (tafel.unterlageFehlt) { zwischenstaendeZeigen("Das Bild darunter liess sich nicht laden. Die Striche bleiben aufbewahrt."); return; }
-  const t = $("tafel"), c = t.getContext("2d");
-  c.globalCompositeOperation = "source-over";
-  c.drawImage(bild, 0, 0, t.width, t.height);
+  tafel.geholt = bild;
+  geholtesZeichnen();
   tafel.gezeichnet = true;
   tafel.schluessel = null;
   zeigeStiftlage();
@@ -3415,7 +3427,8 @@ globalThis.onbeforeunload = (e) => {
 globalThis.onpageshow = tafelFrei;
 // WER WEGWISCHT, WAEHREND EIN STRICH LAEUFT, hat ihn nicht beendet; er liegt trotzdem im Speicher.
 globalThis.onpagehide = () => { if (tafel.gezeichnet && !tafel.geht) zwischenstandSichern(); };
-document.onvisibilitychange = () => { if (document.hidden) globalThis.onpagehide(); };
+// Als Zuhoerer: `document.onvisibilitychange` gehoert dem Nachsehen der Bilder (A1485).
+document.addEventListener?.("visibilitychange", () => { if (document.hidden) globalThis.onpagehide(); });
 
 /** So viele ms bleibt die Tafel zu, wenn die naechste Seite nicht kommt. GESETZT, nicht gemessen. */
 let verlassenFrist = 10000;
@@ -3501,9 +3514,9 @@ $("knoten").addEventListener("click", async (e) => {
   if (ordner || offen) e.preventDefault();
   if (offen) {
     if (!await stricheFragen()) return;
-    await zwischenstandWeg();                       // hier heisst «Verwerfen» wirklich verwerfen
     tafel.geht = true;
-    seiteVerlassen();
+    seiteVerlassen();                               // zuerst: Waehrend des Wartens kommt kein Strich dazu
+    await zwischenstandWeg();                       // hier heisst «Verwerfen» wirklich verwerfen
   }
   if (ordner || offen) {
     location.href = "/knoten/" + (ordner ? "?ordner=" + encodeURIComponent(ordner) : "");
