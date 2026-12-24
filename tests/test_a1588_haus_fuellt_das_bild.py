@@ -214,7 +214,7 @@ def test_das_haus_fuellt_ein_viertel_und_ein_satz_sagt_wonach_sich_das_bild_rich
 
 
 @pytest.mark.parametrize("richtung", RICHTUNGEN)
-@pytest.mark.parametrize("form", ["pavillon", "riegel", "hofhaus"])
+@pytest.mark.parametrize("form", ["hang", "zwischen_nachbarn"])
 def test_wo_es_heute_reicht_bleibt_die_kamera_dieselbe(form, richtung):
     lang = _boxen(FORMEN[form])
     satz = kameras.kamerasatz(kameras._box_um(lang), kuerzel=(richtung,), seitenverhaeltnis=1.0, ausschnitt=True)
@@ -625,11 +625,11 @@ def _anteil(bericht):
 
 def _am_rand(bericht):
     """Bildpunkte des Hauses am Bildrand; leer heisst, es ist nicht angeschnitten."""
-    farbe = next(tuple(e["farbe_srgb_8bit"]) for e in bericht["material_id_tabelle"] if e["name"] == "Haus")
+    farben = {tuple(e["farbe_srgb_8bit"]) for e in bericht["material_id_tabelle"] if e["name"].startswith("Haus")}
     bild = Image.open(bericht["material_id_png"]).convert("RGB")
     b, h = bild.size
     rand = [(x, y) for x in range(b) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, b - 1)]
-    return [p for p in rand if bild.getpixel(p) == farbe]
+    return [p for p in rand if bild.getpixel(p) in farben]
 
 
 @ohne_blender
@@ -637,9 +637,13 @@ def _am_rand(bericht):
 @pytest.mark.parametrize("form", FORMEN)
 def test_sechs_formen_fuellen_in_den_drei_richtungen_ein_viertel(tmp_path, form, richtung):
     bericht = _rechne(tmp_path, FORMEN[form], richtung, haus_gross=True)
-    # Der Turm bleibt ganz im Bild und erreicht darum kein Viertel, aber genug für ein Urteil.
-    assert _anteil(bericht) >= (0.21 if form == "turm" else 0.25), bericht["kamera"]["haus_im_bild"]
-    assert bericht["kamera"]["haus_im_bild"]["richtung"] == richtung
+    # Der Turm bleibt ganz im Bild und erreicht darum kein Viertel, aber genug für ein Urteil. Was ganz zu klein
+    # wäre, ist nur so weit angeschnitten, bis es für ein Urteil genügt (A1714).
+    befund = bericht["kamera"]["haus_im_bild"]
+    flach = form in ("riegel", "pavillon", "hofhaus")
+    assert _anteil(bericht) >= (0.20 if flach or form == "turm" else 0.25), befund
+    assert befund["richtung"] == richtung
+    assert bool(_am_rand(bericht)) == (kameras.SATZ_ANGESCHNITTEN in befund["satz"]) and (flach or not _am_rand(bericht))
 
 
 @ohne_blender

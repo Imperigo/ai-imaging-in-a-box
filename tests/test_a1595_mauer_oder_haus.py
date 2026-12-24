@@ -59,18 +59,18 @@ def _gezaehlt(bericht):
     return len(voll) / (b * h), sum(x in (0, b - 1) or y in (0, h - 1) for x, y in voll)
 
 
-# Name: Teile, mindestens so viel vom Haus im Bild, darf ein langes flaches Haus angeschnitten sein (Entscheid 75).
+# Name: Teile, mindestens so viel vom Haus im Bild, darf es angeschnitten sein, weil es ganz keine 20 % füllt (A1714).
 LAGEN = {
-    "M1_wc_garage": ([*OFFEN, *WC, GARAGE], .33, True), "M1_bad_garage": ([*OFFEN, *BAD, GARAGE], .33, True),
-    "M1_wc_mast": ([*OFFEN, *WC, MAST], .33, True), "tuer_wc_garage": ([*MIT_TUER, *WC, GARAGE], .25, True),
-    "kern_garage": ([*OFFEN, *KERN, GARAGE], .33, True), "turm_garage": ([*WEIT, *TURM, GARAGE], .12, False),
-    "M2_gang_garage": ([*_haus(hoehe=3), *_gang(), _q("Garage", 35, -3, 0, 41, 3, 3)], .25, True),
+    "M1_wc_garage": ([*OFFEN, *WC, GARAGE], .2, True), "M1_bad_garage": ([*OFFEN, *BAD, GARAGE], .2, True),
+    "M1_wc_mast": ([*OFFEN, *WC, MAST], .2, True), "tuer_wc_garage": ([*MIT_TUER, *WC, GARAGE], .2, True),
+    "kern_garage": ([*OFFEN, *KERN, GARAGE], .2, True), "turm_garage": ([*WEIT, *TURM, GARAGE], .2, True),
+    "M2_gang_garage": ([*_haus(hoehe=3), *_gang(), _q("Garage", 35, -3, 0, 41, 3, 3)], .2, True),
     "M2_gang_voll": ([*_haus(hoehe=3), _q("Haus_Gang", 7, -1, 0, 19, 1, 3)], .08, True),
-    "M3_niedrig": ([_q("Haus", -6, -4, 0, 6, 4, 2.4), KASTEN], .33, True),
-    "M3_schmal": ([_q("Haus", -10, -1, 0, 10, 1, 3), KASTEN], .33, True),
+    "M3_niedrig": ([_q("Haus", -6, -4, 0, 6, 4, 2.4), KASTEN], .2, True),
+    "M3_schmal": ([_q("Haus", -10, -1, 0, 10, 1, 3), KASTEN], .2, True),
     "M4_terrasse": ([*TERRASSE, *_hoch(_haus(), 3)], .33, False),
-    "hof_mit_tor": ([*_haus(-5, -5, 5, 5, 3), *_ring(15, 3, 3)], .25, True),
-    "bad_frei_garage": ([*OFFEN, _q("Haus_Bad", -3, -2, 0, 2, 2, 3), GARAGE], .33, True),
+    "hof_mit_tor": ([*_haus(-5, -5, 5, 5, 3), *_ring(15, 3, 3)], .2, True),
+    "bad_frei_garage": ([*OFFEN, _q("Haus_Bad", -3, -2, 0, 2, 2, 3), GARAGE], .2, True),
     "klein_im_hof": ([*_haus(-3, -3, 3, 3, 3), *_ring(10, 3)], .33, False),
     "nachbar_im_hof": ([*_haus(), *_um([(n.replace("Haus", "Neben"), a, b) for n, a, b in _haus(-4, -4, 4, 4, 3)], 30), *_um(_ring(9, 2.6), 30)], .33, False),
     "zwei_geschosse": ([*_haus(-20, -15, 20, 20, 3), *_hoch(_haus(), 3.3)], .08, True),
@@ -90,7 +90,7 @@ def test_das_haus_steht_ganz_im_bild_und_die_zahl_stimmt(tmp_path, was, gelaende
     befund = bericht["kamera"]["haus_im_bild"]
     assert anteil >= mindestens, befund
     assert befund["anteil"] == pytest.approx(anteil, abs=.03)
-    assert lang or not am_rand
+    assert not am_rand or lang and kameras.SATZ_ANGESCHNITTEN in befund["satz"]
     assert befund["genuegt"] or "füllt nur" in befund["satz"]
     if was == "M3_niedrig":
         assert befund["satz"].startswith(kameras.SATZ_KEIN_KLARES_HAUS)
@@ -98,18 +98,21 @@ def test_das_haus_steht_ganz_im_bild_und_die_zahl_stimmt(tmp_path, was, gelaende
 
 @ohne_blender
 @pytest.mark.parametrize("richtung", RICHTUNGEN)
-def test_ein_gang_am_haus_wird_nicht_angeschnitten(tmp_path, richtung):
-    """Haus und Gang zusammen sind kein flacher Riegel. Aus der gewählten Richtung darf das Haus den Gang verdecken."""
+def test_ein_gang_am_haus_wird_nur_mit_satz_angeschnitten(tmp_path, richtung):
+    """Haus und Gang zusammen füllen von Süden und Norden ganz keine 20 % (A1714)."""
     bericht = _rechne(tmp_path, [*_haus(), *_gang()], richtung, haus_gross=True)
     anteil, am_rand = _gezaehlt(bericht)
-    assert am_rand == 0 and anteil >= .25
+    assert am_rand and .2 <= anteil <= .25
+    assert bericht["kamera"]["haus_im_bild"]["satz"] == f"{kameras.SATZ_ANGESCHNITTEN} Von Westen stünde es ganz im Bild."
 
 
 @ohne_blender
 def test_ein_anbau_ohne_dach_steht_im_bild_und_zaehlt_nicht_mit(tmp_path):
     bericht = _rechne(tmp_path, [*_haus(), *FLUEGEL], "s", haus_gross=True)
     anteil, am_rand = _gezaehlt(bericht)
-    assert am_rand == 0 and .2 <= bericht["kamera"]["haus_im_bild"]["anteil"] <= anteil + .01
+    befund = bericht["kamera"]["haus_im_bild"]
+    assert .2 <= befund["anteil"] <= anteil + .01
+    assert not am_rand or kameras.SATZ_ANGESCHNITTEN in befund["satz"]
 
 
 @ohne_blender
@@ -142,19 +145,20 @@ def test_eine_niedrige_mauer_verdraengt_das_haus_nicht(tmp_path, was, richtung, 
     assert anteil >= mindestens and befund["anteil"] == pytest.approx(anteil, abs=.03), befund
 
 
-def test_angeschnitten_nur_wenn_es_ganz_nicht_halb_so_gross_ginge():
-    """Haus ohne die Mauern daran: angeschnitten 22 %, ganz nur 10 oder 12 %."""
-    box, kern = [[-7, -5, 0], [25, 5, 3]], [[-7, -5, 0], [7, 5, 3]]
-    kamera = kameras.kamerasatz(box, kuerzel=("s",), seitenverhaeltnis=1.0)["kameras"][0]
-    nah = {**kamera, "auge": [0.0, -9.0, 1.7], "blick_auf": [0.0, 0.0, 1.7], "shift_mm": 0.0}
+def test_angeschnitten_nur_wenn_es_ganz_keine_zwanzig_prozent_fuellt():
+    """Ganz 21 %: Es bleibt ganz, auch wenn die Kamera davor angeschnitten 30 % zeigte (A1714)."""
+    box = [[-7, -5, 0], [25, 5, 3]]
+    kamera = kameras.kamerasatz(box, kuerzel=("s",), seitenverhaeltnis=1.0, ausschnitt=True)["kameras"][0]
+    assert kamera["ausschnitt"]
 
     def stelle(ganz):
-        return kameras.haus_ins_bild(
-            kamera, box, lambda auge, *_: .02 if auge == kamera["auge"] else .22 if auge == nah["auge"] else ganz,
-            gruppen=[{"box": box, "kern": kern, "luecke_m": None, "weggelassen": 0, "aehnliche": 0}],
-            gewoehnlich=lambda *_: nah)["kamera"]
-    assert stelle(.10) is nah
-    assert stelle(.12)["auge"] != nah["auge"]
+        def messen(auge, blick_auf, shift_mm):
+            return ganz if kameras.ecken_im_bild(auge, blick_auf, box, shift_mm=shift_mm, seitenverhaeltnis=1.0,
+                                                 bildrand=1.0)["passt"] else .30
+        return kameras.haus_ins_bild(kamera, box, messen)
+    assert stelle(.21)["kamera"]["vollstaendig"] and stelle(.21)["haus_im_bild"]["satz"] == ""
+    assert stelle(.19)["kamera"]["ausschnitt"]
+    assert kameras.SATZ_ANGESCHNITTEN in stelle(.19)["haus_im_bild"]["satz"]
 
 
 @ohne_blender
@@ -162,7 +166,7 @@ def test_angeschnitten_nur_wenn_es_ganz_nicht_halb_so_gross_ginge():
 def test_ein_treppenturm_am_haus_ohne_dach_schneidet_es_nicht_an(tmp_path, richtung):
     teile = [*WEIT, _q("Haus_Turm", -9, -7, 0, -5, -3, 8), GARAGE]
     anteil, rand = _gezaehlt(_rechne(tmp_path, teile, richtung, haus_gross=True))
-    assert anteil >= .23 and not rand
+    assert anteil >= .2 and not rand
 
 
 @ohne_blender

@@ -1351,12 +1351,16 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
     # EIN Netz für alle Strahlen: `scene.ray_cast` fragt je Strahl jedes Objekt, und ein IFC hat Tausende.
     ecken, flaechen, art, umfeld, netze, flach = [], [], [], False, [], []
     tiefe = bpy.context.evaluated_depsgraph_get()
+    def fremd(name):
+        return maske.ist_umfeld(name) or maske.ist_bestand(name)
+
     for obj in [o for o in bpy.data.objects if o.type == "MESH" and not _ist_kontext(o)]:
         # Nachbarn, Bäume und Bestand sind Teil des Bildes und nicht das Haus; dieselbe Regel wie in der
-        # Bauwerksmaske.
+        # Bauwerksmaske. Sie kennt auch die Materialien; ein Umbau mit einzelnen Wänden «Bestand» bleibt das Haus.
+        stoffe = _namen_fuer_maske(obj)[2 if getattr(obj.data, "name", None) else 1:]
         rolle = _rolle_von(obj)
         was = ("boden" if obj.name in namen or rolle in rollen or maske.ist_gelaende(obj.name) else
-               "umfeld" if maske.ist_umfeld(obj.name) or maske.ist_bestand(obj.name) or rolle == "existing"
+               "umfeld" if fremd(obj.name) or stoffe and all(map(fremd, stoffe)) or rolle == "existing"
                or _ist_umfeld_objekt(obj) else "haus")
         netz, ab = obj.evaluated_get(tiefe).to_mesh(), len(ecken)
         netz.calc_loop_triangles()
@@ -1444,6 +1448,7 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
         haus = kameras.hausboxen(teile, boxen, zellen, zelle=zelle)
         gruppen = kameras.hausgruppen(haus)
         ziel = gruppen[-1]["box"] if gruppen else [[-math.inf] * 3, [math.inf] * 3]
+        am_haus = ziel if gruppen or not haus else kameras._box_um(haus)
 
         def zaehlen(auge, blick_auf, shift_mm, box=ziel) -> tuple[float, float]:
             """Welchen Anteil des Bildes das Haus füllt, und welchen die Mauern daneben."""
@@ -1476,19 +1481,17 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
             aus = []
             for f in kameras._flecken(auswahl):
                 teil = kameras.hausboxen(teile, boxen, {z: auswahl[z] for z in f}, zelle=zelle)
-                aus += [b for b in ([kameras._box_um(teil)] if teil else ()) if kameras._luecke(b, ziel) <= weit]
+                aus += [b for b in ([kameras._box_um(teil)] if teil else ()) if kameras._luecke(b, am_haus) <= weit]
             return aus
 
         # Was ein Anbau sein könnte, gehört ganz ins Bild, auch wenn es beim Anteil nicht mitzählt.
         dazu = nahe(alles["zweifel"], 3.0) if gruppen or haus else []
         if dazu and gruppen:
             for g in gruppen:
-                g["kern"] = g["box"]
                 g["box"] = [list(b) for b in kameras._box_um([g["box"], *dazu])]
         allein = [[f(b[k][i] for b in (*haus, *dazu)) for i in range(3)] for k, f in ((0, min), (1, max))]
         if umfeld or dazu and not gruppen or any(abs(allein[k][i] - box[k][i]) > 0.01 for k in range(2) for i in range(3)):
-            gruppen = [{"box": allein, "luecke_m": None, "weggelassen": 0, "aehnliche": 0,
-                        **({"kern": kameras._box_um(haus)} if dazu else {})}, *gruppen]
+            gruppen = [{"box": allein, "luecke_m": None, "weggelassen": 0, "aehnliche": 0}, *gruppen]
         augenhoehe = _vorgabe(a, "augenhoehe", kameras.AUGENHOEHE_M)
 
         def boden_am_stand(x, y):

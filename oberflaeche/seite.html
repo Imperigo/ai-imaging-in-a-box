@@ -2050,13 +2050,13 @@ function zeigeLauf(f) {
   // NACH DEM GRUNDBILD UND VOR DEM BILDMODELL (A1588): Steht das Haus zu klein, laesst sich jetzt noch
   // abbrechen und der Standpunkt aendern.
   const hinweis = f.laeuft ? (f.fertige || []).filter((k) => k.hinweis).pop() : null;
-  const hinweisStand = JSON.stringify([hinweis, !!riss.bbox]);
+  const hinweisStand = JSON.stringify([hinweis, !!riss.bbox, fremdeMappe(f)]);
   if ($("laufhinweis").dataset.stand !== hinweisStand) {      // jede Sekunde neu naehme dem Knopf den Fokus
     $("laufhinweis").dataset.stand = hinweisStand;
     $("laufhinweis").hidden = !hinweis;
     $("laufhinweis").replaceChildren();
     if (hinweis) $("laufhinweis").append(feld("div", null, hinweis.hinweis));
-    if (hinweis && hinweis.zu_klein && hinweis.naeher && riss.bbox) {
+    if (hinweis && hinweis.zu_klein && hinweis.naeher && riss.bbox && !fremdeMappe(f)) {
       const knopf = feld("button", null, "Näher heran");
       knopf.type = "button";
       knopf.onclick = () => rissVorschlagen(hinweis.naeher);

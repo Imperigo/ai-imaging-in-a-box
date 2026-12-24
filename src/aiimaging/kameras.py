@@ -5113,6 +5113,10 @@ HAUS_ANTEIL_ZIEL = 0.27
 #: sagt, dass das Haus zu klein steht. Zwischen hier und 25 % genügt die beste ganze Ansicht.
 HAUS_ANTEIL_URTEIL = 0.20
 
+#: So weit rückt die Kamera heran, wo das Haus ganz zu klein bliebe (A1714): der Anteil fürs Urteil und ein Punkt
+#: dazu, weil die Strahlen das Bild auf rund einen halben Punkt treffen.
+HAUS_ANTEIL_ANGESCHNITTEN = HAUS_ANTEIL_URTEIL + 0.01
+
 #: So viel grösser muss das Haus mindestens stehen, damit eine andere Kamera gilt als die gewöhnliche.
 #: Gezählte Strahlen und Kennfarbenbild lagen bis 0,012 auseinander; weniger ist kein Gewinn.
 HAUS_ANTEIL_VORSPRUNG = 0.02
@@ -5265,6 +5269,7 @@ def haus_und_mauern(teile, *, boden=None, zelle: float = HAUS_ZELLE_M, stelle=No
         for z, (unten, oben) in teil.items():
             u, o = hoehen.get(z, (math.inf, -math.inf))
             hoehen[z] = (min(u, unten), max(o, oben))
+    eigen = {z for z, (u, o) in hoehen.items() if o - u >= HAUS_HOEHE_MINDESTENS}
     if boden is not None:
         for z, (unten, oben) in list(hoehen.items()):
             g = boden((z[0] + 0.5) * zelle, (z[1] + 0.5) * zelle)
@@ -5274,6 +5279,10 @@ def haus_und_mauern(teile, *, boden=None, zelle: float = HAUS_ZELLE_M, stelle=No
                 else:
                     hoehen[z] = (g, oben)
     fuss = {z: u for z, (u, o) in hoehen.items() if o - u >= HAUS_HOEHE_MINDESTENS}
+    # Am Hang steckt eine Aussenwand bergseits im Boden: Hängt sie an einer hohen, gehört sie dazu.
+    for fleck in _flecken(eigen & hoehen.keys()):
+        if any(z in fuss for z in fleck):
+            fuss.update({z: hoehen[z][0] for z in fleck})
     if not fuss:
         return {"zellen": {z: -math.inf for teil in alle_teile for z in teil}, "klar": False, "zweifel": {}, "mauern": {},
                 "hof": []}
@@ -5615,16 +5624,18 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
 
     Gemessen wird am Modell und nicht an der Hüllbox: Eine Box ist auch dort voll, wo zwischen den
     Bauteilen nichts steht. Füllt das Haus mit der Kamera von heute schon
-    :data:`HAUS_ANTEIL_MINDESTENS`, bleibt sie, wie sie ist. Sonst der Reihe nach, bis es genügt:
+    :data:`HAUS_ANTEIL_MINDESTENS` und steht ganz darin, bleibt sie, wie sie ist. Sonst der Reihe nach, bis es genügt:
 
     1. die gewöhnliche Kamera, gerechnet ohne die abseits stehenden Teile: Dasselbe Haus soll
        gleich dastehen, ob am anderen Ende der Parzelle ein Mast steht oder nicht;
     2. so nah wie möglich, das ganze Haus im Bild;
     3. bleibt es unter :data:`HAUS_ANTEIL_URTEIL`, dasselbe aus der nächsten Richtung.
 
-    Neu angeschnitten wird dabei nichts: Ein Turm bleibt ganz im Bild, und ist er so zu klein, sagt
-    es der Satz. Nur ein langer Riegel läuft über den Rand, wo er es auch für sich allein täte
-    (Entscheid 75, ``ausschnitt`` in :func:`kamerasatz`).
+    GANZ GEHT VOR (A1714): Füllt das ganze Haus von der bestellten Seite, frontal oder leicht gedreht, mindestens
+    :data:`HAUS_ANTEIL_URTEIL`, steht es ganz im Bild, auch wo :func:`kamerasatz` es als langes Bauwerk anschneiden
+    würde (Entscheid 75). Sonst läuft es links und rechts über den Rand, nur so weit wie dafür nötig, und der Satz
+    sagt es. Von einer anderen Seite kommt das Bild erst, wenn auch das nicht geht. In der Höhe wird nichts
+    angeschnitten: Ein Turm bleibt ganz, und ist er so zu klein, sagt das der Satz.
 
     Args:
         kamera: Der Eintrag aus :func:`kamerasatz`.
@@ -5658,28 +5669,43 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
         if not klar or (alle >= HAUS_ANTEIL_MINDESTENS
                         and (2.0 * vorher >= alle or any(g["aehnliche"] for g in gruppen))):
             vorher = alle
-    # Zeigt die bisherige Kamera nichts, wird auch ohne klares Haus weitergesucht (Entscheid zu M3).
-    if not klar and (nur_messen or eines >= HAUS_ANTEIL_LEER):
-        return {"kamera": kamera, "box": box,
-                "haus_im_bild": mit_satz(_haus_befund(vorher, vorher, bestellt, nur_gemessen=True))}
-    vorher = vorher if klar else eines
-    if nur_messen or vorher >= HAUS_ANTEIL_MINDESTENS:
-        return {"kamera": kamera, "box": box,
-                "haus_im_bild": _haus_befund(vorher, vorher, bestellt, nur_gemessen=nur_messen)}
-
     brennweite, verhaeltnis = kamera["brennweite_mm"], kamera["seitenverhaeltnis"]
     optik = {"brennweite_mm": brennweite, "seitenverhaeltnis": verhaeltnis}
     stufen = [{"box": box, "luecke_m": None, "weggelassen": 0, "aehnliche": 0}, *gruppen]
+
+    def ragt_hinaus(k, rand=0.99):
+        """Läuft das Haus über den Rand des Bildes, oder liegt es daran an?"""
+        return not ecken_im_bild(k["auge"], k["blick_auf"], stufen[-1]["box"], bildrand=rand, shift_mm=k["shift_mm"],
+                                 **optik)["passt"]
+
+    # Ein Hundertstel Luft je Seite: Liegt es fast an, wird lieber neu gestellt.
+    beschnitten = (not nur_messen or bool(kamera.get("ausschnitt"))) and ragt_hinaus(kamera, 0.98)
+    # Zeigt die bisherige Kamera nichts, wird auch ohne klares Haus weitergesucht (Entscheid zu M3).
+    if not klar and (nur_messen or eines >= HAUS_ANTEIL_LEER):
+        return {"kamera": kamera, "box": box,
+                "haus_im_bild": mit_satz(_haus_befund(vorher, vorher, bestellt, nur_gemessen=True,
+                                                      beschnitten=beschnitten))}
+    vorher = vorher if klar else eines
+    if nur_messen or vorher >= HAUS_ANTEIL_MINDESTENS and not beschnitten:
+        return {"kamera": kamera, "box": box,
+                "haus_im_bild": _haus_befund(vorher, vorher, bestellt, nur_gemessen=nur_messen,
+                                             beschnitten=beschnitten)}
+    # Was das ganze Haus schlagen muss: Ein angeschnittenes ist kein Grund, bei dieser Kamera zu bleiben.
+    huerde = 0.0 if beschnitten else vorher
+
+    def standplatz(stufe, azimut, seitlich, abstand):
+        lo, hi = stufe["box"]
+        standort, _ = _achsen_aus_azimut(azimut)
+        quer = seitlich * (hi[0] - lo[0]) * FRONTAL_VERSATZ
+        return ((lo[0] + hi[0]) / 2.0 + standort[0] * abstand + standort[1] * quer,
+                (lo[1] + hi[1]) / 2.0 + standort[1] * abstand - standort[0] * quer)
 
     def stelle(stufe, azimut, seitlich, anteil_hoehe, abstand, grund):
         """Eine Kamera im Abstand zur Mitte der Box, oder ``None``, wo keine stehen kann."""
         lo, hi = stufe["box"]
         mitte = [(lo[i] + hi[i]) / 2.0 for i in range(3)]
         hoehe = hi[2] - lo[2]
-        standort, _ = _achsen_aus_azimut(azimut)
-        quer = seitlich * (hi[0] - lo[0]) * FRONTAL_VERSATZ
-        x = mitte[0] + standort[0] * abstand + standort[1] * quer
-        y = mitte[1] + standort[1] * abstand - standort[0] * quer
+        x, y = standplatz(stufe, azimut, seitlich, abstand)
         auge = (x, y, grund + augenhoehe_m)
         # Am Hang unter dem Haus sitzt das Blickziel am Haus, sonst sänke es mit dem Boden darunter (A1609).
         ziel = (mitte[0], mitte[1], min(max(auge[2], lo[2] + augenhoehe_m) + hoehe * anteil_hoehe,
@@ -5731,7 +5757,46 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
             grund = float(unter)
         return None
 
-    angeschnitten = []
+    def angeschnitten(kuerzel, azimut):
+        """Das Haus über den linken und rechten Rand hinaus, nur bis es genügt; ``None``, wo das nicht geht."""
+        stufe = stufen[-1]
+        lo, hi = stufe["box"]
+        standort, _ = _achsen_aus_azimut(azimut)
+        # Wo die Blickachse aus dem Haus tritt: Dort muss es in der Höhe ins Bild passen.
+        halb = min((hi[i] - lo[i]) / 2.0 / abs(standort[i]) for i in range(2) if abs(standort[i]) > 1e-9)
+        vorn = [(lo[i] + hi[i]) / 2.0 + standort[i] * halb for i in range(2)]
+        mitte = {"box": [[*vorn, lo[2]], [*vorn, hi[2]]]}
+        nah, fern = halb + WANDABSTAND_M, nah_und_fern(stufe, azimut)[1]
+
+        def bei(anteil_hoehe, abstand):
+            """Die Kamera in diesem Abstand über dem Boden dort und der Anteil, den das Haus füllt."""
+            grund = lo[2] if gelaende_z is None else float(gelaende_z)
+            if boden is not None and gelaende_z is None:
+                unter = boden(*standplatz(stufe, azimut, 0.0, abstand))
+                grund = grund if unter is None else float(unter)
+            k = stelle(stufe, azimut, 0.0, anteil_hoehe, abstand, grund)
+            if not ganz_im_bild(k, mitte):
+                return None
+            return {**k, "anteil": float(messen(k["auge"], k["blick_auf"], k["shift_mm"])), "stufe": stufe,
+                    "kuerzel": kuerzel, "ausschnitt": ragt_hinaus(k)}
+
+        for anteil_hoehe in ZIELHOEHEN:
+            weit = fern
+            for n in range(1, 41):
+                abstand = fern * (nah / fern) ** (n / 40.0)
+                k = bei(anteil_hoehe, abstand)
+                if k is None or k["anteil"] < HAUS_ANTEIL_ANGESCHNITTEN:
+                    weit = abstand
+                    continue
+                for _ in range(8):
+                    m = (abstand + weit) / 2.0
+                    dort = bei(anteil_hoehe, m)
+                    if dort is None or dort["anteil"] < HAUS_ANTEIL_ANGESCHNITTEN:
+                        weit = m
+                    else:
+                        abstand, k = m, dort
+                return k
+        return None
 
     def versuche(kuerzel, azimut):
         """``(beste Stellung, genügt)`` aus einer Richtung."""
@@ -5754,12 +5819,7 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
         # Die erste Stufe aus der bestellten Richtung ist ``kamera`` selbst, die ist schon gemessen.
         for stufe in stufen[kuerzel == bestellt:] if gewoehnlich else ():
             k = gewoehnlich(stufe["box"], kuerzel)
-            # Ein langes Ganzes darf angeschnitten sein, das Haus darin nicht (A1595). Dass die Mauern am Haus
-            # es lang machen, zählt nicht: Dann steht in ``kern`` das Haus ohne sie.
-            if stufe is not stufen[-1] and not ganz_im_bild(k, stufen[-1]):
-                continue
-            if "kern" in stufe and not ganz_im_bild(k, {"box": stufe["kern"]}):
-                angeschnitten.append((k, stufe, kuerzel))
+            if not ganz_im_bild(k, stufen[-1]):
                 continue
             if miss({**{n: k[n] for n in ("auge", "blick_auf", "shift_mm")}, "fertig": k}, stufe) \
                     >= HAUS_ANTEIL_MINDESTENS:
@@ -5771,31 +5831,51 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
                     return bestes, True
         # Aus der bestellten Richtung genügt es nur, wenn die Kamera nachher auch gilt (Gegenlesen A1595, M5).
         return bestes, (bestes is not None and bestes["anteil"] >= HAUS_ANTEIL_URTEIL
-                        and (kuerzel != bestellt or bestes["anteil"] - vorher >= HAUS_ANTEIL_VORSPRUNG - 1e-9))
+                        and (kuerzel != bestellt or bestes["anteil"] - huerde >= HAUS_ANTEIL_VORSPRUNG - 1e-9))
 
     winkel = richtungen(bias_grad)
     bestes, genuegt = versuche(bestellt, kamera["azimut_grad"])
-    if not genuegt and vorher < HAUS_ANTEIL_URTEIL:
-        hier = max(vorher, bestes["anteil"] if bestes else 0.0)
-        for r in sorted((r for r in RICHTUNGSFOLGE if r != bestellt),
-                        key=lambda r: (r in VORGABE_RICHTUNGEN,
-                                       round(_winkelabstand(winkel[r], kamera["azimut_grad"]), 6))):
-            neu, genuegt = versuche(r, winkel[r])
-            if genuegt:
-                bestes = neu
-                break
-            # Reicht keine Richtung, bleibt die bestellte, solange dort überhaupt etwas zu sehen ist.
-            if neu is not None and hier < HAUS_ANTEIL_LEER and (bestes is None or neu["anteil"] > bestes["anteil"]):
-                bestes = neu
-    # Zeigt keine Kamera das ganze Haus halb so gross, ist die angeschnittene doch die bessere.
-    for k, stufe, kuerzel in angeschnitten:
-        anteil = float(messen(k["auge"], k["blick_auf"], k["shift_mm"]))
-        if anteil > 2.0 * max(vorher, bestes["anteil"] if bestes else 0.0):
-            bestes = {"anteil": anteil, "stufe": stufe, "kuerzel": kuerzel, "fertig": k}
-    if bestes is None or bestes["anteil"] - vorher < HAUS_ANTEIL_VORSPRUNG - 1e-9:
-        return {"kamera": kamera, "box": box, "haus_im_bild": mit_satz(_haus_befund(vorher, vorher, bestellt))}
+    folge = sorted((r for r in RICHTUNGSFOLGE if r != bestellt),
+                   key=lambda r: (r in VORGABE_RICHTUNGEN, round(_winkelabstand(winkel[r], kamera["azimut_grad"]), 6)))
+    # Zwei Vorgabebilder derselben Seite zeigen nie dieselbe Ansicht: Nur die erste dreht, auf eine freie Richtung.
+    erste = next((r for r in VORGABE_RICHTUNGEN if r[0] == bestellt[0]), bestellt) == bestellt
+    seite = [r for r in folge if erste and r[0] == bestellt[0] and r not in VORGABE_RICHTUNGEN]
+    ganz_von = None
+    if not genuegt and huerde < HAUS_ANTEIL_URTEIL:
+        hier = max(huerde, bestes["anteil"] if bestes else 0.0)
 
-    stufe, befund = bestes["stufe"], mit_satz(_haus_befund(bestes["anteil"], vorher, bestellt, bestes))
+        def ganz_aus(richtungen_):
+            nonlocal bestes
+            for r in richtungen_:
+                neu, reicht = versuche(r, winkel[r])
+                if reicht:
+                    return neu
+                # Reicht keine Richtung, bleibt die bestellte, solange dort überhaupt etwas zu sehen ist.
+                if neu is not None and hier < HAUS_ANTEIL_LEER and (bestes is None or neu["anteil"] > bestes["anteil"]):
+                    bestes = neu
+            return None
+
+        def schnitt_aus(richtungen_):
+            return next(filter(None, (angeschnitten(r, winkel[r]) for r in richtungen_)), None)
+
+        # ERST DIESE SEITE, ganz und dann angeschnitten: Eine Häuserzeile zeigt sonst nur ihren Giebel (A1714).
+        rest = [r for r in folge if r[0] == bestellt[0] and r not in seite]
+        andere = [r for r in folge if r[0] != bestellt[0]] + rest
+        neu = ganz_aus(seite)
+        if neu is None and (neu := schnitt_aus((bestellt, *seite))) is not None and neu["ausschnitt"]:
+            ganz_von = next((r for r in andere if r not in rest and versuche(r, winkel[r])[1]), None)
+        neu = neu or ganz_aus(andere) or schnitt_aus(andere)
+        if neu is not None:
+            bestes, huerde = neu, 0.0
+        elif beschnitten and vorher >= HAUS_ANTEIL_URTEIL:
+            bestes = None                                   # genug zu sehen, nur nicht besser: Es bleibt dabei
+    if bestes is None or bestes["anteil"] - huerde < HAUS_ANTEIL_VORSPRUNG - 1e-9:
+        return {"kamera": kamera, "box": box,
+                "haus_im_bild": mit_satz(_haus_befund(vorher, vorher, bestellt, beschnitten=beschnitten))}
+
+    ausschnitt = bool(bestes.get("ausschnitt"))
+    stufe, befund = bestes["stufe"], mit_satz(_haus_befund(bestes["anteil"], vorher, bestellt, bestes,
+                                                           beschnitten=ausschnitt, ganz_von=ganz_von))
     if "fertig" in bestes:
         return {"kamera": bestes["fertig"], "box": stufe["box"], "haus_im_bild": befund}
     lo, hi = stufe["box"]
@@ -5809,9 +5889,9 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
                shift_y=blender_shift_y(bestes["shift_mm"]), shift_ueber_grenze=False,
                neigung_grad=(0.0 if kamera["modus"] == MODUS_SHIFT else
                              shift_aus_ziel(bestes["auge"], bestes["blick_auf"])["neigung_grad"]),
-               massgebend="haus_im_bild", durchlaeufe=0, vollstaendig=True,
+               massgebend="haus_im_bild", durchlaeufe=0, vollstaendig=not ausschnitt,
                abstand_m=bestes["abstand"], fuellgrad=max(breite, hoehe), fuellgrad_breite=breite,
-               fuellgrad_hoehe=hoehe, ausschnitt=False, warnungen=(),
+               fuellgrad_hoehe=hoehe, ausschnitt=ausschnitt, warnungen=(),
                begruendung=befund["satz"], gelaende_z=bestes["grund"],
                gebaeudehoehe_m=hi[2] - bestes["grund"])
     return {"kamera": neu, "box": stufe["box"], "haus_im_bild": befund}
@@ -5839,6 +5919,9 @@ def naeher_heran(auge, blick_auf, anteil) -> dict | None:
 #: Wenn die Regeln im Grundriss kein Haus finden, dem die Kamera folgen dürfte (A1595).
 SATZ_MAUER_FEHLT = ("Eine Mauer beim Haus ist nicht ganz im Bild. Gehört sie zum Haus: einen Standpunkt von Hand "
                     "setzen.")
+#: Ganz wäre das Haus zu klein, darum läuft es über den Rand (A1714).
+SATZ_ANGESCHNITTEN = ("Das Haus ist angeschnitten, weil es ganz zu klein im Bild stünde. Soll es ganz ins Bild: einen "
+                      "Standpunkt von Hand setzen.")
 SATZ_KEIN_KLARES_HAUS = ("Im Modell ist kein einzelnes Haus klar zu erkennen, darum richtet sich das Bild nach allem, "
                          "was gebaut ist.")
 
@@ -5871,7 +5954,7 @@ def haus_befund_nachher(befund: dict, anteil: float, mauer_fehlt: bool | None = 
 
 
 def _haus_befund(anteil: float, vorher: float, bestellt: str, wahl: dict | None = None, *,
-                 nur_gemessen: bool = False) -> dict:
+                 nur_gemessen: bool = False, beschnitten: bool = False, ganz_von: str | None = None) -> dict:
     """Was die Visbox zum Standpunkt sagt: Zahlen und ein kurzer Satz, leer wenn nichts zu sagen ist."""
     stufe = (wahl or {}).get("stufe") or {}
     weg, luecke = stufe.get("weggelassen") or 0, stufe.get("luecke_m")
@@ -5895,6 +5978,10 @@ def _haus_befund(anteil: float, vorher: float, bestellt: str, wahl: dict | None 
     elif not genuegt:
         # Abgerundet: Neben der Grenze von 20 % darf nicht «20 %» stehen.
         saetze.append(_satz_zu_klein(math.floor(anteil * 100)))
+    if beschnitten and anteil >= HAUS_ANTEIL_LEER:
+        saetze.append(SATZ_ANGESCHNITTEN)
+        if ganz_von:
+            saetze.append(f"Von {VON_RICHTUNG[ganz_von]} stünde es ganz im Bild.")
     return {"anteil": round(anteil, 4), "anteil_vorher": round(vorher, 4), "genuegt": genuegt,
             "nachgestellt": wahl is not None,
             "weggelassen": weg, "luecke_m": None if luecke is None else round(luecke, 1),

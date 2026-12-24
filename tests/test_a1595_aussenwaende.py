@@ -80,9 +80,8 @@ def test_mit_garage_daneben_wird_das_haus_nicht_angeschnitten(tmp_path, richtung
     bild = Image.open(bericht["material_id_png"]).convert("RGB")
     b, h = bild.size
     rand = [y for y in range(h) for x in (0, b - 1) if bild.getpixel((x, y)) in farben]
-    # Aus Nordwest steht die Kamera der Basis: Ganz im Bild wäre das Haus nicht 0,02 grösser.
-    assert bericht["kamera"]["haus_im_bild"]["nachgestellt"] == (richtung != "nNW")
-    assert not rand or richtung == "nNW", bericht["kamera"]
+    befund = bericht["kamera"]["haus_im_bild"]
+    assert befund["nachgestellt"] and (not rand or kameras.SATZ_ANGESCHNITTEN in befund["satz"]), bericht["kamera"]
     assert _anteil(bericht) >= 0.15
 
 
@@ -113,7 +112,7 @@ def test_projekt_2_ohne_bodenplatte_wie_mit(tmp_path, richtung):
         bericht = _rechne(tmp_path / name, teile, richtung, haus_gross=True)
         return _anteil(bericht), bericht["kamera"]
     (mit, _), (ohne, k_ohne), (mast, k_mast) = bild("mit", platte=True), bild("ohne"), bild("mast")
-    assert min(mit, ohne, mast) >= 0.30
+    assert min(mit, ohne, mast) >= 0.20          # angeschnitten nur, bis es genügt (A1714)
     assert ohne == pytest.approx(mit, abs=0.03) and mast == pytest.approx(ohne, abs=0.005)
     assert k_mast["auge"] == pytest.approx(k_ohne["auge"], abs=0.05)
     assert k_ohne["haus_im_bild"]["anteil"] == pytest.approx(ohne, abs=0.03)
