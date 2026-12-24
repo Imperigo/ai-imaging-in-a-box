@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import re
 import warnings
+from statistics import median
 
 from . import bildlesen, fenster_bauteile, varianten
 
@@ -256,14 +257,15 @@ def _flaechensprung(bild, orte, richtung, von: int, bis: int) -> float:
 def _nur_fuge(ki, grund, orte, richtung, breite: int, hoehe: int, versatz: int, weit: int, spitze: float,
               schub: int) -> bool | None:
     """Kann die gefundene Kante eine Fuge oder ein Muster sein? ``False`` nein, ``True`` ja, ``None`` unklar."""
-    y0, x0 = divmod(orte[0], breite)
-    y1, x1 = divmod(orte[-1], breite)
+    # Über alle Punkte: Bei einer Hausecke liegt die Mitte des Stücks näher am Bildrand als seine Enden.
+    spalten, zeilen = [i % breite for i in orte], [i // breite for i in orte]
+    x0, x1, y0, y1 = min(spalten), max(spalten), min(zeilen), max(zeilen)
     dy, dx = divmod(schub + breite // 2, breite) if schub else (0, breite // 2)
     dx -= breite // 2
     if abs(richtung) == 1:
-        platz = min(x0, x1, x0 + dx, x1 + dx, breite - 1 - max(x0, x1), breite - 1 - max(x0, x1) - dx)
+        platz = min(x0, x0 + dx, breite - 1 - x1, breite - 1 - x1 - dx)
     else:
-        platz = min(y0, y1, y0 + dy, y1 + dy, hoehe - 1 - max(y0, y1), hoehe - 1 - max(y0, y1) - dy)
+        platz = min(y0, y0 + dy, hoehe - 1 - y1, hoehe - 1 - y1 - dy)
     w = min(platz - 4, max(weit, round(FUGE_WEIT * breite)))
     if w <= versatz + 3:
         return False
@@ -393,6 +395,14 @@ def _laengsseite_weg(seiten: dict, weg: list) -> bool:
     return any(s in weg for s in paar)
 
 
+#: «Nicht messbar», obwohl der Grundrender das Bauteil klar zeigt: Der Zweifel kommt aus dem KI-Bild.
+#: Bei diesen Arten bleibt das Bild dann offen. Sockel, Mauern und Sprossen heben sich auch in treuen Bildern oft
+#: kaum ab; sie stehen nur unter «nicht messbar».
+ARTEN_OFFEN = (ART_OEFFNUNG, ART_STUETZE, ART_VORDACH, ART_DACHKANTE)
+KI_SCHWACH = "hebt sich im KI-Bild kaum von dem ab, was dahinter liegt"
+KI_EINE_SEITE = "nur eine Seite seines Umrisses ist zu messen"
+
+
 def _urteil(art: str, seiten: dict, schmal: float) -> tuple[str, str]:
     """``(befund, grund)`` aus dem Umriss eines Bauteils."""
     laenge = sum(w["laenge"] for w in seiten.values())
@@ -414,14 +424,45 @@ def _urteil(art: str, seiten: dict, schmal: float) -> tuple[str, str]:
     if weg:
         return VERAENDERT, "Kante weg oder versetzt: " + ", ".join(weg)
     if anteil < ANTEIL_GEFUNDEN <= anteil + schwach:
-        return NICHT_MESSBAR, "hebt sich im KI-Bild kaum von dem ab, was dahinter liegt"
+        return NICHT_MESSBAR, KI_SCHWACH
     if anteil < ANTEIL_GEFUNDEN and messbar * (1 - anteil) <= STUECK + 1:
         return NICHT_MESSBAR, "zu klein: Das Urteil hinge an einem einzigen Stück seines Umrisses"
     if anteil < ANTEIL_GEFUNDEN:
         return VERAENDERT, f"nur {anteil:.0%} seines Umrisses im KI-Bild"
     if art == ART_OEFFNUNG and sum(w["da"] > 0 for w in seiten.values()) < 2:
-        return NICHT_MESSBAR, "nur eine Seite seines Umrisses ist zu messen"
+        return NICHT_MESSBAR, KI_EINE_SEITE
     return GEFUNDEN, f"{anteil:.0%} seines Umrisses im KI-Bild"
+
+
+#: So viele Bildpunkte braucht eine Öffnung, damit ihre Fläche etwas sagt, und so weit daneben liegt ihre Wand.
+FLAECHE_MIN_PUNKTE, FLAECHE_RAND = 400, 14
+
+
+def _flaeche_weg(ki, grund, ids, arten, breite: int, hoehe: int, k: int, orte: dict, punkte: dict) -> bool:
+    """Hob sich die Öffnung im Grundrender als Fläche von ihrer Wand ab und tut es im KI-Bild nicht mehr?
+
+    Für Fenster, deren Rahmen die Farbe der Wand hat: Dort ist der Umriss nicht zu messen, das Glas aber klar zu sehen.
+    """
+    if punkte.get(k, 0) < FLAECHE_MIN_PUNKTE:
+        return False
+    x0, y0, x1, y1 = orte[k]
+    drin, wand = [], []
+    for y in range(max(0, y0 - FLAECHE_RAND), min(hoehe, y1 + FLAECHE_RAND)):
+        for i in range(y * breite + max(0, x0 - FLAECHE_RAND), y * breite + min(breite, x1 + FLAECHE_RAND)):
+            if ids[i] == k:
+                drin.append(i)
+            elif arten.get(ids[i]) == ART_VOLUMEN:
+                wand.append(i)
+    if len(wand) < FLAECHE_MIN_PUNKTE // 2:
+        return False
+    mauer = [median(kanal[i] for i in wand) for kanal in grund]
+    glas = [i for i in drin if _sprung(grund[0][i], grund[1][i], *mauer) >= KANTE_ERFUNDEN]   # ohne den Rahmen
+    if len(glas) < FLAECHE_MIN_PUNKTE:
+        return False
+
+    def sprung(bild):
+        return _sprung(*(median(kanal[i] for i in wo) for wo in (glas, wand) for kanal in bild))
+    return sprung(ki) < FLAECHE_DA * sprung(grund)
 
 
 #: So weit wird ein Bauteil gesucht, das nicht an seinem Ort steht: Anteil der Bildbreite.
@@ -1397,10 +1438,15 @@ def suche(bild_png, bericht: dict, *, maske=None, grund_png=None) -> dict:
 
     Returns:
         ``{gemessen, grund, bestanden, bauteile: [{kennung, art, lage, befund, grund, ort, n_punkte}],
-        erfunden: [{art, an, ort, kasten}], dach: [...]}``. ``bestanden`` ist ``None``, wenn nicht gemessen wurde.
+        erfunden: [{art, an, ort, kasten}], ungeklaert: [kennung], dach: [...]}``.
+        ``bestanden`` ist ``None``, wenn nicht gemessen wurde oder das Bild offen ist; ``grund`` sagt es.
+        ``ungeklaert``: Was der Grundrender klar zeigt und das KI-Bild nicht. Es heisst «nicht messbar», und ohne
+        einen Mangel ist das Bild offen, nie bestanden. Verdecktes, zu Kleines und Abgewandtes zählt nicht
+        dazu, ebenso Volumen und Sprossen (:data:`ARTEN_OFFEN`).
     """
     def nicht(grund):
-        return {"gemessen": False, "grund": grund, "bestanden": None, "bauteile": [], "erfunden": [], "dach": []}
+        return {"gemessen": False, "grund": grund, "bestanden": None, "bauteile": [], "erfunden": [], "ungeklaert": [],
+                "dach": []}
     if not bericht.get("bauteil_id_png"):
         return nicht(bericht.get("bauteil_grund") or "Der Lauf hat keinen Bauteilpass.")
     try:
@@ -1465,6 +1511,11 @@ def suche(bild_png, bericht: dict, *, maske=None, grund_png=None) -> dict:
         bauteile.append({"kennung": e["kennung"], "art": e["art"], "lage": e["lage"], "befund": befund,
                          "grund": grund_satz, "ort": ort, "n_punkte": punkte.get(k, 0)})
     namen = {e["index"]: e["kennung"] for e in tabelle.values()}
+    nummer = {n: k for k, n in namen.items()}
+    # Was der Grundrender klar zeigt und das KI-Bild nicht, darf kein Bild bestehen lassen: Es bleibt offen.
+    ungeklaert = [t["kennung"] for t in bauteile if t["art"] in ARTEN_OFFEN and t["befund"] == NICHT_MESSBAR and (
+        t["grund"] in (KI_SCHWACH, KI_EINE_SEITE) or t["art"] == ART_OEFFNUNG and _flaeche_weg(
+            ki2, grund2, ids, arten, b, h, nummer[t["kennung"]], orte, punkte))]
     erfunden = []
     for f in neues:
         q = [f["kasten"][0] + x0, f["kasten"][1] + y0, f["kasten"][2] + x0, f["kasten"][3] + y0]
@@ -1472,10 +1523,12 @@ def suche(bild_png, bericht: dict, *, maske=None, grund_png=None) -> dict:
             dict(zip(("x0", "y0", "x1", "y1"), q)), breite, hoehe)
         erfunden.append({"art": f["art"], "an": namen[f["in"]], "ort": f"{lage}, an {namen[f['in']]}", "kasten": q,
                          "anzahl": f["anzahl"]})
-    return {"gemessen": True, "grund": None,
-            "bestanden": not erfunden and all(t["befund"] in (GEFUNDEN, NICHT_MESSBAR) for t in bauteile)
-            and any(t["befund"] == GEFUNDEN for t in bauteile),
-            "bauteile": bauteile, "erfunden": erfunden,
+    treu = (not erfunden and all(t["befund"] in (GEFUNDEN, NICHT_MESSBAR) for t in bauteile)
+            and any(t["befund"] == GEFUNDEN for t in bauteile))
+    offen = treu and bool(ungeklaert)
+    return {"gemessen": True, "grund": f"offen, bitte ansehen: {', '.join(ungeklaert)}" if offen else None,
+            "bestanden": None if offen else treu,
+            "bauteile": bauteile, "erfunden": erfunden, "ungeklaert": ungeklaert,
             "dach": [dict(d, kennung=namen[k]) for k, d in daecher.items()]}
 
 
