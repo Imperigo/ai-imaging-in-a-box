@@ -2370,6 +2370,23 @@ def _glb_laden(pfad) -> dict:
     gemerkt = []
 
     class Merker:
+        def gather_import_gltf_before_hook(self, gltf):
+            """Nur die Standardszene bekommt Körper (A1672). Blender legt sonst auch die der anderen Szenen an: Im Bild
+            sind sie nicht, Hüllbox und Kamera zählten sie aber mit."""
+            daten = gltf.data
+            if len(daten.scenes or ()) < 2:
+                return
+            dabei, stapel = set(), list(daten.scenes[daten.scene or 0].nodes or ())
+            while stapel:
+                nummer = stapel.pop()
+                if nummer not in dabei:
+                    dabei.add(nummer)
+                    stapel.extend(daten.nodes[nummer].children or ())
+            for nummer, knoten in enumerate(daten.nodes):
+                if nummer not in dabei:
+                    # Ein leerer Knoten ohne Namen: Er nimmt keinem Körper im Bild den Namen weg.
+                    knoten.name = knoten.mesh = knoten.skin = knoten.camera = knoten.extensions = None
+
         def gather_import_material_after_hook(self, aus_der_datei, _ecken, material, _gltf):
             gemerkt.append((material, aus_der_datei.name))
 

@@ -7158,6 +7158,10 @@ def multipass_schluessel(einstellungen: dict, *, blender: str) -> str:
     if (params.get("materialien_json") or params.get("umfeld_json")
             or str(params.get("up_axis") or "").upper().startswith("Z")):
         params["_lage_der_texturen"] = 2
+    # A1672: Trug die Datei eine zweite Szene, stand die Kamera daneben. Nur diese Dateien rechnen einmal neu.
+    from . import glbbox
+    if glbbox.weitere_szenen(params.get("glb_path") or ""):
+        params["_nur_standardszene"] = True
     knoten = _graph.Knoten(id="multipass", art="multipass", params=params)
     # Der Codestand kommt aus derselben Zeile wie im Zwischenspeicher der Mappe
     # (`kette.FASSUNGEN`): Wer den Multipass hochzählt, verwirft beide Speicher, nicht

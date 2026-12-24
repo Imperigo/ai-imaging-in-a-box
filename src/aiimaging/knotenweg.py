@@ -1528,6 +1528,13 @@ def gesundheit(ablage, *, _uhr=None) -> dict:
     }
 
 
+#: Am Modell-Knoten, wenn die Datei neben der gerechneten Szene weitere mit Körpern hat (A1672).
+SATZ_WEITERE_SZENE = ("Die Datei enthält noch eine weitere Szene. Sie ist nicht dabei: Gezeigt und gerechnet wird nur "
+                      "die Standardszene.")
+SATZ_WEITERE_SZENEN = ("Die Datei enthält noch {zahl} weitere Szenen. Sie sind nicht dabei: Gezeigt und gerechnet wird "
+                       "nur die Standardszene.")
+
+
 def glb_der_mappe(ordner) -> Path | None:
     """Nur der Pfad der glb einer Mappe — ``None``, wenn sie keine hat.
 
@@ -1638,6 +1645,10 @@ def mappe_fuer_knoten(ordner) -> dict:
     # OHNE WARTEN (A1604): Die Seite zeigt das Modell erst mit dieser Antwort. Die genaue Höhe holt der
     # Knoten «Kamera» danach selbst über `standpunkte_abfrage`.
     antwort["standpunkte"] = heim_standpunkte(glb, achse, szene_box=box.get("bbox_szene"), warten=False)
+    if weitere := glbbox.weitere_szenen(glb):
+        # Derselbe Platz am Modell-Knoten; ein Satz, der schon dort steht, bleibt davor.
+        satz = SATZ_WEITERE_SZENE if weitere == 1 else SATZ_WEITERE_SZENEN.format(zahl=weitere)
+        antwort["glb_stand"]["satz"] = " ".join(filter(None, (antwort["glb_stand"]["satz"], satz)))
     return antwort
 
 
