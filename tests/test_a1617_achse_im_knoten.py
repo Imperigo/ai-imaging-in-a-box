@@ -16,6 +16,7 @@ import time
 import pytest
 
 from aiimaging import abholer, arbeitsgang, knotenweg, projekt, seams, umfeld
+from conftest import blender_fehlt
 from test_a0851_klick_zum_bild import server_modul  # noqa: F401
 from test_a1285_bericht_knopf import _chromium
 from test_a1197_z_oben import SZENE_Y_OBEN, _schreibe, _z_oben
@@ -234,8 +235,7 @@ def test_ein_fremdes_modell_bekommt_die_angabe_der_mappe_nicht(lage, glb):
     assert set(_rechne(ort, _frei(adresse, _bestelle(adresse, anders)[1]))) == {False}
 
 
-@pytest.mark.skipif(not (shutil.which("blender") or __import__("os").environ.get("AIIMAGING_BLENDER")),
-                    reason="kein Blender auf diesem Rechner")
+@pytest.mark.skipif(blender_fehlt(), reason="kein Blender auf diesem Rechner")
 def test_mit_echtem_blender_steht_das_haus_aufrecht(lage, glb):
     from PIL import Image
     adresse, mappe, ort = lage
