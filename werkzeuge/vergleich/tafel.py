@@ -71,6 +71,8 @@ def _geometrie(z: dict) -> str:
         zeilen.append(_zeile("Bauteile", "; ".join(b["gruende"]) or "alle messbaren gefunden",
                              {regel.BESTANDEN: True, regel.DURCHGEFALLEN: False}.get(
                                  b["stand"], "zahl" if "".join(b["gruende"]).startswith(regel.ANSEHEN) else None)))
+        if b["stand"] != regel.DURCHGEFALLEN:
+            zeilen.append(_zeile("Vorbehalt", regel.VORBEHALT, "zahl"))
         if b["nicht_messbar"]:
             zeilen.append(_zeile("Nicht messbar", ", ".join(b["nicht_messbar"]), "zahl"))
     else:
@@ -191,6 +193,7 @@ def baue(plan: dict, grundlagen: dict, zellen: list[dict]) -> str:
 <title>Vergleichstafel KI-Bilder</title><style>{_CSS}</style></head>
 <body data-lauf="{_h(plan['fingerabdruck'][:16])}"><header><h1>Vergleichstafel KI-Bilder</h1>
 <p>Fünf Wege vom selben Haus zum KI-Bild. Seitlich wischen zeigt die Wege, Antippen wechselt zum Grundrender.</p>{warnung}
+<p class=vorbehalt><b>{_h(regel.VORBEHALT)}</b></p>
 <p class=klein>Lauf vom {datum} · {_h(wege.SATZ_F)}</p><p class=klein>{SATZ_PROMPT}</p></header>
 <main>{''.join(teile)}
 <section class=regel><h2>Welcher Weg weiterkommt</h2>

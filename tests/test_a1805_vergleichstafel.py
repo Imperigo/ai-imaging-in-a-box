@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from aiimaging import seams
+from aiimaging import bauteilsuche, seams
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "werkzeuge" / "vergleich"))
 
@@ -74,3 +74,13 @@ def test_ein_unklares_bauteil_heisst_auf_der_tafel_offen(ungeklaert, befund, sta
     html = tafel._geometrie(zelle)
     zeile = html[html.index("<dt>Bauteile</dt>"):].split("</div>")[0]
     assert sagt in zeile and "nicht gemessen" not in zeile
+    # Bei jedem Bild, das nicht durchfällt, steht dabei, was die Suche nicht prüft (G-A1805 R4).
+    assert (regel.VORBEHALT in html) is (stand != regel.DURCHGEFALLEN)
+
+
+def test_die_tafel_sagt_oben_was_die_suche_nicht_prueft():
+    assert regel.VORBEHALT == bauteilsuche.VORBEHALT and "Eigenschatten" in regel.VORBEHALT
+    plan = {"wege_gewaehlt": ["E"], "modell": "echt", "haeuser": {}, "seeds": [0], "fingerabdruck": "0" * 64}
+    seite = tafel.baue(plan, {}, [])
+    kopf = seite[seite.index("<header>"):seite.index("</header>")]
+    assert regel.VORBEHALT in kopf

@@ -17,6 +17,9 @@ QUELLE_SUCHE_NAME = "Bauteilsuche"
 #: So heisst ein Bild, in dem ein klar sichtbares Bauteil nicht zu beurteilen ist. Es ist nie bestanden.
 ANSEHEN = "offen, bitte ansehen: "
 
+#: Derselbe Satz wie ``bauteilsuche.VORBEHALT``; er gilt auch für Messungen, die ihn noch nicht mitbringen.
+VORBEHALT = "Fassaden im Eigenschatten sind nicht geprüft, dort bitte selbst ansehen."
+
 #: Alle drei Listen gehören zu einem KI-Urteil über Bauteile; eine leere Liste heisst «nichts».
 KI_FELDER = {"fehlt": "fehlt", "veraendert": "verändert", "erfunden": "erfunden"}
 
