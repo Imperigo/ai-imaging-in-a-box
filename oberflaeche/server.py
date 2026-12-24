@@ -111,6 +111,7 @@ import hmac
 import html
 import http.client
 import io
+import itertools
 import math
 import importlib.util
 import ipaddress
@@ -925,6 +926,9 @@ def erneuere_kennwort(datei) -> None:
 
 
 SATZ_SCHLUESSEL_GILT_NICHT = "Das hat nicht geklappt. Hol am Heim-PC einen neuen Link."
+#: Die Antwort an einen Aufruf, den ein späterer überholt hat (A1699).
+SATZ_LINK_UEBERHOLT = ("Inzwischen wurde ein neuerer Link geholt. Dieser Aufruf gab darum keinen heraus. "
+                       "Für einen neuen ruf noch einmal auf.")
 SATZ_NICHTS_OFFEN = "Das hat nicht geklappt. Hol am Heim-PC eine neue Zahl oder einen neuen Link."
 #: Warum es keinen ganzen Link gibt, und damit kein Bild.
 SATZ_OHNE_ADRESSE = ("Der Heim-PC weiss nicht, unter welcher Adresse andere Geräte diesen Rechner erreichen. "
@@ -964,6 +968,8 @@ def hole_koppel_link(datei, anschluss: int) -> dict:
     if code == 401:
         raise FlaechenError("Der Dienst nimmt dieses Kennwort nicht an. Ist es die Datei, mit der er "
                             "läuft, und ist er seit dem letzten Erneuern neu gestartet?")
+    if code == 409 and antwort.get("fehler"):
+        raise FlaechenError(antwort["fehler"])
     if "pfad" not in antwort:
         raise FlaechenError(f"{NAME} gab keinen Schlüssel heraus (Antwort {code}). Läuft dort eine ältere "
                             f"Fassung?")
@@ -3390,6 +3396,13 @@ class Flaeche(BaseHTTPRequestHandler):
     kopplung_ausgegeben_um = None
     #: Der lange Schlüssel des Besitzers, neben der Zahl und unabhängig von ihr (A1482).
     schluessel_offen = None
+    #: Zählt die Aufrufe, die einen Link verlangen, in der Reihenfolge ihres Eintreffens, und die Nummer
+    #: dessen, der den letzten bekam: Ein Aufruf, der an Tailscale hing, überholt keinen späteren (A1699).
+    linkaufrufe = itertools.count(1)
+    letzter_linkaufruf = 0
+    #: Die letzten verbrauchten Schlüssel. Auch nach einem neuen Link sagt der Stand noch, dass sich mit
+    #: dem vorigen ein Gerät verbunden hat (A1699).
+    schluessel_verbraucht: tuple = ()
     #: Wann das Fenster zuletzt «gerade gilt nichts» sagte (:meth:`_nichts_offen`, A1529).
     nichts_offen_gemeldet_um = None
     #: Der Anschluss des Hauptservers, auf den Tailscale Serve weiterleitet.
@@ -3398,6 +3411,8 @@ class Flaeche(BaseHTTPRequestHandler):
     zugang_im_heimnetz = None
     #: Womit der Link zum Koppeln beginnt, vor der Reihe gesucht (:meth:`_suche_adresse`).
     _anfang = None, ""
+    #: Der wievielte Aufruf für einen Link diese Anfrage ist.
+    _linkaufruf = 0
     #: Der schon gelesene Rumpf dieser Anfrage, oder ``None`` (:meth:`_lies_rumpf_voraus`).
     _rumpf = None
     #: Ob die Kopfzeilen da sind. Danach meldet eine Frist der Leitung keine halbe Anfrage mehr.
@@ -5050,6 +5065,7 @@ class Flaeche(BaseHTTPRequestHandler):
         except ValueError:
             return
         if isinstance(wunsch, dict) and wunsch.get("schluessel") is True:
+            self._linkaufruf = next(type(self).linkaufrufe)
             self._anfang = self._adresse_fuer_andere()
 
     # ------------------------------------------------------------- das Gerätebuch
@@ -5257,6 +5273,9 @@ class Flaeche(BaseHTTPRequestHandler):
         **Mit** ``{"stand": "<schluessel>"}`` sagt die Antwort nur, ob dieser Schlüssel noch offen,
         verbraucht oder abgelaufen ist: Danach verschwindet das Bild. Steht ``"zurueck": true`` dabei,
         läuft er vorher ab: So macht ein abgebrochenes Koppeln seinen Link ungültig (A1638).
+
+        **Es gilt der Link des letzten Aufrufs** (A1699), auch wenn Tailscale einen früheren länger warten
+        liess. Der frühere bekommt dann 409 mit Satz und keinen Schlüssel.
         """
         if not self.kennwort:
             self._fehler(f"{NAME} läuft ohne Kennwort — es gibt nichts, was eine Zahl "
@@ -5266,12 +5285,23 @@ class Flaeche(BaseHTTPRequestHandler):
         if isinstance(wunsch, dict) and "stand" in wunsch:
             frage = (kopplung.nimm_schluessel_zurueck if wunsch.get("zurueck") is True
                      else kopplung.schluesselstand)
-            self._sende({"stand": frage(type(self).schluessel_offen, wunsch["stand"])})
+            stand = frage(type(self).schluessel_offen, wunsch["stand"])
+            if any(kopplung.schluesselstand(alt, wunsch["stand"]) == kopplung.STAND_VERBRAUCHT
+                   for alt in type(self).schluessel_verbraucht):
+                stand = kopplung.STAND_VERBRAUCHT
+            self._sende({"stand": stand})
             return
         if isinstance(wunsch, dict) and wunsch.get("schluessel") is True:
+            klasse = type(self)
+            if self._linkaufruf < klasse.letzter_linkaufruf:
+                self._fehler(SATZ_LINK_UEBERHOLT, 409)
+                return
+            klasse.letzter_linkaufruf = self._linkaufruf
             anfang, zusatz = self._anfang
-            neu = kopplung.eroeffne_schluessel()
-            type(self).schluessel_offen = neu
+            alt, neu = klasse.schluessel_offen, kopplung.eroeffne_schluessel()
+            if alt is not None and alt.verbraucht:
+                klasse.schluessel_verbraucht = (*klasse.schluessel_verbraucht, alt)[-8:]
+            klasse.schluessel_offen = neu
             pfad = f"{WEG_KOPPELN}#{neu.wert}"
             link = anfang and f"{anfang}{pfad}{zusatz}"
             self._sende({"schluessel": neu.wert, "pfad": pfad, "link": link,
@@ -6385,6 +6415,9 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
                    "kopplung_ungenutzt": 0,
                    "kopplung_ausgegeben_um": None,
                    "schluessel_offen": None,
+                   "linkaufrufe": itertools.count(1),
+                   "letzter_linkaufruf": 0,
+                   "schluessel_verbraucht": (),
                    "nichts_offen_gemeldet_um": None,
                    "zugang_im_heimnetz": None})
     # JEDE ANFRAGE IN EINEM EIGENEN FADEN (01.10.2026) — damit eine Frage an den
