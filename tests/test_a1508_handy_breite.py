@@ -97,10 +97,12 @@ def _zeichne(tab) -> None:
 
 
 # -------------------------------------------------------------------------- Sätze 1 und 3
-@pytest.mark.parametrize("breite", [320, 360, 390])
-def test_vor_waehrend_und_nach_dem_lauf_passt_die_seite(browser, server_modul, werk, tmp_path, breite):
+@pytest.mark.parametrize("breite, schrift", [(320, ""), (360, ""), (390, ""), (320, BREITE_SCHRIFT)],
+                         ids=lambda w: str(w) if isinstance(w, int) else "breite-schrift" if w else "eigene-schrift")
+def test_vor_waehrend_und_nach_dem_lauf_passt_die_seite(browser, server_modul, werk, tmp_path, breite, schrift):
     w = werk(halt_bei=21)
     with _Flaeche(server_modul, _lange_mappe(tmp_path)) as adresse, _Offen(browser, adresse, breite, 844) as a:
+        a.werte(f"document.head.insertAdjacentHTML('beforeend', {json.dumps('<style>' + schrift + '</style>')})")
         assert LANG in a.werte("document.getElementById('modell').innerText")
         _passt(a, "vor dem Lauf")
         a.werte(OFFEN)
@@ -121,7 +123,7 @@ def test_vor_waehrend_und_nach_dem_lauf_passt_die_seite(browser, server_modul, w
 
 @pytest.mark.parametrize("breite, schrift", [
     *((b, "") for b in (320, 360, 390, 430, 667, 820, 899, 900, 959, 960, 1024)),
-    *((b, BREITE_SCHRIFT) for b in (360, 900, 959, 960, 1024, 1100, 1440))],
+    *((b, BREITE_SCHRIFT) for b in (320, 360, 900, 959, 960, 1024, 1100, 1440))],
     ids=lambda w: str(w) if isinstance(w, int) else "breite-schrift" if w else "eigene-schrift")
 def test_mit_vier_grossen_bildern_und_einer_skizze_passt_die_seite(browser, server_modul, werk, tmp_path, breite, schrift):
     werk()

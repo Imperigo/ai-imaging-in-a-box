@@ -376,6 +376,9 @@
   .schlange .eintrag > * { min-width: 0; }
   header > *, section { min-width: 0; overflow-wrap: break-word; }
   .name-titel { overflow-wrap: anywhere; }
+  /* Diese zwei Zeilen brechen um, sobald sie nicht mehr passen: Mit DejaVu Sans ragten sie bei 320 aus der Karte. */
+  .knoten > .zeile, .umschalter { flex-wrap: wrap; }
+  .knoten > .zeile { row-gap: 0; }
   /* Knopfzeilen brechen nur um, wo es eng ist; ab 960 Breite schrumpft der Satz neben dem Knopf. */
   @media (max-width: 959px) { .knopfzeile { flex-wrap: wrap; } }
   /* Die Augenhoehe beginnt eine eigene Zeile: Sonst stand ihr «m» allein vor «Standpunkt übernehmen». */
