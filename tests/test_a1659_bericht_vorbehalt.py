@@ -250,7 +250,8 @@ def test_ein_echter_skizzenlauf_steht_satz_fuer_satz_im_bericht(mappe):
 
 
 #: Was die Bildkarte vom Bild liest. Im Bericht als Vorbehalt oder als eigene Angabe, oder bewusst nicht.
-IM_BERICHT = {"basis", "bild", "herkunft", "hinweise", "modell_fassung", "skizze_hinweis", "skizze_nicht_angekommen",
+IM_BERICHT = {"augenhoehe_satz",                          # A1597: die Zeile «Kamera»
+              "basis", "bild", "herkunft", "hinweise", "modell_fassung", "skizze_hinweis", "skizze_nicht_angekommen",
               "standpunkt_vorgabe", "titel", "unterlage_hinweis"}
 KEIN_VORBEHALT = {"schicht", "schwelle", "score",             # Messzahlen: Owner-Antworten 10 und 30
                   "variantengruppe", "zuletzt_vermerkt"}

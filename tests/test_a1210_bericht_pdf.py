@@ -201,8 +201,10 @@ def _objekte(pdf: bytes) -> dict[int, bytes]:
 
 
 def _strom(objekt: bytes) -> bytes:
-    roh = objekt[objekt.index(b"stream") + 6:objekt.rindex(b"endstream")].strip(b"\r\n")
-    return zlib.decompress(roh) if b"/FlateDecode" in objekt[:objekt.index(b"stream")] else roh
+    # Nach der angegebenen Länge, nicht bis zum Zeilenende: Gepackte Daten dürfen selbst mit einem enden.
+    kopf, _, rest = objekt.partition(b"stream\n")
+    roh = rest[:int(re.search(rb"/Length (\d+)", kopf)[1])]
+    return zlib.decompress(roh) if b"/FlateDecode" in kopf else roh
 
 
 def _zeichenkette(roh: bytes) -> str:
