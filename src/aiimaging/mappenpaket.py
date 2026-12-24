@@ -61,6 +61,7 @@ LISTE_HOECHSTENS = 200
 #: Eine Mappe, die ohne Wort fehlt, hält man für verloren.
 SATZ_NICHT_LESBAR = ("Diese Mappe lässt sich nicht lesen und darum nicht holen. Ihre Dateien "
                      "liegen unverändert im Ordner am Heim-PC.")
+SATZ_BILDERLISTE = "Die Bilderliste ist beschädigt; die Bilder fehlen."
 
 
 class MappenpaketError(ValueError):
@@ -174,10 +175,10 @@ def mappen_am_heim(start=None, zuletzt=None, *, offen=None, rueckfall=None) -> d
 def _auskunft(ordner: Path) -> dict:
     """Was die Liste über eine lesbare Mappe sagt."""
     p = projekt.oeffne(ordner)["projekt"]
-    # IST DER GANZE MODELLBLOCK ODER DIE BILDERLISTE UNLESBAR, sagt die Liste wie bisher «nicht lesbar» (A1528),
-    # bis wieder etwas Lesbares dasteht.
+    # IST DER GANZE MODELLBLOCK UNLESBAR, sagt die Liste wie bisher «nicht lesbar» (A1528), bis wieder etwas
+    # Lesbares dasteht. Mit verbogener Bilderliste öffnet die Mappe (A1630): Dann steht, was fehlt.
     weg = p.get(projekt.BESCHAEDIGT) or {}
-    if "modell" in weg and not (p.get("modell") or {}).get("pfad") or "bilder" in weg and not p.get("bilder"):
+    if "modell" in weg and not (p.get("modell") or {}).get("pfad"):
         raise projekt.ProjektError(SATZ_NICHT_LESBAR)
     name = p.get("name")
     kaputt = sum(_unbrauchbar(ordner, e[feld])
@@ -187,6 +188,8 @@ def _auskunft(ordner: Path) -> dict:
         modell, satz = knotenweg.glb_der_mappe(ordner) is not None, None
     except (OSError, ValueError, TypeError):
         modell, satz = False, "Der Weg zum Modell ist beschädigt; das Modell fehlt."
+    if "bilder" in weg and not p.get("bilder"):
+        satz = f"{satz} {SATZ_BILDERLISTE}" if satz else SATZ_BILDERLISTE
     if kaputt:
         namen = ("Ein Bild oder eine Skizze hat einen beschädigten Namen und fehlt."
                  if kaputt == 1 else
