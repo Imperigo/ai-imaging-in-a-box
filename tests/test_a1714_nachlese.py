@@ -5,6 +5,9 @@ M1 Beim Umbau aus einzelnen Bauteilen zählte nur das neue als Haus. Fremd ist e
 M2 Der Deckel einer Tiefgarage zählte zum Haus.
 H1 Ein viel kleineres ganzes Haus ersetzte das angeschnittene.
 H2 Hinter einer hohen Hecke sagt der Satz den Anschnitt.
+
+Dazu «Kamera findet das eigene Haus» (A1799): Haus und Vorplatz als ein Netz, Umbau mit kleinen neuen Teilen, Haus im
+steilen Hang und die Baulücke.
 """
 from __future__ import annotations
 
@@ -87,7 +90,49 @@ def test_der_vorplatz_des_nachbarn_geht_mit_ihm_der_am_eigenen_haus_bleibt():
     nah = [kasten(0, 14, 6.), kasten(16, 30, 6.)]
     zellen = {z: 0. for t, _ in nah for z in t}
     assert kameras.fremde_teile(*zip(*nah, kasten(0, 30, .1)), [False, True, False], zellen) == {1}
-    assert kameras.fremde_teile(*zip(*nah, kasten(0, 30, 6.)), [False, True, False], zellen) == set()
+    ueber = {z: 0. for z in kasten(0, 30, 6.)[0]}               # unter der Decke steht das Haus auch dazwischen
+    assert kameras.fremde_teile(*zip(*nah, kasten(0, 30, 6.)), [False, True, False], ueber) == set()
+
+
+ANGEHAENGT = {"Vorplatz": _q(-7, -10, -.5, 7, -5, .1), "Garage": _q(-11, -3, -.5, -7, 3, 2.4)}
+
+
+@ohne_blender
+@pytest.mark.parametrize("richtung", ["s", "nNW"])
+@pytest.mark.parametrize("was", ["Vorplatz", "Garage", "Vorplatz des Nachbarn"])
+def test_ein_niedriges_stueck_im_selben_netz_macht_den_nachbarn_nicht_zum_haus(tmp_path, was, richtung):
+    """Haus und Vorplatz sind oft ein Netz. Das Haus darin bleibt ein Haus, beim Entwurf wie beim Nachbarn."""
+    netze = {"Haus": HAUS + ANGEHAENGT.get(was, []),
+             "Koerper": NACHBAR + (_q(20, -18, -.5, 44, -12, .1) if was not in ANGEHAENGT else [])}
+    k, anteil, _ = _bild(tmp_path, netze, richtung, EBEN, {"Haus": ["Haus_Putz"], "Koerper": ["Bestand"]})
+    assert anteil >= .2 and k["haus_im_bild"]["genuegt"], (anteil, k["haus_im_bild"])
+
+
+@ohne_blender
+@pytest.mark.parametrize("richtung", ["s", "nNW"])
+def test_eine_zurueckgesetzte_aufstockung_ist_ein_umbau(tmp_path, richtung):
+    """Der Altbau hat keine Bodenplatte: Sein Dach ist trotzdem ein Dach und nicht der Boden der Aufstockung."""
+    netze = {**WAENDE, "Aufbau": _q(-5, -3, 6.3, 5, 3, 9)}
+    k, _, _ = _bild(tmp_path, netze, richtung, EBEN, {n: ["Bestand"] for n in WAENDE})
+    ohne, _, _ = _bild(tmp_path, netze, richtung, EBEN)
+    assert k["auge"] == pytest.approx(ohne["auge"], abs=.01) and k["haus_im_bild"]["genuegt"], k["haus_im_bild"]
+
+
+@ohne_blender
+@pytest.mark.parametrize("dazu", [{"Koerper": NACHBAR}, {"Garage": _q(14, -3, -.5, 20, 3, 3)}])
+def test_ein_neues_fenster_macht_den_altbau_zum_umbau(tmp_path, dazu):
+    netze = {**WAENDE, "Fenster": _q(-2, -5.05, .9, 0, -4.95, 2.2)}
+    k, _, _ = _bild(tmp_path, {**netze, **dazu}, "s", EBEN, {n: ["Bestand"] for n in [*WAENDE, "Koerper"]})
+    allein, _, _ = _bild(tmp_path, netze, "s", EBEN)
+    assert k["auge"] == pytest.approx(allein["auge"], abs=.2), k["haus_im_bild"]
+
+
+@ohne_blender
+@pytest.mark.parametrize("stoff,netz", [("Hecke", _ring(-16, -14, 16, 14, -.5, 3, .8)), ("Laub", _q(5, -9, -.5, 12, -3, 8))])
+def test_laub_am_haus_bleibt_umfeld(tmp_path, stoff, netz):
+    """Der Entscheid je Gebäude gilt für «Bestand». Eine Hecke ist nie das Haus, auch wenn sie es berührt."""
+    _, anteil, _ = _bild(tmp_path, {"Haus": HAUS, "Koerper": netz}, "s", EBEN, {"Haus": ["Haus_Putz"], "Koerper": [stoff]})
+    assert anteil >= .25, anteil
 
 
 @ohne_blender
@@ -102,6 +147,79 @@ def test_hinter_einer_hohen_hecke_sagt_der_satz_den_anschnitt(tmp_path):
 def test_der_deckel_einer_tiefgarage_ist_nicht_das_haus(tmp_path, deckel, richtung):
     k, anteil, rand = _bild(tmp_path, {"Haus": HAUS, "Garage": _q(-20, -15, -3, 20, 15, deckel)}, richtung, EBEN)
     assert anteil >= .3 and rand == 0 and not k["haus_im_bild"]["satz"], (anteil, k["haus_im_bild"])
+
+
+@ohne_blender
+@pytest.mark.parametrize("prozent,sichtbar,richtung", [(37.5, .5, "e"), (37.5, 1., "e"), (25, .8, "e"), (37.5, .8, "nNW")])
+def test_ein_haus_tief_im_hang_steht_nicht_ohne_satz_am_rand(tmp_path, prozent, sichtbar, richtung):
+    """Bergseits ragt es kaum aus dem Hang, seine Traufe ist aber dieselbe: Es ist kein Tiefgaragendeckel."""
+    z = _hoehe(prozent, "tal")
+    k, _, rand = _bild(tmp_path, {"Haus": _q(-6, -8, -8, 6, 8, z(0, 8) + sichtbar)}, richtung, z)
+    assert rand == 0 or "angeschnitten" in k["haus_im_bild"]["satz"], (rand, k["haus_im_bild"])
+
+
+REIHE = {"Links": _q(-31, -5, -.5, -7, 5, 9), "Rechts": _q(7, -5, -.5, 31, 5, 9)}
+
+
+@ohne_blender
+@pytest.mark.parametrize("richtung", ["s", "nNW"])
+@pytest.mark.parametrize("nachbarn", [("Links", "Rechts"), ("Rechts",)])
+def test_in_der_bauluecke_zeigt_das_bild_beide_ganz_und_ein_satz_sagt_es(tmp_path, nachbarn, richtung):
+    """Angebaut an ein Haus aus «Bestand» (A1799): Beide gelten als ein Haus, nichts wird still angeschnitten."""
+    netze = {"Haus": HAUS, **{f"Haus_{n}": REIHE[n] for n in nachbarn}}
+    k, anteil, rand = _bild(tmp_path, netze, richtung, EBEN,
+                            {"Haus": ["Haus_Putz"], **{f"Haus_{n}": ["Bestand"] for n in nachbarn}})
+    b = k["haus_im_bild"]
+    assert rand == 0 and k["vollstaendig"] and b["richtung"] == richtung and anteil > .01, (rand, anteil, b)
+    assert kameras.SATZ_ANGEBAUT in b["satz"] and "Näher heran" in b["satz"] and "angeschnitten" not in b["satz"], b
+
+
+@ohne_blender
+def test_steht_beides_schon_ganz_im_bild_kommt_nur_der_satz_dazu(tmp_path):
+    netze = {**WAENDE, "Anbau": _q(7, -3, -.5, 12, 3, 5)}
+    k, _, _ = _bild(tmp_path, netze, "s", EBEN, {n: ["Bestand"] for n in WAENDE})
+    ohne, _, _ = _bild(tmp_path, netze, "s", EBEN)
+    assert k["auge"] == ohne["auge"] and k["haus_im_bild"]["satz"] == kameras.SATZ_ANGEBAUT, k["haus_im_bild"]
+    # Von Hand gewählt und angeschnitten: Dann behauptet der Satz nicht «beide ganz».
+    schnitt = kameras._haus_befund(.3, .3, "s", nur_gemessen=True, beschnitten=True, angebaut=True)["satz"]
+    assert schnitt == kameras.SATZ_ANGESCHNITTEN
+
+
+def test_angebaut_ist_der_entwurf_erst_wo_neben_einem_alten_haus_ein_neues_steht():
+    def kasten(x0, x1, y0=0, y1=10, unten=0., oben=6.):
+        return {(x, y): (unten, oben) for x in range(x0, x1) for y in range(y0, y1)}
+
+    def ist(*teile):
+        zellen = {z: 0. for t, _ in teile for z in t}
+        return kameras.ist_angebaut([t for t, _ in teile], [alt for _, alt in teile], zellen)
+
+    alt, ring = (kasten(0, 14), True), [(kasten(0, 14, 0, 1), True), (kasten(0, 14, 9, 10), True),
+                                        (kasten(0, 1), True), (kasten(13, 14), True)]
+    assert ist(alt, (kasten(14, 24), False))
+    assert ist(*ring, (kasten(0, 14, 0, 10, 6., 6.3), False), (kasten(14, 24), False))         # Umbau mit Anbau
+    # In der Ecke eines Hauses im Winkel: Dessen Hülle umfasst auch den Entwurf.
+    assert ist(alt, (kasten(0, 4, 10, 20), True), (kasten(4, 14, 10, 20), False))
+    assert not ist(alt, (kasten(18, 28), False))                               # frei daneben, nicht angebaut
+    assert not ist(alt, (kasten(2, 12, 2, 8, 6., 9.), False))                  # Aufstockung
+    assert not ist(*ring, (kasten(0, 14, 0, 10, 6., 6.3), False))              # nur das Dach ist neu
+    assert not ist(*ring[1:], (kasten(0, 14, 0, 1), False), (kasten(0, 14, 0, 10, 6., 6.3), False))
+    # Aufstockung über einer offenen Halle ohne Bodenplatte: Dort steht das Haus auf dem Dach, und das ist das alte.
+    halle = [*ring[1:], (kasten(0, 14, 0, 10, 6., 6.3), True), (kasten(4, 14, 0, 9, 6.3, 9.), False)]
+    zellen = kameras.haus_und_mauern([t for t, _ in halle], boden=lambda x, y: 0.)["zellen"]
+    assert zellen[8, 4] == 6. and not kameras.ist_angebaut([t for t, _ in halle], [alt for _, alt in halle], zellen)
+    assert not ist(alt, (kasten(14, 30, 0, 1, 0., 3.), False))                 # eine Mauer ist kein Haus
+    assert not ist(alt, (kasten(14, 24, 0, 10, 0., 1.), False))                # eine Terrasse auch nicht
+
+
+def test_ein_platz_in_der_ecke_des_nachbarn_macht_ihn_nicht_zum_eigenen_haus():
+    """Ein neues Fenster sitzt im Altbau. Ein neuer Vorplatz im Winkel des Nachbarhauses sitzt nicht darin."""
+    def teil(x0, x1, y0, y1, oben):
+        return {(x, y): (0., oben) for x in range(x0, x1) for y in range(y0, y1)}
+    winkel = {**teil(20, 40, 0, 8, 6.), **teil(32, 40, 8, 24, 6.)}
+    teile = [teil(0, 14, 0, 10, 6.), winkel, teil(22, 28, 14, 20, .1)]
+    boxen = [([0, 0, 0], [14, 10, 6]), ([20, 0, 0], [40, 24, 6]), ([22, 14, 0], [28, 20, .1])]
+    zellen = {z: 0. for t in teile[:2] for z in t}
+    assert kameras.fremde_teile(teile, boxen, [False, True, False], zellen) == {1}
 
 
 def test_ein_viel_kleineres_ganzes_haus_ersetzt_das_angeschnittene_nicht():

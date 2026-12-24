@@ -1357,11 +1357,12 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
 
     for obj in [o for o in bpy.data.objects if o.type == "MESH" and not _ist_kontext(o)]:
         # Nachbarn, Bäume und Bestand sind Teil des Bildes und nicht das Haus; dieselbe Regel wie in der
-        # Bauwerksmaske. Heisst ein Bauteil nur in seinen Materialien so, entscheidet unten das ganze Gebäude.
+        # Bauwerksmaske. Heisst es nur in seinen Materialien «Bestand», entscheidet unten das ganze Gebäude.
         stoffe = _namen_fuer_maske(obj)[2 if getattr(obj.data, "name", None) else 1:]
         rolle = _rolle_von(obj)
         was = ("boden" if obj.name in namen or rolle in rollen or maske.ist_gelaende(obj.name) else
-               "umfeld" if fremd(obj.name) or rolle == "existing" or _ist_umfeld_objekt(obj) else "haus")
+               "umfeld" if fremd(obj.name) or rolle == "existing" or _ist_umfeld_objekt(obj)
+               or stoffe and all(map(maske.ist_umfeld, stoffe)) else "haus")
         nur_am_stoff = bool(stoffe) and all(map(fremd, stoffe))
         netz, ab = obj.evaluated_get(tiefe).to_mesh(), len(ecken)
         netz.calc_loop_triangles()
@@ -1445,14 +1446,20 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
 
     if any(am_stoff) and not all(am_stoff):
         alles = kameras.haus_und_mauern(teile, boden=boden if "boden" in art else None, zelle=zelle, stelle=stelle)
-        fremde = kameras.fremde_teile(teile, boxen, am_stoff, alles["zellen"])
+        fremde = kameras.fremde_teile(teile, boxen, am_stoff, alles["zellen"],
+                                      boden=boden if "boden" in art else None, zelle=zelle)
         for n in fremde:
             umfeld, art[wo[n]] = True, ["umfeld"] * len(netze[n][1])
-        teile, boxen = ([x for n, x in enumerate(liste) if n not in fremde] for liste in (teile, boxen))
+        teile, boxen, am_stoff = ([x for n, x in enumerate(liste) if n not in fremde]
+                                  for liste in (teile, boxen, am_stoff))
 
     halbe_b = kameras.SENSOR_BREITE_MM / 2.0 / float(kamera["brennweite_mm"])
     halbe_h = halbe_b / float(kamera["seitenverhaeltnis"])
     zeilen = max(1, round(HAUS_STRAHLEN / float(kamera["seitenverhaeltnis"])))
+
+    alles = kameras.haus_und_mauern(teile, boden=boden if "boden" in art else None, zelle=zelle, stelle=stelle)
+    bauluecke = any(am_stoff) and not all(am_stoff) and kameras.ist_angebaut(
+        teile, am_stoff, alles["zellen"], boden=boden if "boden" in art else None, zelle=zelle)
 
     def nachstellen(alles) -> tuple[dict, dict]:
         """``(Ergebnis, Prüfung)`` mit dieser Aufteilung in Haus und Mauern."""
@@ -1515,7 +1522,7 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
             boden=boden_am_stand if boden_der_szene else None, nur_messen=nur_messen, klar=alles["klar"],
             messen_alle=lambda *k: messen(*k, box=[[-math.inf] * 3, [math.inf] * 3]),
             gelaende_z=getattr(a, "gelaende_z", None), bias_grad=_vorgabe(a, "bias", kameras.BIAS_GRAD),
-            augenhoehe_m=augenhoehe)
+            augenhoehe_m=augenhoehe, angebaut=bauluecke)
         rahmen = gruppen[-1]["box"] if gruppen else allein
 
         def ist_haus(ort, vor) -> bool:
@@ -1529,7 +1536,6 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
                              "mauer_fehlt": None}
         return aus, {"ziel": rahmen, "zaehlen": zaehlen, "nahe": nahe}
 
-    alles = kameras.haus_und_mauern(teile, boden=boden if "boden" in art else None, zelle=zelle, stelle=stelle)
     aus, probe = nachstellen(alles)
     if not aus["haus_im_bild"]["nachgestellt"] or not alles["mauern"]:
         return aus

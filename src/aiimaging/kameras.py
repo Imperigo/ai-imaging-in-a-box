@@ -1164,10 +1164,12 @@ def gebaeude(huellen, luecke_m: float = 0.3) -> list:
 
     offen: list = []
     for n in sorted(wurzel[:], key=lambda n: huellen[n][0][0]):
-        lo, hi = huellen[n]
-        offen = [m for m in offen if huellen[m][1][0] + luecke_m >= lo[0]]
+        (x0, y0, z0), (_x1, y1, z1) = huellen[n]
+        offen = [m for m in offen if huellen[m][1][0] + luecke_m >= x0]
+        # Ausgeschrieben, weil hier bei Tausenden Bauteilen die Zeit bleibt.
         for m in offen:
-            if all(huellen[m][0][i] <= hi[i] + luecke_m and lo[i] <= huellen[m][1][i] + luecke_m for i in (1, 2)):
+            (_, u, a), (_, o, b) = huellen[m]
+            if u <= y1 + luecke_m and y0 <= o + luecke_m and a <= z1 + luecke_m and z0 <= b + luecke_m:
                 wurzel[finde(m)] = finde(n)
         offen.append(n)
     return [finde(n) for n in range(len(huellen))]
@@ -5302,10 +5304,11 @@ def haus_und_mauern(teile, *, boden=None, zelle: float = HAUS_ZELLE_M, stelle=No
                     hoehen[z] = (g, oben)
     fuss = {z: u for z, (u, o) in hoehen.items() if o - u >= HAUS_HOEHE_MINDESTENS}
     # Am Hang steckt eine Aussenwand bergseits im Boden: Hängt sie an einer hohen, gehört sie dazu. Zur Hälfte muss
-    # sie zu sehen sein: Der Deckel einer Tiefgarage knapp über dem Boden ist nicht das Haus.
-    for fleck in _flecken({z for z in eigen & hoehen.keys() if hoehen[z][1] - hoehen[z][0] >= HAUS_HOEHE_MINDESTENS / 2}):
-        if any(z in fuss for z in fleck):
-            fuss.update({z: hoehen[z][0] for z in fleck})
+    # sie zu sehen sein oder so hoch reichen wie diese: Der Deckel einer Tiefgarage liegt weit unter der Traufe.
+    for fleck in _flecken(eigen & hoehen.keys()):
+        hoch = [hoehen[z][1] for z in fleck if z in fuss]
+        fuss.update({z: hoehen[z][0] for z in fleck if hoch and (
+            hoehen[z][1] - hoehen[z][0] >= HAUS_HOEHE_MINDESTENS / 2 or hoehen[z][1] >= min(hoch) - 0.5)})
     if not fuss:
         return {"zellen": {z: -math.inf for teil in alle_teile for z in teil}, "klar": False, "zweifel": {}, "mauern": {},
                 "hof": []}
@@ -5374,33 +5377,106 @@ def haus_und_mauern(teile, *, boden=None, zelle: float = HAUS_ZELLE_M, stelle=No
     return {"zellen": fuss, "klar": klar, "zweifel": zweifel, "mauern": mauern, "hof": hof if klar else []}
 
 
-def fremde_teile(teile, boxen, am_stoff, zellen) -> set:
+def _ragt_auf(zellen, boden, zelle: float):
+    """``(zelle, oben) -> bool``: Reicht etwas dort so hoch wie ein Haus? ``zellen`` aus :func:`haus_und_mauern`."""
+    tief = min(zellen.values(), default=0.0)
+
+    def ragt(z, oben):
+        if z not in zellen or oben >= zellen[z] + HAUS_HOEHE_MINDESTENS:
+            return z in zellen
+        grund = boden((z[0] + 0.5) * zelle, (z[1] + 0.5) * zelle) if boden else tief
+        return grund is not None and oben >= grund + HAUS_HOEHE_MINDESTENS
+
+    return ragt
+
+
+def ist_angebaut(teile, am_stoff, zellen, *, boden=None, zelle: float = HAUS_ZELLE_M) -> bool:
+    """Steht neben einem Haus aus «Bestand» ein neues und berührt es, wie in einer Baulücke (A1799)?
+
+    Beide gelten dann als ein Haus, denn an den Körpern ist das vom Umbau mit Anbau nicht zu unterscheiden. Ein neues
+    Dach, eine Aufstockung oder eine neue Wand stehen nicht neben dem alten Haus, sondern darin oder darauf.
+
+    Args:
+        teile, am_stoff: Je Bauteil des Hauses seine Zellen und ob alle seine Materialien «Bestand» heissen.
+        zellen, boden: Wie in :func:`fremde_teile`.
+    """
+    ragt = _ragt_auf(zellen, boden, zelle)
+    alt, neu = ({z for teil, a in zip(teile, am_stoff, strict=True) if a is wie for z, (_u, oben) in teil.items()
+                 if ragt(z, oben)} for wie in (True, False))
+    # Was die alten Wände umschliessen, gehört zum alten Haus, auch unter einem neuen Dach.
+    frei = zellen.keys() - alt
+    for fleck in _flecken(frei):
+        if all(n in alt or n in frei for x, y in fleck for n in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1))):
+            alt.update(fleck)
+    seite = range(math.ceil(HAUS_AB_SEITE_M / zelle))
+
+    def breit(menge):
+        """Was davon so breit ist wie ein Haus: keine Wand und keine Mauer."""
+        aus = set()
+        for x, y in menge:
+            feld = {(x + i, y + j) for i in seite for j in seite}
+            if feld <= menge:
+                aus |= feld
+        return aus
+
+    haus = breit(alt)
+    return any(not haus.isdisjoint(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1))) for x, y in breit(neu - alt))
+
+
+def fremde_teile(teile, boxen, am_stoff, zellen, *, boden=None, zelle: float = HAUS_ZELLE_M) -> set:
     """Welche Bauteile zu einem Nachbarhaus gehören, das nur in seinen Materialien so heisst (A1714).
 
     Beim Umbau heissen auch die alten Wände des eigenen Hauses «Bestand». Fremd ist ein Gebäude darum erst, wenn
-    alle seine Bauteile so heissen und ein anderes dasteht. Was ein Gebäude ist, sagen nur Teile, die
-    fast überall so hoch reichen wie ein Haus und dort stehen, wo eines ist: Vorplatz, Gartenmauer und Tiefgarage
-    verbinden zwei Häuser nicht zu einem.
+    alle seine Bauteile so heissen und ein anderes dasteht. Was ein Gebäude ist, sagt je Bauteil nur, was davon so
+    hoch reicht wie ein Haus und dort steht, wo eines ist: Vorplatz, Gartenmauer und Tiefgarage verbinden zwei
+    Häuser nicht zu einem, auch wenn sie mit einem davon ein Netz sind.
 
     Args:
         teile, boxen: Je Bauteil seine Zellen und seine Box.
         am_stoff: Je Bauteil, ob alle seine Materialien fremd heissen.
         zellen: Die Zellen des Hauses aus :func:`haus_und_mauern`, mit allen Bauteilen gerechnet.
+        boden: ``(x, y) -> Höhe`` des Geländes oder ``None``. Über einem Raum ohne Bodenplatte steht in ``zellen``
+            die Höhe des Dachs; die Höhe eines Bauteils zählt vom Gelände.
 
     Returns:
         Die Nummern der fremden Bauteile.
     """
-    kern = [n for n, teil in enumerate(teile)
-            if sum(o >= zellen.get(z, math.inf) + HAUS_HOEHE_MINDESTENS for z, (_u, o) in teil.items()) >= 0.9 * len(teil)]
-    nummern = dict(zip(kern, gebaeude([boxen[n] for n in kern])))
-    eigene = {nr for n, nr in nummern.items() if not am_stoff[n]}
+    ragt = _ragt_auf(zellen, boden, zelle)
+    wem, huellen, flecken = [], [], []
+    for n, (teil, (lo, hi)) in enumerate(zip(teile, boxen)):
+        for fleck in _flecken({z for z, (_u, oben) in teil.items() if ragt(z, oben)}):
+            wem.append(n)
+            flecken.append(fleck)
+            huellen.append(([max(lo[i], min(z[i] for z in fleck) * zelle) for i in (0, 1)] + [lo[2]],
+                            [min(hi[i], (max(z[i] for z in fleck) + 1) * zelle) for i in (0, 1)] + [hi[2]]))
+    nummern, ganz, sicher, wer = {}, {}, set(), {}
+    for n, nr, huelle, fleck in zip(wem, gebaeude(huellen), huellen, flecken):
+        nummern.setdefault(n, set()).add(nr)
+        for z in fleck:
+            wer.setdefault(z, set()).add(nr)
+        ganz[nr] = _box_um([ganz[nr], huelle]) if nr in ganz else huelle
+    # Eine hohe Mauer von Haus zu Haus gehört zu beiden und sagt über keines etwas.
+    for n, wo in nummern.items():
+        if len(wo) == 1:
+            sicher |= wo
+    eigene = {nr for n, wo in nummern.items() if not am_stoff[n] for nr in wo if len(wo) == 1 or nr not in sicher}
+    # Ein neues Fenster ist niedrig und macht den Altbau doch zum Umbau: Es sitzt im Grundriss ganz in ihm. Ein Platz
+    # im Winkel eines Hauses liegt nur in dessen Hülle.
+    for n, (lo, hi) in enumerate(boxen):
+        if n not in nummern and not am_stoff[n]:
+            for nr in {nr for z in teile[n] for nr in wer.get(z, ())} - eigene:
+                u, o = ganz[nr]
+                if all(u[i] - 0.3 <= lo[i] and hi[i] <= o[i] + 0.3 for i in (0, 1)):
+                    eigene.add(nr)
     if not eigene:
         return set()
-    aus = {n for n, nr in nummern.items() if nr not in eigene}
+    aus = {n for n, wo in nummern.items() if am_stoff[n] and not wo & eigene}
     # Vorplatz und Gartenmauer des Nachbarn gehen mit ihm, ausser sie berühren das eigene Haus.
-    for n in range(len(teile)) if aus else ():
+    mein = [ganz[nr] for nr in eigene]
+    for n, (lo, hi) in enumerate(boxen) if aus else ():
         if n not in nummern and am_stoff[n] and not any(
-                len(set(gebaeude([boxen[n], boxen[m]]))) == 1 for m in nummern if m not in aus):
+                u[0] <= hi[0] + 0.3 and lo[0] <= o[0] + 0.3 and u[1] <= hi[1] + 0.3 and lo[1] <= o[1] + 0.3
+                and u[2] <= hi[2] + 0.3 and lo[2] <= o[2] + 0.3 for u, o in mein):
             aus.add(n)
     return aus
 
@@ -5673,7 +5749,7 @@ AUGENHOEHE_TOLERANZ_HANG_M = 0.02
 def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, boden=None,
                   gelaende_z: float | None = None, bias_grad: float = BIAS_GRAD, augenhoehe_m: float = AUGENHOEHE_M,
                   bildrand: float = BILDRAND, nur_messen: bool = False, klar: bool = True,
-                  messen_alle=None) -> dict:
+                  messen_alle=None, angebaut: bool = False) -> dict:
     """Die Vorgabe-Kamera nachstellen, bis das Haus gross genug im Bild steht (A1588).
 
     Gemessen wird am Modell und nicht an der Hüllbox: Eine Box ist auch dort voll, wo zwischen den
@@ -5707,6 +5783,8 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
             eine, nach dem sich das Bild richtet: Eine Kamera in der Garage daneben sieht sonst
             lauter Haus (A1595). Zeigt die gewöhnliche Kamera alle zusammen gross genug, bleibt sie.
         klar: Aus :func:`hauptkoerper`. ``False``: Die Kamera bleibt, und der Satz sagt es (A1595).
+        angebaut: Aus :func:`ist_angebaut`. Entwurf und Haus aus «Bestand» stehen dann von der bestellten Seite beide
+            ganz im Bild, auch wenn sie es wenig füllen, und der Satz sagt es (A1799).
 
     Returns:
         ``{kamera, box, haus_im_bild}``. ``kamera`` ist dieselbe wie bestellt, wenn nichts zu
@@ -5715,7 +5793,7 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
         ``richtung_bestellt`` und ``satz``.
     """
     vorher = eines = float(messen(kamera["auge"], kamera["blick_auf"], kamera["shift_mm"]))
-    bestellt = kamera["kuerzel"]
+    bestellt, befund_von = kamera["kuerzel"], functools.partial(_haus_befund, angebaut=angebaut)
 
     def mit_satz(befund):
         return befund if klar else {**befund, "satz": f"{SATZ_KEIN_KLARES_HAUS} {befund['satz']}".strip()}
@@ -5739,12 +5817,12 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
     # Zeigt die bisherige Kamera nichts, wird auch ohne klares Haus weitergesucht (Entscheid zu M3).
     if not klar and (nur_messen or eines >= HAUS_ANTEIL_LEER):
         return {"kamera": kamera, "box": box,
-                "haus_im_bild": mit_satz(_haus_befund(vorher, vorher, bestellt, nur_gemessen=True,
+                "haus_im_bild": mit_satz(befund_von(vorher, vorher, bestellt, nur_gemessen=True,
                                                       beschnitten=beschnitten))}
     vorher = vorher if klar else eines
     if nur_messen or vorher >= HAUS_ANTEIL_MINDESTENS and not beschnitten:
         return {"kamera": kamera, "box": box,
-                "haus_im_bild": _haus_befund(vorher, vorher, bestellt, nur_gemessen=nur_messen,
+                "haus_im_bild": befund_von(vorher, vorher, bestellt, nur_gemessen=nur_messen,
                                              beschnitten=beschnitten)}
     # Was das ganze Haus schlagen muss: Ein angeschnittenes ist kein Grund, bei dieser Kamera zu bleiben.
     huerde = 0.0 if beschnitten else vorher
@@ -5891,6 +5969,8 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
 
     winkel = richtungen(bias_grad)
     bestes, genuegt = versuche(bestellt, kamera["azimut_grad"])
+    # Von der Seite stünde nur das alte Haus da, und angeschnitten wird nichts (A1799).
+    genuegt = genuegt or angebaut and bestes is not None
     folge = sorted((r for r in RICHTUNGSFOLGE if r != bestellt),
                    key=lambda r: (r in VORGABE_RICHTUNGEN, round(_winkelabstand(winkel[r], kamera["azimut_grad"]), 6)))
     # Zwei Vorgabebilder derselben Seite zeigen nie dieselbe Ansicht: Nur die erste dreht, auf eine freie Richtung.
@@ -5927,10 +6007,10 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
             bestes = None                 # genug zu sehen, oder ganz nicht halb so gross: Es bleibt dabei, mit Satz
     if bestes is None or bestes["anteil"] - huerde < HAUS_ANTEIL_VORSPRUNG - 1e-9:
         return {"kamera": kamera, "box": box,
-                "haus_im_bild": mit_satz(_haus_befund(vorher, vorher, bestellt, beschnitten=beschnitten))}
+                "haus_im_bild": mit_satz(befund_von(vorher, vorher, bestellt, beschnitten=beschnitten))}
 
     ausschnitt = bool(bestes.get("ausschnitt"))
-    stufe, befund = bestes["stufe"], mit_satz(_haus_befund(bestes["anteil"], vorher, bestellt, bestes,
+    stufe, befund = bestes["stufe"], mit_satz(befund_von(bestes["anteil"], vorher, bestellt, bestes,
                                                            beschnitten=ausschnitt, ganz_von=ganz_von))
     if "fertig" in bestes:
         return {"kamera": bestes["fertig"], "box": stufe["box"], "haus_im_bild": befund}
@@ -5978,6 +6058,9 @@ SATZ_MAUER_FEHLT = ("Eine Mauer beim Haus ist nicht ganz im Bild. Gehört sie zu
 #: Ganz wäre das Haus zu klein, darum läuft es über den Rand (A1714).
 SATZ_ANGESCHNITTEN = ("Das Haus ist angeschnitten, weil es ganz zu klein im Bild stünde. Soll es ganz ins Bild: einen "
                       "Standpunkt von Hand setzen.")
+#: Entwurf und Haus aus «Bestand» gelten als eines (A1799).
+SATZ_ANGEBAUT = ("Der Entwurf ist an ein Haus aus «Bestand» angebaut, darum zeigt das Bild beide ganz. Näher heran "
+                 "geht es mit einem Standpunkt von Hand.")
 SATZ_KEIN_KLARES_HAUS = ("Im Modell ist kein einzelnes Haus klar zu erkennen, darum richtet sich das Bild nach allem, "
                          "was gebaut ist.")
 
@@ -6010,7 +6093,8 @@ def haus_befund_nachher(befund: dict, anteil: float, mauer_fehlt: bool | None = 
 
 
 def _haus_befund(anteil: float, vorher: float, bestellt: str, wahl: dict | None = None, *,
-                 nur_gemessen: bool = False, beschnitten: bool = False, ganz_von: str | None = None) -> dict:
+                 nur_gemessen: bool = False, beschnitten: bool = False, ganz_von: str | None = None,
+                 angebaut: bool = False) -> dict:
     """Was die Visbox zum Standpunkt sagt: Zahlen und ein kurzer Satz, leer wenn nichts zu sagen ist."""
     stufe = (wahl or {}).get("stufe") or {}
     weg, luecke = stufe.get("weggelassen") or 0, stufe.get("luecke_m")
@@ -6026,6 +6110,8 @@ def _haus_befund(anteil: float, vorher: float, bestellt: str, wahl: dict | None 
         saetze.append(f"{'Ein Teil des Modells liegt' if weg == 1 else f'{weg} Teile des Modells liegen'} "
                       f"mindestens {luecke:.0f} m neben dem Haus. Der Bildausschnitt richtet sich nur nach dem "
                       f"Haus.")
+    if angebaut and not beschnitten and anteil >= HAUS_ANTEIL_LEER:
+        saetze.append(SATZ_ANGEBAUT)
     genuegt = anteil >= HAUS_ANTEIL_URTEIL
     if anteil < HAUS_ANTEIL_LEER:
         saetze.append(f"Vom Haus ist aus {'dieser' if nur_gemessen else 'keiner'} Richtung "
