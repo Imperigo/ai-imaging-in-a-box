@@ -719,8 +719,27 @@ def _positiv(text: str) -> float:
     return zahl
 
 
+class _Schalter(argparse.ArgumentParser):
+    """Was niemand bestellt hat, kann ein Kennwort sein: Genannt wird der Schalter, nie sein Wert (A1747)."""
+
+    def error(self, message):
+        anfang, unbekannt, rest = message.partition("unrecognized arguments: ")
+        if unbekannt and not anfang:
+            erstes = rest.split()[0].split("=")[0]
+            if "--kennw" in rest or erstes.startswith("--ken"):
+                message = (f"Ein Kennwort nimmt dieser Befehl nicht. Mit Kennwort startet die Fläche so: "
+                           f"python3 {_FLAECHE}/server.py --kennwort-datei DATEI (betrieb/README.md)")
+            elif erstes.startswith("--"):
+                message = f"{erstes} kennt dieser Befehl nicht. Alle Schalter nennt --help"
+            else:
+                message = "Eine Angabe gehört zu keinem Schalter. Alle Schalter nennt --help"
+        elif "ignored explicit argument" in message:
+            message = message.partition(": ")[0].replace("argument ", "") + " nimmt keinen Wert"
+        super().error(message)
+
+
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
+    ap = _Schalter(
         prog="visbox",
         description="Visbox starten: die Fläche und, daneben, der Abholer. Ohne Schalter "
                     "genügt der Befehl; die Fläche ist dann unter http://127.0.0.1:"

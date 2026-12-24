@@ -1156,8 +1156,8 @@ def test_verglichen_wird_in_gleichbleibender_zeit(server, monkeypatch):
     assert len(laeufe) == 2, (
         f"Bei falschem Namen liefen {len(laeufe)} Vergleiche statt zwei — dann haengt "
         f"die Dauer davon ab, welche Haelfte falsch war.")
-    assert ("fremd", server.BENUTZER) in laeufe, "der Benutzername wurde nicht verglichen"
-    assert ("geheim", "geheim") in laeufe, "das Kennwort wurde nicht verglichen"
+    assert (b"fremd", server.BENUTZER.encode()) in laeufe, "der Benutzername wurde nicht verglichen"
+    assert (b"geheim", b"geheim") in laeufe, "das Kennwort wurde nicht verglichen"
 
     # UND DER UMGEKEHRTE FALL, damit die Zwei nicht bloss zufaellig stimmt: Auch bei
     # richtigem Namen und falschem Kennwort sind es genau zwei.

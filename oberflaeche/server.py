@@ -817,8 +817,9 @@ MINDESTLAENGE = 12
 
 
 def kennwort_zu_kurz(kennwort) -> bool:
-    """Leerzeichen am Rand zählen nicht: Sie verlängern ein Wort, ohne es schwerer erratbar zu machen."""
-    return bool(kennwort) and len(kennwort.strip()) < MINDESTLAENGE
+    """Leerzeichen am Rand zählen nicht: Sie verlängern ein Wort, ohne es schwerer erratbar zu machen. Gezählt werden
+    Zeichen, nicht Bytes, und ein «ö» ist in jeder Schreibweise eines (A1747)."""
+    return bool(kennwort) and len(unicodedata.normalize("NFC", kennwort.strip())) < MINDESTLAENGE
 
 
 def satz_kennwort_zu_kurz(in_datei: bool, im_netz: bool) -> str:
@@ -850,6 +851,19 @@ def erzeuge_kennwort() -> str:
     return secrets.token_urlsafe(KENNWORTLAENGE)[:KENNWORTLAENGE]
 
 
+def _lies_kennwort(pfad: Path) -> str:
+    """Der Inhalt der Kennwortdatei. Die Marke, die manche Editoren an den Anfang setzen, gehört nicht dazu."""
+    try:
+        wert = pfad.read_text(encoding="utf-8-sig").strip()
+    except UnicodeDecodeError:
+        wert = "\0"
+    if "\0" in wert:                                    # UTF-16 ist bei reinem ASCII gültiges UTF-8
+        raise FlaechenError(
+            f"Die Kennwortdatei {pfad.name!r} ist nicht als UTF-8 gespeichert. Speichere sie im Editor als UTF-8, "
+            f"oder lösche sie, dann legt {NAME} ein neues Kennwort an.")
+    return wert
+
+
 def kennwort_aus(datei) -> tuple[str, bool]:
     """Das Kennwort aus ``datei`` — oder ein neues, dort abgelegt (``(kennwort, neu)``).
 
@@ -860,7 +874,7 @@ def kennwort_aus(datei) -> tuple[str, bool]:
     """
     pfad = Path(datei)
     if pfad.exists():
-        wert = pfad.read_text(encoding="utf-8").strip()
+        wert = _lies_kennwort(pfad)
         if not wert:
             raise FlaechenError(
                 f"Die Kennwortdatei {pfad.name!r} ist leer. Ein leeres Kennwort ist kein "
@@ -947,7 +961,7 @@ def hole_koppel_link(datei, anschluss: int) -> dict:
 def _frage_kopplung(datei, anschluss: int, wunsch: dict) -> tuple[int, dict]:
     """``POST /api/kopplung`` am laufenden Dienst, angemeldet mit der Kennwortdatei."""
     try:
-        kennwort = Path(datei).expanduser().read_text(encoding="utf-8").strip()
+        kennwort = _lies_kennwort(Path(datei).expanduser())
     except (OSError, ValueError) as fehler:
         raise FlaechenError(f"Die Kennwortdatei {Path(datei).name!r} fehlt oder ist nicht lesbar.") from fehler
     wer = base64.b64encode(f"{BENUTZER}:{kennwort}".encode()).decode()
@@ -1125,6 +1139,12 @@ def _zeige_koppel_link(datei, anschluss: int, antwort: dict, nimm_zurueck) -> st
         datei, anschluss, {"stand": antwort["schluessel"]})[1].get("stand"), sys.stdout, nimm_zurueck)
 
 
+def _vergleichbar(wort: str) -> bytes:
+    """Zeichen ausserhalb von ASCII nimmt ``compare_digest`` nur als Bytes. Ein «ö» gibt es als ein Zeichen und als
+    Buchstabe mit Punkten, je nach Tastatur und Datei; beide sind dasselbe Kennwort (A1747)."""
+    return unicodedata.normalize("NFC", wort).encode("utf-8", "surrogatepass")
+
+
 def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
     """Darf diese Anfrage herein?
 
@@ -1163,14 +1183,18 @@ def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
     if not kopfzeile or not kopfzeile.startswith("Basic "):
         return False
     try:
-        roh = base64.b64decode(kopfzeile[6:], validate=True).decode("utf-8")
-    except (ValueError, binascii.Error, UnicodeDecodeError):
+        roh = base64.b64decode(kopfzeile[6:], validate=True)
+    except (ValueError, binascii.Error):
         return False
+    try:
+        roh = roh.decode("utf-8")
+    except UnicodeDecodeError:                         # verlangt ist UTF-8, manche Browser schicken Latin-1
+        roh = roh.decode("latin-1")
     name, _, gegeben = roh.partition(":")
     # BEIDE VERGLEICHE LAUFEN IMMER. Ein `and` waere hier eine Abkuerzung, die bei
     # falschem Namen frueher zurueckkaeme — und damit wieder eine Dauer, die etwas verraet.
-    stimmt_name = hmac.compare_digest(name, BENUTZER)
-    stimmt_wort = hmac.compare_digest(gegeben, kennwort)
+    stimmt_name = hmac.compare_digest(_vergleichbar(name), _vergleichbar(BENUTZER))
+    stimmt_wort = hmac.compare_digest(_vergleichbar(gegeben), _vergleichbar(kennwort))
     return stimmt_name and stimmt_wort
 
 
@@ -6227,8 +6251,19 @@ def starte_rundruf(anschluss: int):
                f"einzutippen (am Gerät unbestätigt).")
 
 
+class _Schalter(argparse.ArgumentParser):
+    """``argparse`` nennt im Fehlersatz, was es nicht versteht. Hier kann das ein Kennwort sein (A1747)."""
+
+    def error(self, message):
+        fund = re.match(r"argument (--[a-z-]+): ", message)
+        self.print_usage(sys.stderr)
+        self.exit(2, (f"Bei {fund[1]} stimmt die Angabe nicht. " if fund else "Eine Angabe gehört zu keinem Schalter. ")
+                  + "Sie steht hier nicht, denn sie könnte Teil deines Kennworts sein. Ein Kennwort mit Leerzeichen "
+                    "gehört in Anführungszeichen, besser in eine Datei: --kennwort-datei. Alle Schalter nennt --help.\n")
+
+
 def main(argv=None, *, ende: _Ende | None = None) -> int:
-    ap = argparse.ArgumentParser(description=f"Die Oberfläche von {NAME}.")
+    ap = _Schalter(description=f"Die Oberfläche von {NAME}.")
     ap.add_argument("--ordner", default=None, help="Projektordner, der beim Start gezeigt wird")
     # KEINE VORGABE IM PARSER: Nur so ist zu unterscheiden, ob jemand --adresse
     # ausdruecklich geschrieben hat (Befund 22.09.2026, siehe unten).
@@ -6394,6 +6429,8 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
                   f"{'(eben neu angelegt)' if neu else '(vorhanden)'}: {Path(datei).name}")
         elif a.kennwort:                                # wer es selbst setzt, kennt es (A1642)
             print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort: das von --kennwort")
+            print("  Tipp:       Hinter --kennwort liest es jeder mit, der an diesem Rechner ein Konto hat. Sicherer "
+                  "ist es in einer Datei: --kennwort-datei.")
         elif kennwort:
             print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort {kennwort}")
         if kennwort_zu_kurz(kennwort):
