@@ -735,6 +735,10 @@ class _Schalter(argparse.ArgumentParser):
                 message = "Eine Angabe gehört zu keinem Schalter. Alle Schalter nennt --help"
         elif "ignored explicit argument" in message:
             message = message.partition(": ")[0].replace("argument ", "") + " nimmt keinen Wert"
+        elif "invalid int value" in message or "ist keine Zahl" in message:
+            message = message.partition(": ")[0].replace("argument ", "") + " braucht eine Zahl"
+        elif message.startswith("ambiguous option"):
+            message = "Dieser Schalter ist nicht ausgeschrieben. Alle Schalter nennt --help"
         super().error(message)
 
 

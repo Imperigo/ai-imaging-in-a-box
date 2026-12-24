@@ -227,7 +227,12 @@ def test_ein_falscher_wert_nennt_den_schalter(tmp_path):
     (["--trocken", "--kenwort", "marke-eins"], "server.py --kennwort-datei DATEI"),
     (["marke-eins", "--kennwort", "marke-zwei"], "server.py --kennwort-datei DATEI"),
     (["--ordnr=marke-eins", "marke-zwei"], "--ordnr kennt dieser Befehl nicht."),
-    (["marke-eins"], "Eine Angabe gehört zu keinem Schalter."), (["--trocken=marke-eins"], "--trocken nimmt keinen Wert")])
+    (["marke-eins"], "Eine Angabe gehört zu keinem Schalter."), (["--trocken=marke-eins"], "--trocken nimmt keinen Wert"),
+    (["--anschluss", "marke-eins"], "--anschluss braucht eine Zahl"),
+    (["--anschluss=marke-eins"], "--anschluss braucht eine Zahl"),
+    (["--varianten", "marke-eins"], "--varianten braucht eine Zahl"),
+    (["--takt", "marke-eins"], "--takt braucht eine Zahl"),
+    (["--n=marke-eins"], "Dieser Schalter ist nicht ausgeschrieben.")])
 def test_auch_der_befehl_visbox_nennt_den_schalter_und_nie_den_wert(capsys, schalter, satz):
     with pytest.raises(SystemExit) as ende:
         befehl_visbox.main(schalter)
