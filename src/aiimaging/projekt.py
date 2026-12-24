@@ -463,14 +463,51 @@ def _felder_ohne_beschaedigtes(projekt: dict, weg: dict) -> None:
             weg[f"modell_fassungen[{i}].pfad"] = fassung.pop("pfad")
 
 
+#: Je beschädigtem Feld, was nach dem Weglegen dastand, oder :data:`FELD_HEIL`.
+FELDSTAND = "beschaedigt_stand"
+FELD_HEIL = "heil"
+
+
+def _feldname(schluessel) -> str:
+    """``bilder[2] (2)`` → ``bilder``."""
+    return str(schluessel).partition("[")[0].partition(" ")[0]
+
+
+def _feldzeichen(projekt: dict, name: str) -> str:
+    in_block = _FELDER[name][0]
+    block = projekt.get(in_block) if in_block else projekt
+    wert = block.get(name.rpartition(".")[2]) if isinstance(block, dict) else None
+    # Leer ist wie fehlend: Ein Feld, das jemand nur angelegt hat, ist nicht neu gewählt. Bei den Hinweisen
+    # zum Modell ist die leere Liste dagegen das Ergebnis eines neuen Ladens.
+    if wert is None or (not wert and name != "import.hinweise"):
+        return ""
+    return hashlib.sha256(json.dumps(wert, sort_keys=True, default=str).encode("ascii")).hexdigest()[:16]
+
+
 def _nenne_beschaedigtes(projekt: dict) -> None:
     """Je beschädigtem Feld ein Satz bei den Hinweisen zum Modell."""
     weggelegt = projekt.get(BESCHAEDIGT)
     if not isinstance(weggelegt, dict):
         return
-    namen = [n for n in _FELDER if any(str(k).partition("[")[0].partition(" ")[0] == n for k in weggelegt)]
+    betroffen = {_feldname(k) for k in weggelegt}
+    stand = projekt.get(FELDSTAND)
+    stand = dict(stand) if isinstance(stand, dict) else {}
+    namen = []
+    for n in _FELDER:
+        if n not in betroffen:
+            continue
+        # EIN SATZ, DER GEHEN KANN (A1630): Er gilt, solange am Feld nichts Neues steht. Was dastand, als er
+        # zuerst gesagt wurde, ist gemerkt; steht dort etwas anderes, ist das Feld neu gewählt oder geladen.
+        jetzt = _feldzeichen(projekt, n)
+        if stand.setdefault(n, jetzt) == jetzt:
+            namen.append(n)
+        else:
+            stand[n] = FELD_HEIL
+    if stand:
+        projekt[FELDSTAND] = stand
     if namen:
-        einfuhr = projekt.setdefault("import", {})
+        einfuhr = projekt.get("import") or {}                  # null zählt wie fehlend
+        projekt["import"] = einfuhr
         einfuhr["hinweise"] = [*(einfuhr.get("hinweise") or []),
                                *(f"{FELD_ANFANG}{n}» beschädigt. {_FELDER[n][2]}" for n in namen)]
 
@@ -480,6 +517,10 @@ def _ohne_feldsaetze(projekt: dict) -> dict:
     if not isinstance(einfuhr, dict) or not isinstance(einfuhr.get("hinweise"), list):
         return projekt
     bleibt = [h for h in einfuhr["hinweise"] if not (isinstance(h, str) and h.startswith(FELD_ANFANG))]
+    weg = projekt.get(BESCHAEDIGT)
+    if not bleibt and einfuhr["hinweise"] and isinstance(weg, dict) and any(_feldname(k) == "import.hinweise" for k in weg):
+        # WAR DIE LISTE SELBST VERBOGEN, fehlt sie nach dem Weglegen. Eine leere gäbe sich als neu geladen aus.
+        return {**projekt, "import": {n: w for n, w in einfuhr.items() if n != "hinweise"}}
     return {**projekt, "import": {**einfuhr, "hinweise": bleibt}}
 
 
@@ -540,6 +581,10 @@ def _ohne_beschaedigtes(projekt: dict) -> bool:
                 stelle = f"{name} ({nummer})"
             alles[stelle] = wert
         projekt[BESCHAEDIGT] = alles
+        stand = projekt.get(FELDSTAND)
+        if isinstance(stand, dict):                           # neu beschädigt: Der Satz gilt wieder
+            for name in weg:
+                stand.pop(_feldname(name), None)
     return bool(weg)
 
 

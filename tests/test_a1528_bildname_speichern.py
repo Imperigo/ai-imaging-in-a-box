@@ -335,7 +335,17 @@ def _zerstoere(art: str, mappe: Path) -> None:
     _schreibe(mappe, p)
 
 
-@pytest.mark.parametrize("art", ["keine Liste", "abgebrochen", "fremdes Format", "Modell keine Angabe"])
+def test_eine_mappe_mit_verbogener_bilderliste_oeffnet_und_sagt_was_fehlt(server_modul, tmp_path):  # noqa: F811
+    """Bis A1630 R2 stand hier «lässt sich nicht lesen», obwohl sich die Mappe öffnen lässt."""
+    kaputt, heil = _mappe(tmp_path, "Kaputt"), _mappe(tmp_path, "Heil")
+    _zerstoere("keine Liste", kaputt)
+    with _Flaeche(server_modul, heil) as adresse:
+        liste = _liste(adresse)
+        assert liste["Kaputt"]["hinweis"] == mappenpaket.SATZ_BILDERLISTE
+        assert liste["Heil"]["hinweis"] is None
+
+
+@pytest.mark.parametrize("art", ["abgebrochen", "fremdes Format", "Modell keine Angabe"])
 def test_eine_unlesbare_mappe_steht_mit_hinweis_da(server_modul, tmp_path, art):  # noqa: F811
     kaputt, heil = _mappe(tmp_path, "Kaputt"), _mappe(tmp_path, "Heil")
     _zerstoere(art, kaputt)
