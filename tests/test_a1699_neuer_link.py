@@ -510,6 +510,31 @@ def test_die_absage_redet_nicht_in_den_kopf_der_seite(heim, oeffne):  # noqa: F8
     assert "abfragen" not in kopf and "Kennwort" not in kopf, kopf
 
 
+def test_auch_eine_noch_offene_frage_redet_nicht_in_den_kopf(heim, oeffne, monkeypatch):  # noqa: F811
+    """Die erste Frage der Seite ist noch unterwegs, da wechselt das Kennwort (A1813, auf GitHub zufällig rot)."""
+    echt = heim.modul.Flaeche.do_GET
+    monkeypatch.setattr(heim.modul.Flaeche, "do_GET",
+                        lambda h: (h.path.startswith("/api/fortschritt") and time.sleep(1), echt(h))[1])
+    tab, mensch = oeffne("")
+    heim.kennwort(NEU)
+    mensch.weiss = None
+    tab.warte_auf(_da(""), 15)
+    kopf = tab.werte("document.getElementById('stand').textContent")
+    assert (401, "/api/fortschritt") in heim.antworten and "Bild" in kopf, kopf
+    assert "abfragen" not in kopf and "ennwort" not in kopf, kopf
+
+
+def test_waehrend_eines_laufs_sagt_der_kopf_dass_die_frage_nicht_ankam(heim, oeffne):  # noqa: F811
+    """Dort stünde sonst weiter «rechnet …», und davon weiss die Seite nichts mehr."""
+    tab, mensch = oeffne("")
+    _still(tab)
+    heim.kennwort(NEU)
+    mensch.weiss = None
+    kopf = tab.werte("""(async () => { const s = document.getElementById('stand'); s.textContent = 'rechnet …';
+        laufUhr = setInterval(() => {}, 1e6); await fortschrittHolen(); return s.textContent; })()""")
+    assert "abfragen" in kopf and "rechnet" not in kopf, kopf
+
+
 def test_eine_absage_heisst_nicht_dass_das_laden_abbrach(heim, oeffne):  # noqa: F811
     """Wechselt das Kennwort, während ein Modell geladen wird, weiss die Seite nichts mehr davon, auch kein Ende."""
     tab, mensch = oeffne("")

@@ -683,9 +683,13 @@ async function neuAnmelden() {
 $("neuanmelden").addEventListener("click", neuAnmelden);
 
 /** Der Rumpf einer Nachfrage. Eine Absage wegen des Kennworts sagt nichts ueber den Lauf oder das Laden. */
+class Absage {
+  constructor(satz) { this.satz = satz; }
+  toString() { return this.satz; }
+}
 async function auskunft(antwort) {
   const d = await antwort.json();
-  if (antwort.status === 401) throw d.fehler;
+  if (antwort.status === 401) throw new Absage(d.fehler);
   return d;
 }
 
@@ -2165,10 +2169,12 @@ async function fortschrittHolen() {
   try {
     await laufAnzeigen(await laufstandHolen());
   } catch (fehler) {
+    // OHNE LAUF GEHOERT EINE ABSAGE NICHT IN DEN KOPF (A1813): Dafuer kommt der Hinweis «Neu anmelden».
+    const still = fehler instanceof Absage && !laufUhr;
     if (laufUhr) { clearInterval(laufUhr); laufUhr = null; }
     endeAusstehend = false;
     zeigeLaufOben(null);               // ob er noch rechnet, weiss gerade niemand
-    $("stand").textContent = "Der Fortschritt liess sich nicht abfragen: " + fehler;
+    if (!still) $("stand").textContent = "Der Fortschritt liess sich nicht abfragen: " + fehler;
   }
 }
 
