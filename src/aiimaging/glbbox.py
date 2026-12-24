@@ -1040,30 +1040,46 @@ def szenenbox(pfad, *, up_axis: str = "Y"):
     return [list(v) for v in nach_welt(lo, hi, up_axis="Y")]
 
 
+def _knoten_darin(knoten, szene) -> set:
+    """Die Nummern aller Knoten einer Szene, mit ihren Kindern."""
+    dabei, stapel = set(), list(szene.get("nodes") or ())
+    while stapel:
+        nummer = stapel.pop()
+        if nummer not in dabei:
+            dabei.add(nummer)
+            stapel += knoten[nummer].get("children") or ()
+    return dabei
+
+
 def weitere_szenen(pfad) -> int:
     """Wie viele Szenen der Datei neben der gerechneten noch eigene Körper tragen (A1672).
 
     Gerechnet wird überall nur die Standardszene (``scene``, sonst die erste), wie in :func:`knotenboxen`. ``0`` auch
     bei einer Datei, die sich nicht lesen lässt: Das sagt der Weg, der sie braucht.
     """
-    def koerper(szene):
-        gesehen, stapel = set(), list(szene.get("nodes") or ())
-        while stapel:
-            nummer = stapel.pop()
-            if nummer not in gesehen:
-                gesehen.add(nummer)
-                stapel += knoten[nummer].get("children") or ()
-        return {n for n in gesehen if "mesh" in knoten[n]}
-
     try:
         js = lies_gltf_json(pfad)
         knoten, szenen, nummer = js.get("nodes") or [], js.get("scenes") or [], js.get("scene", 0)
         if len(szenen) < 2:
             return 0
-        dabei = koerper(szenen[nummer])
-        return sum(bool(koerper(szene) - dabei) for n, szene in enumerate(szenen) if n != nummer)
+        je_szene = [{n for n in _knoten_darin(knoten, szene) if "mesh" in knoten[n]} for szene in szenen]
+        return sum(bool(koerper - je_szene[nummer]) for koerper in je_szene)
     except Exception:                                        # noqa: BLE001
         return 0
+
+
+def ausserhalb_der_standardszene(pfad) -> bool:
+    """Ob eine Datei mit mehreren Szenen ausserhalb der gerechneten Körper hat, auch in keiner Szene, oder Lichter
+    (A1672). Ihr Bild war vorher ein anderes; danach fragen nur die Schlüssel der Speicher."""
+    try:
+        js = lies_gltf_json(pfad)
+        knoten, szenen = js.get("nodes") or [], js.get("scenes") or []
+        if len(szenen) < 2:
+            return False
+        dabei = _knoten_darin(knoten, szenen[js.get("scene", 0)])
+        return any(n not in dabei and ("mesh" in k or bool(k.get("extensions"))) for n, k in enumerate(knoten))
+    except Exception:                                        # noqa: BLE001
+        return False
 
 
 def _huelle(eintraege):

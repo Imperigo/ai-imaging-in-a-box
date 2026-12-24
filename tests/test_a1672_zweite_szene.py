@@ -37,13 +37,42 @@ def _zwei_szenen(pfad, szene="einfach", achse="Y", *, zuerst=False, nummer=0, we
     return _schreibe(pfad, js, daten)
 
 
+def _figur():
+    """Eine Figur mit eigenem Skelett. Blender legt dafür eine unsichtbare Hilfskugel in den Ursprung."""
+    return [_k("Figur", 4, _lage((60, 0, 9)), haut=True), _k("Knochen", None, _lage((60, 0, 9)))]
+
+
+def _strahler():
+    """Ein Licht der fremden Szene neben dem Haus. Ohne Schutz färbt es das Schönbild in Blender 4.2, ab 5 nicht."""
+    return [_k("Strahler", lage=_lage((14, 7, 10), um_y=60, um_x=-30), licht=True)]
+
+
+def _beide_mit_skelett(pfad):
+    """Zwei Häute, je mit einem Gelenk: Die erste gehört zur fremden Szene, die zweite trägt das Haus im Bild."""
+    js, daten = _lies(_zwei_szenen(pfad, "knochen", zuerst=True, nummer=1, weitere=_figur))
+    haut = js["skins"][0]
+    js["skins"] = [{**haut, "joints": [gelenk]} for gelenk in haut["joints"]]
+    [knoten for knoten in js["nodes"] if "skin" in knoten][1]["skin"] = 1
+    return _schreibe(pfad, js, daten)
+
+
+def _in_keiner_szene(pfad):
+    """Eine leere zweite Szene, und die Variante steht in keiner."""
+    js, daten = _lies(_zwei_szenen(pfad))
+    js["scenes"][1] = {"name": "Leer"}
+    return _schreibe(pfad, js, daten)
+
+
 # ------------------------------------------------------------------------------------- Satz 1, 3 und 4: das Bild
 FAELLE = {"danach": {}, "danach, Z oben": {"achse": "Z"}, "davor": {"zuerst": True, "nummer": 1},
           "davor, dieselben Bauteile": {"szene": lambda: [_k("IfcSlab_Boden", 1), _k("IfcWall_Haus", 0)], "zuerst": True,
                                         "nummer": 1, "weitere": lambda: [_k("IfcWall_Haus", 2, _lage((60, 0, 0)))]},
           "keine Standardszene genannt": {"nummer": None}, "bewegt": {"szene": "bewegt"},
           "mit Knochen": {"szene": "knochen"}, "mit Licht": {"szene": "mit_licht"},
-          "auch die Variante mit Formziel": {"szene": "formziel", "weitere": lambda: SZENEN["formziel"]()}}
+          "auch die Variante mit Formziel": {"szene": "formziel", "weitere": lambda: SZENEN["formziel"]()},
+          "Figur mit Skelett daneben": {"weitere": _figur}, "Licht daneben": {"weitere": _strahler},
+          "beide mit Skelett": {"szene": "knochen", "baue": _beide_mit_skelett},
+          "Körper in keiner Szene": {"baue": _in_keiner_szene}}
 
 
 @ohne_blender
@@ -53,7 +82,7 @@ def test_hier_steht_die_kamera_wie_ohne_die_zweite_szene(tmp_path, fall):
     achse = wie.get("achse", "Y")
     szene = wie.get("szene", "einfach")
     dateien = (_datei(tmp_path / "eine.glb", SZENEN.get(szene, szene), achse),
-               _zwei_szenen(tmp_path / "zwei.glb", **wie))
+               wie["baue"](tmp_path / "zwei.glb") if "baue" in wie else _zwei_szenen(tmp_path / "zwei.glb", **wie))
     eine, zwei = (seams.glb_zu_multipass(glb, tmp_path / glb.stem, up_axis=achse, kamera="s", aufloesung=99, samples=4)
                   for glb in dateien)
     assert zwei["bbox"] == eine["bbox"]
@@ -134,12 +163,20 @@ def test_eine_unlesbare_datei_zaehlt_keine_szenen(tmp_path, inhalt):
 
 # ------------------------------------------------------------------------------------- Das alte, falsche Bild
 def _frueher(monkeypatch):
-    monkeypatch.setattr(glbbox, "weitere_szenen", lambda _glb: 0)
+    monkeypatch.setattr(glbbox, "ausserhalb_der_standardszene", lambda _glb: False)
 
 
-@pytest.mark.parametrize("zwei", [True, False])
-def test_das_alte_bild_kommt_nicht_mehr_aus_dem_speicher_des_abholers(tmp_path, monkeypatch, zwei):
-    glb = (_zwei_szenen if zwei else lambda p: _datei(p, SZENEN["einfach"], "Y"))(tmp_path / "m.glb")
+#: Welche Dateien vor A1672 ein anderes Bild hatten: Körper in einer zweiten oder in keiner Szene, oder ein Licht.
+SPEICHER = {"eine Szene": (lambda p: _datei(p, SZENEN["einfach"], "Y"), False), "zweite Szene": (_zwei_szenen, True),
+            "leere zweite Szene": (lambda p: _zwei_szenen(p, weitere=lambda: [_k("Leer")]), False),
+            "Körper in keiner Szene": (_in_keiner_szene, True),
+            "nur ein Licht daneben": (lambda p: _zwei_szenen(p, weitere=_strahler), True)}
+
+
+@pytest.mark.parametrize("fall", SPEICHER)
+def test_das_alte_bild_kommt_nicht_mehr_aus_dem_speicher_des_abholers(tmp_path, monkeypatch, fall):
+    baue, neu = SPEICHER[fall]
+    glb = baue(tmp_path / "m.glb")
     monkeypatch.setattr(abholer, "_blender_fassung", lambda *_a, **_k: "Blender 4.2.1 LTS")
     laeufe = []
 
@@ -154,12 +191,13 @@ def test_das_alte_bild_kommt_nicht_mehr_aus_dem_speicher_des_abholers(tmp_path, 
     with monkeypatch.context() as alt:
         _frueher(alt)
         assert [rechne(), rechne()] == [1, 1]
-    assert [rechne(), rechne()] == ([2, 2] if zwei else [1, 1])
+    assert [rechne(), rechne()] == ([2, 2] if neu else [1, 1])
 
 
-@pytest.mark.parametrize("zwei", [True, False])
-def test_das_alte_bild_kommt_nicht_mehr_aus_dem_speicher_der_mappe(tmp_path, monkeypatch, zwei):
-    glb = (_zwei_szenen if zwei else lambda p: _datei(p, SZENEN["einfach"], "Y"))(tmp_path / "m.glb")
+@pytest.mark.parametrize("fall", SPEICHER)
+def test_das_alte_bild_kommt_nicht_mehr_aus_dem_speicher_der_mappe(tmp_path, monkeypatch, fall):
+    baue, neu = SPEICHER[fall]
+    glb = baue(tmp_path / "m.glb")
     mappe = _mappe(tmp_path, glb)
 
     def rechne():
@@ -170,7 +208,7 @@ def test_das_alte_bild_kommt_nicht_mehr_aus_dem_speicher_der_mappe(tmp_path, mon
     with monkeypatch.context() as alt:
         _frueher(alt)
         assert [rechne(), rechne()] == [True, False]
-    assert [rechne(), rechne()] == [zwei, False]
+    assert [rechne(), rechne()] == [neu, False]
 
 
 @pytest.mark.parametrize("achse", ["Y", "Z"])

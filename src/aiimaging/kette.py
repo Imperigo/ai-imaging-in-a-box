@@ -2382,7 +2382,7 @@ def _knoten_hash(knoten: Knoten, vorgaenger_hashes: list[str]) -> str:
     """
     fassung = fassung_von(knoten.art)
     # A1672: Trug die Datei eine zweite Szene, stand die Kamera daneben. Nur diese Dateien rechnen einmal neu.
-    if knoten.art == ART_GEOMETRIE and glbbox.weitere_szenen(knoten.params.get("glb_path") or ""):
+    if knoten.art == ART_GEOMETRIE and glbbox.ausserhalb_der_standardszene(knoten.params.get("glb_path") or ""):
         fassung += 1
     return inhalts_hash(knoten, vorgaenger_hashes,
                         param_dateien=EINGABEDATEIEN.get(knoten.art, ()),
