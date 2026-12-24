@@ -23,6 +23,9 @@ from test_a1490_lauf_oben import RUHE, ZEILE
 browser, werk, eigener_laufstand = r.browser, r.werk, z.eigener_laufstand
 FRIST = z.FRIST
 LANG = "Wohnhaus_Kirchweg_Variante_B_Strassenansicht_Abend_mit_Baeumen_und_Vordach_Stand_Dezember.glb"
+#: Jeder Rechner hat eine andere Schrift, und manche läuft breiter (DejaVu Sans auf GitHub: Seite 1056 bei Fenster 960).
+#: Der Abstand der Buchstaben macht jede Schrift breit, auch wo DejaVu Sans fehlt.
+BREITE_SCHRIFT = "body, input, button, select { font-family: 'DejaVu Sans', Verdana, sans-serif; letter-spacing: .06em }"
 OFFEN = "document.querySelectorAll('.felder').forEach((e) => { e.hidden = false; })"
 #: Wie breit die Seite ist, und welche Stücke über den rechten Rand ragen (ohne solche in einer rollenden Fläche).
 BREIT = """(() => { const w = document.documentElement.clientWidth;
@@ -33,6 +36,10 @@ BREIT = """(() => { const w = document.documentElement.clientWidth;
     drueber: [...document.querySelectorAll('body *')].filter((e) => { const b = e.getBoundingClientRect();
       return e.getClientRects().length && (b.right > w + .5 || b.left < -.5) && !rollt(e); })
       .map((e) => `${e.tagName} ${e.id} ${e.className}`).slice(0, 12)}; })()"""
+#: Was rechts aus seiner Karte ragt, auch wenn das Fenster breit genug ist.
+AUS_DER_KARTE = """[...document.querySelectorAll('main section *')].filter((e) => e.getClientRects().length
+  && e.getBoundingClientRect().right > e.closest('section').getBoundingClientRect().right + .5)
+  .map((e) => `${e.tagName} ${e.id} ${e.className}`).slice(0, 12)"""
 #: Jedes Bedienstück: seine Höhe, ob sein Text ganz Platz hat, und ob ein Finger in seiner Mitte es trifft.
 BEDIENT = """(() => [...document.querySelectorAll('button, input, select, a, summary')].filter((e) => e.getClientRects().length)
   .map((e, i) => { e.scrollIntoView({block: 'center'}); const k = e.getClientRects()[0], b = e.getBoundingClientRect();
@@ -58,6 +65,7 @@ ZERBROCHEN = r"""(() => { const w = document.createTreeWalker(document.body, Nod
 def _passt(tab, wann: str) -> None:
     g = tab.werte(BREIT)
     assert g["seite"] <= g["fenster"] and not g["drueber"], (wann, g)
+    assert tab.werte(AUS_DER_KARTE) == [], wann
 
 
 def _lange_mappe(ort):
@@ -111,11 +119,15 @@ def test_vor_waehrend_und_nach_dem_lauf_passt_die_seite(browser, server_modul, w
         _passt(a, "nach dem Lauf")
 
 
-@pytest.mark.parametrize("breite", [320, 360, 390, 430, 667, 820, 899, 900, 959, 960, 1024])
-def test_mit_vier_grossen_bildern_und_einer_skizze_passt_die_seite(browser, server_modul, werk, tmp_path, breite):
+@pytest.mark.parametrize("breite, schrift", [
+    *((b, "") for b in (320, 360, 390, 430, 667, 820, 899, 900, 959, 960, 1024)),
+    *((b, BREITE_SCHRIFT) for b in (360, 900, 959, 960, 1024, 1100, 1440))],
+    ids=lambda w: str(w) if isinstance(w, int) else "breite-schrift" if w else "eigene-schrift")
+def test_mit_vier_grossen_bildern_und_einer_skizze_passt_die_seite(browser, server_modul, werk, tmp_path, breite, schrift):
     werk()
     mappe = _volle_mappe(tmp_path)
     with _Flaeche(server_modul, mappe) as adresse, _Offen(browser, adresse, breite, 844) as a:
+        a.werte(f"document.head.insertAdjacentHTML('beforeend', {json.dumps('<style>' + schrift + '</style>')})")
         _zeichne(a)
         # Auch die Skizze trägt einen langen Namen, und ein Bild zeigt Vorher und Nachher.
         projekt.benenne(mappe, titel=LANG, skizze=projekt.oeffne(mappe)["projekt"]["skizzen"][0]["skizze"])

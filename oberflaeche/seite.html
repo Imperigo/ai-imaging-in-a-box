@@ -369,16 +369,15 @@
   dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
   dt { color: var(--leise); }
   dd { margin: 0; overflow-wrap: anywhere; }
-  /* AM HANDY PASST DIE SEITE IN DIE BREITE (A1508). Eine Rasterspalte wird sonst nie schmaler als ihr breitester Inhalt:
-     Eine einzige Knopfzeile oder ein langer Dateiname zog die ganze Seite auf 900 Punkte. Steht am Schluss, damit es
-     die Regeln darueber schlaegt; ab 960 Breite gilt nichts davon. */
-  @media (max-width: 959px) {
-    input, select { max-width: 100%; }
-    .schlange .eintrag > * { min-width: 0; }
-    .knopfzeile { flex-wrap: wrap; }
-    header > *, section { min-width: 0; overflow-wrap: break-word; }
-    .name-titel { overflow-wrap: anywhere; }
-  }
+  /* DIE SEITE PASST IN DIE BREITE (A1508). Eine Rasterspalte wird sonst nie schmaler als ihr breitester Inhalt: Ein
+     langer Dateiname zog die ganze Seite auf ueber 1000 Punkte. Das gilt in JEDER Breite (A1813), denn wie breit ein
+     Name laeuft, haengt an der Schrift des Rechners. Steht am Schluss, damit es die Regeln darueber schlaegt. */
+  input, select { max-width: 100%; }
+  .schlange .eintrag > * { min-width: 0; }
+  header > *, section { min-width: 0; overflow-wrap: break-word; }
+  .name-titel { overflow-wrap: anywhere; }
+  /* Knopfzeilen brechen nur um, wo es eng ist; ab 960 Breite schrumpft der Satz neben dem Knopf. */
+  @media (max-width: 959px) { .knopfzeile { flex-wrap: wrap; } }
   /* Die Augenhoehe beginnt eine eigene Zeile: Sonst stand ihr «m» allein vor «Standpunkt übernehmen». */
   @media (max-width: 480px) { #risszurueck { margin-right: 50%; } }
 </style>
