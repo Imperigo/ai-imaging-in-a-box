@@ -1,0 +1,154 @@
+"""A1659 · Der Prüfbericht nennt jeden Vorbehalt, der am Bild auf der Web-Seite steht.
+
+Die Messlatte ist der echte Weg der Seite (``server._bild_fuer_die_flaeche``): Was er je Bild liefert,
+muss auf den Seiten dieses Bildes im PDF stehen. Gelesen wird das PDF mit dem Textauszug aus A1210.
+"""
+from __future__ import annotations
+
+import re
+import sys
+import zlib
+from pathlib import Path
+
+import pytest
+
+WURZEL = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(WURZEL / "tests"), str(WURZEL / "oberflaeche")]
+
+from aiimaging import bericht_pdf, kette  # noqa: E402
+import server  # noqa: E402
+from test_a1210_bericht_pdf import _eintrag, _png, textauszug  # noqa: E402
+
+SKIZZE = kette.HINWEIS_SKIZZE_NICHT_ANGEKOMMEN.format(backbone="z-image-turbo", beleg="Probe")
+KOERPER = "Ein Körper steht vor der Kamera und verdeckt einen Teil des Hauses."
+
+#: Je Fall, was in die Herkunft kommt.
+FAELLE = {
+    "skizze_nicht_angekommen": {"skizze": "s.png", "messung": {"hinweise": [SKIZZE]}},
+    "koerper": {"messung": {"hinweise": [KOERPER]}},
+    "nicht_verstanden": {"nicht_verstanden": ["belichtung_neu"], "messung": {"hinweise": []}},
+    "nicht_verstanden_ohne_messung": {"nicht_verstanden": ["belichtung_neu"]},
+    "unterlage_gestreckt": {"skizze": "s.png", "unterlage": {"gestreckt": True}, "messung": {"hinweise": []}},
+    "unterlage_grau_ohne_messung": {"skizze": "s.png", "unterlage": {"bild": None, "grund": "Grau als Unterlage."}},
+    "standpunkt_mappe": {"standpunkt_skizze": {"von": "mappe", "zeile": "Standpunkt der Mappe genommen."},
+                         "messung": {"hinweise": []}},
+    "standpunkt_vorgabe": {"standpunkt_vorgabe": {"zeile": "Kein Standpunkt bestellt, Vorgabe von Süden."},
+                           "messung": {"hinweise": []}},
+}
+
+
+def _projekt(wurzel: Path, *herkuenfte) -> dict:
+    bilder = []
+    for i, zusatz in enumerate(herkuenfte):
+        (wurzel / "bilder").mkdir(parents=True, exist_ok=True)
+        name = "bilder/" + _png(wurzel / "bilder" / f"b{i}.png")
+        e = _eintrag(name, True, "Kanten liegen auf dem Modell.", "z-image-turbo", i)
+        e["herkunft"].pop("messung")
+        e["herkunft"].update(zusatz)
+        bilder.append(e)
+    return {"schema": "visbox.projekt/v1", "name": "Probe", "modell": {"pfad": "modell.glb"}, "bilder": bilder}
+
+
+def _ohne_leer(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def _seiten(projekt: dict, wurzel: Path) -> list[str]:
+    return ["\n".join(s) if isinstance(s, list) else s for s in textauszug(bericht_pdf.baue(projekt, wurzel))]
+
+
+def _auf_der_seite(eintrag: dict) -> list[str]:
+    b = server._bild_fuer_die_flaeche(eintrag)
+    saetze = [b.get("skizze_hinweis"), *(b.get("hinweise") or ()), b.get("unterlage_hinweis"),
+              b.get("standpunkt_vorgabe")]
+    return [s for s in saetze if s]
+
+
+@pytest.mark.parametrize("fall", FAELLE)
+def test_was_die_seite_am_bild_zeigt_steht_im_bericht(tmp_path, fall):
+    projekt = _projekt(tmp_path, FAELLE[fall])
+    erwartet = _auf_der_seite(projekt["bilder"][0])
+    assert erwartet, "der Fall trifft nichts"
+    text = _ohne_leer("".join(_seiten(projekt, tmp_path)[1:]))
+    for satz in erwartet:
+        assert _ohne_leer(satz) in text, satz
+
+
+def test_der_hinweis_steht_beim_eigenen_bild(tmp_path):
+    projekt = _projekt(tmp_path, {"messung": {"hinweise": []}}, {"messung": {"hinweise": [KOERPER]}})
+    seiten = _seiten(projekt, tmp_path)
+    assert _ohne_leer(KOERPER) not in _ohne_leer(seiten[1])
+    assert _ohne_leer(KOERPER) in _ohne_leer(seiten[2])
+
+
+def test_nicht_gemessen_und_keine_hinweise_bleiben_unterscheidbar(tmp_path):
+    seiten = _seiten(_projekt(tmp_path, {"messung": {"hinweise": []}}, {}), tmp_path)
+    assert "Hinweise" not in seiten[1]
+    assert "Hinweise der Bildstufe: nicht gemessen." in seiten[2]
+
+
+def test_ohne_hinweise_bleiben_die_seiten_wie_bisher(tmp_path):
+    projekt = _projekt(tmp_path, {"messung": {"hinweise": []}})
+    seiten = _seiten(projekt, tmp_path)
+    assert len(seiten) == 2 == bericht_pdf.seitenzahl(projekt, tmp_path)
+    assert seiten[1].rstrip().splitlines()[-1].startswith("Marke:") and "Folgeseite" not in seiten[0]
+
+
+@pytest.mark.parametrize("zahl", [1, 40])
+def test_die_marke_bleibt_die_letzte_zeile_der_bildseite(tmp_path, zahl):
+    projekt = _projekt(tmp_path, {"messung": {"hinweise": [f"Vorbehalt {i}." for i in range(zahl)]}})
+    assert _seiten(projekt, tmp_path)[1].rstrip().splitlines()[-1].startswith("Marke:")
+
+
+def test_viele_lange_hinweise_gehen_ganz_hinein_und_verdraengen_kein_bild(tmp_path):
+    viele = [f"Hinweis {i}: " + "ein langer Vorbehalt zur Geometrie " * 12 + f"Ende {i}." for i in range(40)]
+    projekt = _projekt(tmp_path, {"messung": {"hinweise": viele}}, {"messung": {"hinweise": []}})
+    pdf = bericht_pdf.baue(projekt, tmp_path)
+    seiten = _seiten(projekt, tmp_path)
+    assert len(seiten) == bericht_pdf.seitenzahl(projekt, tmp_path) > 3
+    # Zwischen den zwei Teilen eines Satzes stehen die Marke der Bildseite und die Kopfzeile der Folgeseite.
+    fluss = "\n".join(seiten)
+    text = _ohne_leer(re.sub(r"Marke: [^\n]*|Bild \d+ von \d+ · Hinweise \(Fortsetzung\)", "", fluss))
+    for satz in viele:
+        assert _ohne_leer(satz) in text
+    assert pdf.count(b"/Im1 Do") <= 1 and pdf.count(b"/Subtype /Image") >= 2
+    assert "gekürzt" not in "".join(seiten)
+    assert all("Fortsetzung" in s for s in seiten[2:-1]) and seiten[-1].startswith("Bild 2 von 2")
+    assert "Marke:" in seiten[1]
+    assert "Folgeseiten" in seiten[0]
+
+
+@pytest.mark.parametrize("roh, weg, bleibt", [
+    ("Datei /home/vorname-nachname zweitwort/x/haus.png fehlt.", ("vorname", "zweitwort", "/home"), "haus.png"),
+    ("Siehe C:\\Users\\jemand\\bau\\haus.blend.", ("jemand", "Users", "C:"), "haus.blend"),
+    ("Von \\\\RECHNERX\\ablage\\haus.ifc geladen.", ("RECHNERX",), "haus.ifc"),
+    ("Aus file:///srv/geraetx/haus.glb geladen.", ("geraetx", "file:"), "haus.glb"),
+    ("Verhältnis 16/9, 3 km/h und und/oder bleiben.", (), "16/9, 3 km/h und und/oder"),
+])
+def test_kein_pfad_und_kein_rechnername_im_bericht(tmp_path, roh, weg, bleibt):
+    text = " ".join(_seiten(_projekt(tmp_path, {"messung": {"hinweise": [roh]}}), tmp_path)[1:])
+    text = " ".join(text.split())
+    assert bleibt in text
+    for wort in weg:
+        assert wort not in text
+
+
+def test_krumme_herkunft_bricht_den_bericht_nicht_ab(tmp_path):
+    projekt = _projekt(tmp_path, {"messung": "x", "unterlage": 5, "skizze": "s", "nicht_verstanden": 3,
+                                  "standpunkt_skizze": [], "standpunkt_vorgabe": {"zeile": 7}},
+                       {"messung": {"hinweise": [None, 3, ""]}})
+    assert len(_seiten(projekt, tmp_path)) == 3
+
+
+@pytest.mark.parametrize("zahl", [1, 3, 8, 40])
+def test_nichts_rutscht_unter_den_seitenrand(tmp_path, zahl):
+    projekt = _projekt(tmp_path, {"grund": "Lange Begründung der Prüfung. " * 80,
+                                  "messung": {"hinweise": [f"Vorbehalt {i}." for i in range(zahl)]}})
+    pdf = bericht_pdf.baue(projekt, tmp_path)
+    hoehen = []
+    for strom in re.findall(rb"stream\n(.*?)\nendstream", pdf, re.S):
+        try:
+            hoehen += [float(y) for y in re.findall(rb" ([-\d.]+) Td ", zlib.decompress(strom))]
+        except zlib.error:
+            pass
+    assert hoehen and min(hoehen) >= bericht_pdf._UNTEN - 0.1, min(hoehen)
