@@ -379,7 +379,9 @@ def test_runner_rendert_genau_zweimal():
     # steht in ihrer eigenen Funktion und laeuft nur mit Lichtdaten einer Stimmung.
     # FUENF seit auf-20261027-373 (S9): die Vorprobe des INNENLICHTS (`_innenlicht_abstimmen`)
     # stellt die Raumleuchte einer Kamera im Raum nach — eigene Funktion, nur innen.
-    assert len(aufrufe) == 5, [k.lineno for k in aufrufe]
+    # SECHS seit A1805: der BAUTEILPASS (`_bauteilpass_schreiben`), eigene Funktion, nur mit
+    # --bauteile. Ohne ihn bleibt es bei den fuenf von vorher.
+    assert len(aufrufe) == 6, [k.lineno for k in aufrufe]
     zeilen = RUNNER_QUELLE.splitlines()
     bedingt = [k for k in aufrufe
                if "MATERIAL_ID_OHNE_KONTEXT" in zeilen[k.lineno - 2]]
@@ -391,6 +393,16 @@ def test_runner_rendert_genau_zweimal():
     innen = next(f for f in ast.walk(vorprobe) if isinstance(f, ast.FunctionDef)
                  and f.name == "_innenlicht_abstimmen")
     assert sum(1 for k in ast.walk(innen) if ist_render_aufruf(k)) == 1
+    bauteile = next(f for f in ast.walk(vorprobe) if isinstance(f, ast.FunctionDef)
+                    and f.name == "_bauteilpass_schreiben")
+    assert sum(1 for k in ast.walk(bauteile) if ist_render_aufruf(k)) == 1
+    in_bauteilen = {id(k) for k in ast.walk(bauteile)}
+    ohne_bauteile = [k for k in ast.walk(vorprobe) if ist_render_aufruf(k) and id(k) not in in_bauteilen]
+    assert len(ohne_bauteile) == 5, "ohne --bauteile bleiben es fünf"
+    rufe = [k for k in ast.walk(vorprobe) if isinstance(k, ast.If)
+            and ast.unparse(k.test) == "a.bauteile and (not a.ohne_material_id)"
+            and "_bauteilpass_schreiben(" in "".join(ast.unparse(z) for z in k.body)]
+    assert len(rufe) == 1 and RUNNER_QUELLE.count("_bauteilpass_schreiben(") == 2, "nur mit --bauteile"
 
 
 def test_runner_verteilt_die_farben_ueber_den_goldenen_winkel():
