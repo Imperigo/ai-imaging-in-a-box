@@ -1047,9 +1047,9 @@ def test_auf_der_eigenen_maschine_bleibt_es_ohne_kennwort(server):
 
 def test_im_netz_mit_kennwort_wird_gebaut(server):
     """Sonst waere die Probe darueber auch dann gruen, wenn gar nichts mehr gebaut wird."""
-    srv = server.baue_server(adresse="0.0.0.0", anschluss=0, kennwort="geheim")
+    srv = server.baue_server(adresse="0.0.0.0", anschluss=0, kennwort="geheim-der-probe")
     try:
-        assert srv.RequestHandlerClass.kennwort == "geheim"
+        assert srv.RequestHandlerClass.kennwort == "geheim-der-probe"
     finally:
         srv.server_close()
 

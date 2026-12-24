@@ -87,7 +87,7 @@ def _betriebssystem(monkeypatch, flaeche, *, eigene=None, fehler=None):
 
 
 def _heimnetz(flaeche, *mehr):
-    return flaeche.main(["--im-heimnetz", "--kennwort", "geheim", "--anschluss", "0", *mehr])
+    return flaeche.main(["--im-heimnetz", "--kennwort", "geheim-der-probe", "--anschluss", "0", *mehr])
 
 
 def test_heimnetz_nennt_die_adresse_die_ein_anderes_geraet_erreicht(
