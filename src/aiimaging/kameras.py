@@ -5468,6 +5468,11 @@ def fremde_teile(teile, boxen, am_stoff, zellen, *, boden=None, zelle: float = H
                 u, o = ganz[nr]
                 if all(u[i] - 0.3 <= lo[i] and hi[i] <= o[i] + 0.3 for i in (0, 1)):
                     eigene.add(nr)
+    # Steht sonst nichts Neues da, das so hoch reicht wie ein Haus, sagt auch eine niedrige Garage oder Treppe, welcher
+    # Altbau umgebaut wird: der, an dem sie steht.
+    if not eigene:
+        eigene = {nr for n, teil in enumerate(teile) if n not in nummern and not am_stoff[n]
+                  for x, y in teil for i in (-1, 0, 1) for j in (-1, 0, 1) for nr in wer.get((x + i, y + j), ())}
     if not eigene:
         return set()
     aus = {n for n, wo in nummern.items() if am_stoff[n] and not wo & eigene}
@@ -6059,8 +6064,8 @@ SATZ_MAUER_FEHLT = ("Eine Mauer beim Haus ist nicht ganz im Bild. Gehört sie zu
 SATZ_ANGESCHNITTEN = ("Das Haus ist angeschnitten, weil es ganz zu klein im Bild stünde. Soll es ganz ins Bild: einen "
                       "Standpunkt von Hand setzen.")
 #: Entwurf und Haus aus «Bestand» gelten als eines (A1799).
-SATZ_ANGEBAUT = ("Der Entwurf ist an ein Haus aus «Bestand» angebaut, darum zeigt das Bild beide ganz. Näher heran "
-                 "geht es mit einem Standpunkt von Hand.")
+SATZ_ANGEBAUT = ("Der Entwurf ist an ein Haus aus «Bestand» angebaut, darum richtet sich das Bild nach beiden. Näher "
+                 "heran geht es mit einem Standpunkt von Hand.")
 SATZ_KEIN_KLARES_HAUS = ("Im Modell ist kein einzelnes Haus klar zu erkennen, darum richtet sich das Bild nach allem, "
                          "was gebaut ist.")
 

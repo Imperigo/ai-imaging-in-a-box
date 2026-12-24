@@ -85,7 +85,8 @@ def test_der_vorplatz_des_nachbarn_geht_mit_ihm_der_am_eigenen_haus_bleibt():
     zellen = {z: 0. for t, _ in teile[:2] for z in t}
     stoff = [False, True, True, True, True]
     assert kameras.fremde_teile(*zip(*teile), stoff, zellen) == {1, 2, 3}
-    assert kameras.fremde_teile(*zip(*teile), [True] * 4 + [False], zellen) == set()
+    # Sind beide Häuser alt, sagt der neue Platz, welches das eigene ist.
+    assert kameras.fremde_teile(*zip(*teile), [True] * 4 + [False], zellen) == {1, 2, 3}
     # Eine Bodenplatte genau unter zwei Häusern macht sie nicht zu einem, eine Decke darüber schon.
     nah = [kasten(0, 14, 6.), kasten(16, 30, 6.)]
     zellen = {z: 0. for t, _ in nah for z in t}
@@ -125,6 +126,26 @@ def test_ein_neues_fenster_macht_den_altbau_zum_umbau(tmp_path, dazu):
     k, _, _ = _bild(tmp_path, {**netze, **dazu}, "s", EBEN, {n: ["Bestand"] for n in [*WAENDE, "Koerper"]})
     allein, _, _ = _bild(tmp_path, netze, "s", EBEN)
     assert k["auge"] == pytest.approx(allein["auge"], abs=.2), k["haus_im_bild"]
+
+
+@ohne_blender
+@pytest.mark.parametrize("richtung", ["s", "nNW"])
+@pytest.mark.parametrize("neu", [_q(-13, -3, -.5, -7, 3, 2.4), _q(-3, -7, -.5, 3, -5, 1)], ids=["Garage", "Treppe"])
+def test_ein_niedriges_neues_teil_am_altbau_macht_ihn_zum_umbau(tmp_path, neu, richtung):
+    """Unter 2,5 m ist die neue Garage kein Haus. Sie sagt trotzdem, welcher der zwei Altbauten der eigene ist."""
+    alt = {n: ["Bestand"] for n in [*WAENDE, "Koerper"]}
+    k, _, _ = _bild(tmp_path, {**WAENDE, "Neu": neu, "Koerper": NACHBAR}, richtung, EBEN, alt)
+    allein, _, _ = _bild(tmp_path, {**WAENDE, "Neu": neu}, richtung, EBEN, alt)
+    assert k["auge"] == pytest.approx(allein["auge"], abs=2) and k["haus_im_bild"]["genuegt"], k["haus_im_bild"]
+
+
+@ohne_blender
+def test_der_satz_zum_anbau_verspricht_nicht_was_man_nicht_sieht(tmp_path):
+    """Der Anbau steht hinter dem Altbau, im Bild von Süden ist er nicht zu sehen."""
+    k, anteil, _ = _bild(tmp_path, {**WAENDE, "Anbau": _q(-4, 5, -.5, 4, 10, 3)}, "s", EBEN,
+                         {**{n: ["Bestand"] for n in WAENDE}, "Anbau": ["Haus_Neu"]})
+    satz = k["haus_im_bild"]["satz"]
+    assert anteil == 0 and kameras.SATZ_ANGEBAUT in satz and "zeigt" not in satz, (anteil, satz)
 
 
 @ohne_blender
@@ -180,7 +201,7 @@ def test_steht_beides_schon_ganz_im_bild_kommt_nur_der_satz_dazu(tmp_path):
     k, _, _ = _bild(tmp_path, netze, "s", EBEN, {n: ["Bestand"] for n in WAENDE})
     ohne, _, _ = _bild(tmp_path, netze, "s", EBEN)
     assert k["auge"] == ohne["auge"] and k["haus_im_bild"]["satz"] == kameras.SATZ_ANGEBAUT, k["haus_im_bild"]
-    # Von Hand gewählt und angeschnitten: Dann behauptet der Satz nicht «beide ganz».
+    # Von Hand gewählt und angeschnitten: Dann steht der Satz zum Anschnitt, nicht der zum Anbau.
     schnitt = kameras._haus_befund(.3, .3, "s", nur_gemessen=True, beschnitten=True, angebaut=True)["satz"]
     assert schnitt == kameras.SATZ_ANGESCHNITTEN
 
