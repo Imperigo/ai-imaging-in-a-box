@@ -226,9 +226,9 @@ def test_ein_unklarer_fall_bleibt_wie_bisher(lauf, tmp_path, fall):
     szene, wie = UNKLAR[fall]
     fremd = lauf(_fremd(tmp_path / "f.glb", szene, *wie.get("wurzeln", ()), achse=wie.get("achse", "Z"),
                         daneben=wie.get("daneben", ())), "backstein")
-    assert fremd["netze_gedreht"] is False
+    assert fremd["netze_gedreht"] is (fall == "Skelett")   # seit A1798: Das Bisherige lag dort quer
     y = lauf(_datei(tmp_path / "y.glb", SZENEN[szene], "Y"), "backstein")
-    if fall == "weiter unten zurückgenommen":              # hier lagen die Texturen schon immer richtig
+    if fall in ("weiter unten zurückgenommen", "Skelett"):  # im ersten lagen die Texturen schon immer richtig
         _gleich(y, fremd)
 
 
