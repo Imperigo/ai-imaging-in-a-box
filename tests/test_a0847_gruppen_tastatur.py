@@ -219,6 +219,57 @@ def test_der_fokusring_ist_zwei_pixel_petrol(seite):
     assert stil == ["solid", "2px", PETROL], stil
 
 
+def _alle_stimmen(tab) -> list[dict]:
+    """Was ein Vorleser je Gruppe sagt, gleich dem, was zu sehen ist."""
+    zustand = [lage(tab, i) for i in range(len(_arten(tab)))]
+    for z in zustand:
+        assert z["expanded"] == ("true" if z["sichtbar"] else "false"), zustand
+    return zustand
+
+
+def _tippe_in_gruppe(tab, nummer: int) -> str:
+    """Öffnet die Gruppe und tippt in ihr erstes Textfeld, ohne zu übernehmen. Gibt den Namen des Felds zurück."""
+    klicke_gruppe(tab, nummer)
+    name = tab.werte(f"""(() => {{ const f = ({_GRUPPEN})[{nummer}].parentElement
+        .querySelector(':scope > .felder input:not([type=checkbox])');
+      f.focus(); f.value = '7'; f.dispatchEvent(new Event('input', {{bubbles: true}})); return f.dataset.name; }})()""")
+    assert name
+    return name
+
+
+def _mit_textfeld(tab) -> list[int]:
+    return tab.werte(f"""({_GRUPPEN}).flatMap((z, i) =>
+        z.parentElement.querySelector(':scope > .felder input:not([type=checkbox])') ? [i] : [])""")
+
+
+def _lade_neu(tab, aufruf: str) -> None:
+    """Baut die Seite neu; dass sie es tat, sagt die verschwundene alte Zeile."""
+    tab.werte(f"window.alteZeile = ({_GRUPPEN})[0]; {aufruf}; true")
+    tab.warte_auf(f"!window.alteZeile.isConnected && ({_GRUPPEN}).length > 0")
+
+
+@pytest.mark.parametrize("aufruf", ["laden()", "laden(undefined, [], true)"], ids=["Oeffnen", "Lauf zu Ende"])
+def test_nach_dem_neuladen_sagt_die_zeile_was_zu_sehen_ist(seite, aufruf):
+    """Runde 2, Mangel M1: Eine Gruppe mit getipptem Wert blieb offen, ihre Zeile sagte «eingeklappt»."""
+    nummer = _mit_textfeld(seite)[-1]
+    name = _tippe_in_gruppe(seite, nummer)
+    _lade_neu(seite, aufruf)
+    zustand = _alle_stimmen(seite)
+    assert [i for i, z in enumerate(zustand) if z["sichtbar"]] == [nummer], zustand
+    assert seite.werte(f"document.querySelector('.felder [data-name=\"{name}\"]').value") == "7"
+    klicke_gruppe(seite, nummer)
+    assert not _alle_stimmen(seite)[nummer]["sichtbar"], "ein Klick schliesst sie"
+
+
+def test_am_ende_eines_laufs_bleibt_offen_was_offen_war(seite):
+    """Runde 2, Befund B1: ``ansichtMerken`` (A1444) stellt Gruppen auch ohne getippten Wert wieder her."""
+    anzahl = len(_arten(seite))
+    for nummer in range(1, anzahl):
+        klicke_gruppe(seite, nummer)
+    _lade_neu(seite, "laden(undefined, [], true)")
+    assert [z["sichtbar"] for z in _alle_stimmen(seite)] == [False] + [True] * (anzahl - 1)
+
+
 # ---------------------------------------------------------------------------- Satz 2
 
 def test_der_mausklick_klappt_wie_heute(seite):

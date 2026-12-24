@@ -974,10 +974,7 @@ function zeigeBaum(d) {
       zeile.type = "button";
       zeile.setAttribute("aria-controls", felder.id);
       zeile.setAttribute("aria-expanded", "false");
-      zeile.addEventListener("click", () => {
-        felder.hidden = !felder.hidden;
-        zeile.setAttribute("aria-expanded", String(!felder.hidden));
-      });
+      zeile.addEventListener("click", () => klappe(felder, felder.hidden));
       block.append(felder);
     }
     ziel.append(block);
@@ -1026,6 +1023,13 @@ function zeigeBaum(d) {
 // anderer, sagt er es, statt ihn zu ueberschreiben.
 let geseheneEinstellungen = {};
 let gezeigtesModell = null;
+
+/** Klappt eine Gruppe auf oder zu. Nur hier, damit ihre Zeile immer sagt, was zu sehen ist (A0847). */
+function klappe(felder, offen) {
+  felder.hidden = !offen;
+  const zeile = felder.previousElementSibling;
+  if (zeile && zeile.matches("button.zeile")) zeile.setAttribute("aria-expanded", String(offen));
+}
 
 /** Die Eingabefelder, die sich seit dem Laden geaendert haben. */
 function geaenderteFelder() {
@@ -1095,7 +1099,7 @@ function eingabenZurueck(gemerkt) {
     else if (m.geaendert) e.value = m.wert;
     if (m.name) {
       e.classList.toggle("gesetzt", e.value.trim() !== "");
-      e.closest(".felder").hidden = false;
+      klappe(e.closest(".felder"), true);
     }
     if (m.cursor) {
       e.focus({preventScroll: true});
@@ -2217,7 +2221,7 @@ function ansichtMerken() {
 
   return () => {
     const felder = [...document.querySelectorAll("#baum .felder")];
-    if (felder.length === offen.length) felder.forEach((e, i) => { e.hidden = !offen[i]; });
+    if (felder.length === offen.length) felder.forEach((e, i) => klappe(e, offen[i]));
     for (const [bild, wert] of regler) {
       const karte = [...document.querySelectorAll("#bilder [data-bild]")].find((e) => e.dataset.bild === bild);
       const knopf = karte && !karte.querySelector(".wischregler") && karte.querySelectorAll(".umschalter button")[1];
