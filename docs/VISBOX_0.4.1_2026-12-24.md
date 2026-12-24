@@ -39,7 +39,7 @@ Gezählt ab der Vorabversion 0.4.0. Kommst du von 0.3.77, gilt dazu, was im Blat
 
 **Prüfung und Bericht**
 
-- **Drei Stufen statt «bestanden»:** «Grobprüfung gut», «Unsicher, bitte ansehen» und «Anderes Haus». Ein nach unten verlängertes Haus fällt damit eher auf. Seite, PDF und Knotenansicht sagen dasselbe.
+- **Drei Stufen statt «bestanden»:** «Grobprüfung gut», «Unsicher, bitte ansehen» und «Anderes Haus». Seite, PDF und Knotenansicht sagen dasselbe.
 - **Ausgetauschte Bilder:** Tauschst du eine Bilddatei in der Mappe aus, gilt das alte Urteil nicht mehr, und du siehst das neue Bild.
 - **Das PDF nennt dieselben Vorbehalte** wie die Seite.
 
@@ -64,7 +64,7 @@ Gezählt ab der Vorabversion 0.4.0. Kommst du von 0.3.77, gilt dazu, was im Blat
 - **Das Bildmodell Qwen** rechnet jetzt mit dem Linux-Paket.
 - **Tiefe und Materialflächen** lassen sich am Bild sichern, zum Beispiel für dein Bildprogramm.
 - **Lizenz offen?** Das steht schon bei der Wahl des Bildmodells.
-- **Am Handy** musst du nicht mehr seitlich schieben, und ein laufendes Bild steht oben auf der Seite.
+- **Am Handy und am Tablet** musst du nicht mehr seitlich schieben, und ein laufendes Bild steht oben auf der Seite.
 - **Mit der Tastatur** erreichst du auch die Parametergruppen.
 
 **Sicherheit**
@@ -77,14 +77,14 @@ Gezählt ab der Vorabversion 0.4.0. Kommst du von 0.3.77, gilt dazu, was im Blat
 
 - **Die 0.4.1 ist als Ganzes noch nicht am Gerät geprüft.** Fertige Bilder mit echtem Bildmodell aus dieser Fassung gibt es noch nicht.
 - Mit der 0.4.0 entstanden an drei eigenen Projekten 21 Bilder mit echtem Bildmodell. Bei vierzehn stimmten Grossform und Lage, vier zeigten ein anderes Haus und bestanden das Urteil trotzdem, drei waren unbrauchbar. Einzelheiten waren überall teils erfunden. Keines war ohne Nacharbeit zeigbar. Ob die 0.4.1 besser ist, ist noch nicht gemessen.
-- Volle Probensammlung am Stand dieser Fassung, in der Cloud, ohne Grafikkarte und mit nachgestelltem Bildmodell: 26672 Fälle, 26488 grün, 157 übersprungen. 27 sind rot oder brechen ab, alle wegen der Umgebung dort; 26 davon sind mit der 0.4.0 genauso rot. Die letzte kam neu dazu und ist nur bei einem langen Ordnernamen rot.
+- Volle Probensammlung kurz vor dieser Fassung, in der Cloud, ohne Grafikkarte und mit nachgestelltem Bildmodell: 26672 Fälle, 26488 grün, 157 übersprungen. 27 sind rot oder brechen ab, alle wegen der Umgebung dort; 26 davon sind mit der 0.4.0 genauso rot. Die letzte kam neu dazu und ist nur bei einem langen Ordnernamen rot. Danach kam noch eine Korrektur der Seitenbreite dazu, geprüft mit den Proben der Web-Seite.
+- Zwei Messungen am Gerät, an Bildern von zwei echten Projekten: Die Suche nach einer nach unten verlängerten Hauswand erkannte eines von vier Bildern. Bei Fenstern und Türen trennte die erprobte Messung richtig und falsch nicht. Beides steht unter den Grenzen.
 - Eine Mappe aus 0.4.0 rechnete im Versuch genau einmal neu und danach nicht mehr.
 - Qwen hat am 23.12. auf dem Linux-Rechner mit den neuen Bausteinen ein Bild gerechnet.
 
 **Noch nicht am Gerät geprüft:**
 
-- die drei Stufen des Urteils an einem der drei echten Projekte und an verlängerten Häusern vom Gerät
-- wie oft das Bildmodell Fenster und Türen anders malt
+- die drei Stufen des Urteils an einem der drei echten Projekte
 - Kamera und freie Sicht an echten Projekten
 - das Vorabpaket am Mac, Safari und die Seite am iPad, auch die Anmeldung mit Umlauten im Kennwort
 - fremde Modelle unter Windows
@@ -94,7 +94,8 @@ Gezählt ab der Vorabversion 0.4.0. Kommst du von 0.3.77, gilt dazu, was im Blat
 **Bilder und Prüfung**
 
 - **Die Prüfung ist grob und nicht geeicht.** Ein falsches Haus kann «Grobprüfung gut» bekommen, zum Beispiel mit einem zusätzlichen Geschoss an einem hohen Haus oder einer Garage unter einem Teil der Front. Auch ein falsches Dach kann durchgehen.
-- **Fenster und Türen prüft sie nicht.** Das Bildmodell kann sie erfinden.
+- **Malt das Bildmodell dein Haus nach unten weiter,** merkt die Visbox es meist nicht. An vier solchen Bildern vom Gerät erkannte die Messung dafür nur eines.
+- **Fenster und Türen prüft sie nicht.** Das Bildmodell kann sie erfinden oder weglassen. An 15 Bildern vom Gerät waren sie bei zwei richtig, bei neun teils richtig und bei vier falsch. Keine erprobte Messung trennt richtig und falsch zuverlässig, darum sagt die Visbox dazu nichts.
 - **Modell ohne Gelände:** Es gibt keine der drei Stufen, und auch ein richtiges Bild kann «durchgefallen» heissen.
 - **Ist kein einzelnes Haus klar zu erkennen,** richtet sich das Bild nach dem ganzen Modell. Es sagt das. Setze den Standpunkt dann von Hand.
 - **Steht ein grösseres Nachbarhaus im Modell,** kann das Bild den Nachbarn statt deines Hauses zeigen, ohne dich zu warnen. Gib den Nachbarhäusern das Material «Bestand» oder setze den Standpunkt von Hand.
@@ -133,7 +134,7 @@ Gezählt ab der Vorabversion 0.4.0. Kommst du von 0.3.77, gilt dazu, was im Blat
 
 ## Für die Technik
 
-**Codestand:** `a8cb04d` mit den 211 Patches der 0.4.1 (Baum `2d755d88d59e`) und diesem Blatt. Vorgängerin: die
+**Codestand:** `a8cb04d` mit den 211 Patches der 0.4.1 (Baum `2d755d88d59e`), der Korrektur der Seitenbreite und diesem Blatt. Vorgängerin: die
 Vorabversion 0.4.0, Stand `a8cb04d`.
 
 **Grundlage:** kameras, abholer, haustreue, kette, bericht_pdf und der Runner blender_depth_stage. Ändert sich einer
