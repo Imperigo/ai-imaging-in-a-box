@@ -51,7 +51,7 @@ Alles seit der Vorabversion 0.3.77.
 - **Rhino-Dateien (.3dm) öffnen direkt.** Was dabei verloren geht, steht am Modell.
 - **Grosse IFC laden zu Ende.** Die Seite zeigt den Stand in Bauteilen. Materialien kommen mit Namen an, und mit Farbe, wenn die Datei eine nennt.
 - **Texturen beim Namen:** Holz, Beton und Metall lassen sich je Material wählen, nicht nur je Art von Bauteil. Backstein und Lattung liegen richtig, auch bei IFC und bei Modellen mit Z nach oben.
-- **Was ist oben?** Die Visbox misst es und schlägt es vor, du bestätigst. Bäume und Autos stehen in beiden Fällen auf dem Boden.
+- **Was ist oben?** Die Visbox misst es und schlägt es vor, du bestätigst. Bäume und Autos stehen auf dem Boden, ob im Modell Y oder Z oben ist.
 - **Fehlende Bauteile, Fenster und Öffnungen** und abgeschnittene Dateien meldet die Visbox beim Laden.
 - **Ersetzen löscht nichts:** Das bisherige Modell bleibt in der Mappe. Heisst die Datei anders als die offene Mappe oder hat sie bei gleichem Namen einen anderen Inhalt, fragt die Visbox zuerst.
 - **USD und Collada** finden Bilder, die neben der Datei liegen.
@@ -138,6 +138,9 @@ Alles seit der Vorabversion 0.3.77.
 - **Gerechnet wird nur unter Linux (x86_64) mit NVIDIA-Grafikkarte.** Die Bildmodelle liegen nicht im Paket.
 - **Am Mac** kannst du mit dem Vorabpaket Mappen und Berichte ansehen, aber nicht rechnen.
 - **Die Apps für Mac und iPad** sind nicht neu gebaut. Koppeln mit einem Bild, die Frage vor dem Schliessen und die Angabe zur Augenhöhe am iPad kommen erst mit der nächsten App.
+
+**Geschichte des Repos:** Sie ist mit dieser Fassung nicht umgeschrieben und enthält noch alte Angaben
+(Stand 24.12.2026).
 
 ## Für die Technik
 
