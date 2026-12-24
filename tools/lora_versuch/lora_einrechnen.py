@@ -4,23 +4,27 @@ Das Produkt kennt keine LoRA beim Rendern. Damit der Versuch trotzdem den Produk
 nicht einen zweiten, hängt sich :func:`mit_lora` in ``render._lade_mit_controlnet`` ein: Geladen
 wird wie immer, danach kommt auf jedes getroffene Gewicht ``W += staerke * alpha/rang * B @ A``.
 
-Getroffen werden nur die Hauptschichten ``layers.*`` des Transformers. Die Eingangsschichten teilt
-er mit dem ControlNet; dort würde die Zusatzschicht auch die Geometriesteuerung verändern.
+Das Training trifft auch die Eingangsschichten ``noise_refiner`` und ``context_refiner``. Die teilt
+sich der Transformer mit dem ControlNet (dieselben Objekte, siehe ``render._entflechte_controlnet``).
+Darum bekommt der Transformer zuerst eigene Kopien: Sonst veränderte der Stil auch die
+Geometriesteuerung, und die Messung sagte nichts mehr über den Stil allein.
 """
 from __future__ import annotations
 
 import contextlib
+import copy
 import re
 
-PAAR = re.compile(r"^(?:.*?\.)?(layers\.\d+\..+?)\.lora_(A|B|down|up)(?:\.default)?\.weight$")
+PAAR = re.compile(r"^(?:.*?\.)?((?:layers|noise_refiner|context_refiner)\.\d+\..+?)\.lora_(A|B|down|up)(?:\.default)?\.weight$")
 
 
 def lies_paare(zustand: dict) -> dict:
     """``{modul: {"A": …, "B": …}}``. Wirft, wenn ein Paar unvollständig ist oder nichts passt."""
     paare: dict[str, dict] = {}
     for name, wert in zustand.items():
-        if (m := PAAR.match(name)) and "context_refiner" not in name and "noise_refiner" not in name:
-            paare.setdefault(m[1], {})[{"down": "A", "up": "B"}.get(m[2], m[2])] = wert
+        if not (m := PAAR.match(name)):
+            raise ValueError(f"Unbekannter Eintrag in der LoRA: {name}. Nichts wird still übergangen.")
+        paare.setdefault(m[1], {})[{"down": "A", "up": "B"}.get(m[2], m[2])] = wert
     halb = sorted(k for k, v in paare.items() if set(v) != {"A", "B"})
     if halb or not paare:
         raise ValueError(f"Keine brauchbare LoRA: {len(paare)} Paare, unvollständig: {halb[:5]}")
@@ -29,8 +33,11 @@ def lies_paare(zustand: dict) -> dict:
 
 def rechne_ein(transformer, zustand: dict, staerke: float, *, alpha: float | None = None) -> int:
     """Rechnet ein und gibt die Zahl der geänderten Gewichte zurück. Fehlt ein Ziel, wirft es."""
-    gewichte = dict(transformer.named_parameters())
     paare = lies_paare(zustand)
+    for teil in ("noise_refiner", "context_refiner"):
+        if any(k.startswith(teil) for k in paare):
+            setattr(transformer, teil, copy.deepcopy(getattr(transformer, teil)))
+    gewichte = dict(transformer.named_parameters())
     fehlt = sorted(k for k in paare if f"{k}.weight" not in gewichte)
     if fehlt:
         raise ValueError(f"{len(fehlt)} von {len(paare)} Zielen fehlen im Transformer: {fehlt[:5]}")
