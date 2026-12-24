@@ -5301,8 +5301,9 @@ def haus_und_mauern(teile, *, boden=None, zelle: float = HAUS_ZELLE_M, stelle=No
                 else:
                     hoehen[z] = (g, oben)
     fuss = {z: u for z, (u, o) in hoehen.items() if o - u >= HAUS_HOEHE_MINDESTENS}
-    # Am Hang steckt eine Aussenwand bergseits im Boden: Hängt sie an einer hohen, gehört sie dazu.
-    for fleck in _flecken(eigen & hoehen.keys()):
+    # Am Hang steckt eine Aussenwand bergseits im Boden: Hängt sie an einer hohen, gehört sie dazu. Zur Hälfte muss
+    # sie zu sehen sein: Der Deckel einer Tiefgarage knapp über dem Boden ist nicht das Haus.
+    for fleck in _flecken({z for z in eigen & hoehen.keys() if hoehen[z][1] - hoehen[z][0] >= HAUS_HOEHE_MINDESTENS / 2}):
         if any(z in fuss for z in fleck):
             fuss.update({z: hoehen[z][0] for z in fleck})
     if not fuss:
@@ -5371,6 +5372,37 @@ def haus_und_mauern(teile, *, boden=None, zelle: float = HAUS_ZELLE_M, stelle=No
                 if teil[z][0] <= fuss[z] < teil[z][1]:
                     fuss[z] = teil[z][1]
     return {"zellen": fuss, "klar": klar, "zweifel": zweifel, "mauern": mauern, "hof": hof if klar else []}
+
+
+def fremde_teile(teile, boxen, am_stoff, zellen) -> set:
+    """Welche Bauteile zu einem Nachbarhaus gehören, das nur in seinen Materialien so heisst (A1714).
+
+    Beim Umbau heissen auch die alten Wände des eigenen Hauses «Bestand». Fremd ist ein Gebäude darum erst, wenn
+    alle seine Bauteile so heissen und ein anderes dasteht. Was ein Gebäude ist, sagen nur Teile, die
+    fast überall so hoch reichen wie ein Haus und dort stehen, wo eines ist: Vorplatz, Gartenmauer und Tiefgarage
+    verbinden zwei Häuser nicht zu einem.
+
+    Args:
+        teile, boxen: Je Bauteil seine Zellen und seine Box.
+        am_stoff: Je Bauteil, ob alle seine Materialien fremd heissen.
+        zellen: Die Zellen des Hauses aus :func:`haus_und_mauern`, mit allen Bauteilen gerechnet.
+
+    Returns:
+        Die Nummern der fremden Bauteile.
+    """
+    kern = [n for n, teil in enumerate(teile)
+            if sum(o >= zellen.get(z, math.inf) + HAUS_HOEHE_MINDESTENS for z, (_u, o) in teil.items()) >= 0.9 * len(teil)]
+    nummern = dict(zip(kern, gebaeude([boxen[n] for n in kern])))
+    eigene = {nr for n, nr in nummern.items() if not am_stoff[n]}
+    if not eigene:
+        return set()
+    aus = {n for n, nr in nummern.items() if nr not in eigene}
+    # Vorplatz und Gartenmauer des Nachbarn gehen mit ihm, ausser sie berühren das eigene Haus.
+    for n in range(len(teile)) if aus else ():
+        if n not in nummern and am_stoff[n] and not any(
+                len(set(gebaeude([boxen[n], boxen[m]]))) == 1 for m in nummern if m not in aus):
+            aus.add(n)
+    return aus
 
 
 def ist_decke(platte, boxen) -> bool:
@@ -5656,8 +5688,10 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
     GANZ GEHT VOR (A1714): Füllt das ganze Haus von der bestellten Seite, frontal oder leicht gedreht, mindestens
     :data:`HAUS_ANTEIL_URTEIL`, steht es ganz im Bild, auch wo :func:`kamerasatz` es als langes Bauwerk anschneiden
     würde (Entscheid 75). Sonst läuft es links und rechts über den Rand, nur so weit wie dafür nötig, und der Satz
-    sagt es. Von einer anderen Seite kommt das Bild erst, wenn auch das nicht geht. In der Höhe wird nichts
-    angeschnitten: Ein Turm bleibt ganz, und ist er so zu klein, sagt das der Satz.
+    sagt es. Von einer anderen Seite kommt das Bild erst, wenn auch das nicht geht. In der Höhe muss
+    es dort ganz ins Bild, wo die Blickachse aus ihm tritt: Ein Turm bleibt ganz, und ist er so zu klein, sagt das der
+    Satz. Verdeckt eine hohe Hecke das Haus, bis die Kamera davor steht, ragt in schräger Ansicht die nahe Ecke auch
+    oben hinaus. Der Satz sagt auch das als angeschnitten.
 
     Args:
         kamera: Der Eintrag aus :func:`kamerasatz`.
@@ -5889,8 +5923,8 @@ def haus_ins_bild(kamera: dict, box, messen, *, gruppen=(), gewoehnlich=None, bo
         neu = neu or ganz_aus(andere) or schnitt_aus(andere)
         if neu is not None:
             bestes, huerde = neu, 0.0
-        elif beschnitten and vorher >= HAUS_ANTEIL_URTEIL:
-            bestes = None                                   # genug zu sehen, nur nicht besser: Es bleibt dabei
+        elif beschnitten and (vorher >= HAUS_ANTEIL_URTEIL or bestes is None or 2.0 * bestes["anteil"] < vorher):
+            bestes = None                 # genug zu sehen, oder ganz nicht halb so gross: Es bleibt dabei, mit Satz
     if bestes is None or bestes["anteil"] - huerde < HAUS_ANTEIL_VORSPRUNG - 1e-9:
         return {"kamera": kamera, "box": box,
                 "haus_im_bild": mit_satz(_haus_befund(vorher, vorher, bestellt, beschnitten=beschnitten))}

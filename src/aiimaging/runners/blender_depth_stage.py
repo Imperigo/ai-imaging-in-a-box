@@ -1351,17 +1351,18 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
     # EIN Netz für alle Strahlen: `scene.ray_cast` fragt je Strahl jedes Objekt, und ein IFC hat Tausende.
     ecken, flaechen, art, umfeld, netze, flach = [], [], [], False, [], []
     tiefe = bpy.context.evaluated_depsgraph_get()
+    am_stoff, wo = [], []
     def fremd(name):
         return maske.ist_umfeld(name) or maske.ist_bestand(name)
 
     for obj in [o for o in bpy.data.objects if o.type == "MESH" and not _ist_kontext(o)]:
         # Nachbarn, Bäume und Bestand sind Teil des Bildes und nicht das Haus; dieselbe Regel wie in der
-        # Bauwerksmaske. Sie kennt auch die Materialien; ein Umbau mit einzelnen Wänden «Bestand» bleibt das Haus.
+        # Bauwerksmaske. Heisst ein Bauteil nur in seinen Materialien so, entscheidet unten das ganze Gebäude.
         stoffe = _namen_fuer_maske(obj)[2 if getattr(obj.data, "name", None) else 1:]
         rolle = _rolle_von(obj)
         was = ("boden" if obj.name in namen or rolle in rollen or maske.ist_gelaende(obj.name) else
-               "umfeld" if fremd(obj.name) or stoffe and all(map(fremd, stoffe)) or rolle == "existing"
-               or _ist_umfeld_objekt(obj) else "haus")
+               "umfeld" if fremd(obj.name) or rolle == "existing" or _ist_umfeld_objekt(obj) else "haus")
+        nur_am_stoff = bool(stoffe) and all(map(fremd, stoffe))
         netz, ab = obj.evaluated_get(tiefe).to_mesh(), len(ecken)
         netz.calc_loop_triangles()
         punkte = np.empty(len(netz.vertices) * 3)
@@ -1377,8 +1378,10 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
         umfeld = umfeld or was == "umfeld"
         if was == "haus":
             netze.append((punkte, drei))
+            am_stoff.append(nur_am_stoff)
+            wo.append(slice(len(art), len(art) + len(drei)))
         elif was == "boden" and rolle not in rollen and not maske.ist_gelaende(obj.name):
-            flach.append((len(art), punkte, drei))               # Gelände nur nach der Gestalt
+            flach.append((len(art), nur_am_stoff, punkte, drei))               # Gelände nur nach der Gestalt
         ecken += punkte.tolist()
         flaechen += (drei + ab).tolist()
         art += [was] * len(drei)
@@ -1390,10 +1393,12 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
         return p.min(axis=0).tolist(), p.max(axis=0).tolist()
 
     boxen = [box_von(*n) for n in netze]
-    for ab, *netz in flach:
+    for ab, stoff, *netz in flach:
         if kameras.ist_decke(box_von(*netz), boxen):
             netze.append(tuple(netz))
-            art[ab:ab + len(netz[1])] = ["haus"] * len(netz[1])
+            am_stoff.append(stoff)
+            wo.append(slice(ab, ab + len(netz[1])))
+            art[wo[-1]] = ["haus"] * len(netz[1])
     boxen = [box_von(*n) for n in netze]
     baum = BVHTree.FromPolygons(ecken, flaechen, all_triangles=True)
 
@@ -1437,6 +1442,13 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
                     break
         # Mehr als die Hälfte: Eine Mauer ohne Unterseite sieht von oben aus wie ein schmales Dach.
         return voll / 16.0, dach > 8
+
+    if any(am_stoff) and not all(am_stoff):
+        alles = kameras.haus_und_mauern(teile, boden=boden if "boden" in art else None, zelle=zelle, stelle=stelle)
+        fremde = kameras.fremde_teile(teile, boxen, am_stoff, alles["zellen"])
+        for n in fremde:
+            umfeld, art[wo[n]] = True, ["umfeld"] * len(netze[n][1])
+        teile, boxen = ([x for n, x in enumerate(liste) if n not in fremde] for liste in (teile, boxen))
 
     halbe_b = kameras.SENSOR_BREITE_MM / 2.0 / float(kamera["brennweite_mm"])
     halbe_h = halbe_b / float(kamera["seitenverhaeltnis"])
