@@ -55,6 +55,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import bpy                                                        # noqa: E402  (nur in Blender)
 
@@ -404,7 +405,28 @@ def _mtlx_pruefen(datei: Path, name: str, ordner: Path) -> None:
                        f"nur, was in der Datei selbst oder neben ihr liegt.")
 
 
-def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, int]:
+def _kacheln(datei: Path) -> list[Path]:
+    """Was zu einem Namen mit Platzhalter («holz.<UDIM>.png», «teil.#.usd») im Ordner liegt."""
+    muster = re.sub(r"<[^>]*>|\\#+", ".*", re.escape(datei.name).replace("\\<", "<").replace("\\>", ">"))
+    return [d for d in datei.parent.glob("*") if re.fullmatch(muster, d.name)] if datei.parent.is_dir() else []
+
+
+def _bild_daneben(ziel: str, von: Path, ordner: Path) -> tuple[Path, list[Path]] | None:
+    """Das gleichnamige Bild neben der Ebene, die ``ziel`` nennt, oder neben dem Modell (A1562): sein Ort und
+    die Dateien dazu. Vom fremden Pfad zählt nur der letzte Teil. Eine Verknüpfung gilt nicht, und das wird
+    geprüft, bevor ihr jemand folgt."""
+    namen = dict.fromkeys(re.split(r"[/\\]", z)[-1].strip() for z in (ziel, unquote(ziel)))
+    for ort in dict.fromkeys((von, ordner)):
+        for name in namen:
+            if name in ("", ".", "..") or "\0" in name or _SCHEMA.match(name):
+                continue
+            dateien = _kacheln(ort / name) if "<" in name else [ort / name]
+            if dateien and not any(d.is_symlink() or not d.is_file() or _liegt_draussen(d, ordner) for d in dateien):
+                return ort / name, dateien
+    return None
+
+
+def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, list[str]]:
     """``(was Blender liest, Bilder von draussen, fehlende Bilder)``.
 
     Raises:
@@ -416,7 +438,17 @@ def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, int]:
         raise _UsdHalt("Diese Blender-Fassung kann nicht prüfen, welche Dateien eine USD nachlädt.") from None
     ordner = pfad.parent
     ebenen, offen, neben = {}, [pfad], set()
-    weg, fehlt, teile = set(), set(), set()
+    weg, fehlt, teile, ersetzt = set(), set(), set(), set()
+
+    def ersatz(verweis: str, ziel: str, ist_teil: bool, von: Path, wohin: set) -> str:
+        """Was so nicht mitkommt: Für ein Bild gilt das daneben (A1562), für einen Teil nichts."""
+        nah = None if ist_teil else _bild_daneben(ziel, von, ordner)
+        if nah is None:
+            wohin.add(verweis)
+            return ""
+        neben.update(nah[1])
+        ersetzt.add(verweis)
+        return "./" + os.path.relpath(nah[0], von).replace(os.sep, "/")
 
     def beurteile(verweis: str, ist_teil: bool, von: Path) -> str:
         # «teil.usda:SDF_FORMAT_ARGS:a=b» ist die Datei «teil.usda».
@@ -426,21 +458,16 @@ def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, int]:
         if verweis.startswith("`"):
             raise _UsdHalt(f"{pfad.name} nennt eine Datei über eine Formel. Das liest Visbox nicht.")
         if _fuehrt_hinaus(ziel, von, ordner):
-            (teile if ist_teil else weg).add(verweis)
-            return ""
+            return ersatz(verweis, ziel, ist_teil, von, teile if ist_teil else weg)
         datei = Path(os.path.normpath(von / ziel))
         if "<" in ziel or "#" in ziel and ist_teil:         # Kacheln und Zeitfolgen: viele Dateien
-            nah = [d for d in datei.parent.glob("*") if re.fullmatch(
-                re.sub(r"<[^>]*>|\\#+", ".*", re.escape(datei.name).replace("\\<", "<").replace("\\>", ">")),
-                d.name)] if datei.parent.is_dir() else []
+            nah = _kacheln(datei)
         else:
             nah = [datei] if datei.is_file() else []
         if any(_liegt_draussen(n, ordner) for n in nah):
-            (teile if ist_teil else weg).add(verweis)
-            return ""
+            return ersatz(verweis, ziel, ist_teil, von, teile if ist_teil else weg)
         if not nah and not ist_teil:                        # Blender suchte es sonst im Arbeitsordner
-            fehlt.add(verweis)
-            return ""
+            return ersatz(verweis, ziel, False, von, fehlt)
         if not nah and not ziel.startswith(("./", "../")) and os.path.normpath(ziel).startswith(".."):
             teile.add(verweis)                              # ebenso, von dort führt «..» irgendwohin
         for n in nah:
@@ -476,9 +503,9 @@ def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, int]:
         raise _UsdHalt(
             f"{pfad.name} holt Teile aus {'einer Datei' if len(teile) == 1 else f'{len(teile)} Dateien'} "
             f"ausserhalb ihres Ordners. Visbox liest nur, was in der Datei selbst oder neben ihr liegt.")
-    if not weg and not fehlt:
+    if not weg and not fehlt and not ersetzt:
         ebenen.clear()
-        return pfad, 0, 0
+        return pfad, 0, []
     kopien = buehne / "kopie"
     for datei, ebene in ebenen.items():
         ziel = kopien / datei.relative_to(ordner)
@@ -495,7 +522,7 @@ def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, int]:
                 os.link(datei.resolve(), ziel)
             except OSError:
                 shutil.copyfile(datei, ziel)
-    return kopien / pfad.name, len(weg), len(fehlt)
+    return kopien / pfad.name, len(weg), sorted(fehlt)
 
 
 def importiere(quelle: str, glb: str, ohne_material: bool = False, ordner=None) -> dict:
@@ -534,10 +561,12 @@ def _importiere(pfad: Path, glb: str, ohne_material: bool, ordner: Path, buehne:
     _leere_szene()
     # EIN MODELL LIEST NUR SICH (A1492), UND GEPRÜFT WIRD VOR DEM LESEN (A1524).
     weg = fehlen = 0
+    namen: list[str] = []
     suche = None
     if operator_name == "wm.usd_import":
         try:
-            pfad, weg, fehlen = _usd_vorbereiten(pfad, buehne)
+            pfad, weg, namen = _usd_vorbereiten(pfad, buehne)
+            fehlen = len(namen)
         except _UsdHalt as halt:
             return {"status": "abgelehnt", "glb_path": None, "error": str(halt)}
     elif endung in (".fbx", ".x3d"):
@@ -612,6 +641,7 @@ def _importiere(pfad: Path, glb: str, ohne_material: bool, ordner: Path, buehne:
         "warnungen": warnungen,
         "bilder_weg": bilder_weg,                       # die Sätze dazu: `einlass.satz_bilder`
         "bilder_fehlen": fehlen,
+        "bilder_fehlen_namen": [re.split(r"[/\\]", n)[-1] for n in namen],       # nur USD, nie ein Pfad (A1562)
         "error": None,
         **gemessen,
     }

@@ -53,7 +53,7 @@ import struct
 import zlib
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from xml.parsers import expat
 
 from aiimaging import herkunft
@@ -871,6 +871,19 @@ def satz_bilder(weg: int, fehlen: int) -> list[str]:
     return saetze
 
 
+def satz_fehlende_namen(namen) -> list[str]:
+    """Welche Bilder fehlen (A1562), nur mit ihrem Namen, nie mit einem Pfad. Ein eigener Satz hinter
+    :func:`satz_bilder`. Von einem Bild ausserhalb steht hier nichts."""
+    klar = [re.sub(r"\s+", " ", "".join(z if z.isprintable() else " " for z in _letzter_teil(n))).strip()
+            for n in namen]
+    klar = sorted({k if len(k) <= 60 else k[:59] + "…" for k in klar if k})
+    if not klar:
+        return []
+    teile = [f"«{k}»" for k in klar[:3]] + ([f"{len(klar) - 3} weitere"] if len(klar) > 3 else [])
+    return [f"{'Fehlendes Bild' if len(klar) == 1 else 'Fehlende Bilder'}: "
+            + " und ".join([", ".join(teile[:-1]), teile[-1]] if len(teile) > 1 else teile) + "."]
+
+
 def _im_ordner(verweis: str, von: Path) -> list[Path]:
     """Die Dateien, die ein Leser unter ``verweis`` finden kann. Nur für Verweise, die drinnen bleiben."""
     try:
@@ -906,6 +919,24 @@ def _klettert(verweis: str) -> bool:
 
 def _letzter_teil(verweis: str) -> str:
     return re.split(r"[/\\]", verweis)[-1].strip(_RAND + '"')
+
+
+def _bild_daneben(verweis: str, von: Path, ordner: Path) -> Path | None:
+    """Das gleichnamige Bild neben der Datei, die ``verweis`` nennt, oder neben dem Modell (A1562).
+
+    Vom Verweis zählt nur der letzte Teil, sein Pfad wird nicht angefasst. Eine Verknüpfung gilt nicht, und
+    das wird geprüft, bevor ihr jemand folgt.
+    """
+    try:
+        namen = dict.fromkeys(_letzter_teil(v) for v in (verweis, *sorted(_formen(verweis))))
+        for kandidat in (ort / name for ort in dict.fromkeys((von, ordner)) for name in namen
+                         if name not in ("", ".", "..") and not _SCHEMA.match(name)):
+            if not kandidat.is_symlink() and kandidat.is_file() and not liegt_draussen(
+                    kandidat.name, ordner, von=kandidat.parent):
+                return kandidat
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def _lesarten(text: str) -> dict[str, bool]:
@@ -1031,27 +1062,44 @@ def _ausgepackt(pfad: Path):
     return gzip.open(pfad, "rb") if gepackt else pfad.open("rb")
 
 
+def _als_verweis(bild: Path, teil: Path) -> bytes:
+    """``bild``, wie das Collada ``teil`` es nennt: prozentkodiert, also reines ASCII, in der Kodierung der Datei."""
+    with _ausgepackt(teil) as datei:
+        anfang = datei.read(2)
+    kodierung = {b"\xff\xfe": "utf-16-le", b"<\0": "utf-16-le", b"\xfe\xff": "utf-16-be",
+                 b"\0<": "utf-16-be"}.get(anfang, "ascii")
+    return quote(os.fsencode(Path(os.path.relpath(bild, teil.parent)).as_posix())).encode(kodierung)
+
+
 def _bereite_collada(pfad: Path, buehne: Path) -> dict:
     ordner, teile, offen, braucht = pfad.parent, {}, [pfad], []
-    weg, fehlt = set(), set()
+    weg, fehlt, ersetzt = set(), set(), False
     while offen:                                            # endlich: `_xml_draussen` hat gezählt
         teil = Path(os.path.normpath(offen.pop().absolute()))
         if teil in teile:
             continue
         teile[teil] = []
         for nummer, (verweis, stellen) in enumerate(_collada_bilder(teil)):
-            if verweis is None or liegt_draussen(verweis, ordner, von=teil.parent):
-                weg.add(verweis or (teil, nummer))
-                teile[teil] += stellen
-            elif (da := _im_ordner(verweis, teil.parent)) and not _fehlt_und_klettert(verweis, teil.parent):
+            draussen = verweis is None or liegt_draussen(verweis, ordner, von=teil.parent)
+            if (not draussen and (da := _im_ordner(verweis, teil.parent))
+                    and not _fehlt_und_klettert(verweis, teil.parent)):
                 braucht += da
+                continue
+            # Ein Pfad von einem anderen Rechner, und das Bild liegt daneben: Dann gilt es, wie bei OBJ (A1562).
+            neu, nah = b"", verweis and _bild_daneben(verweis, teil.parent, ordner)
+            if nah:
+                braucht.append(nah)
+                neu = _als_verweis(nah, teil)
+                ersetzt = True
+            elif draussen:
+                weg.add(verweis or (teil, nummer))
             else:
-                fehlt.add(verweis)
-                teile[teil] += stellen                      # sonst sucht Blender es im Arbeitsordner
+                fehlt.add(verweis)                          # bliebe er stehen, suchte Blender im Arbeitsordner
+            teile[teil] += [(*stelle, neu) for stelle in stellen]
         for verweis in _xml_verweise(teil, ".dae"):
             offen += _im_ordner(verweis, teil.parent)
-    ergebnis = {"datei": pfad, "weg": len(weg), "fehlen": len(fehlt)}
-    if not weg and not fehlt:
+    ergebnis = {"datei": pfad, "weg": len(weg), "fehlen": len(fehlt), "namen": [unquote(v) for v in fehlt]}
+    if not weg and not fehlt and not ersetzt:
         return ergebnis
     for datei in dict.fromkeys(braucht):
         _lege_daneben(datei, ordner, buehne)
@@ -1062,8 +1110,9 @@ def _bereite_collada(pfad: Path, buehne: Path) -> dict:
         ziel.parent.mkdir(parents=True, exist_ok=True)
         with _ausgepackt(teil) as herkommen, ziel.open("wb") as kopie:
             stand = 0
-            for von, bis in stellen:
+            for von, bis, neu in stellen:
                 _schreibe_bis(herkommen, kopie, von - stand)
+                kopie.write(neu)
                 herkommen.seek(bis)
                 stand = bis
             shutil.copyfileobj(herkommen, kopie)
@@ -1083,7 +1132,7 @@ def bereite_vor(pfad, buehne) -> dict:
     ``buehne`` ist ein leerer Ordner. Vorher muss :func:`satz_fremde_verweise` ``None`` gesagt haben.
 
     Returns:
-        ``{datei, weg, fehlen, ohne_material}``.
+        ``{datei, weg, fehlen, ohne_material}``, beim Collada dazu ``namen`` der fehlenden Bilder.
     """
     pfad, buehne = Path(pfad), Path(buehne)
     bereite = {".obj": _bereite_obj, ".dae": _bereite_collada}.get(pfad.suffix.lower())
