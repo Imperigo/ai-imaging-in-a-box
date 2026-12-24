@@ -306,6 +306,58 @@ def test_eine_geaenderte_bauteilsuche_laesst_die_bilder_stehen(tmp_path, monkeyp
     assert lauf.befehl_rechne(a, _multipass=_verboten) == lauf.FERTIG and len(list(tmp_path.iterdir())) == 1
 
 
+TABELLENTEIL = """GRENZE = 3
+ANDERES = 1
+
+
+def _hilf(x):
+    return x < GRENZE
+
+
+def plane_bauteile(objekte):
+    return [o for o in objekte if _hilf(o)]
+
+
+def daecher_vermessen(tabelle, flaechen):
+    pass
+
+
+def suche(bild):
+    return ANDERES
+"""
+
+
+def test_eine_veraltete_bauteiltabelle_heisst_nie_ok(tmp_path, monkeypatch):
+    """Die Tabelle entsteht im Blender-Durchgang aus derselben Datei: Ändert sich dieser Teil, sagt es die Tafel."""
+    datei = tmp_path / "bauteilsuche.py"
+    datei.write_text(TABELLENTEIL, encoding="utf-8")
+    echt = lauf.tabellenquelle
+    monkeypatch.setattr(lauf, "tabellenquelle", lambda: echt(datei))
+    a = _befehl(tmp_path / "z", "--wege", "C")
+    assert lauf.befehl_rechne(a, _multipass=_blender) == lauf.FERTIG
+    ordner = next((tmp_path / "z").iterdir())
+    datei.write_text(TABELLENTEIL.replace("ANDERES = 1", "ANDERES = 2").replace("return ANDERES", "return 7"),
+                     encoding="utf-8")
+    assert lauf.main(["pruefe", str(ordner)]) == lauf.FERTIG, "nur die Suche ist neu"
+    for alt, neu in (("GRENZE = 3", "GRENZE = 4"), ("x < GRENZE", "x > GRENZE"), ("    pass", "    return 1")):
+        datei.write_text(TABELLENTEIL.replace(alt, neu), encoding="utf-8")
+        assert lauf.main(["pruefe", str(ordner)]) == lauf.MIT_FEHLERN, alt
+        z = lauf.lies_zelle(ordner, "satteldach", 0, "C")
+        assert z["status"] == "ok" and z["messung"]["status"] == "fehler", "das Bild bleibt, der Befund gilt nicht"
+        assert "älteren Stand der Bauteilsuche" in (ordner / "tafel.html").read_text(encoding="utf-8")
+
+
+def test_ein_lauf_ohne_angabe_zur_tabelle_gilt_als_stand_von_runde_3(fertig, tmp_path, monkeypatch):
+    kopie = tmp_path / "k"
+    shutil.copytree(fertig[1], kopie)
+    for p in kopie.glob("grundlagen/*/versuch-*/tabelle.json"):
+        p.unlink()
+    monkeypatch.setattr(lauf, "tabellenquelle", lambda: lauf.TABELLE_OHNE_ANGABE)
+    assert lauf.tabelle_veraltet(kopie, "satteldach") is None
+    monkeypatch.setattr(lauf, "tabellenquelle", lambda: "neu")
+    assert lauf.tabelle_veraltet(kopie, "satteldach")
+
+
 def test_die_pruefsumme_der_bilder_kennt_die_bauteilsuche_nicht(tmp_path, monkeypatch):
     for ort in ("src/aiimaging", "werkzeuge/vergleich"):
         shutil.copytree(REPO / ort, tmp_path / ort, ignore=shutil.ignore_patterns("__pycache__"))
@@ -502,6 +554,32 @@ def test_ein_hart_beendeter_versuch_bleibt_liegen_und_zaehlt_nicht_als_bild(fert
     lauf.rechne_bild(kopie, _grund(kopie), plan, "satteldach", 0, "C", ersatz.bildmodell)
     assert (ort / "bild.png").is_file()
     assert lauf.lies_zelle(kopie, "satteldach", 0, "C")["ordner"].name == "versuch-02"
+
+
+def test_ein_bild_das_zweimal_am_speicher_stirbt_haelt_die_anderen_nicht_auf(fertig, tmp_path):
+    """Das System beendet den Prozess mitten in D: Danach kommen die übrigen Bilder dran, D steht mit Grund da."""
+    kopie = tmp_path / "k"
+    shutil.copytree(fertig[1], kopie)
+    d, c = (lauf.zellenort(kopie, "satteldach", 0, w) for w in "DC")
+    for ort in (d, c):
+        shutil.rmtree(ort)
+    vorher = {p: p.read_bytes() for p in kopie.glob("bilder/**/bild.png")}
+    for nr in (1, 2):
+        (d / f"versuch-{nr:02d}").mkdir(parents=True)
+    plan = json.loads((kopie / "plan.json").read_text(encoding="utf-8"))
+    lauf.rechne_bilder(kopie, plan, lauf.Halt(), lambda: ersatz.bildmodell)
+    z = lauf.lies_zelle(kopie, "satteldach", 0, "D")
+    assert z["status"] == "fehler" and "2 Mal mitten im Rechnen beendet" in z["grund"]
+    assert len(list(d.iterdir())) == 2 and lauf.lies_zelle(kopie, "satteldach", 0, "C")["status"] == "ok"
+    assert all(p.read_bytes() == b for p, b in vorher.items())
+
+
+@pytest.mark.parametrize("text, soll", [
+    ("fehlt: /mnt/platte 7/geheim/modell.bin", "geheim"), ("'/data/x/y.safetensors' defekt", "/data/x"),
+])
+def test_ein_grund_nennt_keinen_ordner_einer_anderen_platte(text, soll):
+    satz = lauf._satz(RuntimeError(text + ", siehe https://example.org/a/b"))
+    assert soll not in satz and "https://example.org/a/b" in satz
 
 
 def test_halt_waehrend_blender_ist_kein_fehlschlag(tmp_path):
