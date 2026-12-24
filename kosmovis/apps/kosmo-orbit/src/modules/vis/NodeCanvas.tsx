@@ -10,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   evaluiereGraph,
   HIMMEL_ARTEN,
@@ -26,8 +27,8 @@ import {
   type VisPort,
   type VisPortTyp,
 } from '@kosmo/kernel';
-import { ansage, KButton, KCheckbox, KField, KIcon, KInput, KSelect, KSlider, KTooltip, KTooltipPortal, KWarteOrt, melde, meldeFehler, useRollfokus, type KIconName } from '@kosmo/ui';
-import { useProject } from '../../state/project-store';
+import { ansage, KButton, KCheckbox, KDialog, KField, KIcon, KInput, KSelect, KSlider, KTooltip, KTooltipPortal, KWarteOrt, melde, meldeFehler, useRollfokus, type KIconName } from '@kosmo/ui';
+import { ohneVerlauf, useProject } from '../../state/project-store';
 import {
   abbrechenJob,
   aufnahmeAufsBlatt,
@@ -59,6 +60,7 @@ import {
   zeitschaetzungSekunden,
   zeitText,
   type JobLieferstatus,
+  type JobRecord,
 } from './vis-jobs';
 import {
   anzeigeLaufAmKnoten,
@@ -128,13 +130,14 @@ import { modusAus, modusZusatzzeile } from './modus-marke';
 import { EinzelbildGross, HauptbildAbzeichen, LaufGross, RenderVerlauf, type EinzelbildArt, type GrossSchalter } from './RenderVerlauf';
 import {
   fruehereLaeufeMitBild,
+  GROSS_BREITE,
   GROSS_BEI_FERTIG_PARAM,
   grossBeiFertigAmKnoten,
   grossBeiFertigWirksam,
   laufKartenSchluessel,
   sollGrossOeffnen,
 } from './grossansicht';
-import { blattQuelleAusLauf, starteBildAblage } from './bild-ablage';
+import { blattQuelleAusLauf, exportiereMitMeldung, starteBildAblage } from './bild-ablage';
 import { MODELL_3D_ZUSATZ, ModellKnotenKoerper } from './ModellKnoten';
 // Bauplan «Neue Knoten» (Blätter 31–33): Stimmung, Kamera, Oberfläche, Material, Farbpalette.
 import { STIMMUNG_KOERPER_H, StimmungKoerper } from './StimmungKnoten';
@@ -1448,6 +1451,8 @@ export function NodeCanvas({
               // jetzt am Knoten (Kennung, Startwert, Stand) — einmal, denn danach ist der Lauf
               // nicht mehr offen und wird nicht mehr abgefragt.
               grundlageNachErgebnis(nodeId, lauf, j.result);
+              // A1657: welcher Auftrag Tiefe und Materialflächen zu dieser Grundlage brachte.
+              merkeEbenenLauf(nodeId, lauf.graphId, jobId, j.result);
             } else if (j.status === 'error') {
               // P11/B6 — der echte Grund (Vertragsfeld `error`, sonst
               // `message`, s. `RenderJob` in `kosmo-contracts`) VOR dem festen
@@ -3222,6 +3227,256 @@ function GueteSchalter({
   );
 }
 
+// ---- A1657 «Ebenen lassen sich öffnen»: Tiefe und Materialflächen am Bild --------------------------------------
+
+type EbenenArtAmBild = 'tiefe' | 'material-id';
+const EBENEN_ARTEN: readonly EbenenArtAmBild[] = ['tiefe', 'material-id'];
+export const EBENEN_NAME: Record<EbenenArtAmBild, string> = { tiefe: 'Tiefe', 'material-id': 'Materialflächen' };
+
+/** Der Parameter am Render-Knoten: je Grundlage der Auftrag, der ihre Ebenen brachte (JSON `{ <gl-…>: <vis-…> }`). */
+export const EBENEN_LAUF_PARAM = 'ebenenLauf';
+/** So viele Grundlagen werden gemerkt, wie bei `grundlagenJeStand`. */
+const EBENEN_LAUF_HOECHSTENS = 16;
+/** Form der Auftragskennung im Vertrag: Eine Mappe kann von anderswo kommen, und die Kennung geht in eine Adresse. */
+const AUFTRAG_KENNUNG = /^vis-\d+-[0-9a-f]{6}$/;
+
+/** Die gemerkten Aufträge je Grundlage; Unlesbares fällt still heraus. */
+export function ebenenLaeufe(params: Record<string, unknown> | undefined): Record<string, string> {
+  const roh = params?.[EBENEN_LAUF_PARAM];
+  if (typeof roh !== 'string') return {};
+  try {
+    const wert: unknown = JSON.parse(roh);
+    if (!wert || typeof wert !== 'object') return {};
+    return Object.fromEntries(
+      Object.entries(wert).filter((e): e is [string, string] => typeof e[1] === 'string' && AUFTRAG_KENNUNG.test(e[1])),
+    );
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Merkt am Render-Knoten, welcher Auftrag die Ebenen einer Grundlage brachte: Eine Variante bestellt nur das Grundbild
+ * mit, und nach dem Neuladen wüsste sonst niemand mehr, wo Tiefe und Materialflächen zu ihr liegen. Ohne
+ * Rückgängig-Schritt, wie `letzterLauf`.
+ */
+function merkeEbenenLauf(nodeId: string, graphId: string | undefined, jobId: string, r: NonNullable<JobRecord['result']>): void {
+  const grundlage = r.grundlage?.id;
+  if (!graphId || !grundlage || !AUFTRAG_KENNUNG.test(jobId)) return;
+  if (!r.ebenen?.some((e) => e.datei !== null && e.art !== 'schoenbild')) return;
+  try {
+    const { doc, runCommand } = useProject.getState();
+    const knoten = doc.get<VisGraph>(graphId)?.nodes.find((n) => n.id === nodeId);
+    if (knoten?.typ !== 'render') return;
+    const { [grundlage]: _alt, ...uebrige } = ebenenLaeufe(knoten.params);
+    const text = JSON.stringify(Object.fromEntries([...Object.entries(uebrige), [grundlage, jobId]].slice(-EBENEN_LAUF_HOECHSTENS)));
+    ohneVerlauf(() => runCommand('vis.nodeParametrieren', { graphId, nodeId, params: { [EBENEN_LAUF_PARAM]: text } }));
+  } catch {
+    // Der Knoten ist inzwischen weg: dann gibt es nichts zu merken.
+  }
+}
+
+type EbeneImErgebnis = NonNullable<NonNullable<JobRecord['result']>['ebenen']>[number];
+export interface EbeneAmBild {
+  art: EbenenArtAmBild;
+  /** Wo die Ebene liegt; fehlt es, gibt es sie zu diesem Bild nicht. */
+  fund?: { jobId: string; datei: string; bedeutung: EbeneImErgebnis['bedeutung'] };
+  /** Aus dem früheren Auftrag derselben Grundlage, also vor dem Bild gerechnet. */
+  aelter: boolean;
+  /** Mit dem Bild bestellt, aber nicht geliefert. */
+  bestellt: boolean;
+}
+
+/**
+ * Tiefe und Materialflächen zur Kamera des gezeigten Bildes. Zuerst aus dem Auftrag des Bildes; fehlt dort etwas, aus
+ * dem gemerkten oder einem früheren Auftrag am Knoten, und nur, wenn der DIESELBE Grundlage meldet: Die Ebene eines
+ * anderen Standes passte nicht zum Bild. Gelesen wird je Auftrag über seine Kennung, auf dem Weg des Bildes selbst.
+ */
+export async function ebenenZumBild(
+  bild: { jobId: string; bild: string },
+  fruehere: readonly string[],
+  params: Record<string, unknown> | undefined,
+  holen: (jobId: string) => Promise<Pick<JobRecord, 'result'>> = holeJob,
+): Promise<EbeneAmBild[]> {
+  const eigen = (await holen(bild.jobId)).result;
+  if (!eigen) throw new Error('Auftrag ohne Ergebnis');
+  const stamm = bild.bild.replace(/\.[^.]*$/, '');
+  const stelle = eigen.qa_je_kamera?.[eigen.images.indexOf(bild.bild)]?.kamera;
+  const suche = (r: NonNullable<JobRecord['result']>, art: EbenenArtAmBild) => {
+    const dieser = (r.ebenen ?? []).filter((e) => e.art === art);
+    return dieser.find((e) => e.kamera === stamm) ?? dieser.find((e) => e.kamera === stelle);
+  };
+  const aus = EBENEN_ARTEN.map((art): EbeneAmBild => {
+    const e = suche(eigen, art);
+    return {
+      art,
+      aelter: false,
+      bestellt: e !== undefined,
+      ...(e?.datei ? { fund: { jobId: bild.jobId, datei: e.datei, bedeutung: e.bedeutung } } : {}),
+    };
+  });
+  const grundlage = eigen.grundlage?.id;
+  if (!grundlage) return aus;
+  const gemerkt = ebenenLaeufe(params)[grundlage];
+  for (const jobId of new Set([...(gemerkt ? [gemerkt] : []), ...fruehere])) {
+    if (aus.every((e) => e.fund)) break;
+    if (jobId === bild.jobId) continue;
+    let r: JobRecord['result'];
+    try {
+      r = (await holen(jobId)).result;
+    } catch (err) {
+      if (err instanceof BridgeHttpError && err.status === 404) continue; // aufgeräumt: dort liegt nichts mehr
+      throw err;
+    }
+    if (r?.grundlage?.id !== grundlage) continue;
+    for (const e of aus) {
+      const da = e.fund ? undefined : suche(r, e.art);
+      if (da?.datei) Object.assign(e, { fund: { jobId, datei: da.datei, bedeutung: da.bedeutung }, aelter: true });
+    }
+  }
+  return aus;
+}
+
+/** Was die Ebene zeigt, und wenn sie nicht aus dem Lauf des Bildes stammt, woher. */
+function ebeneSatz(e: EbeneAmBild): string {
+  if (!e.fund) {
+    return `${EBENEN_NAME[e.art]} ${e.art === 'tiefe' ? 'fehlt' : 'fehlen'} zu diesem Bild${
+      e.bestellt ? ': bestellt, aber nicht geliefert' : ''
+    }. «Grundlage rendern» rechnet beide Ebenen.`;
+  }
+  const b = e.fund.bedeutung;
+  const meter = (m: number) => m.toLocaleString('de-CH', { maximumFractionDigits: 1 });
+  const zeigt =
+    e.art === 'material-id'
+      ? 'Jedes Material hat eine eigene Farbe, der Hintergrund ist schwarz. So wählst du im Bildprogramm eine Fläche aus.'
+      : b && 'min_m' in b
+        ? `Hell ist nah, dunkel ist fern: ${meter(b.min_m)} bis ${meter(b.max_m)} m von der Kamera. Der Hintergrund ist schwarz.`
+        : 'Hell ist nah, dunkel ist fern. Der Hintergrund ist schwarz.';
+  return e.aelter ? `${zeigt} Älter als das Bild: aus dem früheren Lauf derselben Grundlage.` : zeigt;
+}
+
+/** Eine Ebene gross, mit «Exportieren» im Original. Per Portal wie `BildPaarGross`, ausserhalb der gezoomten Ebene. */
+function EbeneGross({ ebene, fund, onClose }: { ebene: EbeneAmBild; fund: NonNullable<EbeneAmBild['fund']>; onClose: () => void }) {
+  const name = EBENEN_NAME[ebene.art];
+  return createPortal(
+    <div
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+    >
+      <KDialog titel={name} onClose={onClose} breite={GROSS_BREITE} data-testid="render-ebene-gross">
+        <div className="vis-gross-bild-hoch">
+          <BridgeBild jobId={fund.jobId} imageName={fund.datei} alt={name} testid="render-ebene-bild" className="vis-img-full" />
+        </div>
+        <div className="vis-ablage-zeile">
+          <div className="vis-ablage-satz" data-testid="render-ebene-satz">
+            {ebeneSatz(ebene)}
+          </div>
+          <div className="vis-ablage-knoepfe">
+            <KButton
+              size="sm"
+              tone="quiet"
+              data-testid="render-ebene-exportieren"
+              onClick={() => exportiereMitMeldung(fund.jobId, fund.datei, undefined, name)}
+            >
+              Exportieren
+            </KButton>
+          </div>
+        </div>
+      </KDialog>
+    </div>,
+    document.body,
+  );
+}
+
+/** Die Zeile unter dem Bild: je vorhandene Ebene ein Eintrag, der sie öffnet; was fehlt oder älter ist, steht da. */
+function EbenenZeile({
+  lauf,
+  verlauf,
+  params,
+  onSteht,
+}: {
+  lauf: { jobId: string; bild: string };
+  verlauf: readonly VerlaufEintrag[];
+  params: Record<string, unknown>;
+  /** Die Antwort zu diesem Bild ist da: Ab jetzt steht die Zeile, und das Bild gibt ihre Höhe ab. */
+  onSteht: (jobId: string) => void;
+}) {
+  const [stand, setStand] = useState<{ fuer: string; ebenen: EbeneAmBild[] | null } | null>(null);
+  const [offen, setOffen] = useState<EbenenArtAmBild | null>(null);
+  const [versuch, setVersuch] = useState(0);
+  const { jobId, bild } = lauf;
+  const fruehere = verlauf.map((v) => v.jobId).join(' ');
+  const gemerkt = params[EBENEN_LAUF_PARAM];
+  const fuer = `${jobId} ${bild}`;
+  useEffect(() => {
+    let weg = false;
+    const da = (ebenen: EbeneAmBild[] | null) => {
+      if (weg) return;
+      setStand({ fuer: `${jobId} ${bild}`, ebenen });
+      onSteht(jobId);
+    };
+    ebenenZumBild({ jobId, bild }, fruehere.split(' ').filter(Boolean), { [EBENEN_LAUF_PARAM]: gemerkt }).then(da, () => da(null));
+    return () => {
+      weg = true;
+    };
+  }, [jobId, bild, fruehere, gemerkt, versuch, onSteht]);
+
+  const knopf = (text: string, testid: string, onClick: () => void) => (
+    <button type="button" className="k-druck vis-klapptext-mehr" data-testid={testid} onPointerDown={(e) => e.stopPropagation()} onClick={onClick}>
+      {text}
+    </button>
+  );
+  // Der Stand eines anderen Bildes gilt nicht: Bis die Antwort da ist, steht keine Zeile da.
+  const ebenen = stand?.fuer === fuer ? stand.ebenen : undefined;
+  const gezeigt = ebenen?.find((e) => e.art === offen);
+  let inhalt: ReactNode;
+  if (ebenen === undefined) return null;
+  if (ebenen === null) {
+    inhalt = <>Ebenen nicht erreichbar · {knopf('nochmals', 'render-ebenen-nochmals', () => setVersuch((v) => v + 1))}</>;
+  } else {
+    const gruppen = [
+      { wort: '', liste: ebenen.filter((e) => e.fund && !e.aelter) },
+      { wort: 'Älter: ', liste: ebenen.filter((e) => e.fund && e.aelter) },
+      { wort: 'Fehlt: ', liste: ebenen.filter((e) => !e.fund) },
+    ].filter((g) => g.liste.length > 0);
+    inhalt = gruppen.map((g, i) => (
+      <span key={g.wort}>
+        {i > 0 && ' · '}
+        {g.wort}
+        {g.liste.map((e, j) => (
+          <span key={e.art}>
+            {j > 0 && ' · '}
+            <KTooltip text={ebeneSatz(e)}>
+              {e.fund ? (
+                knopf(EBENEN_NAME[e.art], `render-ebene-${e.art}`, () => setOffen(e.art))
+              ) : (
+                <span tabIndex={0} data-testid={`render-ebene-${e.art}-fehlt`}>
+                  {EBENEN_NAME[e.art]}
+                </span>
+              )}
+            </KTooltip>
+          </span>
+        ))}
+      </span>
+    ));
+  }
+  return (
+    <>
+      <div data-testid="render-ebenen" className="vis-node-grundlage" style={{ ...KLEMME_EINZEILIG, height: LIZENZ_ZEILE_H }}>
+        {inhalt}
+      </div>
+      {gezeigt?.fund && <EbeneGross ebene={gezeigt} fund={gezeigt.fund} onClose={() => setOffen(null)} />}
+    </>
+  );
+}
+
 function RenderBedienung({
   params,
   param,
@@ -3848,6 +4103,8 @@ function NodeKoerper({
   const [einzelbild, setEinzelbild] = useState<EinzelbildArt | null>(null);
   // Entscheid 117a (W-4, Blatt 35): KI-Bild und Grundbild gross, mit dem Umschalter.
   const [bildPaarOffen, setBildPaarOffen] = useState(false);
+  /** A1657: zu welchem Auftrag die Zeile der Ebenen steht. */
+  const [ebenenStehen, setEbenenStehen] = useState<string | null>(null);
   // L4-14 (Blatt «Grossansicht und Vergleich» A/B): der gezeigte Lauf gross, ohne Grundbild.
   const [laufGrossOffen, setLaufGrossOffen] = useState(false);
   const param = (feld: string, wert: string | number | boolean) => {
@@ -4201,7 +4458,7 @@ function NodeKoerper({
               {grundlage && gZustand !== 'veraltet' ? (
                 <>
                   <KTooltip
-                    text={`Grundlage ${grundlage.id} · Ebenen je Kamera: ${grundlage.ebenen.length > 0 ? grundlage.ebenen.map(ebenenName).join(', ') : 'keine gemeldet'}`}
+                    text={`Grundlage ${grundlage.id} · Ebenen je Kamera: ${grundlage.ebenen.length > 0 ? grundlage.ebenen.map((art) => (art === 'material-id' ? EBENEN_NAME[art] : ebenenName(art))).join(', ') : 'keine gemeldet'}`}
                   >
                     <div data-testid="render-grundlage-kennung" style={KLEMME_EINZEILIG} tabIndex={0}>
                       Grundlage {kurzKennung(grundlage.id)} · {grundlage.kameras}{' '}
@@ -4383,7 +4640,7 @@ function NodeKoerper({
                 <div
                   className={`vis-hauptbild${bildPaar ? ' vis-hauptbild--paar' : ''}${bildPaar && bildPaar.ansicht !== 'nur-grundbild' && istVorschau(lauf) ? ' vis-hauptbild--vorschau' : ''}`}
                   data-testid="render-hauptbild"
-                  style={{ height: 110 - (lizenzOffenAmBild ? LIZENZ_SATZ_H : 0) - (umgebungFehlt ? LIZENZ_ZEILE_H : 0) }}
+                  style={{ height: 110 - (lizenzOffenAmBild ? LIZENZ_SATZ_H : 0) - (umgebungFehlt ? LIZENZ_ZEILE_H : 0) - (ebenenStehen === lauf.jobId ? LIZENZ_ZEILE_H : 0) }}
                   {...(bildPaar
                     ? {
                         'data-ansicht': bildPaar.ansicht,
@@ -4481,6 +4738,9 @@ function NodeKoerper({
                     {modusZusatzzeile(modusAus(lauf))}
                   </span>
                 )}
+                {/* A1657: Tiefe und Materialflächen zu diesem Bild. Sobald sie bekannt sind, gibt das
+                    Bild die Zeile ab wie beim Lizenzsatz; der Knoten wächst nicht. */}
+                <EbenenZeile lauf={{ jobId: lauf.jobId, bild: lauf.bild }} verlauf={verlauf} params={params} onSteht={setEbenenStehen} />
                 {bildPaarOffen && lauf.grundbild && (
                   <BildPaarGross
                     lauf={lauf}
