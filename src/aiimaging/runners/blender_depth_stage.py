@@ -141,6 +141,9 @@ def _argumente():
     ap.add_argument("--ohne-material-id", action="store_true",
                     help="zweiten Renderdurchgang auslassen; spart etwa die halbe Rechenzeit")
     # --- Kamera: drei Wege, und der Bericht sagt, welcher gegriffen hat ----------------
+    ap.add_argument("--linien", action="store_true",
+                    help="Zusaetzlich linien.png: Kanten aus Flaechenrichtung, Ort und Bauteil, "
+                         "hell auf schwarz (Messschalter A1802, Vorgabe aus)")
     ap.add_argument("--auge", default=None,
                     help="Kamerastandort 'x,y,z' in Metern. Hat Vorrang vor --kamera. "
                          "Der Weg für einen Aufrufer, der selbst gerechnet hat.")
@@ -4486,6 +4489,118 @@ def _material_id_zuweisen(kontext=None) -> tuple[list[dict], int]:
 ZIELTOLERANZ_M = 0.05
 
 
+def _umrisshalt_module():
+    """``umrisshalt`` und ``bildschreiben`` von hier aus, wie :func:`_maske_modul`."""
+    wurzel = str(Path(__file__).resolve().parents[2])
+    if wurzel not in sys.path:
+        sys.path.insert(0, wurzel)
+    from aiimaging import bildschreiben, umrisshalt         # noqa: PLC0415
+    return umrisshalt, bildschreiben
+
+
+def _ausgabe_als_farbe(name: str, knotenart: str, ausgang: str, *, mal, plus):
+    """Ein Material, das eine Geometriegroesse als Leuchtfarbe ausgibt: ``wert * mal + plus``."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    baum = mat.node_tree
+    baum.nodes.clear()
+    quelle = baum.nodes.new(knotenart)
+    rechnen = baum.nodes.new("ShaderNodeVectorMath")
+    rechnen.operation = "MULTIPLY_ADD"
+    rechnen.inputs[1].default_value = mal
+    rechnen.inputs[2].default_value = plus
+    leuchten = baum.nodes.new("ShaderNodeEmission")
+    ziel = baum.nodes.new("ShaderNodeOutputMaterial")
+    baum.links.new(quelle.outputs[ausgang], rechnen.inputs[0])
+    baum.links.new(rechnen.outputs[0], leuchten.inputs["Color"])
+    baum.links.new(leuchten.outputs[0], ziel.inputs["Surface"])
+    return mat
+
+
+def _bild_als_feld(pfad: Path):
+    """Ein Bild als numpy-Feld (Hoehe, Breite, 3), oberste Zeile zuerst, ohne Farbumrechnung."""
+    import numpy as np                                      # noqa: PLC0415, in Blender dabei
+
+    bild = bpy.data.images.load(str(pfad), check_existing=False)
+    try:
+        bild.colorspace_settings.name = "Non-Color"
+        b, h = bild.size
+        werte = np.empty(b * h * bild.channels, dtype=np.float32)
+        bild.pixels.foreach_get(werte)
+        return werte.reshape(h, b, -1)[::-1, :, :3].astype(np.float64)
+    finally:
+        bpy.data.images.remove(bild)
+
+
+def _linien_schreiben(szene, out_dir: Path, material_id_png, kontext=None) -> dict:
+    """``linien.png`` aus dem 3D-Modell (A1802): nicht aus dem Render, darum ohne Schatten.
+
+    Drei kurze Durchgaenge mit je einem Strahl im Bildpunkt und einem Ersatzmaterial auf allem:
+    Flaechenrichtung, Ort, Objektnummer. Der Ort kommt aus dem Treffer selbst und nicht aus Tiefe
+    und Kamera, damit er auf derselben Flaeche liegt wie die Richtung. Was eine Kante ist,
+    entscheidet ``umrisshalt.linien_aus_paessen``.
+    """
+    import numpy as np                                      # noqa: PLC0415, in Blender dabei
+
+    halt, schreiben = _umrisshalt_module()
+    ziel = out_dir / "linien.png"
+    ziel.unlink(missing_ok=True)
+    _kompositor_abschalten(szene)
+    _welt_setzen((0.0, 0.0, 0.0), 0.0)
+    szene.cycles.samples = 1
+    szene.cycles.use_denoising = False
+    szene.cycles.max_bounces = 0
+    szene.render.filter_size = 0.0
+
+    # Orte auf 0..1 gelegt: Eine Leuchtfarbe kann nicht negativ sein.
+    ecken = [obj.matrix_world @ e.co for obj in bpy.data.objects if obj.type == "MESH"
+             for e in obj.data.vertices]
+    if not ecken:
+        raise RuntimeError("Linienbild: Das Modell hat keine Flaechen.")
+    lo = [min(e[i] for e in ecken) for i in range(3)]
+    spanne = max(max(e[i] for e in ecken) - lo[i] for i in range(3)) or 1.0
+    koerper = [obj for obj in bpy.data.objects if obj.type == "MESH"]
+    for nummer, obj in enumerate(koerper, start=1):
+        obj.pass_index = nummer
+
+    paesse = {
+        "richtung": ("ShaderNodeNewGeometry", "True Normal", (0.5,) * 3, (0.5,) * 3),
+        "ort": ("ShaderNodeNewGeometry", "Position", (1.0 / spanne,) * 3,
+                tuple(-w / spanne for w in lo)),
+        "nummer": ("ShaderNodeObjectInfo", "Object Index", (1.0,) * 3, (0.0,) * 3),
+    }
+    bildart = szene.render.image_settings
+    bildart.file_format, bildart.color_mode, bildart.color_depth = "OPEN_EXR", "RGB", "32"
+    ebene, felder = szene.view_layers[0], {}
+    for name, (knoten, ausgang, mal, plus) in paesse.items():
+        ebene.material_override = _ausgabe_als_farbe(f"linien_{name}", knoten, ausgang,
+                                                     mal=mal, plus=plus)
+        datei = out_dir / f"linien_{name}.exr"
+        szene.render.filepath = str(datei)
+        bpy.ops.render.render(write_still=True)
+        felder[name] = _bild_als_feld(datei)
+        datei.unlink()
+    ebene.material_override = None
+
+    kennung = np.rint(felder["nummer"][:, :, 0]).astype(np.int64)
+    splat = (kennung == koerper.index(kontext[0]) + 1 if kontext is not None
+             else np.zeros(kennung.shape, dtype=bool))
+    if material_id_png is not None:
+        farbe = np.rint(_bild_als_feld(material_id_png) * 255).astype(np.int64)
+        farbe = farbe[:, :, 0] * 65536 + farbe[:, :, 1] * 256 + farbe[:, :, 2]
+        kennung = np.where(kennung > 0, kennung * (1 << 24) + farbe, 0)
+    orte = felder["ort"] * spanne + np.array(lo)
+    auge = np.array(szene.camera.matrix_world.translation)
+    linie = halt.linien_aus_paessen(felder["richtung"] * 2.0 - 1.0, orte, kennung,
+                                    np.linalg.norm(orte - auge, axis=2))
+    linie &= ~splat
+    hoehe, breite = linie.shape
+    schreiben.schreibe_graustufen_png(ziel, linie.astype(float).ravel().tolist(), breite, hoehe,
+                                      bittiefe=8)
+    return {"png": str(ziel), "punkte": int(linie.sum()),
+            "winkel_grad": halt.LINIE_WINKEL_GRAD, "sprung_m": halt.LINIE_SPRUNG_M}
+
+
 def _sicht_frei(auge, blick_auf, *, toleranz_m: float = ZIELTOLERANZ_M) -> dict:
     """Steht zwischen Kamera und Blickziel etwas im Weg?
 
@@ -5121,6 +5236,10 @@ def main() -> int:
         kontext_befund["verdeckung"] = {
             "anteil": None, "grund": "Ohne Material-ID-Pass nicht gemessen."}
 
+    linien_befund = _linien_schreiben(
+        szene, out_dir, None if a.ohne_material_id else material_id_png,
+        kontext) if a.linien else None
+
     # ── Die Normalisierung passiert NICHT mehr hier ───────────────────────────────────
     # `tiefe_norm.png` entsteht seit dem 18.08.2026 auf der Produktseite
     # (`aiimaging.bildschreiben.tiefe_exr_zu_png`, aufgerufen von
@@ -5250,6 +5369,8 @@ def main() -> int:
     if umfeld_befund is not None:
         # NUR WENN BESTELLT — ohne Umfeld bleibt der Bericht der bisherige.
         report["umfeld"] = umfeld_befund
+    if linien_befund is not None:
+        report["linien"] = linien_befund                 # nur mit --linien
     if kontext_befund is not None:
         # NUR WENN BESTELLT. Ohne Splat bleibt der Bericht Feld fuer Feld der bisherige —
         # bewacht in tests/test_kontext_splat.py. Fehlt der Block, war keiner bestellt.

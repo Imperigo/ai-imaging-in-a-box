@@ -257,7 +257,171 @@ def halte_latenten(latenten, hintergrund, rauschen, frei, sigma: float):
     return frei * latenten + (1.0 - frei) * (s * rauschen + (1.0 - s) * hintergrund)
 
 
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# HAUS HALTEN (A1802, «Haus streng, Umgebung frei», 24.12.2026): das Gegenteil von oben
+# ═══════════════════════════════════════════════════════════════════════════════════════
+#
+# ``im_lauf`` hält das Grundbild AUSSERHALB des Hauses fest und gibt das Haus frei. Hier bleibt
+# das HAUS am Grundrender, und die Umgebung rechnet frei aus Text und Tiefe. Messschalter
+# (``render.Bildwegschalter``), Vorgabe aus; kein Weg des Abholers.
+
+#: Der Anfang aller Sätze zu «Haus halten».
+SATZ_HAUS = "HAUS HALTEN (Messschalter haus_halten)"
+
+#: Ab diesem Winkel zwischen zwei Flächen steht eine Linie (Grad). Gesetzt, nicht gemessen: unter
+#: 25 Grad liegen die Flächen einer gerundeten Stütze ab 16 Ecken, darüber jede Kante am Haus.
+LINIE_WINKEL_GRAD = 25.0
+#: Ab diesem Abstand zur Ebene des Nachbarn gilt ein Sprung als Kante (Meter). Gesetzt.
+LINIE_SPRUNG_M = 0.02
+
+
+def _ohne_dublette(name) -> str:
+    from . import maske as _maske  # noqa: PLC0415
+    return _maske.BLENDER_DUBLETTE.sub("", str(name)).strip().casefold()
+
+
+def pruefe_haus_maske(befund: dict, bericht: dict | None = None) -> str | None:
+    """Trennt diese Bauwerksmaske das Haus wirklich vom Boden? ``None`` heisst ja, sonst ein Satz.
+
+    ``befund`` ist das Ergebnis von :func:`aiimaging.maske.maske_aus_bericht`. ``bericht`` (der des
+    Blender-Laufs) deckt einen Fall mehr auf: Der Boden ist dort als Körper erkannt, sein Material
+    heisst aber wie das des Hauses, und die Maske zählte ihn zum Haus.
+    """
+    from . import maske as _maske  # noqa: PLC0415
+    m = (befund or {}).get("maske")
+    if m is None:
+        namen = [str(e.get("name") or "").strip() for e in
+                 (bericht or {}).get("material_id_tabelle") or ()]
+        vorn = ""
+        if namen and not any(namen):
+            vorn = "Das Modell ist namenlos, Haus und Boden sind nicht zu trennen. "
+        elif len(namen) > 1 and len({_ohne_dublette(n) for n in namen}) == 1:
+            vorn = f"Im Modell heisst alles gleich ({namen[0]}), Haus und Boden sind nicht zu trennen. "
+        elif len(namen) == 1:
+            vorn = f"Haus und Boden tragen dasselbe Material ({namen[0]}) und sind nicht zu trennen. "
+        return (f"{vorn}Es gibt keine Bauwerksmaske: "
+                f"{(befund or {}).get('grund') or 'ohne Grund gemeldet'}")
+    haus = [str(n) for n in befund.get("bauwerk_namen") or ()]
+    boden = [str(n) for n in befund.get("gelaende_namen") or ()]
+    if befund.get("gelaende_befund") == _maske.BEFUND_NICHT_ENTSCHEIDBAR:
+        return ("Das Modell trägt keine brauchbaren Materialnamen, Haus und Boden sind nicht zu "
+                f"trennen. {befund.get('gelaende_begruendung') or ''}").strip()
+    if any(not n.strip() for n in haus + boden):
+        return "Ein Teil des Modells ist namenlos; ob er zum Haus oder zum Boden gehört, ist offen."
+    gleich = {_ohne_dublette(n) for n in haus} & {_ohne_dublette(n) for n in boden}
+    if gleich:
+        return f"Haus und Boden heissen gleich ({', '.join(sorted(gleich))})."
+    koerper = [str(n) for n in (bericht or {}).get("bbox_bauwerk_gelaende_namen") or ()]
+    if koerper and not boden:
+        return (f"Der Boden ({', '.join(koerper[:3])}) trägt ein Material, das gleich heisst wie "
+                f"eines am Haus; die Maske zählte ihn zum Haus.")
+    if not any(m):
+        return "In der Maske steht kein Haus."
+    if all(m):
+        return "Die Maske zählt das ganze Bild zum Haus, eine Umgebung bliebe nicht."
+    return None
+
+
+def schreibe_haus_halten_png(ziel_png, befund: dict, breite: int, hoehe: int, *,
+                             rand: int | None = None, bericht: dict | None = None) -> dict:
+    """Die Haltemaske: weiss auf dem Haus, aussen über ``rand`` abfallend, schwarz in der Ferne.
+
+    Der Rand liegt **ganz ausserhalb** des Hauses: Dach- und Stützenkanten bleiben so lange
+    gehalten wie das Haus selbst. Nach aussen wird immer kürzer gehalten, damit der Übergang
+    über mehrere Zellen des Modells läuft und nicht an einer steht.
+
+    Raises:
+        UmrissHaltenError: mit dem Satz aus :func:`pruefe_haus_maske`. Eine ältere Datei an
+            ``ziel_png`` ist dann schon weg.
+    """
+    Path(ziel_png).unlink(missing_ok=True)
+    grund = pruefe_haus_maske(befund, bericht)
+    if grund:
+        raise UmrissHaltenError(f"{SATZ_HAUS}: nicht gerechnet. {grund}")
+    maske = befund["maske"]
+    _pruefe_maske(maske, breite, hoehe)
+    r = rand_px(breite, hoehe) if rand is None else max(1, int(rand))
+    werte = [max(0.0, 1.0 - d / r) for d in abstand_px(maske, breite, hoehe)]
+    Path(ziel_png).parent.mkdir(parents=True, exist_ok=True)
+    bildschreiben.schreibe_graustufen_png(ziel_png, werte, breite, hoehe, bittiefe=8)
+    n = float(breite * hoehe)
+    return {"rand_px": r, "anteil_haus": round(sum(1 for w in werte if w >= 1.0) / n, 4),
+            "anteil_rand": round(sum(1 for w in werte if 0.0 < w < 1.0) / n, 4)}
+
+
+def schreibe_linien_am_haus(ziel_png, linien_png, maske: Sequence[bool], breite: int,
+                            hoehe: int) -> dict:
+    """Vom Linienbild des ganzen Modells nur die Linien auf dem Haus behalten."""
+    _pruefe_maske(maske, breite, hoehe)
+    werte, b, h = bildlesen.lies_png_graustufen(linien_png)
+    if (b, h) != (breite, hoehe):
+        raise UmrissHaltenError(f"Linienbild {b} x {h}, Maske {breite} x {hoehe}.")
+    neu = [w if m else 0.0 for w, m in zip(werte, maske)]
+    bildschreiben.schreibe_graustufen_png(ziel_png, neu, breite, hoehe, bittiefe=8)
+    return {"linienpunkte": sum(1 for w in neu if w > 0.0)}
+
+
+def starte_mit_linien(starte=None):
+    """Ein ``_starte`` für ``seams.glb_zu_multipass``, das den Runner um das Linienbild bittet.
+
+    So kommt ein Messlauf an ``linien.png`` (Bericht, Block ``linien``), ohne dass
+    ``glb_zu_multipass`` einen Parameter mehr bekommt; dessen Parameter zählt die Naht des
+    Abholers. Mit einem eigenen ``_starte`` läuft Blender ohne Herzschlagwache, nur mit Frist.
+    """
+    from . import seams as _seams  # noqa: PLC0415
+    innen = starte or _seams._default_starte
+
+    def starten(cmd, frist):
+        if str(_seams.BLENDER_RUNNER) in cmd:
+            cmd = [*cmd, "--linien"]
+        return innen(cmd, frist)
+
+    return starten
+
+
+def linien_aus_paessen(normalen, orte, kennung, abstand, *, winkel_grad: float = LINIE_WINKEL_GRAD,
+                       sprung_m: float = LINIE_SPRUNG_M):
+    """Kanten aus der Geometrie, ein Bildpunkt breit; Rückgabe: Feld ``bool`` (Höhe x Breite).
+
+    Zwei Nachbarpunkte trennt eine Linie, wenn (1) nur einer von beiden das Modell trifft, (2) sie
+    zu verschiedenen Bauteilen gehören, (3) ihre Flächen um mehr als ``winkel_grad`` geneigt sind
+    oder (4) der eine aus der Ebene des anderen springt. Schatten und Texturen kommen in keinem
+    der Eingänge vor. Die Linie liegt auf dem **näheren** Punkt, am Umriss also auf dem Haus.
+
+    Zu (4): Verglichen wird mit der Ebene des Nachbarn und nicht mit seiner Tiefe; ein flach
+    gesehener Boden hat grosse Tiefensprünge und trotzdem keine Kante.
+
+    Args:
+        normalen: Flächenrichtung (Höhe, Breite, 3), Länge 1.
+        orte: Ort in Metern (Höhe, Breite, 3), im selben Bezugssystem.
+        kennung: ganze Zahl je Bauteil (Höhe, Breite); 0 heisst Himmel.
+        abstand: Abstand zur Kamera (Höhe, Breite).
+
+    Nimmt numpy-Felder, importiert numpy aber nicht: Gerechnet wird mit den Feldern selbst.
+    """
+    cos_grenze = math.cos(math.radians(winkel_grad))
+    sin_grenze = math.sin(math.radians(winkel_grad))
+    linie = kennung != kennung                      # überall False, in der Form des Bildes
+    for a, b in (((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
+                 ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))):
+        da, db = kennung[a] != 0, kennung[b] != 0
+        weg = orte[b] - orte[a]
+        laenge = (weg * weg).sum(-1) ** 0.5
+        spruenge = [abs((normalen[x] * weg).sum(-1)) for x in (a, b)]
+        kante = kennung[a] != kennung[b]
+        kante = kante | ((normalen[a] * normalen[b]).sum(-1) < cos_grenze)
+        for sprung in spruenge:
+            kante = kante | ((sprung > sprung_m) & (sprung > sin_grenze * laenge))
+        beide = da & db & kante
+        a_naeher = abstand[a] <= abstand[b]
+        linie[a] |= (da & ~db) | (beide & a_naeher)
+        linie[b] |= (db & ~da) | (beide & ~a_naeher)
+    return linie
+
+
 __all__ = [
+    "LINIE_SPRUNG_M", "LINIE_WINKEL_GRAD", "SATZ_HAUS", "linien_aus_paessen", "pruefe_haus_maske",
+    "schreibe_haus_halten_png", "schreibe_linien_am_haus", "starte_mit_linien",
     "ART_IM_LAUF", "ART_NACHHER", "ARTEN", "METHODE_IM_LAUF", "METHODE_NACHHER", "ORDNER_MASKE",
     "ORDNER_OHNE", "RAND_ANTEIL", "RAND_MIN_PX", "SATZ", "UmrissHaltenError", "WEICH_ANTEIL",
     "abstand_px", "freigabe", "halte_datei", "halte_latenten", "mische", "rand_px",

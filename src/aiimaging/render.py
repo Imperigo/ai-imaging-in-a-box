@@ -114,7 +114,7 @@ import shlex
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from aiimaging import backbone, sprache
@@ -764,6 +764,77 @@ def modellwurzel_lage(backbone_name: str) -> dict:
 # --------------------------------------------------------------------------------------
 # Prüfung — der ganze Entscheid, bevor irgendetwas Teures passiert
 # --------------------------------------------------------------------------------------
+
+#: Der Anfang des Satzes, wenn das Haus gehalten wird (``umrisshalt.SATZ_HAUS``, hier ohne Import).
+SATZ_HAUS_START = "HAUS HALTEN (Messschalter haus_halten)"
+
+
+@dataclass(frozen=True)
+class Bildwegschalter:
+    """Messschalter für «Haus streng, Umgebung frei» (A1802, O-20261224-06). **Alle aus.**
+
+    Ein Argument von :func:`rendere` und kein Feld von :class:`RenderAuftrag`, aus demselben Grund
+    wie ``tiefe_invertieren``: Dessen Felder sind die Bestellung und werden an der Naht des
+    Abholers gezählt. Ins Protokoll kommen die Schalter als ``parameter["bildweg"]``.
+
+    Args:
+        linien_png: Linienbild aus dem 3D-Modell, hell auf dunkel wie das Canny-Bild der
+            Modellkarte. Geht je Schritt in einem **zweiten Durchgang** durch dasselbe ControlNet;
+            die Zusätze beider Durchgänge werden addiert.
+        linien_staerke: Gewicht dieses Durchgangs, 0..1. Bei 0 entfällt er, das Bild ist bitgleich.
+        haus_halten_png: Haltemaske aus :func:`aiimaging.umrisshalt.schreibe_haus_halten_png`.
+        haus_halten: 0..1, der Anteil der Schritte **nach** dem Startpunkt des Bildeingangs, in
+            denen das Haus am Grundrender bleibt (:func:`haus_gehalten_bis`).
+    """
+
+    linien_png: str | None = None
+    linien_staerke: float | None = None
+    haus_halten_png: str | None = None
+    haus_halten: float | None = None
+
+
+def haus_gehalten_bis(schritte, staerke, haus_halten) -> int:
+    """Bis zu welchem Schritt das Haus am Grundrender bleibt.
+
+    **Warum Haus und Umgebung verschieden beginnen müssen:** Die Umgebung soll frei sein, also bei
+    reinem Rauschen beginnen und alle Schritte rechnen. Das Haus soll vom Grundrender kommen
+    («Immer vom Render»). Ein Lauf hat aber nur eine Rauschstufe je Schritt. Gelöst wird es mit dem
+    Halten: Ein Bereich, der bis Schritt ``n`` auf dem verrauschten Grundrender festgehalten wird,
+    ist danach ein Bildeingang, der bei Stufe ``n`` beginnt.
+
+    ``haus_halten`` 0 endet darum am Startpunkt des heutigen Bildeingangs und nicht bei Schritt 0;
+    das Haus rechnet dann wie heute. 1 hält bis zum letzten Schritt.
+    """
+    rest = bildeingang_schritte(schritte, staerke)
+    return int(schritte) - rest + int(float(haus_halten) * rest + 0.5)
+
+
+def _pruefe_bildweg(a, bildweg, eintrag) -> list[str]:
+    """Alle Mängel der Messschalter auf einmal, wie :func:`pruefe_auftrag`."""
+    if not isinstance(bildweg, Bildwegschalter):
+        return [f"bildweg muss ein render.Bildwegschalter sein, war {type(bildweg).__name__}."]
+    maengel: list[str] = []
+    for png, zahl in (("linien_png", "linien_staerke"), ("haus_halten_png", "haus_halten")):
+        pfad, wert = getattr(bildweg, png), getattr(bildweg, zahl)
+        if (pfad is None) != (wert is None):
+            maengel.append(f"{png} und {zahl} gehen nur zusammen; es fehlt "
+                           f"{png if pfad is None else zahl}.")
+            continue
+        if pfad is not None:
+            _pruefe_datei(pfad, png, maengel)
+            _pruefe_anteil(wert, zahl, maengel)
+    if eintrag is not None and eintrag.controlnet_familie != "z-image":
+        maengel.append(f"bildweg an {eintrag.name!r}: Gelesen und gebaut ist der Weg nur für das "
+                       f"ControlNet von Z-Image.")
+    if bildweg.haus_halten_png is not None:
+        if a.beauty_png is None or a.bildeingang_staerke is None:
+            maengel.append("haus_halten braucht beauty_png und bildeingang_staerke: Ohne sie "
+                           "käme das Haus nicht vom Grundrender.")
+        if a.umriss_halten_png is not None:
+            maengel.append("haus_halten und umriss_halten_png zugleich: Der eine hält das Haus, "
+                           "der andere alles ausser dem Haus.")
+    return maengel
+
 
 def _pruefe_bildeingang(a, eintrag, maengel: list[str]) -> None:
     """Der Messschalter «Cycles-Bild und Tiefe» (Entscheid 117) — nur, wenn gesetzt."""
@@ -2604,6 +2675,160 @@ SATZ_UMRISS_SPEICHER = ("Grafikspeicher: bei 1 Kamera nicht mehr als ohne Schalt
                         "rund 320 MiB mehr (auf-20261021-314: Spitze 27909 gegen 27587 MiB).")
 
 
+def _haus_halten_vorbereiten(pipeline, torch, bild, maske_png, *, breite: int, hoehe: int,
+                             schritte: int, staerke: float, haus_halten: float,
+                             generator) -> tuple[dict, dict]:
+    """Start und Haltestufen für «Haus halten» (A1802): Umgebung ab Rauschen, Haus vom Render.
+
+    Start ist überall reines Rauschen, gerechnet wird der ganze Fahrplan. Das Rauschen ist
+    **dasselbe**, mit dem das Haus gehalten wird, und derselbe erste Zug des Generators wie in
+    :func:`_eigener_start`: Mit ``haus_halten`` 0 steht das Haus am Startpunkt des heutigen
+    Bildeingangs auf denselben Zahlen wie heute.
+
+    Die Maske kommt mit dem **Höchstwert** je Zelle auf das Raster der Latenten: Trägt eine Zelle
+    einen einzigen Hauspunkt, wird sie so lange gehalten wie das Haus. Eine dünne Stütze ginge
+    beim Mitteln verloren.
+
+    Returns:
+        ``(Argumente für die Pipeline, Haltezustand für :func:`_haus_halten_rueckruf`)``.
+    """
+    from diffusers.pipelines.z_image import pipeline_z_image_controlnet as zmod  # noqa: PLC0415
+    from diffusers.utils.torch_utils import randn_tensor                           # noqa: PLC0415
+    from PIL import Image                                                          # noqa: PLC0415
+
+    lat = _bild_kodieren(pipeline, torch, zmod, bild, breite=breite, hoehe=hoehe).to(torch.float32)
+    rauschen = randn_tensor(lat.shape, generator=generator, device=lat.device, dtype=torch.float32)
+    lat_h, lat_w = lat.shape[-2:]
+    maske = Image.open(maske_png).convert("L")
+    w = torch.tensor(list(maske.tobytes()), dtype=torch.float32, device=lat.device).reshape(
+        1, 1, maske.height, maske.width) / 255.0
+    w = torch.nn.functional.adaptive_max_pool2d(w, (lat_h, lat_w))
+    bis = haus_gehalten_bis(schritte, staerke, haus_halten)
+    zustand = {"hintergrund": lat, "rauschen": rauschen, "gewicht": w, "bis": bis,
+               "anteil_haus": round(float((w >= 1.0).float().mean()), 4),
+               "anteil_rand": round(float(((w > 0.0) & (w < 1.0)).float().mean()), 4)}
+    return {"latents": rauschen,
+            "sigmas": zmod.get_default_z_image_sigmas(int(schritte))}, zustand
+
+
+def _bild_kodieren(pipeline, torch, zmod, bild, *, breite: int, hoehe: int):
+    """Ein Bild durch den VAE, skaliert wie das Steuerbild der Pipeline, ohne Gradienten."""
+    vae = pipeline.vae
+    with torch.no_grad():
+        eingang = pipeline.image_processor.preprocess(bild, height=hoehe, width=breite).to(
+            device=pipeline._execution_device, dtype=vae.dtype)
+        lat = zmod.retrieve_latents(vae.encode(eingang), sample_mode="argmax")
+        return (lat - vae.config.shift_factor) * vae.config.scaling_factor
+
+
+def _haus_halten_rueckruf(innen, zustand: dict):
+    """Je Schritt: erst zählen (``innen``), dann das Haus auf den Grundrender zurücksetzen.
+
+    Nach Schritt ``i`` liegen die Latenten auf ``scheduler.sigmas[i + 1]``. Eine Zelle mit Gewicht
+    ``w`` wird bis Schritt ``w * bis`` gehalten: das Haus ganz, der Rand nach aussen immer kürzer.
+    """
+    from . import umrisshalt as _uh  # noqa: PLC0415
+
+    def rueckruf(pipe, schritt, zeit, kwargs):
+        kwargs = innen(pipe, schritt, zeit, kwargs)
+        lat, naechster = kwargs.get("latents"), int(schritt) + 1
+        if lat is not None and naechster <= zustand["bis"]:
+            frei = (zustand["gewicht"] * zustand["bis"] < naechster - 1e-3).to(lat.dtype)
+            kwargs["latents"] = _uh.halte_latenten(
+                lat, zustand["hintergrund"], zustand["rauschen"], frei,
+                float(pipe.scheduler.sigmas[naechster])).to(lat.dtype)
+            zustand["gehalten"] = naechster
+        return kwargs
+
+    return rueckruf
+
+
+def _linien_kodieren(pipeline, torch, linien_png, haus_png, *, breite: int, hoehe: int):
+    """Das Linienbild als Steuer-Latente, wie die Pipeline ihr eigenes Steuerbild baut.
+
+    Kleiner gerechnet wird mit dem Höchstwert, sonst verschwänden Linien von einem Bildpunkt.
+    Mit ``haus_png`` bleiben nur die Linien auf dem Haus: Ausserhalb rechnet das Modell frei.
+    """
+    from diffusers.pipelines.z_image import pipeline_z_image_controlnet as zmod  # noqa: PLC0415
+    from PIL import Image, ImageChops                                              # noqa: PLC0415
+
+    bild = Image.open(linien_png).convert("L")
+    if haus_png is not None:
+        haus = Image.open(haus_png).convert("L").resize(bild.size, Image.NEAREST)
+        bild = ImageChops.multiply(bild, haus.point(lambda v: 255 if v == 255 else 0))
+    if bild.size != (breite, hoehe):
+        bild = bild.resize((breite, hoehe), Image.BOX).point(lambda v: 255 if v else 0)
+    lat = _bild_kodieren(pipeline, torch, zmod, bild.convert("RGB"), breite=breite,
+                         hoehe=hoehe).unsqueeze(2)
+    fehlt = pipeline.controlnet.config.control_in_dim - lat.shape[1]
+    if fehlt:                       # Bauart 2.x: die Pipeline füllt mit Nullen auf
+        null = torch.zeros(lat.shape[0], fehlt, *lat.shape[2:], device=lat.device, dtype=lat.dtype)
+        lat = torch.cat([lat, null], dim=1)
+    return lat
+
+
+@contextlib.contextmanager
+def _linien_dazu(pipeline, linien, staerke: float, zaehler: dict):
+    """Für die Dauer des Blocks rechnet das ControlNet je Aufruf zweimal: Tiefe, dann Linien.
+
+    Die Pipeline ruft ihr ControlNet je Schritt genau einmal und reicht dessen Zusätze an den
+    Transformer weiter (gelesen in diffusers 0.39.0 und 0.41.0). Ersetzt wird darum nur ``forward``
+    an diesem einen Modul: dieselben Gewichte, kein zweites Laden, kein Eingriff in diffusers. Beim
+    Auslagern sitzt an dieser Stelle schon der Haken von ``accelerate``; er wird eingehüllt und
+    danach wieder eingesetzt. Die zweiten Zusätze werden auf die ersten addiert und gleich
+    losgelassen.
+    """
+    netz = pipeline.controlnet
+    vorher = netz.__dict__.get("forward")
+    echt = netz.forward
+
+    def forward(x, t, cap_feats, control_context, *rest, conditioning_scale=1.0, **mehr):
+        if rest:
+            raise RenderError("Diese diffusers-Fassung ruft das ControlNet anders als die gelesene; "
+                              "die Linien werden nicht dazugerechnet.")
+        summe = echt(x, t, cap_feats, control_context, conditioning_scale=conditioning_scale, **mehr)
+        dazu = echt(x, t, cap_feats, linien.expand(len(control_context), -1, -1, -1, -1),
+                    conditioning_scale=staerke, **mehr)
+        if summe.keys() != dazu.keys():
+            raise RenderError("Tiefe und Linien liefern Zusätze an verschiedenen Stellen.")
+        for ort in summe:
+            summe[ort] = summe[ort] + dazu.pop(ort)
+        zaehler["linien_durchgaenge"] += 1
+        return summe
+
+    netz.forward = forward
+    try:
+        yield
+    finally:
+        if vorher is None:
+            del netz.forward
+        else:
+            netz.forward = vorher
+
+
+def _grafikspeicher_spitze_mib(torch, eintrag) -> int | None:
+    """Die Spitze dieses Laufs, vergleichbar mit der gemessenen Zahl im Register (MiB).
+
+    Das Register nennt, was ``nvidia-smi`` für die ganze Karte zeigte, Grundlast eingeschlossen.
+    ``None``: keine Karte.
+    """
+    if not torch.cuda.is_available():
+        return None
+    return (int(round(torch.cuda.max_memory_reserved() / (1024 * 1024))) + CUDA_KONTEXT_MIB
+            + int(getattr(eintrag, "vram_bildeingang_grundlast_mib", None) or 0))
+
+
+def _pruefe_speicher_spitze(torch, eintrag, stand: dict) -> None:
+    """Über der gemessenen Spitze des Registers bricht ein Lauf mit Messschaltern ab."""
+    spitze, grenze = (_grafikspeicher_spitze_mib(torch, eintrag),
+                      getattr(eintrag, "vram_bildeingang_spitze_mib", None))
+    stand["speicher_spitze_mib"] = spitze
+    if spitze is not None and grenze is not None and spitze > grenze:
+        raise RenderError(f"Der Lauf braucht {spitze} MiB Grafikspeicher, mehr als die gemessene "
+                          f"Spitze von {grenze} MiB. Er wurde abgebrochen, es gibt kein Bild. "
+                          f"Ohne Linien oder mit einem kleineren Bild rechnet er.")
+
+
 def _pipeline_adapter(pipeline, eintrag, torch, *, schrittzaehler=None):
     """Aus einer ``diffusers``-Pipeline ein Modell im Sinne dieses Moduls machen.
 
@@ -2685,7 +2910,8 @@ def _pipeline_adapter(pipeline, eintrag, torch, *, schrittzaehler=None):
             argumente["image"] = Image.open(parameter["beauty_png"]).convert("RGB")
             argumente["strength"] = parameter["denoise"]
         start_satz = None
-        if parameter["modus"] == MODUS_BILD_UND_TIEFE:
+        haus_gehalten = (parameter.get("bildweg") or {}).get("haus_halten_png") is not None
+        if parameter["modus"] == MODUS_BILD_UND_TIEFE and not haus_gehalten:
             # Entscheid 117: das Cycles-Bild als Start, die Tiefe weiter als Steuerbild.
             start, start_satz = _eigener_start(
                 pipeline, torch, Image.open(parameter["beauty_png"]).convert("RGB"),
@@ -2702,6 +2928,37 @@ def _pipeline_adapter(pipeline, eintrag, torch, *, schrittzaehler=None):
                 seed=parameter["seed"])
             argumente["callback_on_step_end"] = _umriss_halten_rueckruf(
                 argumente["callback_on_step_end"], umriss)
+        # A1802 «Haus streng, Umgebung frei»: nur mit Messschalter, sonst bleibt alles darueber.
+        bildweg, weg_stand, haus, linien = parameter.get("bildweg"), None, None, None
+        if bildweg:
+            weg_stand = {"linien_durchgaenge": 0, "schritte": parameter["schritte"]}
+            if torch.cuda.is_available():
+                torch.cuda.reset_peak_memory_stats()
+            if bildweg["haus_halten_png"] is not None:
+                start, haus = _haus_halten_vorbereiten(
+                    pipeline, torch, Image.open(parameter["beauty_png"]).convert("RGB"),
+                    bildweg["haus_halten_png"], breite=tiefe.width, hoehe=tiefe.height,
+                    schritte=parameter["schritte"], staerke=parameter["bildeingang_staerke"],
+                    haus_halten=bildweg["haus_halten"], generator=generator)
+                argumente.update(start)
+                argumente["callback_on_step_end"] = _haus_halten_rueckruf(
+                    argumente["callback_on_step_end"], haus)
+                start_satz = (
+                    f"{SATZ_HAUS_START}: Haus bis Schritt {haus['bis']} von {parameter['schritte']} "
+                    f"am Grundrender, Umgebung ab reinem Rauschen "
+                    f"({haus['anteil_haus'] * 100:.0f} % der Zellen Haus, "
+                    f"{haus['anteil_rand'] * 100:.0f} % Rand).")
+            if bildweg["linien_staerke"]:
+                linien = _linien_kodieren(pipeline, torch, bildweg["linien_png"],
+                                          bildweg["haus_halten_png"], breite=tiefe.width,
+                                          hoehe=tiefe.height)
+            innen_ruf = argumente["callback_on_step_end"]
+
+            def mit_speicherwache(pipe, schritt, zeit, kwargs):
+                _pruefe_speicher_spitze(torch, eintrag, weg_stand)
+                return innen_ruf(pipe, schritt, zeit, kwargs)
+
+            argumente["callback_on_step_end"] = mit_speicherwache
 
         # DER REGLER, DER WIRKT (23.09.2026, `auf-20260923-157`): Bei
         # `QwenImageEditPlusPipeline` schaltet `true_cfg_scale` die Führung, und nur
@@ -2901,7 +3158,21 @@ def _pipeline_adapter(pipeline, eintrag, torch, *, schrittzaehler=None):
         if umriss is not None:
             hinweise.append(_umriss_halten_satz(umriss, "callback_on_step_end" not in verworfen))
 
-        bild = pipeline(**genommen).images[0]
+        if haus is not None and "callback_on_step_end" in verworfen:
+            raise RenderError("haus_halten: Diese Pipeline kennt keinen Rückruf je Schritt, das Haus "
+                              "liesse sich nicht halten. Nicht gerechnet.")
+        if linien is not None:
+            hinweise.append(f"LINIEN (Messschalter linien_staerke): zweiter Durchgang je Schritt mit "
+                            f"Gewicht {float(bildweg['linien_staerke']):g}, Tiefe mit "
+                            f"{parameter['controlnet_staerke']:g}.")
+        with (_linien_dazu(pipeline, linien, float(bildweg["linien_staerke"]), weg_stand)
+              if linien is not None else contextlib.nullcontext()):
+            bild = pipeline(**genommen).images[0]
+        if weg_stand is not None:
+            _pruefe_speicher_spitze(torch, eintrag, weg_stand)      # der Decoder kommt zuletzt
+        if haus is not None:
+            weg_stand.update(haus_gehalten_bis=haus.get("gehalten", 0),
+                             anteil_haus=haus["anteil_haus"], anteil_rand=haus["anteil_rand"])
 
         bestellt = parameter["schritte"]
         if "callback_on_step_end" not in verworfen and gerechnet[0] != bestellt:
@@ -2934,7 +3205,9 @@ def _pipeline_adapter(pipeline, eintrag, torch, *, schrittzaehler=None):
                 # Strang Treue: wie oft der Hintergrund wirklich festgehalten wurde — nur mit
                 # Schalter; 0 heisst: Rueckruf verworfen oder nie gerufen.
                 **({"umriss_halten_schritte": umriss["schritte"]} if umriss is not None
-                   else {})}
+                   else {}),
+                # A1802: was die Messschalter wirklich taten, nur mit Schalter.
+                **({"bildweg": weg_stand} if weg_stand is not None else {})}
 
     modell.backbone = eintrag.name       # zur Fehlersuche: welches Modell steckt drin
     return modell
@@ -3633,7 +3906,8 @@ def ein_modell_je_auftrag():
 
 
 def rendere(a: RenderAuftrag, *, modell=None, _lader=None,
-            schrittzaehler=None, tiefe_invertieren: bool | None = None) -> dict:
+            schrittzaehler=None, tiefe_invertieren: bool | None = None,
+            bildweg: Bildwegschalter | None = None) -> dict:
     """Einen Bildauftrag ausführen — oder begründet ablehnen.
 
     Args:
@@ -3664,6 +3938,9 @@ def rendere(a: RenderAuftrag, *, modell=None, _lader=None,
             (``abholer.RENDER_DURCHGEREICHT``/``RENDER_STEHENGEBLIEBEN``); ein
             Messschalter gehört nicht in diese Zählung. Ins Protokoll kommt er trotzdem —
             über den Parametersatz.
+        bildweg: **Messschalter, nur für Messungen** (A1802): :class:`Bildwegschalter` mit
+            Linienbild und «Haus halten». ``None`` (Vorgabe) oder lauter leere Felder: Der Lauf
+            ist der ohne diesen Schalter.
 
     Returns:
         ``{status, bild_png, seed, backbone, parameter, dauer_s, error, maengel, lizenz,
@@ -3728,6 +4005,11 @@ def rendere(a: RenderAuftrag, *, modell=None, _lader=None,
     except backbone.BackboneError:
         eintrag = None
 
+    if bildweg == Bildwegschalter():
+        bildweg = None
+    if bildweg is not None:
+        maengel = [*maengel, *_pruefe_bildweg(a, bildweg, eintrag)]
+
     if eintrag is None:
         parameter = {
             "backbone": a.backbone, "modell_id": None, "konditionierung": None,
@@ -3749,6 +4031,8 @@ def rendere(a: RenderAuftrag, *, modell=None, _lader=None,
 
     lizenz = backbone.pruefe_lizenz(eintrag.name)
     parameter = _baue_parameter(a, eintrag, tiefe_invertieren=tiefe_invertieren)
+    if isinstance(bildweg, Bildwegschalter):
+        parameter["bildweg"] = asdict(bildweg)
     hinweise = _hinweise(a, parameter, lizenz)
     freigabe = backbone.ladefreigabe(eintrag.name)
     if freigabe["forschung"]:
@@ -3878,6 +4162,9 @@ def rendere(a: RenderAuftrag, *, modell=None, _lader=None,
             # Nur mit Schalter (Strang Treue): ob und wie oft der Hintergrund gehalten wurde.
             # None heisst: die Naht hat es nicht gemeldet (Attrappe, fremdes Modell).
             parameter["umriss_halten_schritte"] = antwort.get("umriss_halten_schritte")
+        if "bildweg" in parameter:
+            # A1802: was die Messschalter taten. Fehlt es, hat das Modell sie nicht gemeldet.
+            parameter["bildweg"] = {**parameter["bildweg"], **(antwort.get("bildweg") or {})}
         modus_bestellt = antwort.get("modus_bestellt")
         modus_gerechnet = antwort.get("modus_gerechnet")
     else:
@@ -3951,6 +4238,7 @@ __all__ = [
     "masstreue_satz_ohne_beauty", "masstreue_satz_engstelle", "MODUS_BILD_UND_TIEFE", "MODUS_IMAGE_EDIT", "MODUS_TIEFE_ALS_BILD", "MODUS_TXT2IMG",
     "STATUSSE", "STATUS_ABGELEHNT", "STATUS_FEHLER", "STATUS_OK",
     "VORGABE_BACKBONE", "RenderAuftrag", "RenderError",
+    "Bildwegschalter", "haus_gehalten_bis",
     "BILDMODELL_GELADEN_AB_MIB", "gib_grafikspeicher_frei", "grafikspeicher_des_prozesses",
     "Modellvorrat", "ein_modell_je_auftrag",
     "BILDEINGANG_RESERVE_MIB", "QUELLE_BILDEINGANG", "bildeingang_bedarf",
