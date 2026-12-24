@@ -66,10 +66,11 @@ import { registriereExportStamm } from '../../kosmo-orbit/src/modules/vis/bild-a
 import { registriereSkizzenQuelle } from '../../kosmo-orbit/src/modules/vis/skizze-quelle';
 import { registriereStandpunkteAbfrage } from '../../kosmo-orbit/src/modules/vis/heim-standpunkte';
 import { haengeVerlaufKurztastenAn } from './kurztasten';
-import { graphDerNeuenMappe, ladeGesichertenGraph, registriereGraphOeffnen, sichereBeiAenderung } from './graph-sichern';
+import { graphDerNeuenMappe, ladeGesichertenGraph, registriereGraphOeffnen, sichereBeiAenderung, sichereVorDemWechsel } from './graph-sichern';
 import { haengeKiAn } from './ki-wirt';
 import { haengeWirtAn, meldeSichern } from './wirt-bruecke';
 import { haengeBrowserAssistentAn } from './assistent-browser';
+import { haengeAnmeldungAn } from './anmeldung';
 import { legeThema } from './thema';
 import { meldeAssistentAn, meldePaletteAn, VisboxAssistent, VisboxClaude, VisboxKopf, wechsleGespraech } from './kopf';
 import { VisboxEinstellungen } from './einstellungen';
@@ -159,6 +160,11 @@ registriereExportStamm(offeneMappeName);
 // (`brueckeSagtDenSatz`).
 if (imEigenenSchema()) {
   window.fetch = brueckeSagtDenSatz(koerperAlsBytes(window.fetch.bind(window)));
+}
+
+// A1627: Gilt das Kennwort nicht mehr, hört das Fragen auf. Was seither nicht gesichert ist, geht nach dem Anmelden hinaus.
+if (aufDemVisboxServer() && !imEigenenSchema()) {
+  haengeAnmeldungAn(window, () => void sichereVorDemWechsel().catch(() => undefined));
 }
 
 if (aufDemVisboxServer()) {
