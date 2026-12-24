@@ -129,6 +129,10 @@ def test_beim_wechsel_liegt_die_tafel_im_speicher_und_kommt_wieder(browser, dien
 
 def test_beim_wechsel_zaehlen_auch_andere_mappen(browser, server_modul, tmp_path):  # noqa: F811
     erste, zweite = _mappe(tmp_path), _mappe(tmp_path / "b", "Zweite")
+    # In derselben Sekunde angelegt gälten beide als Kopien, und die Striche der ersten stünden zur Wahl (A1558).
+    datei = zweite / "projekt.json"
+    datei.write_text(json.dumps({**json.loads(datei.read_text(encoding="utf-8")),
+                                 "angelegt": "2030-01-01T00:00:00Z"}), encoding="utf-8")
     with _Flaeche(server_modul, erste) as adresse, _Offen(browser, adresse, 1024, 640) as tab:
         _neu_geladen(tab)
         _oeffne(tab, zweite)
