@@ -35,6 +35,10 @@ A1802; fehlen sie, steht auf der Tafel «Nicht gerechnet» mit dem Grund.
   frei. `lauf.py pruefe <laufordner>` misst danach Bauteile, Kanten, Fenster und Bildwerte, ohne Karte und ohne
   `gpu-lauf`. Ändert sich die Bauteilsuche, bleiben alle Bilder gültig; nur `pruefe` läuft nochmals. Bis dahin
   steht auf der Tafel «Nicht gemessen». Ohne `--nur-karte` macht `rechne` beides.
+- **Art, Lage und Dachform der Bauteile** entstehen im Blender-Durchgang und liegen fest in der Grundlage. Ändert
+  sich dieser Teil der Bauteilsuche, sagt es die Tafel, und `pruefe` meldet nie «ok» mit der alten Tabelle.
+- **Beendet das System den Lauf zweimal mitten im selben Bild** (Speicher), steht dieses Bild als gescheitert da und
+  der nächste Start rechnet mit dem folgenden weiter.
 - `--haus-halten 0.5` ist bei Weg E der Anteil der Schritte, in denen das Haus am Grundrender festhält.
 - `--modell ersatz --stimmung keine` prüft den Ablauf ohne Karte; die Tafel sagt es gross.
 - `--neu` beginnt einen zweiten Lauf. Ändern sich Einstellungen oder Quelltext, geschieht das von selbst.

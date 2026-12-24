@@ -10,6 +10,7 @@ Weiteres in ``LIESMICH.md``.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import datetime
 import hashlib
@@ -194,10 +195,51 @@ def _satz(fehler: BaseException, *wurzeln) -> str:
     text = f"{type(fehler).__name__}: {fehler}"
     for w in (*wurzeln, WURZEL, Path.home()):
         text = text.replace(str(w), "@")
-    return text[:2000]
+    return re.sub(r"(?<![\w.:/@~])/(?:[^\n/'\":,]+/)+", "@/", text)[:2000]    # auch die einer anderen Platte
 
 
 # ------------------------------------------------------------------ Grundlagen
+
+#: Aus der Bauteilsuche laufen diese zwei im Blender-Durchgang. Ihre Tabelle liegt fest in der Grundlage.
+TABELLE_AUS = ("plane_bauteile", "daecher_vermessen")
+#: Ihr Stand in den Läufen, deren Grundlage ihn noch nicht nennt.
+TABELLE_OHNE_ANGABE = "14d33ca8b7a4c95a525a5e98a7b813cadf79b90f47c138c0f6b0086d714d6398"
+
+
+def tabellenquelle(datei: Path = WURZEL / "src" / "aiimaging" / "bauteilsuche.py") -> str | None:
+    """Prüfsumme über :data:`TABELLE_AUS` und alles, was sie in derselben Datei verwenden.
+
+    Über den Wortlaut, nicht über den Syntaxbaum: Dessen Ausgabe hängt an der Python-Version.
+    """
+    if not datei.is_file():
+        return None
+    namen = {}
+    text = datei.read_text(encoding="utf-8")
+    for k in ast.parse(text).body:
+        if isinstance(k, (ast.FunctionDef, ast.ClassDef)):
+            namen[k.name] = k
+        for ziel in k.targets if isinstance(k, ast.Assign) else [k.target] if isinstance(k, ast.AnnAssign) else []:
+            namen.update({n.id: k for n in ast.walk(ziel) if isinstance(n, ast.Name)})
+    offen, dabei = [n for n in TABELLE_AUS if n in namen], {}
+    while offen:
+        name = offen.pop()
+        if name not in dabei:
+            dabei[name] = ast.get_source_segment(text, namen[name])
+            offen += [n.id for n in ast.walk(namen[name]) if isinstance(n, ast.Name) and n.id in namen]
+    return _sha_text(json.dumps(dabei, sort_keys=True))
+
+
+def tabelle_veraltet(ordner: Path, name: str) -> str | None:
+    """Der Satz, wenn die Bauteiltabelle der Grundlage aus einem anderen Stand stammt als die Suche von heute."""
+    heute = tabellenquelle()
+    fertig = [v for v in sorted((ordner / "grundlagen" / name).glob("versuch-*"), reverse=True)
+              if (v / grundlage.DATEI).is_file()]
+    if not fertig or heute is None:
+        return None
+    damals = (_lies(fertig[0] / "tabelle.json") or {}).get("tabelle_sha256", TABELLE_OHNE_ANGABE)
+    return None if damals == heute else ("Die Bauteiltabelle stammt aus einem älteren Stand der Bauteilsuche; "
+                                         "sie entsteht nur mit neuen Grundlagen: «lauf.py rechne --neu»")
+
 
 def grundlage_des_hauses(ordner: Path, name: str) -> tuple[dict | None, str]:
     """Die fertige Grundlage und sonst der letzte Grund, warum sie fehlt."""
@@ -228,6 +270,7 @@ def rechne_grundlagen(ordner: Path, plan: dict, halt: Halt, *, _multipass=None) 
         try:
             grundlage.rechne(versuch, ordner / "haeuser" / f"{name}.glb", h["kamera"], h["prompt"],
                              stimmung=plan["stimmung"], samples=plan["samples"], _multipass=_multipass)
+            grundlage.schreibe_json(versuch / "tabelle.json", {"tabelle_sha256": tabellenquelle()})
         except Exception as fehler:                        # noqa: BLE001 — der Grund bleibt stehen
             halt.pruefe()                                  # Blender bekam das Halt-Zeichen mit: kein Fehlschlag
             versuch.mkdir(exist_ok=True)
@@ -300,6 +343,12 @@ def lies_zelle(ordner: Path, haus: str, seed: int, weg: str) -> dict:
     if zelle["status"] == "ok":
         zelle["messung"] = _verbinde(*(lies_messung(zelle["ordner"], teil)[0] for teil in MESSUNGEN))
         zelle["ki_urteil"] = _lies(zelle["ordner"] / "ki-urteil.json")
+        if (zelle["messung"] or {}).get("status") == "ok" and (warum := tabelle_veraltet(ordner, haus)):
+            zelle["messung"] = {"status": "fehler", "grund": warum}
+    elif zelle["status"] == "offen" and zelle["abbrueche"] >= VERSUCHE:
+        # Ein Halt räumt auf; so endet nur, was das System beendet. Die anderen Bilder sollen noch drankommen.
+        zelle.update(status="fehler", grund=f"{zelle['abbrueche']} Mal mitten im Rechnen beendet, "
+                                            "vermutlich am Speicher")
     return zelle
 
 
@@ -370,7 +419,7 @@ def rechne_bilder(ordner: Path, plan: dict, halt: Halt, lade) -> None:
     modell, gemerkt = None, (None, None)
     for nr, (haus, seed, weg) in enumerate(zellen(plan), 1):
         zelle = lies_zelle(ordner, haus, seed, weg)
-        if zelle["status"] in ("ok", "nicht_gerechnet") or zelle["fehlschlaege"] >= VERSUCHE:
+        if zelle["status"] in ("ok", "nicht_gerechnet") or zelle["fehlschlaege"] + zelle["abbrueche"] >= VERSUCHE:
             continue
         halt.pruefe()
         if gemerkt[0] != haus:
