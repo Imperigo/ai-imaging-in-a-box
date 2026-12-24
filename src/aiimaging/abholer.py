@@ -5056,7 +5056,7 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                 kamera_huellbox=None,
                 vorschau_lange_seite: int | None = None,
                 vogelschau_auto: bool = VOGELSCHAU_AUTO,
-                _multipass=None, _rendere=None, _qa=None, _soll=None,
+                _multipass=None, _rendere=None, _qa=None, _soll=None, _haustreue=None,
                 _belichtung=None, _render_modell=None, _tiefen_modell=None,
                 _raeume=None, _pipeline_lage=None, _kontext_vorbereiten=None,
                 _skizzen_ausfuehrer=None, _rechne_skizze=None,
@@ -5133,6 +5133,8 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
     kontext_vorbereiten = _kontext_vorbereiten or seams.kontext_vorbereiten
     rendern = _rendere or render.rendere
     messen = _qa or tiefenschaetzer.qa_gegen_soll
+    # FORM UND LAGE GEGEN DAS CYCLES-BILD (A1592). Wer `_qa` ersetzt, ersetzt das ganze Urteil.
+    treue_pruefen = _haustreue or (None if _qa else haustreue_der_kamera)
     soll_lesen = _soll or bildlesen.tiefen_aus_report
     belichtung_pruefen = _belichtung or _bel.pruefe_bild
     # Die Raeume fuer eine Innenansicht. Eine Testnaht wie `_multipass`: Der echte Leser
@@ -6161,6 +6163,12 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
             # Seit 347 nur im Haus (Bauwerksmaske ohne Umfeld/Gelaende), sonst ueber das ganze Bild.
             deckung = deckung_der_kamera(ergebnis.get("bild_png"), bericht.get("beauty_png"),
                                          maskenbefund.get("maske"), bericht)
+            if treue_pruefen is not None:
+                urteil = treue_pruefen(
+                    urteil, bild_png=ergebnis["bild_png"], bericht=bericht, soll=soll_pruefung,
+                    maske=maskenbefund.get("maske"), breite=breite, hoehe=hoch,
+                    trennhilfe=trennhilfe, ausblenden=ausblendung.get("ausblenden"),
+                    schwelle=grenze, modell=_tiefen_modell)
             urteil = dict(urteil, kamera=kuerzel, nullanker=anker,
                           seedauswahl=auswahl,
                           # Welches Bild zu diesem Urteil gehoert. Steht bis zum
@@ -8687,6 +8695,35 @@ def _mit_messboden(soll, breite, hoehe, bericht, maskenbefund):
     return soll, (trennhilfe if angewandt else None), dict(
         befund, angewandt=angewandt, nur_zum_trennen=True,
         neben_gelaende=befund_maske.get("gelaende_erkannt") is True)
+
+
+def haustreue_der_kamera(urteil, *, bild_png, bericht, soll, maske, breite, hoehe, trennhilfe,
+                         ausblenden, schwelle, modell):
+    """Das Urteil einer Kamera um Form und Lage ergaenzt (A1592), nach derselben Regel wie in der Kette.
+
+    Der Abholer misst immer mit Trennhilfe. Besteht ein Bild so, wird ein zweites Mal ohne sie
+    gemessen: Nur wenn es dann faellt, kann unter dem Haus eine Wand stehen, die sie abgezogen hat.
+    """
+    from aiimaging import haustreue, tiefenschaetzer
+    karten: dict = {}
+
+    def einmal(parameter):
+        bild = str(parameter["bild_png"])
+        if bild not in karten:
+            rechne = modell or tiefenschaetzer.lade_modell(
+                tiefenschaetzer.VORGABE_TIEFENSCHAETZER, None)
+            karten[bild] = rechne(parameter)
+        return karten[bild]
+
+    besteht = ohne = urteil.get("bestanden")
+    if besteht is True and trennhilfe:
+        ohne = tiefenschaetzer.qa_gegen_soll(
+            bild_png, soll, breite=breite, hoehe=hoehe, modell=einmal, schwelle=schwelle,
+            maske=maske, **({"ausblenden": ausblenden} if ausblenden else {}))["bestanden"]
+    return haustreue.urteile(
+        urteil, ohne=ohne, mit=besteht, bild_png=bild_png, bericht=bericht, soll=soll, maske=maske,
+        breite=breite, hoehe=hoehe, schaetze=lambda png: tiefenschaetzer.naehe(
+            png, modell=einmal, breite=breite, hoehe=hoehe))
 
 
 def _ohne_umgebung(soll, kontext_pixel):

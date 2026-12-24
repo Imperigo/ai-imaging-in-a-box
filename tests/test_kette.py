@@ -942,7 +942,9 @@ def test_bestandenes_gate_bei_treuer_schaetzung(tmp_path, monkeypatch):
         eingaben=[_material_id_lauf(tmp_path, n_bauwerk=600), {"bild_png": str(bild)}],
         out_dir=tmp_path)
 
-    assert ausgaben["bestanden"] is True
+    # Seit A1592 sagt erst das Cycles-Bild «gut»; ohne es bleibt es bei «unsicher», nie bei einem Nein.
+    assert ausgaben["bestanden"] is None and ausgaben["haustreue"]["stufe"] == "unsicher"
+    assert ausgaben["haustreue"]["satz_des_scores"].startswith("Score 1.000 ≥ Schwelle 0.65")
     assert ausgaben["score"] == pytest.approx(1.0)
     assert ausgaben["hintergrund_strategie"] == "wie_soll"
 

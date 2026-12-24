@@ -1268,6 +1268,19 @@ def _maskenweg(soll: Sequence[float], roh: Sequence[float], maske, breite,
                                                   himmel_ergebnis=himmel)}
 
 
+def naehe(bild_png, *, schaetzer: str = VORGABE_TIEFENSCHAETZER, modell=None,
+          breite: int, hoehe: int) -> list[float]:
+    """Die geschätzte Karte eines Bildes, so gedreht, dass grösser näher heisst (für ``haustreue``)."""
+    ist = schaetze_tiefe(bild_png, schaetzer=schaetzer, modell=modell, breite=breite, hoehe=hoehe)
+    if ist["status"] != STATUS_OK or len(ist["tiefen"]) != breite * hoehe:
+        raise TiefenschaetzerError(f"Keine Karte in {breite}x{hoehe}: {ist['error']}")
+    if ist["polaritaet"] == POLARITAET_DISPARITAET:
+        return list(ist["tiefen"])
+    if ist["polaritaet"] == POLARITAET_TIEFE:
+        return [1.0 / t if t > 0 else 0.0 for t in ist["tiefen"]]
+    raise TiefenschaetzerError("Unbekannte Polarität: Nah und fern sind nicht zu trennen.")
+
+
 def _ausserhalb_umriss(roh, sil_soll, breite, hoehe, *, polaritaet, maske, trennhilfe,
                        ausblenden) -> dict | None:
     """``baumasse.ausserhalb_umriss`` auf der rohen Ist-Karte — ``None`` statt einer Ausnahme.
@@ -1740,5 +1753,5 @@ __all__ = [
     "TIEFENSCHAETZER", "VORGABE_TIEFENSCHAETZER", "ZUGELASSENE_LIZENZEN",
     "Tiefenschaetzer", "TiefenschaetzerError",
     "fordere_zulaessigen", "hole", "lade_modell", "markiere_hintergrund",
-    "pruefe_lizenz", "qa_gegen_soll", "schaetze_tiefe", "standard_modell_wurzel", "waehle",
+    "naehe", "pruefe_lizenz", "qa_gegen_soll", "schaetze_tiefe", "standard_modell_wurzel", "waehle",
 ]

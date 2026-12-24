@@ -688,7 +688,9 @@ function urteilssatz(b) {
 }
 
 /** Das Wort zum Zeichen des Servers; der Bericht als PDF nennt dieselben (`bericht_pdf._urteilswort`). */
-function urteilswort(zeichen) {
+function urteilswort(zeichen, stufe) {
+  // DREI STUFEN seit A1592. Ohne Stufe wurde das Bild frueher geprueft und behaelt sein Wort.
+  if (stufe) return { "gut": "Grobprüfung gut", "unsicher": "unsicher, bitte ansehen", "anderes_haus": "anderes Haus" }[stufe] || stufe;
   return {
     // «GROB», weil auch ein falsches Haus bestehen kann (A1593).
     "bestanden": "Grobprüfung bestanden",
@@ -702,7 +704,7 @@ function urteilswort(zeichen) {
 /** DIE DREI ZEICHEN. Hier steht keine Bedingung darueber, OB etwas gemessen wurde —
  *  das hat der Server aus der Bibliothek geholt. Hier wird nur angezeigt. */
 function zeichenFuer(bild) {
-  const beschriftung = urteilswort(bild.zeichen);
+  const beschriftung = urteilswort(bild.zeichen, bild.stufe);
   if (!bildDa(bild)) return feld("span", "zeichen " + bild.zeichen,
                                  bild.vorhanden === false ? "Bild fehlt" : "Bild nicht lesbar");
   if (bild.geaendert === true) return feld("span", "zeichen " + bild.zeichen, "Bild geändert");
@@ -1221,11 +1223,12 @@ function bildrahmen(ordner, b) {
   // DIE AUFLAGE STEHT IMMER DA, auch am bestandenen Bild und auch an der Luecke.
   // Kein Abzeichen sieht aus wie kein Problem.
   if (b.entwurf === true && bildDa(b) && !istFrueher(b)) rahmen.classList.add("entwurf");
-  b = {...b, satz: urteilssatz(b)};
+  // Die Stufe steht schon als Wort vorn; der Satz wiederholt sie auf dem Bild nicht.
+  b = {...b, satz: urteilssatz(b.stufe ? {...b, satz: b.satz.replace(/^(Grobprüfung gut|Unsicher, bitte ansehen|Anderes Haus): /, "")} : b)};
   const zahl = zahlText(b.score, b.schwelle);
   const auflage = feld("div", "auflage", zeichenwort(b) +
     (zahl ? " · " + zahl.score + (zahl.schwelle ? " (Schwelle " + zahl.schwelle + ")" : "") : "") +
-    " · " + b.satz + (b.zeichen === "bestanden" && !urteilWeg(b) && !istFrueher(b) ? " " + SATZ_GROB : ""));
+    " · " + b.satz + (b.zeichen === "bestanden" && !b.stufe && !urteilWeg(b) && !istFrueher(b) ? " " + SATZ_GROB : ""));
   if (istFrueher(b) && !urteilWeg(b)) {
     auflage.append(feld("span", "zweit", "Geladen ist Fassung " + heutigeFassung +
                         ". Das Urteil galt dem Modell von damals."));
@@ -1249,6 +1252,8 @@ function zeichenwort(b) {
   // «GROB GEPRÜFT» laese sich als Urteil ueber das Modell, das heute geladen ist (A1339).
   if (istFrueher(b)) return "GEHÖRT ZU FASSUNG " + b.modell_fassung;
   if (b.entwurf === true) return "ENTWURF — NICHT GEPRÜFT";
+  if (b.stufe === "unsicher") return "UNSICHER, BITTE ANSEHEN";
+  if (b.stufe === "anderes_haus") return "ANDERES HAUS";
   return {
     "bestanden": "GROB GEPRÜFT",
     "durchgefallen": "DURCHGEFALLEN",
@@ -1554,7 +1559,8 @@ const bildkarte = (d, b, juengste, schnitt = null) => {
     // Ohne geerbtes Urteil gilt das Zeichen am Bild selbst: Es kennt «nicht beurteilbar».
     const selbst = d.bilder.find((x) => x.bild === b.basis.bild);
     const wort = urteilswort(u === true ? "bestanden" : u === false ? "durchgefallen"
-      : selbst && selbst.zeichen === "nicht-beurteilbar" ? selbst.zeichen : "nicht-gemessen");
+      : selbst && selbst.zeichen === "nicht-beurteilbar" ? selbst.zeichen : "nicht-gemessen",
+      selbst && selbst.zeichen === (u === true ? "bestanden" : u === false ? "durchgefallen" : "nicht-beurteilbar") ? selbst.stufe : null);
     const block = feld("div", "basis");
     block.append(feld("div", null,
       "Darunter liegt " + (b.basis.bild || "ein Bild") + (b.basis.vorhanden === false

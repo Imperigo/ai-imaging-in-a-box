@@ -29,7 +29,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from aiimaging import (abholer, arbeitsgang, assistent, auftrag, bericht_pdf, kette, knotenweg, kosmo_szene,
+from aiimaging import (abholer, arbeitsgang, assistent, auftrag, bericht_pdf, haustreue, kette, knotenweg,
+                       kosmo_szene,
                        projekt)
 from aiimaging.graph import ArtefaktCache, GraphError
 
@@ -267,6 +268,12 @@ def _sag(text: str) -> None:
         pass
 
 
+def _wort(eintrag: dict) -> str:
+    """Das Urteil im Terminal und im Protokoll. Gemessen ohne Urteil heisst auch hier nicht «nicht gemessen»."""
+    wort = bericht_pdf._urteilswort(eintrag)
+    return {bericht_pdf.BESTANDEN: "bestanden", bericht_pdf.DURCHGEFALLEN: "nicht bestanden"}.get(wort, wort)
+
+
 def _mehrzahl(n: int, eins: str, viele: str) -> str:
     return f"{n} {eins if n == 1 else viele}"
 
@@ -410,7 +417,7 @@ class _Lauf:
                 raise KettenlaufError(f"Das Bild ist nicht brauchbar: {mangel}. Nächster Schritt: denselben "
                                       "Befehl mit --neu fahren.")
             self.bilder.append(eintrag)
-            urteil, dauer = bericht_pdf._urteil(eintrag), float(lauf.get("dauer_s") or 0.0)
+            urteil, dauer = _wort(eintrag), float(lauf.get("dauer_s") or 0.0)
             render = (lauf.get("knoten") or {}).get(kette.KNOTEN_RENDER) or {}
             herkunft = "aus dem Speicher der Mappe" if render.get("aus_cache") else "gerechnet"
             self.protokoll.zeile(f"Bild {len(self.bilder)}", t, dauer, urteil,
@@ -448,9 +455,11 @@ class _Lauf:
         self.protokoll.zeile(self.wer, self.beginn, time.monotonic() - self.uhr, ergebnis, f"Ganzer Lauf: {was}")
 
     def bilanz(self) -> str:
-        urteile = [bericht_pdf._urteil(b) for b in self.bilder]
+        urteile = [_wort(b) for b in self.bilder]
+        vorweg = (bericht_pdf.STUFENWORT.values() if any(map(haustreue.stufe_von, self.bilder))
+                  else ("bestanden", "nicht bestanden"))
         return f"{_mehrzahl(len(urteile), 'Bild', 'Bilder')}, davon " + ", ".join(
-            f"{urteile.count(u)} {u}" for u in dict.fromkeys(["bestanden", "nicht bestanden", *urteile]))
+            f"{urteile.count(u)} {u}" for u in dict.fromkeys([*vorweg, *urteile]))
 
 
 def fahre(mappe, *, varianten: int | None = None, neu: bool = False) -> int:

@@ -57,6 +57,8 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from aiimaging import haustreue
+
 __all__ = ["BERICHTSDATEI", "SEITEN_VOR_DEN_BILDERN", "BerichtError", "baue", "erzeuge",
            "main", "seitenzahl"]
 
@@ -676,6 +678,10 @@ def _urteil(eintrag: dict) -> str:
 BESTANDEN = "Grobprüfung bestanden"
 DURCHGEFALLEN = "durchgefallen"
 NICHT_BEURTEILBAR = "nicht beurteilbar"
+#: Die drei Stufen seit A1592. Ein Bild ohne Stufe wurde früher geprüft und behält sein Wort.
+STUFENWORT = {haustreue.GUT: "Grobprüfung gut", haustreue.UNSICHER: "unsicher, bitte ansehen",
+              haustreue.ANDERES_HAUS: "anderes Haus"}
+_ZUR_STUFE = {haustreue.GUT: True, haustreue.UNSICHER: None, haustreue.ANDERES_HAUS: False}
 SATZ_GROB = "Die Prüfung ist grob. Vergleiche das Bild selbst mit deinem Modell."
 
 
@@ -683,6 +689,10 @@ def _urteilswort(eintrag: dict) -> str:
     """Das Urteil, wie es im Bericht steht. :func:`_urteil` behält seine Wörter, denn die
     Vorführkette zählt mit ihnen."""
     wort = _urteil(eintrag)
+    stufe = haustreue.stufe_von(eintrag)
+    # Nur zum Urteil, das die Stufe gefällt hat: Ein Entwurf oder ein geändertes Urteil behält sein Wort.
+    if stufe and eintrag.get("entwurf") is not True and eintrag.get("geometrie_bestanden") is _ZUR_STUFE[stufe]:
+        return STUFENWORT[stufe]
     if wort == "nicht gemessen":
         # Gemessen, aber ohne Urteil: dasselbe Zeichen, an dem die Seite es erkennt.
         herkunft = eintrag.get("herkunft")
@@ -790,7 +800,7 @@ def _deckblatt(projekt: dict, ohne: list) -> _Seite:
     from aiimaging import __version__  # noqa: PLC0415
 
     bilder = _bilder(projekt)
-    zahl = {BESTANDEN: 0, DURCHGEFALLEN: 0}
+    zahl = dict.fromkeys((*STUFENWORT.values(), BESTANDEN, DURCHGEFALLEN), 0)
     fehlen, unlesbar = ohne.count("fehlt"), ohne.count("unlesbar")
     geaendert = ohne.count("geaendert")
     for eintrag, mangel in zip(bilder, ohne):
@@ -800,15 +810,21 @@ def _deckblatt(projekt: dict, ohne: list) -> _Seite:
         wort = _urteilswort(eintrag) if isinstance(eintrag, dict) else ""
         if wort in zahl:
             zahl[wort] += 1
-    rest = len(bilder) - zahl[BESTANDEN] - zahl[DURCHGEFALLEN] - fehlen - unlesbar - geaendert
+    rest = len(bilder) - sum(zahl.values()) - fehlen - unlesbar - geaendert
+    gut, unsicher, anderes = (zahl[w] for w in STUFENWORT.values())
+    alt = f"{zahl[BESTANDEN]} bestanden, {zahl[DURCHGEFALLEN]} durchgefallen"
+    stufen = f"{gut} gut, {unsicher} unsicher, {anderes} anderes Haus"
+    if gut + unsicher + anderes == 0:
+        stufen = alt
+    elif zahl[BESTANDEN] + zahl[DURCHGEFALLEN]:
+        stufen += f", früher geprüft: {alt}"
     seite = _Seite()
     seite.zeile(_kodiere("Prüfbericht"), fett=True, groesse=20, abstand=22)
     seite.luecke(10)
     seite.absatz(f"Projekt: {_angabe(projekt.get('name'))}", fett=True, groesse=13, abstand=18)
     seite.luecke(8)
     seite.absatz(f"{len(bilder)} {'Bild' if len(bilder) == 1 else 'Bilder'}. "
-                 f"Grobprüfung: {zahl[BESTANDEN]} bestanden, {zahl[DURCHGEFALLEN]} durchgefallen, "
-                 f"{rest} ohne Urteil"
+                 f"Grobprüfung: {stufen}, {rest} ohne Urteil"
                  + (f", {fehlen} ohne Bilddatei (Bild fehlt)" if fehlen else "")
                  + (f", {unlesbar} mit unlesbarer Bilddatei (Bild nicht lesbar)" if unlesbar else "")
                  + (f", {geaendert} mit geändertem Bild (Urteil gilt nicht)" if geaendert else "")
@@ -863,7 +879,7 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
         urteil = "Bild geändert, Urteil gilt nicht"
         grund = ("Die Datei ist nicht mehr dieselbe wie beim Urteil. Liegt die ursprüngliche "
                  "wieder an ihrem Ort, steht hier wieder das Urteil.")
-    elif seite.ohne and urteil in (BESTANDEN, DURCHGEFALLEN, NICHT_BEURTEILBAR):
+    elif seite.ohne and urteil in (BESTANDEN, DURCHGEFALLEN, NICHT_BEURTEILBAR, *STUFENWORT.values()):
         # Ohne Bild kein Urteil (A1361). «nicht gemessen» und «Entwurf» behaupten keines.
         urteil = "Bild fehlt" if fehlt else "Bild nicht lesbar"
         grund = "Liegt die Datei wieder an ihrem Ort, steht hier das frühere Urteil."

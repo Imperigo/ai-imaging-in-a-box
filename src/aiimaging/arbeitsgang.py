@@ -2740,6 +2740,9 @@ def _trage_ein(p: dict, wurzel: Path, plan: dict, lauf: dict, stand, *,
         # gemessen», und die Anzeige braucht diese Angabe, um die beiden zu trennen, ohne den
         # Satz zu deuten. `None`: keine Pruefung, oder eine, die das Feld nicht meldet.
         messung["gesamtwert_anwendbar"] = _anwendbar_zu(knoten_ergebnisse, qa_id)
+        # DIE STUFE (A1592): gut, unsicher, anderes_haus. `None`: diese Pruefung meldet keine.
+        treue = ((knoten_ergebnisse.get(qa_id) or {}).get("ausgaben") or {}).get("haustreue")
+        messung["stufe"] = treue.get("stufe") if isinstance(treue, dict) else None
         if urteil is None:
             score, schwelle = None, None
         felder = schichten.get(kid) or {}

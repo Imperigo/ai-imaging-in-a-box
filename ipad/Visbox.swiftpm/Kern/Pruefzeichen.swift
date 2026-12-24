@@ -143,10 +143,10 @@ public enum Zeichenart: String, CaseIterable, Sendable {
     /// Das Wort, in Grossbuchstaben wie auf dem Bild.
     public var wort: String {
         switch self {
-        case .bestanden: return "BESTANDEN"
+        case .bestanden: return "GROB GEPRÜFT"
         case .durchgefallen: return "DURCHGEFALLEN"
         case .nichtGemessen: return "NICHT GEMESSEN"
-        case .nichtBeurteilbar: return "NICHT BEURTEILBAR"
+        case .nichtBeurteilbar: return "UNSICHER, BITTE ANSEHEN"
         case .entwurf: return "ENTWURF — NICHT GEPRÜFT"
         case .unbekannt: return "ZEICHEN UNBEKANNT"
         }

@@ -108,7 +108,7 @@ from pathlib import Path
 from xml.parsers import expat
 
 from aiimaging import (
-    backbone, bildlesen, bildschreiben, contracts, einlass, geometrie_qa, glbbox, kontext,
+    backbone, bildlesen, bildschreiben, contracts, einlass, geometrie_qa, glbbox, haustreue, kontext,
     kontext_netz, maske, projekt, realityscan,
     raumkamera, render, seams, tiefenschaetzer, torwaechter,
 )
@@ -338,7 +338,10 @@ FASSUNGEN: dict[str, int] = {
     # weiter «durchgefallen» an einem richtigen Bild. Hinter der Pruefung steht kein Knoten,
     # darum rechnet nur sie neu, kein Bild und kein Blender.
     # Ansage an den Heim-PC: jede Mappe prueft ihre Bilder beim naechsten Lauf einmal neu.
-    ART_QA: FASSUNG_ANFANG + 1,
+    # A1592, 23.12.2026: noch einmal hochgezaehlt, weil die Pruefung seither auch Form und Lage des
+    # Hauses gegen das Cycles-Bild haelt. Ein alter Treffer sagte weiter «bestanden» zu einem anderen
+    # Haus. Wieder rechnet nur die Pruefung neu.
+    ART_QA: FASSUNG_ANFANG + 2,
     ART_BILDQUELLE: FASSUNG_ANFANG,
     ART_NACHRENDER: FASSUNG_ANFANG + 1,
 }
@@ -2233,8 +2236,8 @@ def bildeingang_lage(backbone_name: str) -> dict:
     }
 
 
-#: Der Satz am Bild, das nur mit der Trennhilfe besteht (A1591). Er behauptet nicht, dass das Haus
-#: stimmt, und auch nicht, dass es falsch ist.
+#: Der Satz an einem Bild, das nur mit der Trennhilfe besteht. Seit A1592 schreibt ihn die Prüfung nicht
+#: mehr, in alten Mappen steht er noch.
 SATZ_NUR_MIT_TRENNHILFE = (
     "Die Prüfung kann bei diesem Bild nicht entscheiden, ob das Haus stimmt. "
     "Ein möglicher Grund ist gemalter Boden vor dem Haus.")
@@ -2361,15 +2364,16 @@ def qa_ausfuehrer(*, modell=None, _lader=None) -> Callable[..., dict]:
         # oben auf dem Schirm ein Score steht. Die Maske selbst bleibt draussen: Sie ist
         # eine lange Folge von Wahrheitswerten und gehoert nicht in ein Knotenergebnis.
         ohne_maske = {k: v for k, v in maskenbefund.items() if k != "maske"}
-        geschaetzt = []
+        geschaetzt = {}
 
         def einmal(parameter):
-            """Das Tiefenmodell, hoechstens einmal gefragt: Beide Messungen lesen dieselbe Karte."""
-            if not geschaetzt:
+            """Das Tiefenmodell, je Bild hoechstens einmal gefragt: Alle Messungen lesen dieselbe Karte."""
+            bild = str(parameter["bild_png"])
+            if bild not in geschaetzt:
                 rechne = modell if modell is not None else (
                     _lader or tiefenschaetzer.lade_modell)(eintrag.name, None)
-                geschaetzt.append(rechne(parameter))
-            return geschaetzt[0]
+                geschaetzt[bild] = rechne(parameter)
+            return geschaetzt[bild]
 
         def messe(**hilfe):
             return tiefenschaetzer.qa_gegen_soll(
@@ -2391,7 +2395,9 @@ def qa_ausfuehrer(*, modell=None, _lader=None) -> Callable[..., dict]:
         # BESTEHT ES NUR MIT IHR, IST DAS KEIN «BESTANDEN». Die Trennhilfe streicht alles unter
         # dem Horizont ausserhalb des Umrisses, und dort sieht die Messung nichts mehr: Auch ein
         # nach unten verlaengertes Haus und manches leere Grundstueck bestehen mit ihr. Ein
-        # falsches «bestanden» ist schlimmer als kein Urteil, also die dritte Antwort.
+        # falsches «bestanden» ist schlimmer als kein Urteil. Darum entscheidet seit A1592 dann der
+        # Verlauf unter dem Haus, und immer Form und Lage gegen das Cycles-Bild (`haustreue`).
+        besteht_mit = None
         messboden = _messboden_vermerk(urteil, p["hintergrund_strategie"])
         if messboden is None:
             # Oertlich eingebunden, weil der Abholer dieses Modul am Kopf einbindet.
@@ -2408,12 +2414,13 @@ def qa_ausfuehrer(*, modell=None, _lader=None) -> Callable[..., dict]:
                 messboden["mit_trennhilfe"] = {
                     k: mit[k] for k in ("score", "spearman", "geom_iou", "n_gemeinsam",
                                         "n_soll", "n_ist", "n_trennhilfe")}
-                if mit["bestanden"] is True:
-                    # `gesamtwert_anwendbar` False ist das Zeichen, an dem Mappe, Seite und App
-                    # «nicht beurteilbar» von «nicht gemessen» trennen (Entscheid 70).
-                    urteil = dict(urteil, bestanden=None, gesamtwert_anwendbar=False,
-                                  begruendung=SATZ_NUR_MIT_TRENNHILFE)
+                besteht_mit = mit["bestanden"]
         messboden["score_ohne_trennhilfe"] = urteil["score"]
+        urteil = haustreue.urteile(
+            urteil, ohne=urteil["bestanden"], mit=besteht_mit, bild_png=bild_png,
+            bericht=multipass, soll=soll, maske=maskenbefund.get("maske"), breite=breite,
+            hoehe=hoehe, schaetze=lambda png: tiefenschaetzer.naehe(
+                png, schaetzer=eintrag.name, modell=einmal, breite=breite, hoehe=hoehe))
         # `bestanden` aus `urteil` ist und bleibt das EIGENE Urteil dieses Bildes.
         # Daneben steht die Basis — bei einem Layer-1-Bild üblicherweise `None`, denn es
         # IST die Basis und hat keine unter sich.

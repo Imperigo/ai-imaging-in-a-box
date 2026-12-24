@@ -19,7 +19,7 @@ from functools import lru_cache
 
 import pytest
 
-from aiimaging import abholer, arbeitsgang, bildlesen, bildschreiben, kette, messboden, tiefenschaetzer
+from aiimaging import abholer, arbeitsgang, bildlesen, bildschreiben, haustreue, kette, messboden, tiefenschaetzer
 from aiimaging.graph import FASSUNG_ANFANG, Knoten
 from test_a1343_kopie import FLAECHE, Werkbank, _png
 from test_a1397_rahmen_z_oben import MIT_GELAENDE, _schreibe
@@ -164,7 +164,8 @@ def test_das_richtige_haus_faellt_nie_durch(stand, boden):
     urteil = stand.kette(stand.bild_von("richtig", boden))
     assert urteil["bestanden"] is not False, urteil["begruendung"]
     if boden == GELAENDE:
-        assert urteil["bestanden"] is True, "ohne gemalten Boden besteht es wie bisher"
+        # Seit A1592 gehört zum «gut» auch das Cycles-Bild; dieser Prüfstand hat keines (siehe test_a1592).
+        assert urteil["messboden"]["grund"] == "Das Bild besteht ohne Trennhilfe."
 
 
 def test_der_befund_vom_geraet_ist_jetzt_nicht_beurteilbar(tmp_path, monkeypatch):
@@ -175,7 +176,7 @@ def test_der_befund_vom_geraet_ist_jetzt_nicht_beurteilbar(tmp_path, monkeypatch
     assert frueher["bestanden"] is False and frueher["geom_iou"] < 0.1
     heute = stand.kette(ist)
     assert heute["bestanden"] is None and heute["gesamtwert_anwendbar"] is False
-    assert heute["begruendung"] == kette.SATZ_NUR_MIT_TRENNHILFE
+    assert heute["begruendung"] == f"{haustreue.KOPF[haustreue.UNSICHER]} {haustreue.GRUND_BODEN_UNKLAR}"
     assert heute["score"] == frueher["score"] < 0.65 < heute["messboden"]["mit_trennhilfe"]["score"]
 
 
@@ -306,5 +307,6 @@ def test_am_bild_steht_nicht_beurteilbar_mit_dem_satz_und_ohne_zahl(mappe, tmp_p
     monkeypatch.syspath_prepend(str(FLAECHE))
     import server
     (bild,) = server.sicht(mappe)["bilder"]
-    assert (bild["zeichen"], bild["satz"]) == ("nicht-beurteilbar", kette.SATZ_NUR_MIT_TRENNHILFE)
+    assert (bild["zeichen"], bild["satz"]) == (
+        "nicht-beurteilbar", f"{haustreue.KOPF[haustreue.UNSICHER]} {haustreue.GRUND_BODEN_UNKLAR}")
     assert bild["score"] is None, "eine Zahl ohne Urteil läse sich wie eines"

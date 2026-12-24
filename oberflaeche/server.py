@@ -139,7 +139,7 @@ import inspect                                                  # noqa: E402
 
 import aiimaging                                                # noqa: E402
 from aiimaging import (arbeitsgang, assistent, bericht_pdf, contracts,  # noqa: E402
-                       gelaende, geraetebuch, glbbox, heimnetz, heimstand, hochachse, importeur,
+                       gelaende, geraetebuch, glbbox, haustreue, heimnetz, heimstand, hochachse, importeur,
                        kameras, kette, knotenweg, kopplung, kosmo_szene, mappenpaket, modellladen,
                        projekt, render, seams)
 
@@ -1907,6 +1907,12 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
     """
     urteil = eintrag.get("geometrie_bestanden")
     basis = eintrag.get("basis") or None
+    # Die Stufe (A1592), nur zu ihrem eigenen Urteil. `zeichen` behaelt seine Werte, damit aeltere
+    # Apps es lesen; das Wort macht die Flaeche aus beidem.
+    stufe = haustreue.stufe_von(eintrag)
+    if stufe is not None and {haustreue.GUT: True, haustreue.UNSICHER: None,
+                              haustreue.ANDERES_HAUS: False}[stufe] is not urteil:
+        stufe = None
 
     # OB ES DIE DATEI UEBERHAUPT GIBT, und zwar als eigene Angabe.
     #
@@ -1945,8 +1951,12 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_GEAENDERT
     elif urteil is True:
         zeichen, satz = "bestanden", "Grobprüfung bestanden."
+        if stufe is not None:
+            satz = haustreue.KOPF[haustreue.GUT]
     elif urteil is False:
         zeichen, satz = "durchgefallen", "Die Geometrieprüfung ist nicht bestanden."
+        if stufe is not None:
+            satz = (eintrag.get("herkunft") or {}).get("grund") or satz
     else:
         # NICHT BEURTEILBAR IST NICHT «NICHT GEMESSEN» (Entscheid 70, Blatt 16, 08.10.2026):
         # Unter 20 % Gebaeudeanteil hat die Pruefung gemessen, aber der Gesamtwert durfte
@@ -1959,10 +1969,17 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         # DER GRUND KOMMT AUS DEM EINTRAG, nicht aus einem Satz hier. Ein allgemeiner
         # Satz an dieser Stelle waere bequem und in der Haelfte der Faelle falsch.
         satz = (eintrag.get("herkunft") or {}).get("grund") or "NICHT GEMESSEN."
+    # Der Score ist seit A1592 nur ein Teil des Urteils. Neben «anderes Haus» laese sich «0.83, Schwelle
+    # 0.65» wie ein Widerspruch: Die Zahl steht nur da, wo sie dasselbe sagt. In der Mappe bleibt sie.
+    zahl, grenze = (_zahl_oder_nichts(eintrag.get(f)) for f in ("score", "schwelle"))
+    zahl_gilt = (urteil is True or urteil is False) and (
+        stufe is None or zahl is None or grenze is None or (zahl >= grenze) is urteil)
     return {
         "bild": _zeigbar(eintrag["bild"]) if name_kaputt else eintrag.get("bild"),
         "schicht": eintrag.get("schicht"),
         "zeichen": zeichen,
+        **({"stufe": stufe} if stufe is not None and vorhanden is not False and lesbar is not False
+           and eintrag.get("entwurf") is not True else {}),
         "satz": satz,
         "erzeugt": eintrag.get("erzeugt"),
         # WANN ZULETZT VERMERKT (A0851 Runde 2, Mangel 2): ein Neuvermerk laesst den Eintrag an
@@ -1986,10 +2003,8 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         # Bibliothek schreibt seither keine Zahl mehr ohne Urteil an ein Bild; eine Mappe
         # aus der Zeit davor kann sie aber tragen. Neben «nicht gemessen» laese sie sich
         # wie eine Messung.
-        "score": (_zahl_oder_nichts(eintrag.get("score"))
-                  if urteil is True or urteil is False else None),
-        "schwelle": (_zahl_oder_nichts(eintrag.get("schwelle"))
-                     if urteil is True or urteil is False else None),
+        "score": zahl if zahl_gilt else None,
+        "schwelle": grenze if zahl_gilt else None,
         # DER EIGENE NAME (Entscheid 19). `None`: benannt nach der Zeit, wie die Datei.
         "titel": eintrag.get("titel"),
         # ENTWURF — NICHT GEPRUEFT (Entscheid 30). Ein eigenes Feld und KEIN viertes

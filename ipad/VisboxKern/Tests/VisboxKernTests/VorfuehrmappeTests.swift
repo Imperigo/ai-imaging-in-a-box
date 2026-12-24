@@ -88,7 +88,7 @@ final class VorfuehrmappeTests: XCTestCase {
         let nachDatei = Dictionary(uniqueKeysWithValues: m.bilder.map { ($0.datei, $0) })
         let so = try XCTUnwrap(nachDatei["blick-sued-ost.png"])
         XCTAssertEqual(so.zeichen.art, .bestanden)
-        XCTAssertEqual(so.fussband, "BESTANDEN · 0.84 gegen 0.65")
+        XCTAssertEqual(so.fussband, "GROB GEPRÜFT · 0.84 gegen 0.65")
         XCTAssertEqual(so.unterzeile, "Blick Süd-Ost · Platzhalter, nicht gerechnet")
         let nw = try XCTUnwrap(nachDatei["blick-nord-west.png"])
         XCTAssertEqual(nw.fussband, "DURCHGEFALLEN · 0.52 gegen 0.65")

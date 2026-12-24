@@ -6054,6 +6054,13 @@ def _gegen_schwelle(schwelle) -> str:
     return "ohne Schwelle" if schwelle is None else f"gegen {schwelle}"
 
 
+def _haus_gross_genug(urteil: dict) -> bool:
+    """Ob das Haus gemessen mindestens 20 % des Bildes fuellt. Dann kommt ein fehlendes Urteil nicht daher."""
+    anteil = urteil.get("anteil_soll")
+    return (isinstance(anteil, (int, float)) and not isinstance(anteil, bool)
+            and anteil >= geometrie_qa.ANTEIL_GEMESSEN_NIEDRIG)
+
+
 def geometrie_satz(fid, schwelle, urteil=None) -> str:
     """«Geometrie 0.0 gegen 0.65» — und, wo die nackte Zahl irrefuehrt, was sie misst.
 
@@ -6076,7 +6083,7 @@ def geometrie_satz(fid, schwelle, urteil=None) -> str:
     satz = f"Geometrie {fid} {_gegen_schwelle(schwelle)}"
     u = urteil if isinstance(urteil, dict) else {}
     zusaetze = []
-    if u.get("gesamtwert_anwendbar") is False:
+    if u.get("gesamtwert_anwendbar") is False and not _haus_gross_genug(u):
         zusaetze.append("nur Auskunft, nicht anwendbar (das Haus fuellt in der Grundlage "
                         "weniger als 20 %)")
     if isinstance(fid, (int, float)) and not isinstance(fid, bool) and fid == 0:
@@ -6109,6 +6116,10 @@ def _lage_ohne_urteil(geometrie_urteil: dict) -> str:
                 "folgt absichtlich nicht dem Modell; die Geometriepruefung beantwortet hier "
                 "die falsche Frage. 'passed: false' heisst hier nicht durchgefallen, sondern "
                 "nicht anwendbar.")
+    if geometrie_urteil.get("gesamtwert_anwendbar") is False and _haus_gross_genug(geometrie_urteil):
+        # A1592: gemessen, das Haus ist gross genug, aber die Pruefung ist sich nicht sicher.
+        return (f"{geometrie_urteil.get('begruendung') or 'Unsicher, bitte ansehen.'} 'passed: false' "
+                f"heisst hier nicht durchgefallen, sondern unsicher.")
     if geometrie_urteil.get("gesamtwert_anwendbar") is False:
         # Owner-Entscheid 08.10.2026 (Visbox-Entscheid 70): unter 20 % Gebaeudeanteil ist
         # der Gesamtwert nicht anwendbar. `passed` bleibt im fremden Vertrag ein

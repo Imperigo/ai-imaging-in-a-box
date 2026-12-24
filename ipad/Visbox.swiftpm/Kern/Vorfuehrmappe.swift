@@ -112,7 +112,7 @@ public struct Vorfuehrbild: Equatable, Sendable, Identifiable {
         angaben.pruefzeichen(angaben.vorgabeLesart)
     }
 
-    /// Das Fussband am Bild (Blatt 13b): «BESTANDEN · 0.84 gegen 0.65», «NICHT GEMESSEN ·
+    /// Das Fussband am Bild (Blatt 13b): «GROB GEPRÜFT · 0.84 gegen 0.65», «NICHT GEMESSEN ·
     /// Vorbehalt».
     ///
     /// Wort und Zahl sind `Pruefzeichen.zeile`, die Schwelle steht nur, wo der Kern sie

@@ -133,6 +133,7 @@ HOCHGEZAEHLT_A0065 = {kette.ART_RENDER, kette.ART_NACHRENDER}
 HOCHGEZAEHLT_A1403 = {kette.ART_MULTIPASS}
 #: A1591 (23.12.2026): qa hochgezählt. Fällt ein Bild durch, misst die Prüfung ein zweites Mal ohne
 #: den gemalten Boden, und ein alter Treffer zeigte weiter das alte Urteil.
+#: A1592 (23.12.2026): noch einmal, weil die Prüfung seither auch Form und Lage des Hauses misst.
 HOCHGEZAEHLT_A1591 = {kette.ART_QA}
 HOCHGEZAEHLT = HOCHGEZAEHLT_A0065 | HOCHGEZAEHLT_A1403 | HOCHGEZAEHLT_A1591
 
@@ -145,7 +146,7 @@ def test_heute_steht_jede_art_auf_der_anfangsfassung():
                if a not in HOCHGEZAEHLT), FASSUNGEN
     assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 1 for a in HOCHGEZAEHLT_A0065), FASSUNGEN
     assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 2 for a in HOCHGEZAEHLT_A1403), FASSUNGEN
-    assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 1 for a in HOCHGEZAEHLT_A1591), FASSUNGEN
+    assert all(FASSUNGEN[a] == FASSUNG_ANFANG + 2 for a in HOCHGEZAEHLT_A1591), FASSUNGEN
 
 
 @pytest.mark.parametrize("art", sorted(HOCHGEZAEHLT))

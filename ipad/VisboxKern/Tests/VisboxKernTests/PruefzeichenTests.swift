@@ -69,7 +69,7 @@ final class PruefzeichenTests: XCTestCase {
         }
         let ohne = Pruefzeichen(urteil: .bestanden, lesart: .pruefen, pruefzahl: nil)
         XCTAssertEqual(ohne.zahl, .fehlt)
-        XCTAssertEqual(ohne.zeile, "BESTANDEN · ohne Zahl",
+        XCTAssertEqual(ohne.zeile, "GROB GEPRÜFT · ohne Zahl",
                        "das Urteil verlangt eine Zahl, und dass sie fehlt, steht da")
         XCTAssertEqual(Pruefzeichen(urteil: .durchgefallen, lesart: .pruefen,
                                     pruefzahl: .nan).zeile, "DURCHGEFALLEN · ohne Zahl")
@@ -85,7 +85,7 @@ final class PruefzeichenTests: XCTestCase {
 
     func testFarbeWortUndZahlWieImEntwurf() {
         XCTAssertEqual(Pruefzeichen(urteil: .bestanden, lesart: .pruefen,
-                                    pruefzahl: 0.93).zeile, "BESTANDEN · 0.93")
+                                    pruefzahl: 0.93).zeile, "GROB GEPRÜFT · 0.93")
         XCTAssertEqual(Pruefzeichen(urteil: .durchgefallen, lesart: .pruefen,
                                     pruefzahl: 0.364).zeile, "DURCHGEFALLEN · 0.36")
         XCTAssertEqual(Zeichenart.bestanden.rand.hex, "#4ea373")
@@ -148,7 +148,7 @@ final class PruefzeichenTests: XCTestCase {
         XCTAssertEqual(Pruefzeichen(zeichen: "nicht-gemessen", lesart: .pruefen,
                                     pruefzahl: nil).art, .nichtGemessen)
         XCTAssertEqual(Pruefzeichen(zeichen: "bestanden", lesart: .pruefen,
-                                    pruefzahl: 0.93).zeile, "BESTANDEN · 0.93")
+                                    pruefzahl: 0.93).zeile, "GROB GEPRÜFT · 0.93")
     }
 
     /// **«Nicht beurteilbar» hat sein eigenes Wort** (Entscheid 70, Blatt 16, 08.10.2026) —
@@ -158,7 +158,7 @@ final class PruefzeichenTests: XCTestCase {
         let z = Pruefzeichen(zeichen: "nicht-beurteilbar", lesart: .pruefen, pruefzahl: 0.97,
                              schwelle: 0.65)
         XCTAssertEqual(z.art, .nichtBeurteilbar)
-        XCTAssertEqual(z.zeile, "NICHT BEURTEILBAR")
+        XCTAssertEqual(z.zeile, "UNSICHER, BITTE ANSEHEN")
         XCTAssertEqual(z.zahl, .keine)
         XCTAssertNil(z.schwelle)
         XCTAssertEqual(Pruefzeichen.zeichenNichtBeurteilbar, "nicht-beurteilbar")
@@ -168,7 +168,7 @@ final class PruefzeichenTests: XCTestCase {
         // DURCH DEN GANZEN WEG: Bytes → Mappe → Zeichen.
         let b = bild(#"{"zeichen": "nicht-beurteilbar", "score": 0.97, "schwelle": 0.65, "satz": "Nicht beurteilbar — das Haus füllt nur 17.9% des Bildes."}"#)
         XCTAssertEqual(b.pruefzeichen(b.vorgabeLesart).art, .nichtBeurteilbar)
-        XCTAssertEqual(b.pruefzeichen(.pruefen).zeilen, ["NICHT BEURTEILBAR"])
+        XCTAssertEqual(b.pruefzeichen(.pruefen).zeilen, ["UNSICHER, BITTE ANSEHEN"])
         // UND «NICHT GEMESSEN» BLEIBT, WAS ES WAR.
         XCTAssertEqual(Pruefzeichen(zeichen: "nicht-gemessen", lesart: .pruefen,
                                     pruefzahl: nil).art, .nichtGemessen)
@@ -225,7 +225,7 @@ final class PruefzeichenTests: XCTestCase {
             let z = Pruefzeichen(urteil: .bestanden, lesart: .pruefen, pruefzahl: 0.93,
                                  hinweise: h)
             XCTAssertTrue(z.vorbehalte.isEmpty, "\(h)")
-            XCTAssertEqual(z.zeilen, ["BESTANDEN · 0.93"])
+            XCTAssertEqual(z.zeilen, ["GROB GEPRÜFT · 0.93"])
         }
     }
 
@@ -363,14 +363,14 @@ final class PruefzeichenTests: XCTestCase {
 
     func testDieZahlUndDieSchwelleKommenAusDerMappe() {
         let b = bild(#"{"bild": "a.png", "zeichen": "bestanden", "score": 0.934, "schwelle": 0.8}"#)
-        XCTAssertEqual(b.pruefzeichen(.pruefen).zeile, "BESTANDEN · 0.93")
+        XCTAssertEqual(b.pruefzeichen(.pruefen).zeile, "GROB GEPRÜFT · 0.93")
         XCTAssertEqual(b.pruefzeichen(.pruefen).schwelle, "0.80")
         let d = bild(#"{"zeichen": "durchgefallen", "score": 0, "schwelle": 0.8}"#)
         XCTAssertEqual(d.pruefzeichen(.pruefen).zeile, "DURCHGEFALLEN · 0.00",
                        "eine gemessene Null ist eine Zahl")
         // OHNE ZAHL KEINE SCHWELLE — auch wenn der Server eine schickt.
         let ohne = bild(#"{"zeichen": "bestanden", "score": null, "schwelle": 0.8}"#)
-        XCTAssertEqual(ohne.pruefzeichen(.pruefen).zeile, "BESTANDEN · ohne Zahl")
+        XCTAssertEqual(ohne.pruefzeichen(.pruefen).zeile, "GROB GEPRÜFT · ohne Zahl")
         XCTAssertNil(ohne.pruefzeichen(.pruefen).schwelle)
         // Ein Wahrheitswert ist keine Zahl.
         XCTAssertNil(bild(#"{"zeichen": "bestanden", "score": true}"#).score)
@@ -464,7 +464,7 @@ final class PruefzeichenTests: XCTestCase {
         let b = try Mappenlage.lies(status: 200, daten: daten).bilder?.first
         XCTAssertEqual(b?.hinweise, [satz, "Zweiter."], "unverändert, in der Reihenfolge des Servers")
         XCTAssertEqual(b?.pruefzeichen(.pruefen).vorbehalte, [], "ein fremder Satz ist kein Vorbehalt")
-        XCTAssertEqual(b?.pruefzeichen(.pruefen).zeile, "BESTANDEN · 0.90")
+        XCTAssertEqual(b?.pruefzeichen(.pruefen).zeile, "GROB GEPRÜFT · 0.90")
     }
 
     /// Der Kopf des Vorbehalts ist das, was in der zugeklappten Kachel steht — er muss der

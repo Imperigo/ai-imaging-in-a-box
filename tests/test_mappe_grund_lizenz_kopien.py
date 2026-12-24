@@ -149,11 +149,13 @@ def test_der_satz_der_geometriepruefung_steht_am_bild(mappe):
     ergebnis = arbeitsgang.rechne(mappe, ausfuehrer=Werkstatt().tabelle())
 
     qa = ergebnis["lauf"]["knoten"][kette.KNOTEN_QA]["ausgaben"]
-    assert qa["bestanden"] is True, qa.get("begruendung")
+    # Die Werkstatt liefert kein Cycles-Bild. Seit A1592 heisst das Urteil dann «unsicher»; den Satz
+    # zu «gut» am Bild hält test_a1592_verlaengertes_haus.py fest.
+    assert qa["bestanden"] is None and qa["haustreue"]["stufe"] == "unsicher", qa.get("begruendung")
     assert qa.get("begruendung"), "die Prüfung selbst begründet ihr Urteil"
 
     bild = _von_der_platte(mappe)["bilder"][0]
-    assert bild["geometrie_bestanden"] is True
+    assert bild["geometrie_bestanden"] is None and bild["herkunft"]["messung"]["stufe"] == "unsicher"
     assert bild["herkunft"]["grund"] is not None, (
         "ein gemessenes Urteil ohne seinen Satz — genau der Befund vom 22.09.2026")
     assert bild["herkunft"]["grund"] == qa["begruendung"]
