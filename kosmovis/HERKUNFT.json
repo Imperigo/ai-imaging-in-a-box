@@ -567,7 +567,8 @@
     "apps/kosmo-orbit/src/state/kosmo-maus.ts": "A1631 (23.12.2026, Tiefenarbeit T07): nur Wortlaut, keine Nummern interner Entscheide in Sätzen auf dem Schirm. Vorlage für KosmoOrbit in der Zentrale unter anhang/20261224-A1631/; fällt weg, sobald sie dort eingespielt ist.",
     "packages/kosmo-kernel/src/derive/gltf.ts": "A1631 (23.12.2026, Tiefenarbeit T07): nur Wortlaut, kein Datum interner Läufe in Sätzen auf dem Schirm. Vorlage für KosmoOrbit in der Zentrale unter anhang/20261224-A1631/; fällt weg, sobald sie dort eingespielt ist.",
     "packages/kosmo-kernel/test/vis-vom-render.test.ts": "A1631 (23.12.2026, Tiefenarbeit T07): eine Erwartung umgestellt, die Absage sagt «muss vom Grundbild derselben Kamera ausgehen» statt «Immer vom Render». Vorlage für KosmoOrbit in der Zentrale unter anhang/20261224-A1631/.",
-    "apps/kosmo-orbit/test/a15-fremdnaht-bild.test.ts": "A1631 (23.12.2026, Tiefenarbeit T07): Zeile 50b fällt aus der Liste der nicht bestellbaren Bildwünsche, die Ebenen kommen mit «Grundlage rendern» zurück. Vorlage für KosmoOrbit in der Zentrale unter anhang/20261224-A1631/."
+    "apps/kosmo-orbit/test/a15-fremdnaht-bild.test.ts": "A1631 (23.12.2026, Tiefenarbeit T07): Zeile 50b fällt aus der Liste der nicht bestellbaren Bildwünsche, die Ebenen kommen mit «Grundlage rendern» zurück. Vorlage für KosmoOrbit in der Zentrale unter anhang/20261224-A1631/.",
+    "apps/kosmo-orbit/src/modules/vis/vis-grossansicht.css": "A1660 (24.12.2026): grosse Ansicht: das Bild gibt einem umgebrochenen Kopf Platz, nebeneinander stehen die Bilder gleich hoch in einer Zeile, und in WebKit bleibt das Bild in seinem Feld. Dieselben Regeln liegen auf den KosmoOrbit-Zweigen fab/vis/A1634 und fab/vis/A1676; fällt weg, sobald sie eingespielt sind."
   },
   "stellvertreter": {
     "packages/kosmo-kernel/src/index.ts": "Dünner Kern: exportiert nur die kopierten Dateien und die Stellvertreter (Runde 26: dazu fundstelle, derive/sheet, derive/textur).",
