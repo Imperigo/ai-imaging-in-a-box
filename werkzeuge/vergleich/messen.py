@@ -6,8 +6,9 @@ Bildqualität sind reine Zahlen über das Bild (kein Urteil), getrennt nach Haus
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 
-from aiimaging import abholer, bildlesen, geometrie_qa, tiefenschaetzer
+from aiimaging import abholer, bildlesen, geometrie_qa, tiefenschaetzer, varianten
 
 try:                                                       # A1805, sobald eingespielt
     from aiimaging import bauteilsuche
@@ -18,17 +19,23 @@ BEFUNDE = ("gefunden", "fehlt", "veraendert", "nicht_messbar")
 QUELLE_SUCHE = "Bauteilsuche"
 
 
-def messe(bild_png, grund: dict, karten: dict, tiefenmodell) -> dict:
-    bericht, maske = grund["bericht"], karten.get("maske")
+def messe_tiefe(bild_png, grund: dict, karten: dict, tiefenmodell) -> dict:
+    """Die Form des Hauses. Nur das braucht ein Modell und damit die Karte."""
+    maske = karten.get("maske")
     qa = tiefenschaetzer.qa_gegen_soll(
         str(bild_png), karten["soll"], modell=tiefenmodell, breite=grund["breite"],
         hoehe=grund["hoehe"], schwelle=geometrie_qa.SCHWELLE_GEOMETRIE, maske=maske,
         **{k: karten[k] for k in ("ausblenden", "trennhilfe") if k in karten})
     if qa.get("status") != "ok":
         raise RuntimeError(f"Geometrie nicht messbar: {qa.get('error') or qa.get('status')}")
+    return {"tiefe": qa, "zwei_tore": abholer._zwei_tore_dieser_kamera(qa)}
+
+
+def pruefe_bild(bild_png, grund: dict, karten: dict) -> dict:
+    """Alles, was sich ohne Karte messen und jederzeit am fertigen Bild wiederholen lässt."""
+    bericht, maske = grund["bericht"], karten.get("maske")
     return {
         "geometrie": {
-            "tiefe": qa, "zwei_tore": abholer._zwei_tore_dieser_kamera(qa),
             "kanten": abholer.deckung_der_kamera(str(bild_png), bericht["beauty_png"], maske, bericht),
             "fenster": abholer.fenster_der_kamera(str(bild_png), bericht, maske),
             "bauteile": bauteile(bild_png, bericht, maske),
@@ -83,7 +90,15 @@ def bildwerte(bild_png, maske=None) -> dict:
     return aus
 
 
-def quelltexte() -> list[str]:
-    """Die Dateien, von denen ein Messwert abhängt."""
-    return [inspect.getsourcefile(m) for m in (
-        inspect.getmodule(messe), abholer, bildlesen, geometrie_qa, tiefenschaetzer, bauteilsuche) if m]
+#: Module des Produkts, die nur fertige Bilder prüfen. Sie ändern kein Bild und keine Tiefenmessung.
+NUR_PRUEFUNG = ("bauteilsuche.py", "fenster_bauteile.py")
+
+
+def quelltexte(teil: str) -> list[str]:
+    """Die Dateien, von denen ein Messwert abhängt: ``tiefe`` oder ``pruefung``."""
+    module = [inspect.getmodule(messe_tiefe), abholer, bildlesen, geometrie_qa]
+    if teil == "tiefe":
+        return [inspect.getsourcefile(m) for m in [*module, tiefenschaetzer]]
+    ort = Path(inspect.getsourcefile(abholer)).parent
+    return [*(inspect.getsourcefile(m) for m in [*module, varianten]),
+            *(str(p) for n in NUR_PRUEFUNG if (p := ort / n).is_file())]

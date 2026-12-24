@@ -80,8 +80,11 @@ def _sha_dateien(pfade) -> str:
 
 
 def bildquellen() -> str:
-    """Prüfsumme über alles, was ein Bild ändern kann: das Produkt und die Bildteile hier."""
-    produkt = (WURZEL / "src" / "aiimaging").rglob("*.py")
+    """Prüfsumme über alles, was ein Bild ändern kann: das Produkt und die Bildteile hier.
+
+    Ohne die Bauteilsuche: Sie sieht nur fertige Bilder an. Ändert sie sich, bleiben die Bilder gültig.
+    """
+    produkt = [p for p in (WURZEL / "src" / "aiimaging").rglob("*.py") if p.name not in messen.NUR_PRUEFUNG]
     h = hashlib.sha256()
     for p in sorted([*produkt, HIER / "grundlage.py", HIER / "haeuser.py", HIER / "wege.py", HIER / "ersatz.py"]):
         h.update(p.relative_to(WURZEL).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
@@ -295,9 +298,7 @@ def lies_zelle(ordner: Path, haus: str, seed: int, weg: str) -> dict:
         if lauf["status"] == "ok":
             break
     if zelle["status"] == "ok":
-        messungen = [m for p in sorted(zelle["ordner"].glob("messung-*.json")) if (m := _lies(p))]
-        gut = [m for m in messungen if m["status"] == "ok"]
-        zelle["messung"] = (gut or messungen or [None])[-1]
+        zelle["messung"] = _verbinde(*(lies_messung(zelle["ordner"], teil)[0] for teil in MESSUNGEN))
         zelle["ki_urteil"] = _lies(zelle["ordner"] / "ki-urteil.json")
     return zelle
 
@@ -386,35 +387,68 @@ def rechne_bilder(ordner: Path, plan: dict, halt: Halt, lade) -> None:
 
 # ------------------------------------------------------------------ Messung
 
-def miss_bilder(ordner: Path, plan: dict, halt: Halt, lade) -> None:
-    quelle = _sha_dateien(messen.quelltexte())
-    tiefenmodell, gemerkt, karten = None, (None, None), None
+#: Zwei Messungen je Bild: Dateiname und Quelltext. Nur ``tiefe`` braucht ein Modell und die Karte.
+MESSUNGEN = {"tiefe": "messung", "pruefung": "pruefung"}
+
+
+def lies_messung(ort: Path, teil: str) -> tuple[dict | None, int]:
+    """Der gültige Messwert zum heutigen Quelltext und die Zahl der Versuche dazu."""
+    quelle = _sha_dateien(messen.quelltexte(teil))
+    alle = [m for p in sorted(ort.glob(f"{MESSUNGEN[teil]}-*.json")) if (m := _lies(p))]
+    heutige = [m for m in alle if m.get("messquelle_sha256") == quelle]
+    gut = [m for m in heutige if m["status"] == "ok"]
+    if alle and not heutige:
+        return {"status": "fehler", "grund": "Seit dieser Messung hat sich das Messen geändert; neu messen mit "
+                                             "«lauf.py pruefe» oder «lauf.py rechne»"}, 0
+    return (gut or heutige or [None])[-1], len(heutige)
+
+
+def _verbinde(tiefe: dict | None, pruefung: dict | None) -> dict | None:
+    """Beide Messungen als eine. ``ok`` erst, wenn beide es sind."""
+    if not tiefe and not pruefung:
+        return None
+    for name, m in (("Form", tiefe), ("Bildprüfung", pruefung)):
+        if not m or m["status"] != "ok":
+            return {"status": "fehler" if m else "offen", "grund": f"{name}: {(m or {}).get('grund') or 'noch offen'}"}
+    return {"status": "ok", "grund": None, "bildqualitaet": pruefung["bildqualitaet"],
+            "geometrie": {**tiefe["geometrie"], **pruefung["geometrie"]}}
+
+
+def miss_bilder(ordner: Path, plan: dict, halt: Halt, teil: str, lade=None) -> None:
+    """Eine der zwei Messungen an jedem fertigen Bild. Das Bild selbst bleibt, wie es ist."""
+    quelle = _sha_dateien(messen.quelltexte(teil))
+    modell, gemerkt, karten = None, (None, None), None
     for haus, seed, weg in zellen(plan):
         zelle = lies_zelle(ordner, haus, seed, weg)
         if zelle["status"] != "ok":
             continue
         ort = zelle["ordner"]
-        alte = [m for p in ort.glob("messung-*.json") if (m := _lies(p)) and m.get("messquelle_sha256") == quelle]
-        if any(m["status"] == "ok" for m in alte) or len(alte) >= VERSUCHE:
+        stand, versuche = lies_messung(ort, teil)
+        if (versuche and stand["status"] == "ok") or versuche >= VERSUCHE:
             continue
         halt.pruefe()
         if gemerkt[0] != haus:
             gemerkt = (haus, grundlage_des_hauses(ordner, haus)[0])
             karten = grundlage.messkarten(gemerkt[1])
-        if tiefenmodell is None:
-            tiefenmodell = _lade(ordner, SCHAETZER, lade, halt)
+        if modell is None and lade:
+            modell = _lade(ordner, SCHAETZER, lade, halt)
         uhr = time.monotonic()
+        bild = ort / "bild.png"
         eintrag = {"zeit": _jetzt(), "messquelle_sha256": quelle, "bild_sha256": zelle["lauf"]["pruefsummen"]["bild"]}
         try:
-            if grundlage.datei_sha(ort / "bild.png") != eintrag["bild_sha256"]:
+            if grundlage.datei_sha(bild) != eintrag["bild_sha256"]:
                 raise RuntimeError("Das Bild ist nicht mehr das gerechnete.")
-            eintrag.update(messen.messe(ort / "bild.png", gemerkt[1], karten, tiefenmodell), status="ok", grund=None)
+            werte = ({"geometrie": messen.messe_tiefe(bild, gemerkt[1], karten, modell)} if teil == "tiefe"
+                     else messen.pruefe_bild(bild, gemerkt[1], karten))
+            eintrag.update(werte, status="ok", grund=None)
         except Exception as fehler:                        # noqa: BLE001 — der Grund bleibt stehen
             eintrag.update(status="fehler", grund=_satz(fehler, ordner))
         eintrag["dauer_s"] = round(time.monotonic() - uhr, 2)
-        nr = 1 + max((int(p.stem[8:]) for p in ort.glob("messung-*.json")), default=0)
-        grundlage.schreibe_json(ort / f"messung-{nr:02d}.json", grundlage._relativ(eintrag, str(ordner.resolve())))
-        print(f"Messung {haus}, Seed {seed}, Weg {weg}: {eintrag['status']}", flush=True)
+        datei = MESSUNGEN[teil]
+        nr = 1 + max((int(p.stem.rsplit("-", 1)[1]) for p in ort.glob(f"{datei}-*.json")), default=0)
+        grundlage.schreibe_json(ort / f"{datei}-{nr:02d}.json", grundlage._relativ(eintrag, str(ordner.resolve())))
+        print(f"{'Form' if teil == 'tiefe' else 'Bildprüfung'} {haus}, Seed {seed}, Weg {weg}: {eintrag['status']}",
+              flush=True)
 
 
 # ------------------------------------------------------------------ Tafel und Abschluss
@@ -431,7 +465,8 @@ def baue_tafel(ordner: Path) -> tuple[Path, list[dict]]:
             zelle["grund"] = grundlagen[haus]["grund"]
         elif zelle["status"] == "offen":
             zelle["grund"] = ladefehler(ordner, BILDMODELL) or zelle["grund"]
-        elif zelle["status"] == "ok" and not zelle["messung"] and (warum := ladefehler(ordner, SCHAETZER)):
+        elif zelle["status"] == "ok" and not lies_messung(zelle["ordner"], "tiefe")[0] and (
+                warum := ladefehler(ordner, SCHAETZER)):
             zelle["messung"] = {"status": "fehler", "grund": warum}
         alle.append(zelle)
     ziel = ordner / "tafel.html"
@@ -441,13 +476,19 @@ def baue_tafel(ordner: Path) -> tuple[Path, list[dict]]:
     return ziel, alle
 
 
-def _abschluss(alle: list[dict], plan: dict) -> int:
+def _abschluss(alle: list[dict], plan: dict, *, nur_karte: bool = False) -> int:
+    def ungemessen(z):
+        if nur_karte:                                      # die Prüfung ohne Karte folgt mit «lauf.py pruefe»
+            return (lies_messung(z["ordner"], "tiefe")[0] or {}).get("status") != "ok"
+        return (z["messung"] or {}).get("status") != "ok"
     # Mit A1802 sind D und E zu rechnen: Fehlt dann ihr Linienbild oder ihre Maske, ist das ein Fehlschlag.
     mangel = ("fehler", "offen", "nicht_gerechnet") if plan.get("a1802_da") else ("fehler", "offen")
     schlecht = [z for z in alle if z["status"] in mangel
-                or (z["status"] == "ok" and (z["messung"] or {}).get("status") != "ok")]
+                or (z["status"] == "ok" and ungemessen(z))]
     gerechnet = sum(z["status"] == "ok" for z in alle)
     print(f"{gerechnet} von {len(alle)} Bildern gerechnet, {len(schlecht)} gescheitert, offen oder ungemessen.")
+    if nur_karte:
+        print("Die Karte ist frei. Es folgt ohne Karte: lauf.py pruefe <laufordner>")
     return MIT_FEHLERN if schlecht else FERTIG
 
 
@@ -482,7 +523,10 @@ def befehl_rechne(a, *, _multipass=None) -> int:
                     rechne_bilder(ordner, plan, halt, lambda: _lade_bildmodell(plan["modell"]))
                 render.gib_grafikspeicher_frei()           # das Bildmodell ist fort, Platz für den Schätzer
                 with contextlib.suppress(NichtGeladen):
-                    miss_bilder(ordner, plan, halt, lambda: _lade_tiefenmodell(plan["modell"]))
+                    miss_bilder(ordner, plan, halt, "tiefe", lambda: _lade_tiefenmodell(plan["modell"]))
+                if not a.nur_karte:
+                    render.gib_grafikspeicher_frei()
+                    miss_bilder(ordner, plan, halt, "pruefung")
             except Unterbrochen:
                 unterbrochen = True
             ziel, alle = baue_tafel(ordner)
@@ -490,7 +534,28 @@ def befehl_rechne(a, *, _multipass=None) -> int:
             if unterbrochen:
                 print("Unterbrochen. Derselbe Befehl setzt beim nächsten Bild fort.")
                 return UNTERBROCHEN
-            return _abschluss(alle, plan)
+            return _abschluss(alle, plan, nur_karte=a.nur_karte)
+    finally:
+        for s, alt in vorher.items():
+            signal.signal(s, alt)
+
+
+def befehl_pruefe(a) -> int:
+    """Ohne Karte: die Bildprüfung nachholen oder nach einer Änderung an ihr wiederholen, dann die Tafel."""
+    ordner = Path(a.lauf).resolve()
+    plan = json.loads((ordner / "plan.json").read_text(encoding="utf-8"))
+    halt = Halt()
+    vorher = {s: signal.signal(s, halt) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        with _allein(ordner):
+            unterbrochen = False
+            try:
+                miss_bilder(ordner, plan, halt, "pruefung")
+            except Unterbrochen:
+                unterbrochen = True
+            ziel, alle = baue_tafel(ordner)
+            print(f"Tafel: {ziel}")
+            return UNTERBROCHEN if unterbrochen else _abschluss(alle, plan)
     finally:
         for s, alt in vorher.items():
             signal.signal(s, alt)
@@ -534,7 +599,12 @@ def leser() -> argparse.ArgumentParser:
                    help="Weg E: Anteil der Schritte, in denen das Haus am Grundrender festhält")
     r.add_argument("--samples", type=int, default=grundlage.SAMPLES)
     r.add_argument("--neu", action="store_true", help="einen neuen Ordner anlegen, auch wenn einer passt")
+    r.add_argument("--nur-karte", action="store_true",
+                   help="nur, was die Karte braucht; die Bildprüfung folgt mit «pruefe»")
     r.set_defaults(f=befehl_rechne)
+    m = u.add_parser("pruefe", help="ohne Karte: Bauteile, Kanten, Fenster und Bildwerte der fertigen Bilder")
+    m.add_argument("lauf")
+    m.set_defaults(f=befehl_pruefe)
     t = u.add_parser("tafel", help="nur die Tafel eines Laufs neu bauen")
     t.add_argument("lauf")
     t.set_defaults(f=befehl_tafel)

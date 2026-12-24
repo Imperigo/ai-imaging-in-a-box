@@ -261,9 +261,82 @@ def test_der_prompt_kommt_nur_aus_der_glb_und_steht_bei_jedem_bild(fertig):
     plan = json.loads((fertig[1] / "plan.json").read_text(encoding="utf-8"))
     eigen = plan["haeuser"]["satteldach"]["prompt"]
     assert eigen == haeuser.prompt_aus_glb(haeuser.satteldach(), haeuser.HAEUSER["satteldach"]["form"])
-    assert "red clay tiles" in eigen and "chimney" in eigen
+    assert "light plaster" in eigen and "chimney" in eigen
     text = (fertig[1] / "tafel.html").read_text(encoding="utf-8")
     assert text.count(f"{eigen}</p>") == 6
+
+
+def test_kein_text_nennt_ein_dach(fertig):
+    """Das Wort «roof» liess das Modell ein Schrägdach auf ein Flachdach malen (Fehlbild vom 24.12.2026)."""
+    for name, h in haeuser.HAEUSER.items():
+        assert not re.search("roof|dach|gable", haeuser.prompt_aus_glb(h["bau"](), h["form"]), re.I), name
+    fremd = {"materials": [{"name": "Dach_Blech"}, {"name": "Fassade_Holz"}], "nodes": []}
+    js = json.dumps(fremd).encode()
+    text = haeuser.prompt_aus_glb(b"glTF" + bytes(8) + len(js).to_bytes(4, "little") + b"JSON" + js, "house")
+    assert "Fassade Holz" in text and "Dach" not in text
+    for z in _zellen(fertig[1], weg_namen="ABC"):
+        assert "roof" not in z["lauf"]["prompt"].lower(), "auch nicht im Text, der beim Modell ankommt"
+
+
+# ================================================================ Bild und Messung getrennt
+
+def _verboten(*_):
+    raise AssertionError("dieses Modell darf hier nicht geladen werden")
+
+
+def test_eine_geaenderte_bauteilsuche_laesst_die_bilder_stehen(tmp_path, monkeypatch):
+    a = _befehl(tmp_path, "--wege", "A,C")
+    assert lauf.befehl_rechne(a, _multipass=_blender) == lauf.FERTIG
+    ordner = next(p for p in tmp_path.iterdir())
+    bilder = {p: p.read_bytes() for p in ordner.glob("bilder/**/*") if p.is_file()}
+    echt = messen.quelltexte
+    neu = tmp_path.parent / f"{tmp_path.name}-bauteilsuche.py"
+    neu.write_text("# geändert", encoding="utf-8")
+    monkeypatch.setattr(messen, "quelltexte", lambda teil: echt(teil) + ([str(neu)] if teil == "pruefung" else []))
+    monkeypatch.setattr(lauf, "_lade_bildmodell", _verboten)
+    monkeypatch.setattr(lauf, "_lade_tiefenmodell", _verboten)
+    monkeypatch.setattr(lauf, "pruefe_karte", _verboten)
+    alt = lauf.lies_zelle(ordner, "satteldach", 0, "C")["messung"]
+    assert alt["status"] == "fehler" and "lauf.py pruefe" in alt["grund"], "ein alter Befund gilt nicht als heutiger"
+    assert lauf.main(["tafel", str(ordner)]) == lauf.MIT_FEHLERN
+    assert lauf.main(["pruefe", str(ordner)]) == lauf.FERTIG
+    ort = lauf.lies_zelle(ordner, "satteldach", 0, "C")["ordner"]
+    assert sorted(p.name for p in ort.glob("*-0*.json")) == ["messung-01.json", "pruefung-01.json", "pruefung-02.json"]
+    assert all(p.read_bytes() == b for p, b in bilder.items())
+    assert lauf.befehl_rechne(a, _multipass=_verboten) == lauf.FERTIG and len(list(tmp_path.iterdir())) == 1
+
+
+def test_die_pruefsumme_der_bilder_kennt_die_bauteilsuche_nicht(tmp_path, monkeypatch):
+    for ort in ("src/aiimaging", "werkzeuge/vergleich"):
+        shutil.copytree(REPO / ort, tmp_path / ort, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(lauf, "WURZEL", tmp_path)
+    monkeypatch.setattr(lauf, "HIER", tmp_path / "werkzeuge" / "vergleich")
+    vorher = lauf.bildquellen()
+    for name in messen.NUR_PRUEFUNG:
+        (tmp_path / "src/aiimaging" / name).write_text("# anders", encoding="utf-8")
+        assert lauf.bildquellen() == vorher, name
+    for name in ("render.py", "kosmo_szene.py", "runners/blender_depth_stage.py"):
+        with open(tmp_path / "src/aiimaging" / name, "a", encoding="utf-8") as f:
+            f.write("# anders")
+        neu = lauf.bildquellen()
+        assert neu != vorher, name
+        vorher = neu
+
+
+def test_nur_karte_laesst_die_pruefung_fuer_spaeter(tmp_path, monkeypatch):
+    def voll(art):
+        raise RuntimeError("Karte belegt")
+    monkeypatch.setattr(messen, "pruefe_bild", _verboten)
+    a, echt = _befehl(tmp_path, "--wege", "A,C", "--nur-karte"), lauf._lade_tiefenmodell
+    monkeypatch.setattr(lauf, "_lade_tiefenmodell", voll)
+    assert lauf.befehl_rechne(a, _multipass=_blender) == lauf.MIT_FEHLERN, "ohne Form ist die Karte nicht fertig"
+    monkeypatch.setattr(lauf, "_lade_tiefenmodell", echt)
+    assert lauf.befehl_rechne(a, _multipass=_blender) == lauf.FERTIG
+    ordner = next(p for p in tmp_path.iterdir())
+    assert "Bildprüfung: noch offen" in (ordner / "tafel.html").read_text(encoding="utf-8")
+    monkeypatch.undo()
+    assert lauf.main(["pruefe", str(ordner)]) == lauf.FERTIG
+    assert lauf.lies_zelle(ordner, "satteldach", 0, "C")["messung"]["status"] == "ok"
 
 
 # ================================================================ Satz 3: Ablage
@@ -272,7 +345,8 @@ def test_je_bild_liegt_alles_in_einem_ordner_mit_datum(fertig):
     ordner = fertig[1]
     assert re.fullmatch(r"\d{8}-\d{6}-vergleich", ordner.name)
     for z in _zellen(ordner, weg_namen="ABC"):
-        assert {p.name for p in z["ordner"].iterdir()} == {"beginn.json", "bild.png", "lauf.json", "messung-01.json"}
+        assert {p.name for p in z["ordner"].iterdir()} == {"beginn.json", "bild.png", "lauf.json", "messung-01.json",
+                                                        "pruefung-01.json"}
         for feld in ("einstellungen", "seed", "pruefsummen", "beginn", "ende", "dauer_s", "speicher", "versionen"):
             assert z["lauf"][feld] is not None, feld
         assert z["lauf"]["speicher"]["arbeitsspeicher_spitze_mib"] > 0
