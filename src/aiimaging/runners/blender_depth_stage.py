@@ -2373,6 +2373,10 @@ def _glb_laden(pfad) -> dict:
         def gather_import_gltf_before_hook(self, gltf):
             """Nur die Standardszene bekommt Körper (A1672). Blender legt sonst auch die der anderen Szenen an: Im Bild
             sind sie nicht, Hüllbox und Kamera zählten sie aber mit."""
+            # Ohne Hilfskugel (A1760): Enthält die Datei ein Skelett, legt Blender sonst eine unsichtbare Kugel in den
+            # Ursprung. Sie zählte zur Hüllbox, und das Auge stand zu tief. Hier gesetzt statt beim Aufruf: Einen
+            # Lader, der die Einstellung nicht kennt, stört sie nicht.
+            gltf.import_settings["disable_bone_shape"] = True
             daten = gltf.data
             if len(daten.scenes or ()) < 2:
                 return
@@ -2460,7 +2464,7 @@ def _texturen_liegen_quer(a) -> bool:
     * mindestens ein Körper mit seiner Z-Achse nach oben steht und keiner mit seiner Y-Achse: Manche Programme nehmen
       die Drehung weiter unten zurück, dort liegen die Texturen schon richtig.
 
-    Alles andere, auch eine Datei mit gespeicherter Bewegung, bleibt, wie es ist.
+    Alles andere, auch eine Datei mit gespeicherter Bewegung oder Skelett, bleibt, wie es ist.
     """
     import mathutils
     achsen = _achsen_modul()
@@ -2468,7 +2472,7 @@ def _texturen_liegen_quer(a) -> bool:
         Path(a.umfeld).read_text(encoding="utf-8")).get("plan") or {}).get("wiese")
     if achsen is None or not (getattr(a, "materialien", None) or wiese) or getattr(a, "umgebung_weiss", False):
         return False
-    if any(obj.animation_data for obj in bpy.data.objects):
+    if any(obj.animation_data or obj.type == "ARMATURE" for obj in bpy.data.objects):
         return False
     bpy.context.view_layer.update()
     oberste, z_oben, y_oben = set(), False, False

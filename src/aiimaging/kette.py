@@ -2481,6 +2481,15 @@ def _arbeitsverzeichnis(out_dir: Path, art: str, schluessel: str) -> Path:
     return out_dir / f"{_UNSICHER.sub('_', art)}-{schluessel[:16]}"
 
 
+def traegt_skelett(pfad) -> bool:
+    """Ob die glb ein Skelett enthält (A1760). Ihr Bild war vorher ein anderes; danach fragen nur die Schlüssel der
+    Speicher, hier und in :func:`aiimaging.abholer.multipass_schluessel`."""
+    try:
+        return bool(glbbox.lies_gltf_json(pfad).get("skins"))
+    except Exception:                                        # noqa: BLE001
+        return False                                         # unlesbar: das sagt der Weg, der die Datei braucht
+
+
 def _knoten_hash(knoten: Knoten, vorgaenger_hashes: list[str]) -> str:
     """Der Inhalts-Hash eines Knotens — Schlüssel des Zwischenspeichers.
 
@@ -2508,6 +2517,10 @@ def _knoten_hash(knoten: Knoten, vorgaenger_hashes: list[str]) -> str:
     # A1672: Trug die Datei eine zweite Szene, stand die Kamera daneben. Nur diese Dateien rechnen einmal neu.
     if knoten.art == ART_GEOMETRIE and glbbox.ausserhalb_der_standardszene(knoten.params.get("glb_path") or ""):
         fassung += 1
+    # A1760: Mit einem Skelett in der Datei stand das Auge zu tief. Auch diese rechnen einmal neu, ``2`` statt ``1``,
+    # damit eine Datei mit beidem einen eigenen Schlüssel hat.
+    if knoten.art == ART_GEOMETRIE and traegt_skelett(knoten.params.get("glb_path") or ""):
+        fassung += 2
     return inhalts_hash(knoten, vorgaenger_hashes,
                         param_dateien=EINGABEDATEIEN.get(knoten.art, ()),
                         fassung=fassung)

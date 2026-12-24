@@ -7162,6 +7162,9 @@ def multipass_schluessel(einstellungen: dict, *, blender: str) -> str:
     from . import glbbox
     if glbbox.ausserhalb_der_standardszene(params.get("glb_path") or ""):
         params["_nur_standardszene"] = True
+    # A1760: Mit einem Skelett in der Datei stand das Auge zu tief. Auch diese rechnen einmal neu.
+    if _kette.traegt_skelett(params.get("glb_path") or ""):
+        params["_ohne_hilfskugel"] = True
     knoten = _graph.Knoten(id="multipass", art="multipass", params=params)
     # Der Codestand kommt aus derselben Zeile wie im Zwischenspeicher der Mappe
     # (`kette.FASSUNGEN`): Wer den Multipass hochzählt, verwirft beide Speicher, nicht
