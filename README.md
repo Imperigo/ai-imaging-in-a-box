@@ -178,6 +178,7 @@ der HomeStation und geht dorthin als Auftrag.
 | 3D-Modell-Importeur (`obj`, `fbx`, `dae`, `stl`, `ply`, `usd`, `abc`, `x3d`) | **am Gerät gemessen** (`auf-126`, Blender 5.2.1): Sechs Formate halten die Hüllbox auf den Millimeter. **Collada und X3D kann Blender 5.2 gar nicht mehr** — der Einlass sagt es dazu |
 | IFC → glb, über die Prozessgrenze | läuft, an 40 echten Dateien gemessen. Der Knotenname trägt den IFC-Namen — ohne ihn war das Gelände auf der Blender-Seite nicht abtrennbar |
 | glb → Blender-Multipass (Schönbild, Material-ID, Tiefe) | läuft auf Blender 4.2 **und** 5.2. Seit dem 29.09. als Ebenen je Kamera bestellbar |
+| Jedes Bauteil im KI-Bild suchen: gefunden, fehlt, verändert, nicht messbar; dazu Erfundenes und die Dachform (`aiimaging.bauteilsuche`) | misst seit dem 24.12., entscheidet noch nicht über «bestanden» |
 | Bildmodell-Stufe (`diffusers`) | **läuft am Gerät**, Vorgabe `z-image-turbo`. Reicht der Speicher auf der Grafikkarte nicht, wartet der Auftrag mit Grund, statt abzustürzen — die Grenze gilt seit dem 24.09. je Modell, die Bestätigung steht aus (`auf-173`) |
 | Geometrie-Treue-Metrik | gebaut und kalibriert — **an der Schachtel**. Am gegliederten Bau 0,36 schon bei richtiger Zuordnung (`auf-128`). Das Paarurteil hängt seit dem 29.09. an ρ allein, Grenze ungeeicht (`auf-175`) |
 | Prüfungen **vor** dem Bildlauf | Rahmung, Kamerahöhe, Zwischenbilder, Doppelansicht. Seit dem 24.09. rendern alle drei automatischen Kameras auch an kleinen Bauten (`auf-169`). Die Zwillingserkennung griff im Betrieb nie — repariert, am Gerät unbestätigt (`auf-173`) |
@@ -195,7 +196,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **20771**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **20856**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---

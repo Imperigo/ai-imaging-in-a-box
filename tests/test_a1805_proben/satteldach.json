@@ -1,0 +1,917 @@
+{
+ "depth_normalisierung": {
+  "min_m": 11.547740936279297,
+  "max_m": 75.55722045898438,
+  "konvention": "nah = hell (ControlNet); Hintergrund = 0. Das entfernteste Geometriepixel liegt ebenfalls bei 0 und ist im PNG nicht vom Hintergrund zu unterscheiden — wer die Silhouette exakt braucht, nimmt die EXR.",
+  "hintergrund_grauwert": 0.0,
+  "rueckrechnung": "meter = max_m - grau * (max_m - min_m), grau in 0..1",
+  "geklemmt_mindestgrau": null,
+  "n_geometriepixel": 432933,
+  "hintergrund_ab_m": 10000000.0,
+  "quelle": "produkt",
+  "max_m_luecke": null,
+  "luecke": {
+   "obergrenze": null,
+   "stufen_gefunden": 0,
+   "kanten": [],
+   "anteil_geklemmt": null,
+   "anteil_wertebereich": null,
+   "verhaeltnis": null,
+   "n_gemessen": 432933,
+   "n_ausgelassen": 1167067,
+   "warnungen": [
+    "KEINE taugliche Lücke gefunden — NICHT GEMESSEN, und das heisst weder „keine Ferne“ noch „alles Ferne“. Der grösste Nachbarsprung war Faktor 1.029, verlangt sind 3. Eine Verteilung ohne Loch lässt sich nicht an einem Loch trennen; wer hier trotzdem klemmt, wählt eine Grenze, die im Bild nicht steht (Perzentil-Befund vom 11.09.2026)."
+   ]
+  },
+  "ferne_getrennt": false,
+  "geklemmt_ab_m": null,
+  "n_geklemmt": 0,
+  "max_m_gemessen": 75.55722045898438,
+  "rueckrechnung_vorbehalt": null,
+  "warnungen": [],
+  "breite": 1600,
+  "hoehe": 1000,
+  "bittiefe": 16
+ },
+ "bauteil_tabelle": [
+  {
+   "index": 1,
+   "kennung": "Dach_Satteldach",
+   "art": "Dachkante",
+   "lage": "Mitte, 6.5 bis 9.1 m",
+   "box": [
+    [
+     -5.3,
+     -7.3,
+     6.5
+    ],
+    [
+     8.3,
+     5.3,
+     9.1
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    125,
+    140,
+    90
+   ],
+   "objekte": 1,
+   "dach": {
+    "form": "Satteldach",
+    "neigung_grad": 22.4,
+    "first_m": 9.1,
+    "traufe_m": 6.5,
+    "linien": [
+     {
+      "art": "First",
+      "a": [
+       8.3,
+       -1.0,
+       9.1
+      ],
+      "b": [
+       -5.3,
+       -1.0,
+       9.1
+      ],
+      "a_px": [
+       947.5,
+       333.7
+      ],
+      "je_m": [
+       32.3,
+       38.5
+      ],
+      "b_px": [
+       547.0,
+       287.6
+      ]
+     },
+     {
+      "art": "Ortgang",
+      "a": [
+       -5.3,
+       -1.0,
+       9.1
+      ],
+      "b": [
+       -5.3,
+       -7.3,
+       6.5
+      ],
+      "a_px": [
+       547.0,
+       287.6
+      ],
+      "je_m": [
+       38.5,
+       44.1
+      ],
+      "b_px": [
+       669.5,
+       360.6
+      ]
+     },
+     {
+      "art": "Traufe",
+      "a": [
+       -5.3,
+       -7.3,
+       6.5
+      ],
+      "b": [
+       8.3,
+       -7.3,
+       6.5
+      ],
+      "a_px": [
+       669.5,
+       360.6
+      ],
+      "je_m": [
+       44.1,
+       36.1
+      ],
+      "b_px": [
+       1095.8,
+       399.0
+      ]
+     },
+     {
+      "art": "Ortgang",
+      "a": [
+       8.3,
+       -7.3,
+       6.5
+      ],
+      "b": [
+       8.3,
+       -1.0,
+       9.1
+      ],
+      "a_px": [
+       1095.8,
+       399.0
+      ],
+      "je_m": [
+       36.1,
+       32.3
+      ],
+      "b_px": [
+       947.5,
+       333.7
+      ]
+     },
+     {
+      "art": "Ortgang",
+      "a": [
+       8.3,
+       -1.0,
+       9.1
+      ],
+      "b": [
+       8.3,
+       5.3,
+       6.5
+      ],
+      "a_px": [
+       947.5,
+       333.7
+      ],
+      "je_m": [
+       32.3,
+       29.2
+      ],
+      "b_px": [
+       827.9,
+       432.6
+      ]
+     },
+     {
+      "art": "Traufe",
+      "a": [
+       8.3,
+       5.3,
+       6.5
+      ],
+      "b": [
+       -5.3,
+       5.3,
+       6.5
+      ],
+      "a_px": [
+       827.9,
+       432.6
+      ],
+      "je_m": [
+       29.2,
+       34.1
+      ],
+      "b_px": [
+       452.3,
+       408.6
+      ]
+     },
+     {
+      "art": "Ortgang",
+      "a": [
+       -5.3,
+       5.3,
+       6.5
+      ],
+      "b": [
+       -5.3,
+       -1.0,
+       9.1
+      ],
+      "a_px": [
+       452.3,
+       408.6
+      ],
+      "je_m": [
+       34.1,
+       38.5
+      ],
+      "b_px": [
+       547.0,
+       287.6
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "index": 2,
+   "kennung": "Decke_EG",
+   "art": "Volumen",
+   "lage": "Nord, 3.5 bis 3.8 m",
+   "box": [
+    [
+     -8.0,
+     -5.0,
+     3.5
+    ],
+    [
+     8.0,
+     5.0,
+     3.8
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    250,
+    25,
+    185
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 3,
+   "kennung": "EG_Fensterband_Sued",
+   "art": "Öffnung",
+   "lage": "Mitte, 0.7 bis 3.3 m",
+   "box": [
+    [
+     -3.0,
+     -4.93,
+     0.7
+    ],
+    [
+     5.0,
+     -4.87,
+     3.3
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    120,
+    170,
+    20
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 4,
+   "kennung": "EG_Fensterrahmen_Sued",
+   "art": "Öffnung",
+   "lage": "Mitte, 3.3 bis 3.4 m",
+   "box": [
+    [
+     -3.1,
+     -4.97,
+     3.29
+    ],
+    [
+     5.1,
+     -4.87,
+     3.41
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    245,
+    55,
+    115
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 5,
+   "kennung": "EG_Wand_Nord",
+   "art": "Volumen",
+   "lage": "Nord, 0.5 bis 3.5 m",
+   "box": [
+    [
+     -8.0,
+     4.7,
+     0.5
+    ],
+    [
+     8.0,
+     5.0,
+     3.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    115,
+    200,
+    205
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 6,
+   "kennung": "EG_Wand_Ost",
+   "art": "Volumen",
+   "lage": "Ost, 0.5 bis 3.5 m",
+   "box": [
+    [
+     7.7,
+     -5.0,
+     0.5
+    ],
+    [
+     8.0,
+     5.0,
+     3.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    240,
+    85,
+    45
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 7,
+   "kennung": "EG_Wand_Sued_Ost",
+   "art": "Volumen",
+   "lage": "Ost, 0.5 bis 3.5 m",
+   "box": [
+    [
+     5.0,
+     -5.0,
+     0.5
+    ],
+    [
+     8.0,
+     -4.7,
+     3.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    110,
+    230,
+    135
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 8,
+   "kennung": "EG_Wand_Sued_West",
+   "art": "Volumen",
+   "lage": "West, 0.5 bis 3.5 m",
+   "box": [
+    [
+     -8.0,
+     -5.0,
+     0.5
+    ],
+    [
+     -3.0,
+     -4.7,
+     3.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    235,
+    115,
+    230
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 9,
+   "kennung": "EG_Wand_West",
+   "art": "Volumen",
+   "lage": "West, 0.5 bis 3.5 m",
+   "box": [
+    [
+     -8.0,
+     -5.0,
+     0.5
+    ],
+    [
+     -7.7,
+     5.0,
+     3.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    105,
+    5,
+    70
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 10,
+   "kennung": "Eingang_Stuetze_Ost",
+   "art": "Stütze",
+   "lage": "West, 0.5 bis 3.0 m",
+   "box": [
+    [
+     -5.46,
+     -7.06,
+     0.5
+    ],
+    [
+     -5.34,
+     -6.94,
+     3.0
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    230,
+    145,
+    160
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 11,
+   "kennung": "Eingang_Stuetze_West",
+   "art": "Stütze",
+   "lage": "West, 0.5 bis 3.0 m",
+   "box": [
+    [
+     -7.66,
+     -7.06,
+     0.5
+    ],
+    [
+     -7.54,
+     -6.94,
+     3.0
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    100,
+    35,
+    0
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 12,
+   "kennung": "Eingang_Tuer",
+   "art": "Öffnung",
+   "lage": "West, 0.5 bis 2.9 m",
+   "box": [
+    [
+     -7.1,
+     -5.05,
+     0.5
+    ],
+    [
+     -5.9,
+     -4.99,
+     2.9
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    225,
+    175,
+    90
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 13,
+   "kennung": "Eingang_Vordach",
+   "art": "Vordach",
+   "lage": "West, 3.0 bis 3.2 m",
+   "box": [
+    [
+     -7.8,
+     -7.15,
+     3.0
+    ],
+    [
+     -5.2,
+     -4.85,
+     3.2
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    95,
+    65,
+    185
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 14,
+   "kennung": "Gartenmauer",
+   "art": "Volumen",
+   "lage": "West, 0.0 bis 1.2 m",
+   "box": [
+    [
+     -9.65,
+     -13.5,
+     0.0
+    ],
+    [
+     -9.35,
+     -4.5,
+     1.2
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    220,
+    205,
+    20
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 15,
+   "kennung": "Gelaende",
+   "art": "Umgebung",
+   "lage": "Nord, -0.3 bis 0.0 m",
+   "box": [
+    [
+     -30.0,
+     -25.0,
+     -0.3
+    ],
+    [
+     30.0,
+     25.0,
+     0.0
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    90,
+    95,
+    115
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 16,
+   "kennung": "OG_Fenster_Ost",
+   "art": "Öffnung",
+   "lage": "Ost, 4.3 bis 5.9 m",
+   "box": [
+    [
+     7.87,
+     -3.5,
+     4.35
+    ],
+    [
+     7.93,
+     -0.5,
+     5.95
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    215,
+    235,
+    205
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 17,
+   "kennung": "OG_Fenster_Sued_1",
+   "art": "Öffnung",
+   "lage": "Mitte, 4.2 bis 6.3 m",
+   "box": [
+    [
+     -3.467,
+     -6.93,
+     4.2
+    ],
+    [
+     -2.467,
+     -6.87,
+     6.3
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    85,
+    125,
+    45
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 18,
+   "kennung": "OG_Fenster_Sued_2",
+   "art": "Öffnung",
+   "lage": "Mitte, 4.2 bis 6.3 m",
+   "box": [
+    [
+     -1.233,
+     -6.93,
+     4.2
+    ],
+    [
+     -0.233,
+     -6.87,
+     6.3
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    210,
+    10,
+    140
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 19,
+   "kennung": "OG_Fenster_Sued_3",
+   "art": "Öffnung",
+   "lage": "Mitte, 4.2 bis 6.3 m",
+   "box": [
+    [
+     1.0,
+     -6.93,
+     4.2
+    ],
+    [
+     2.0,
+     -6.87,
+     6.3
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    80,
+    155,
+    230
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 20,
+   "kennung": "OG_Fenster_Sued_4",
+   "art": "Öffnung",
+   "lage": "Ost, 4.2 bis 6.3 m",
+   "box": [
+    [
+     3.233,
+     -6.93,
+     4.2
+    ],
+    [
+     4.233,
+     -6.87,
+     6.3
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    205,
+    40,
+    70
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 21,
+   "kennung": "OG_Fenster_Sued_5",
+   "art": "Öffnung",
+   "lage": "Ost, 4.2 bis 6.3 m",
+   "box": [
+    [
+     5.467,
+     -6.93,
+     4.2
+    ],
+    [
+     6.467,
+     -6.87,
+     6.3
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    75,
+    185,
+    160
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 22,
+   "kennung": "OG_Fensterbank",
+   "art": "Volumen",
+   "lage": "Mitte, 4.1 bis 4.2 m",
+   "box": [
+    [
+     -3.517,
+     -7.1,
+     4.12
+    ],
+    [
+     6.517,
+     -6.9,
+     4.18
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    200,
+    70,
+    0
+   ],
+   "objekte": 5
+  },
+  {
+   "index": 23,
+   "kennung": "OG_Wand_Nord",
+   "art": "Volumen",
+   "lage": "Nord, 3.8 bis 6.5 m",
+   "box": [
+    [
+     -5.0,
+     4.7,
+     3.8
+    ],
+    [
+     8.0,
+     5.0,
+     6.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    70,
+    215,
+    90
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 24,
+   "kennung": "OG_Wand_Ost",
+   "art": "Volumen",
+   "lage": "Ost, 3.8 bis 6.5 m",
+   "box": [
+    [
+     7.7,
+     -7.0,
+     3.8
+    ],
+    [
+     8.0,
+     5.0,
+     6.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    195,
+    100,
+    185
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 25,
+   "kennung": "OG_Wand_Sued",
+   "art": "Volumen",
+   "lage": "Mitte, 3.8 bis 6.5 m",
+   "box": [
+    [
+     -4.7,
+     -7.0,
+     3.8
+    ],
+    [
+     7.7,
+     -6.7,
+     6.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    65,
+    245,
+    20
+   ],
+   "objekte": 6
+  },
+  {
+   "index": 26,
+   "kennung": "OG_Wand_West",
+   "art": "Volumen",
+   "lage": "West, 3.8 bis 6.5 m",
+   "box": [
+    [
+     -5.0,
+     -7.0,
+     3.8
+    ],
+    [
+     -4.7,
+     5.0,
+     6.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    190,
+    130,
+    115
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 27,
+   "kennung": "Sockel",
+   "art": "Volumen",
+   "lage": "Nord, 0.0 bis 0.5 m",
+   "box": [
+    [
+     -8.2,
+     -5.2,
+     0.0
+    ],
+    [
+     8.2,
+     5.2,
+     0.5
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    60,
+    20,
+    210
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 28,
+   "kennung": "Terrasse",
+   "art": "Volumen",
+   "lage": "Mitte, 0.2 bis 0.4 m",
+   "box": [
+    [
+     -7.5,
+     -10.75,
+     0.25
+    ],
+    [
+     1.5,
+     -5.25,
+     0.45
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    185,
+    160,
+    45
+   ],
+   "objekte": 1
+  },
+  {
+   "index": 29,
+   "kennung": "Zugangsweg",
+   "art": "Volumen",
+   "lage": "Ost, 0.0 bis 0.1 m",
+   "box": [
+    [
+     5.5,
+     -17.0,
+     0.0
+    ],
+    [
+     7.5,
+     -5.0,
+     0.1
+    ]
+   ],
+   "farbe_srgb_8bit": [
+    55,
+    50,
+    140
+   ],
+   "objekte": 1
+  }
+ ]
+}
