@@ -1173,7 +1173,8 @@ def _kamera_setzen(lo, hi, a=None, boden=None):
                 "gelaende_bezug": satz["gelaende_bezug"],
                 "gebaeudehoehe_m": round(k["gebaeudehoehe_m"] if "gebaeudehoehe_m" in k else
                     satz["mitte"][2] + satz["masse_m"][2] / 2.0 - satz["gelaende_z"], 4),
-                **({"haus_im_bild": haus["haus_im_bild"]} if haus is not None else {}),
+                # ``rahmen`` ist für die Suche nach freier Sicht (A1640) und kommt nicht in den Bericht.
+                **({"haus_im_bild": haus["haus_im_bild"], "rahmen": haus.get("rahmen")} if haus is not None else {}),
                 # DIE WARNUNGEN DES GANZEN SATZES DAZU (Ergebnis auf-20261022-341, d): Bis
                 # dahin standen hier nur die Warnungen je Kamera, und «GELAENDESTAND NICHT
                 # FESTSTELLBAR» — eine Warnung des Satzes — kam nirgends an.
@@ -1500,7 +1501,18 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
             messen_alle=lambda *k: messen(*k, box=[[-math.inf] * 3, [math.inf] * 3]),
             gelaende_z=getattr(a, "gelaende_z", None), bias_grad=_vorgabe(a, "bias", kameras.BIAS_GRAD),
             augenhoehe_m=augenhoehe)
-        return aus, {"ziel": gruppen[-1]["box"] if gruppen else allein, "zaehlen": zaehlen, "nahe": nahe}
+        rahmen = gruppen[-1]["box"] if gruppen else allein
+
+        def ist_haus(ort, vor) -> bool:
+            """Gehört dieser Punkt zum Haus, nach dem sich das Bild richtet? Im Zweifel ja (A1595)."""
+            orte = [tuple(math.floor((ort[i] + vor[i] * t) / zelle) for i in range(2)) for t in (0.01, -0.01)]
+            return (all(rahmen[0][i] - 0.01 <= ort[i] <= rahmen[1][i] + 0.01 for i in range(3))
+                    and any(ort[2] > zellen.get(o, math.inf) + 0.01 or o in alles["zweifel"] for o in orte))
+
+        if alles["klar"] and not nur_messen:
+            aus["rahmen"] = {"box": aus["box"], "haus": rahmen, "ist_haus": ist_haus, "anteil": messen,
+                             "mauer_fehlt": None}
+        return aus, {"ziel": rahmen, "zaehlen": zaehlen, "nahe": nahe}
 
     alles = kameras.haus_und_mauern(teile, boden=boden if "boden" in art else None, zelle=zelle, stelle=stelle)
     aus, probe = nachstellen(alles)
@@ -1511,10 +1523,10 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
     haus_anteil, mauer_anteil = probe["zaehlen"](k["auge"], k["blick_auf"], k["shift_mm"])
     ring = {z for r in alles["hof"] for z in r}
 
-    def nicht_ganz(auswahl, weit):
+    def nicht_ganz(auswahl, weit, k=k):
         return [b for b in probe["nahe"](auswahl, weit) if not kameras.ecken_im_bild(
-            k["auge"], k["blick_auf"], b, shift_mm=k["shift_mm"], brennweite_mm=k["brennweite_mm"],
-            seitenverhaeltnis=k["seitenverhaeltnis"])["passt"]]
+            k["auge"], k["blick_auf"], b, shift_mm=k["shift_mm"], brennweite_mm=kamera["brennweite_mm"],
+            seitenverhaeltnis=kamera["seitenverhaeltnis"])["passt"]]
 
     fehlt = nicht_ganz(alles["mauern"], 12.0)
     angebaut = nicht_ganz({z: h for z, h in alles["mauern"].items() if z not in ring}, zelle)
@@ -1526,9 +1538,13 @@ def _haus_messen(kameras, kamera: dict, box, a, gewoehnlich, boden_der_szene=Non
         n, wert = alle["kamera"], alle["haus_im_bild"]
         haus = probe["zaehlen"](n["auge"], n["blick_auf"], n["shift_mm"])[0]
         if haus >= (kameras.HAUS_ANTEIL_MINDESTENS if wert["genuegt"] else haus_anteil):
+            if "rahmen" in alle:
+                alle["rahmen"]["anteil"] = lambda *k: probe["zaehlen"](*k)[0]
             return {**alle, "haus_im_bild": {**wert, "anteil": round(haus, 4)}}
     if fehlt:
         aus["haus_im_bild"]["satz"] = f"{aus['haus_im_bild']['satz']} {kameras.SATZ_MAUER_FEHLT}".strip()
+    if "rahmen" in aus:
+        aus["rahmen"]["mauer_fehlt"] = lambda k: bool(nicht_ganz(alles["mauern"], 12.0, k))
     return aus
 
 
@@ -1773,17 +1789,23 @@ class _Sicht:
 
     Ein Gebäude ist, was sich berührt. Gelände, Pflanzen, Umgebung und Räume gehören zu keinem, ebenso
     eine flache Platte am Boden: Über sie hinge der Schuppen sonst am Haus.
+
+    Hat A1595 den Bildausschnitt gestellt, gilt dessen Haus (``rahmen``): Die Hofmauer hängt am Haus, ist aber
+    nicht das Haus, und der Schuppen an der Mauer erst recht nicht.
     """
+
+    #: Die Nummer des Hauses aus dem Rahmen.
+    HAUS = "haus"
 
     #: Bis so viele Flächen je Netz und in allen zusammen wird ein Netz in seine Teile zerlegt.
     TEILBAR, TEILBAR_ALLE = 60_000, 300_000
     #: Bis so viele Flächen in der Szene lohnt ein Suchbaum über alle Netze.
     BAUM_HOECHSTENS = 1_500_000
 
-    def __init__(self, kameras, gelaende_namen, steckt_in=None):
+    def __init__(self, kameras, gelaende_namen, steckt_in=None, rahmen=None):
         import mathutils
 
-        self.kameras, self.steckt_in = kameras, steckt_in
+        self.kameras, self.steckt_in, self.rahmen = kameras, steckt_in, rahmen
         self.gelaende = {obj.name for obj in _gelaende_objekte(gelaende_namen)}
         maske = _maske_modul()
         self.netze = [obj for obj in bpy.data.objects
@@ -1835,6 +1857,8 @@ class _Sicht:
         self.steckt = ohne
         self.haupt, self.moeglich = self.kameras.eigenes_haus(
             [huellen[n] for n in stehen], nummern, [groesse[n] for n in stehen], ohne=ohne)
+        if self.rahmen is not None:
+            self.haupt, self.moeglich, self.steckt = self.HAUS, {self.HAUS}, ("neben", ohne)
 
     @staticmethod
     def _teile(obj) -> list:
@@ -1894,6 +1918,13 @@ class _Sicht:
         teil = self.teil_von.get((obj.name, None), self.teil_von.get((obj.name, flaeche)))
         return self.gebaeude.get(teil)
 
+    def _wer(self, obj, flaeche, ort, strahl):
+        """Das Gebäude an diesem Punkt. Mit Rahmen ist es das Haus oder etwas daneben."""
+        nr = self._nummer(obj, flaeche)
+        if self.rahmen is None or nr is None:
+            return nr
+        return self.HAUS if self.rahmen["ist_haus"](ort, strahl) else ("neben", nr)
+
     def _treffer(self, von, strahl):
         """Alle Treffer auf dem Strahl der Reihe nach: Entfernung, Objekt, Gebäude oder ``None``."""
         auge = von
@@ -1902,7 +1933,7 @@ class _Sicht:
                 return
             ort, obj, flaeche = trifft
             if not getattr(obj, "hide_render", False) and not self.kameras.ist_raumname(_ifc_name(obj)):
-                yield (ort - auge).length, obj, self._nummer(obj, flaeche)
+                yield (ort - auge).length, obj, self._wer(obj, flaeche, ort, strahl)
             von = ort
 
     def miss(self, kam, breite: int, hoehe: int, spalten: int = 48) -> dict:
@@ -1955,7 +1986,7 @@ class _Sicht:
         zurueck = drehung.transposed()
         flaechen = [(obj, n) for obj in self.netze for n in
                     range(0, len(obj.data.polygons), max(1, len(obj.data.polygons) // 40))
-                    if self._nummer(obj, n) in self.moeglich]
+                    if self._wer(obj, n, obj.matrix_world @ obj.data.polygons[n].center, (0.0, 0.0)) in self.moeglich]
         for obj, n in flaechen[::max(1, len(flaechen) // 4000)]:
             ort = obj.matrix_world @ obj.data.polygons[n].center
             p = zurueck @ (ort - auge)
@@ -1975,17 +2006,18 @@ def _ohne_pfad(name: str) -> str:
     return name if len(name) <= 60 else name[:59] + "…"
 
 
-def _freie_sicht(a, herkunft: dict, huelle, boden, gelaende_namen, steckt_in=None) -> dict:
+def _freie_sicht(a, herkunft: dict, huelle, boden, gelaende_namen, steckt_in=None, rahmen=None) -> dict:
     """Verstellt ein Körper dicht vor der Kamera das Haus, weicht die Vorgabe-Kamera aus (A1640).
 
     Gibt zurück, was sich an ``herkunft`` ändert, bei freier Sicht nichts. Einen gesetzten Standpunkt
     verschiebt sie nie. ``satz`` steht am Bild. ``absage`` heisst: Sicher ist kein Haus im Bild.
+    ``rahmen``: das Haus und der Ausschnitt aus :func:`_haus_messen`, wo A1595 das Bild gestellt hat.
     """
     kameras = _kameras_modul()
     kam = bpy.context.scene.camera
     if kameras is None:
         return {}
-    sicht = _Sicht(kameras, gelaende_namen, steckt_in)
+    sicht = _Sicht(kameras, gelaende_namen, steckt_in, rahmen)
     if sicht.haupt is None:
         return {}
     bild = (a.aufloesung, a.hoehe or a.aufloesung)
@@ -1999,7 +2031,7 @@ def _freie_sicht(a, herkunft: dict, huelle, boden, gelaende_namen, steckt_in=Non
     da = sicht.miss(jetzt, *bild)
     aus: dict = {}
     if steckt_in is None and herkunft["weg"] == "abgeleitet" and da["nah"] > kameras.VERSTELLT_AB:
-        neu = _ausweichen(a, kameras, sicht, jetzt, da, herkunft, huelle, boden, gelaende_namen, bild)
+        neu = _ausweichen(a, kameras, sicht, jetzt, da, herkunft, huelle, boden, gelaende_namen, bild, rahmen)
         if neu is not None:
             return neu
     if not da["sieht_haus"]:
@@ -2016,21 +2048,33 @@ def _freie_sicht(a, herkunft: dict, huelle, boden, gelaende_namen, steckt_in=Non
     return aus
 
 
-def _ausweichen(a, kameras, sicht, jetzt, da, herkunft, huelle, boden, gelaende_namen, bild) -> dict | None:
+def _ausweichen(a, kameras, sicht, jetzt, da, herkunft, huelle, boden, gelaende_namen, bild,
+                rahmen=None) -> dict | None:
     """Die nächste Stelle mit freier Sicht, oder ``None``. Sie stellt die Kamera der Szene um."""
+    huelle = rahmen["box"] if rahmen else huelle
+    masse = {"brennweite_mm": jetzt["brennweite_mm"], "seitenverhaeltnis": bild[0] / bild[1]}
+
+    def haus_ganz(auge, blick_auf, shift_mm) -> bool:
+        return kameras.ecken_im_bild(auge, blick_auf, rahmen["haus"], shift_mm=shift_mm,
+                                     bildrand=kameras.VERSTELLT_BILDRAND, **masse)["passt"]
     hoehe_am = None
     if boden is not None and getattr(a, "gelaende_z", None) is None:
         def hoehe_am(x, y):
-            b = kameras.boden_fuer_standpunkt(boden["dreiecke"], x, y, boden["haus"],
+            b = kameras.boden_fuer_standpunkt(boden["dreiecke"], x, y, rahmen["haus"] if rahmen else boden["haus"],
                                               augenhoehe_m=herkunft.get("augenhoehe_m") or kameras.AUGENHOEHE_M)
             return None if b is None else b["z"]
     kam = bpy.context.scene.camera
     alt = kam.location.copy(), kam.rotation_quaternion.copy(), kam.data.shift_y
     shift_mm = kam.data.shift_y * kam.data.sensor_width
+    # War das Haus ganz im Bild, bleibt es das, auch wo der Ausschnitt mehr umfasst als das Haus.
+    war_ganz = rahmen is not None and haus_ganz(jetzt["auge"], jetzt["blick_auf"], shift_mm)
     for s in kameras.ausweichstellen(
             jetzt["auge"], jetzt["blick_auf"], shift_mm, huelle, brennweite_mm=jetzt["brennweite_mm"],
             seitenverhaeltnis=bild[0] / bild[1], boden=hoehe_am,
             abstand_fest=getattr(a, "abstand_fest", None) is not None):
+        stand = s["auge"], s["blick_auf"], s["shift_mm"]
+        if war_ganz and not haus_ganz(*stand):
+            continue
         shift_y = s["shift_mm"] / jetzt["sensor_mm"]
         dort = sicht.miss({**jetzt, "auge": s["auge"], "blick_auf": s["blick_auf"], "shift_y": shift_y}, *bild)
         if not dort["sieht_groesstes"] or dort["nah"] > kameras.VERSTELLT_FREI or dort["fern"] > da["fern"] + 0.05:
@@ -2053,6 +2097,9 @@ def _ausweichen(a, kameras, sicht, jetzt, da, herkunft, huelle, boden, gelaende_
         if hoeher:
             aus["gelaende_z"] = herkunft["gelaende_z"] + hoeher
             aus["gebaeudehoehe_m"] = round(herkunft["gebaeudehoehe_m"] - hoeher, 4)
+        if rahmen and herkunft.get("haus_im_bild"):
+            fehlt = rahmen["mauer_fehlt"] and rahmen["mauer_fehlt"](dict(zip(("auge", "blick_auf", "shift_mm"), stand)))
+            aus["haus_im_bild"] = kameras.haus_befund_nachher(herkunft["haus_im_bild"], rahmen["anteil"](*stand), fehlt)
         return aus
     return None
 
@@ -5831,8 +5878,9 @@ def main() -> int:
     # Vor den übrigen Prüfungen: Weicht die Kamera aus, gelten sie für den neuen Standpunkt.
     teil, warnung = _koerper_um(kamera_herkunft["auge"], gelaende_namen, bild)
     sicht_satz = absage = None
+    rahmen = kamera_herkunft.pop("rahmen", None)
     if teil is None:
-        sicht = _freie_sicht(a, kamera_herkunft, (kam_lo, kam_hi), boden, gelaende_namen, warnung)
+        sicht = _freie_sicht(a, kamera_herkunft, (kam_lo, kam_hi), boden, gelaende_namen, warnung, rahmen)
         sicht_satz, absage = sicht.pop("satz", None), sicht.pop("absage", None)
         kamera_herkunft.update(sicht)
     # DAS GELAENDE AM STANDPUNKT, GEMESSEN (Ergebnis auf-20261022-341, a) — für den Bericht.

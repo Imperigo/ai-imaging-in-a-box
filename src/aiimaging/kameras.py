@@ -1119,6 +1119,9 @@ VERSTELLT_NAH_M = 5.0
 VERSTELLT_AB = 0.25
 #: Eine neue Kamera hat freie Sicht, wenn so ein Körper höchstens diesen Anteil verdeckt.
 VERSTELLT_FREI = 0.05
+#: Die nachgestellte Kamera (A1588) steht genau auf :data:`BILDRAND`. Ein Hauch mehr, damit das Runden im
+#: Bericht nicht entscheidet, ob das Haus vorher ganz im Bild war.
+VERSTELLT_BILDRAND = BILDRAND + 0.01
 #: So weit dreht die Kamera um das Haus, in Grad, und so viel rückt sie vor oder zurück.
 AUSWEICHEN_GRAD = tuple(2.5 * n for n in range(11))
 AUSWEICHEN_ABSTAND = (1.0, 1.1, 0.9, 1.2, 0.8, 1.35)
@@ -5833,6 +5836,24 @@ VON_RICHTUNG = {
 }
 
 
+def _satz_zu_klein(prozent) -> str:
+    return f"Das Haus füllt nur {prozent} % des Bildes. Nächster Schritt: einen Standpunkt näher am Haus setzen."
+
+
+def haus_befund_nachher(befund: dict, anteil: float, mauer_fehlt: bool | None = None) -> dict:
+    """Der Befund, nachdem die Kamera einem Körper davor ausgewichen ist (A1640): Zahl und Satz gelten für das Bild.
+
+    ``mauer_fehlt``: ob eine Mauer am Haus am neuen Ort angeschnitten ist; ``None`` lässt den Satz, wie er ist.
+    """
+    satz = re.sub(_satz_zu_klein("@").replace("@", r"\d+"), "", befund["satz"])
+    if mauer_fehlt is not None:
+        satz = satz.replace(SATZ_MAUER_FEHLT, "")
+    genuegt = anteil >= HAUS_ANTEIL_URTEIL
+    saetze = [" ".join(satz.split()), "" if genuegt or anteil < HAUS_ANTEIL_LEER else _satz_zu_klein(
+        math.floor(anteil * 100)), SATZ_MAUER_FEHLT if mauer_fehlt else ""]
+    return {**befund, "anteil": round(anteil, 4), "genuegt": genuegt, "satz": " ".join(filter(None, saetze))}
+
+
 def _haus_befund(anteil: float, vorher: float, bestellt: str, wahl: dict | None = None, *,
                  nur_gemessen: bool = False) -> dict:
     """Was die Visbox zum Standpunkt sagt: Zahlen und ein kurzer Satz, leer wenn nichts zu sagen ist."""
@@ -5857,8 +5878,7 @@ def _haus_befund(anteil: float, vorher: float, bestellt: str, wahl: dict | None 
                       f"von Hand setzen.")
     elif not genuegt:
         # Abgerundet: Neben der Grenze von 20 % darf nicht «20 %» stehen.
-        saetze.append(f"Das Haus füllt nur {math.floor(anteil * 100)} % des Bildes. Nächster Schritt: einen Standpunkt "
-                      f"näher am Haus setzen.")
+        saetze.append(_satz_zu_klein(math.floor(anteil * 100)))
     return {"anteil": round(anteil, 4), "anteil_vorher": round(vorher, 4), "genuegt": genuegt,
             "nachgestellt": wahl is not None,
             "weggelassen": weg, "luecke_m": None if luecke is None else round(luecke, 1),
