@@ -7160,7 +7160,7 @@ def multipass_schluessel(einstellungen: dict, *, blender: str) -> str:
         params["_lage_der_texturen"] = 2
     # A1672: Trug die Datei eine zweite Szene, stand die Kamera daneben. Nur diese Dateien rechnen einmal neu.
     from . import glbbox
-    if glbbox.weitere_szenen(params.get("glb_path") or ""):
+    if glbbox.ausserhalb_der_standardszene(params.get("glb_path") or ""):
         params["_nur_standardszene"] = True
     knoten = _graph.Knoten(id="multipass", art="multipass", params=params)
     # Der Codestand kommt aus derselben Zeile wie im Zwischenspeicher der Mappe

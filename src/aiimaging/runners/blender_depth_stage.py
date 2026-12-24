@@ -2386,6 +2386,13 @@ def _glb_laden(pfad) -> dict:
                 if nummer not in dabei:
                     # Ein leerer Knoten ohne Namen: Er nimmt keinem Körper im Bild den Namen weg.
                     knoten.name = knoten.mesh = knoten.skin = knoten.camera = knoten.extensions = None
+            # Für jedes Skelett legt Blender eine Hilfskugel in den Ursprung, auch sie zählte zur Hüllbox. Nur Häute
+            # bleiben, die ein Körper der Standardszene trägt.
+            haeute = sorted({daten.nodes[n].skin for n in dabei if daten.nodes[n].skin is not None})
+            daten.skins = [daten.skins[n] for n in haeute] or None
+            for nummer in dabei:
+                if daten.nodes[nummer].skin is not None:
+                    daten.nodes[nummer].skin = haeute.index(daten.nodes[nummer].skin)
 
         def gather_import_material_after_hook(self, aus_der_datei, _ecken, material, _gltf):
             gemerkt.append((material, aus_der_datei.name))
