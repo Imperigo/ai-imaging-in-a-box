@@ -265,26 +265,58 @@ def test_ein_neues_feld_an_der_bildkarte_faellt_auf():
     assert gelesen <= IM_BERICHT | KEIN_VORBEHALT, gelesen - IM_BERICHT - KEIN_VORBEHALT
 
 
-@pytest.mark.parametrize("roh, erwartet", [
-    ("Aus C:\\Meine Projekte\\Kunde Muster\\haus.ifc geladen.", "Aus haus.ifc geladen."),
-    ("Aus /Volumes/Platte 1/Kunde Muster/haus.ifc geladen.", "Aus haus.ifc geladen."),
-    ("Aus /srv/Büro Ablage/Haus am See/haus.ifc geladen.", "Aus haus.ifc geladen."),
-    ("Aus \\\\RECHNERX\\Ablage 2\\haus.ifc geladen.", "Aus haus.ifc geladen."),
-    ("Ordner /home/vorname-nachname fehlt.", "Ordner Benutzerordner fehlt."),
-    ("Ordner /Users/jemand Muster, leer.", "Ordner Benutzerordner, leer."),
-    ("Ordner C:\\Users\\jemand fehlt und/oder ist leer.", "Ordner Benutzerordner fehlt und/oder ist leer."),
-    ("Siehe https://example.com/a/b und dort.", "Siehe https://example.com/a/b und dort."),
-    ("Wahl a / b / c, 16/9, 3 km/h.", "Wahl a / b / c, 16/9, 3 km/h."),
-])
-def test_wege_mit_leerzeichen_fallen_ganz_und_saetze_bleiben(roh, erwartet):
-    assert bericht_pdf._ohne_weg(roh) == erwartet
-
-
 def test_begruendung_titel_und_unterlage_laufen_durch_denselben_filter(tmp_path):
     projekt = _mit_unterlage(tmp_path, False, "heil")
-    weg = "/srv/Kunde Muster/haus.ifc"
+    weg = "/home/nutzer Kunde Muster/haus.ifc"
     oben = projekt["bilder"][1]
     oben["titel"], oben["herkunft"]["grund"] = f"Stand {weg}", f"Gemessen an {weg}."
     oben["basis"]["grund"] = f"Grund aus {weg}."
     text = _seiten(projekt, tmp_path)[2]
     assert "Kunde Muster" not in text and text.count("haus.ifc") == 3
+
+
+# ── A1771: der Wegfilter aus Runde 1, eine Fassungsrechnung, der Satz unter dem Urteil ──────
+
+@pytest.mark.parametrize("roh, erwartet", [
+    ("Modell /srv/a/haus.ifc im Format 16/9.", "Modell haus.ifc im Format 16/9."),
+    ("Aus /srv/haus.ifc und textur/holz.png geladen.", "Aus haus.ifc und textur/holz.png geladen."),
+    ("Bild Varianten/Home/kueche.png fehlt.", "Bild Varianten/Home/kueche.png fehlt."),
+    ("Wahl a / b / c, 16/9, 3 km/h.", "Wahl a / b / c, 16/9, 3 km/h."),
+])
+def test_satzteile_und_bildnamen_bleiben_heil(roh, erwartet):
+    assert bericht_pdf._ohne_weg(roh) == erwartet
+
+
+def test_ein_bildtitel_mit_home_im_weg_bleibt_heil(tmp_path):
+    projekt = _projekt(tmp_path, {"messung": {"hinweise": []}})
+    projekt["bilder"][0]["titel"] = "Varianten/Home/kueche.png"
+    assert "Varianten/Home/kueche.png" in _seiten(projekt, tmp_path)[1]
+
+
+def _zweimal_gewechselt(wurzel: Path, vermerkt: str) -> dict:
+    projekt = _projekt(wurzel, {"messung": {"hinweise": []}})
+    projekt["modell"]["fassung"] = 3
+    projekt["modell_fassungen"] = [{"fassung": 1, "bilder_bis_dahin": 1, "ersetzt": "2026-01-02"},
+                                   {"fassung": 2, "bilder_bis_dahin": 1, "ersetzt": "2026-01-04"}]
+    projekt["bilder"][0]["zuletzt_vermerkt"] = vermerkt
+    return projekt
+
+
+@pytest.mark.parametrize("vermerkt, fassung", [("2026-01-01", 1), ("2026-01-03", 2), ("2026-01-05", 3)])
+def test_beide_angaben_zur_fassung_sind_die_der_web_seite(tmp_path, vermerkt, fassung):
+    projekt = _zweimal_gewechselt(tmp_path, vermerkt)
+    assert _bild(projekt, tmp_path)["modell_fassung"] == fassung
+    text = " ".join(" ".join(_seiten(projekt, tmp_path)[1:]).split())
+    assert f"Fassung: Modellfassung {fassung}" in text
+    assert re.findall(r"Gehört zu Fassung (\d)", text) == ([str(fassung)] if fassung < 3 else [])
+
+
+def test_der_satz_zum_alten_modell_steht_direkt_unter_dem_urteil(tmp_path):
+    projekt = _zweimal_gewechselt(tmp_path, "2026-01-01")
+    projekt["bilder"][0]["herkunft"]["messung"]["hinweise"] = [f"Hinweis Nummer {i} zur Messung." for i in range(80)]
+    seiten = _seiten(projekt, tmp_path)
+    assert len(seiten) > 2
+    zeilen = seiten[1].splitlines()
+    urteil = next(i for i, z in enumerate(zeilen) if z.startswith("Urteil:"))
+    assert zeilen[urteil + 1].startswith("Gehört zu Fassung 1 des Modells")
+    assert "galt dem Modell von damals" in " ".join(zeilen[urteil + 1:urteil + 3])
