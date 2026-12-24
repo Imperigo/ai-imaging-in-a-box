@@ -27,6 +27,28 @@
 .vis-gross:has(.vis-ablage-zeile--fuss) .vis-gross-reihe {
   height: max(240px, calc(100vh - 188px));
 }
+/* A1634: die Hoehen oben rechnen mit einer Kopfzeile. Bricht der Kopf um (bis rund 1100 px Breite), war die Ansicht
+   hoeher als das Fenster erlaubt, und der Bildbereich lag auf «Aufs Blatt»/«Exportieren». Jetzt gibt das Bild den
+   fehlenden Platz her; Kopf und Fusszeile behalten ihre Hoehe. */
+.vis-gross .vis-verlauf-gross-inhalt {
+  display: flex;
+  flex-direction: column;
+}
+.vis-gross .vis-verlauf-gross-inhalt > .vis-verlauf-gross-bild,
+.vis-gross .vis-verlauf-gross-inhalt > .vis-gross-reihe {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.vis-gross > .vis-ablage-zeile--fuss {
+  flex: 0 0 auto;
+}
+/* A1676: gibt das Feld Platz her, rechnet WebKit (App auf Linux und Mac) `height: 100%` des Bilds weiter mit der Hoehe
+   von vorher, und das Bild ragte bis 8 px in Kopf und Fusszeile. Eine Rasterzeile hat immer die wirkliche Hoehe des
+   Felds. Kein `overflow: hidden`: es wuerde das Bild anschneiden statt einpassen. */
+.vis-gross .vis-verlauf-gross-bild {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
 /* Die Pruefung liegt UEBER dem rechten Bildrand — eingeklappt nimmt sie keinen Platz. */
 .vis-gross .vis-verlauf-gross-seite {
   display: none;
@@ -164,6 +186,29 @@
   background: var(--k-surface);
   color: var(--k-ink-soft);
   font-size: var(--k-t-xs);
+}
+/* A1634: die Huelle der Kurzhilfe um diese Marke war selbst ein Kind des Rasters und belegte die erste Zelle. Die
+   Bilder standen darum versetzt in zwei Zeilen statt nebeneinander. Die Huelle schwebt jetzt, die Marke liegt in ihr. */
+.vis-gross-reihe > .k-tooltip {
+  position: absolute;
+  top: var(--k-s2);
+  left: var(--k-s3);
+  z-index: 1;
+}
+.vis-gross-reihe > .k-tooltip > .vis-gross-deckung {
+  position: static;
+  display: block;
+}
+/* A1634: gleich gross auch, wenn eine Unterschrift umbricht. Bild und Unterschrift sind zwei gemeinsame Zeilen aller
+   Zellen: die hoechste Unterschrift gibt das Mass, jedes Bild bekommt dieselbe Hoehe. */
+.vis-gross-reihe {
+  grid-template-rows: minmax(0, 1fr) auto;
+  row-gap: var(--k-s2);
+}
+.vis-gross-reihe > .vis-gross-reihe-zelle {
+  display: grid;
+  grid-row: 1 / span 2;
+  grid-template-rows: subgrid;
 }
 /* L4-1: Abweichung als Warnung (Farbe und Zeichen), deckungsgleich ruhig. */
 .vis-gross-deckung--weicht-ab,
