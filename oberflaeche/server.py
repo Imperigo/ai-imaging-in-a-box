@@ -1992,9 +1992,15 @@ def _hinweise_zum_bild(eintrag: dict) -> dict:
     # DER SATZ SELBST GEHT MIT (`skizze_hinweis`), damit die Anzeige ihn nicht an seinem
     # Anfang wiedererkennen muss — der Anfang stuende sonst ein zweites Mal in der Seite.
     # MIT UNBEKANNTER EINSTELLUNG GERECHNET (A1641): Das steht auch dann, wenn die Bildstufe nichts meldete.
+    # NUR AN EINE LISTE, NIE AN `None` (siehe oben): Ohne Messung trägt `unterlage_hinweis` den Satz, den die
+    # Seite auch dann zeigt.
     fremd = herkunft.get("nicht_verstanden")
     if isinstance(fremd, list) and fremd:
-        hinweise = [*(hinweise or ()), kette.satz_nicht_verstanden(fremd, am_bild=True)]
+        nicht_verstanden = kette.satz_nicht_verstanden(fremd, am_bild=True)
+        if hinweise is not None:
+            hinweise = hinweise + [nicht_verstanden]
+        else:
+            unterlage = " ".join(s for s in (unterlage, nicht_verstanden) if s)
     return {"hinweise": hinweise, "skizze_nicht_angekommen": angekommen,
             "skizze_hinweis": satz, "unterlage_hinweis": unterlage}
 
@@ -4697,6 +4703,12 @@ class Flaeche(BaseHTTPRequestHandler):
                 and "\0" not in ordner + modell):
             self._fehler("Ordner und Modell sind Text ohne Nullzeichen, "
                          "Einstellungen ein Objekt.")
+            return
+        # EIN TIPPFEHLER BEIM ANLEGEN IST KEINE «NEUERE FASSUNG» (A1641): Was neu kommt, muss bekannt sein.
+        fremd = kette.trenne_einstellungen(wunsch.get("einstellungen"))[1]
+        if fremd:
+            self._fehler(f"Diese Einstellung kennt das Programm nicht: {', '.join(f'«{n}»' for n in fremd)}. "
+                         "Die Mappe wurde nicht angelegt.")
             return
         try:
             ergebnis = arbeitsgang.lege_an(

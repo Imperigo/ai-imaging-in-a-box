@@ -4555,6 +4555,7 @@ def skizzenlauf(auftrag: dict, *, rechne=None, ausfuehrer=None, _lege_an=None, w
         "standpunkt_von": woher.get("von"),
         "hinweise": [str(h) for h in nach.get("hinweise") or ()],
         "bild_in_der_mappe": eintrag.get("bild"),
+        "einstellungen_hinweis": aus.get("einstellungen_hinweis") or None,      # A1641: auch am Ergebnis
         "hochachse": {"wert": hochachse, "quelle": hochachse_quelle},
     }
     qa = (knoten.get(f"{vorsatz}-{_kette.KNOTEN_QA}") or {}).get("ausgaben")

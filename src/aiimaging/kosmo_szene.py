@@ -1382,6 +1382,8 @@ def skizze_saetze(vermerk) -> list[str]:
     standpunkt = vermerk.get("standpunkt")
     if standpunkt:
         saetze.append(str(standpunkt))
+    if vermerk.get("einstellungen_hinweis"):
+        saetze.append(str(vermerk["einstellungen_hinweis"]))
     # DIE LIZENZ DES BILDMODELLS (Ergebnis 368 (3), E128 Auflage 2): Ein Skizzenlauf mit offener
     # Lizenz trug `engine_license_open`, aber der Satz der Bildstufe («LIZENZ OFFEN …») blieb im
     # Vermerk der Skizze — jetzt steht er wie bei jedem anderen Lauf in den Hinweisen.
