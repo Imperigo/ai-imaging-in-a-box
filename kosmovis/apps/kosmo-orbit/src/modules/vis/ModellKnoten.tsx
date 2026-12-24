@@ -108,6 +108,19 @@ function ModellFenster({ hatModell, schluessel, knotenZoom }: { hatModell: boole
   );
 }
 
+/** A1690: Dialoge, die schon geschlossen oder beantwortet sind. Sie gehen nach einem Neuaufbau des
+ *  Knotens nicht von selbst wieder auf; der Knopf im Knoten öffnet sie. */
+const geschlossen = new WeakSet<object>();
+
+/** A1690: WCAG 2.5.8 verlangt 24 px; 32 ist die Höhe von `.k-btn-sm`. */
+const DIALOG_KNOPF = {
+  height: 'auto',
+  minHeight: 32,
+  paddingBlock: 'var(--k-s1)',
+  whiteSpace: 'normal',
+  overflowWrap: 'anywhere',
+} as const;
+
 /**
  * Die Rückfrage «Dasselbe Projekt?» (A1339, Visbox): dieselben drei Knöpfe wie auf der Web-Seite.
  * Als Dialog in Bildschirmgrösse, denn die Knotenansicht öffnet oft so klein, dass im Knoten niemand
@@ -117,7 +130,11 @@ function ModellFenster({ hatModell, schluessel, knotenZoom }: { hatModell: boole
  * vorgegeben ist die neue Mappe (erster Knopf, betont, Eingabetaste).
  */
 function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
-  const [offen, setOffen] = useState(true);
+  const [offen, setOffen] = useState(() => !geschlossen.has(frage));
+  const schliesse = () => {
+    geschlossen.add(frage);
+    setOffen(false);
+  };
   const { andereMappe, vorhanden } = frage;
   const wahl: [ModellAntwort, string][] = andereMappe
     ? [
@@ -147,7 +164,7 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
       </KButton>
       {offen && typeof document !== 'undefined'
         ? createPortal(
-            <KDialog titel={andereMappe ? 'In welche Mappe?' : 'Dasselbe Projekt?'} onClose={() => setOffen(false)} data-testid="modell-frage">
+            <KDialog titel={andereMappe ? 'In welche Mappe?' : 'Dasselbe Projekt?'} onClose={schliesse} data-testid="modell-frage">
               <p style={{ margin: 0, overflowWrap: 'anywhere' }}>
                 {andereMappe
                   ? `Du hast «${frage.datei}» geladen, offen ist die Mappe «${frage.mappe}». Noch ist nichts geändert.`
@@ -159,8 +176,12 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
                     key={antwort}
                     data-testid={`modell-antwort-${antwort}`}
                     {...(andereMappe && antwort === 'neue_mappe' ? { tone: 'accent' as const, autoFocus: true } : {})}
-                    onClick={() => void beantworteModellFrage(antwort)}
-                    style={{ height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                    onClick={() => {
+                      // Scheitert die Antwort, steht der Grund am Knoten; der Dialog deckt ihn nicht zu.
+                      geschlossen.add(frage);
+                      void beantworteModellFrage(antwort);
+                    }}
+                    style={DIALOG_KNOPF}
                   >
                     {wort}
                   </KButton>
@@ -185,7 +206,11 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
  */
 function HochachseHinweis({ oben, waehlbar, vonSelbst = true }: { oben: HochachseFrage; waehlbar: boolean; vonSelbst?: boolean }) {
   const entscheiden = !oben.achse || oben.frage === true;
-  const [offen, setOffen] = useState(entscheiden && vonSelbst);
+  const [offen, setOffen] = useState(() => entscheiden && vonSelbst && !geschlossen.has(oben));
+  const schliesse = () => {
+    geschlossen.add(oben);
+    setOffen(false);
+  };
   const [laeuft, setLaeuft] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
   const waehle = async (achse: string) => {
@@ -193,7 +218,7 @@ function HochachseHinweis({ oben, waehlbar, vonSelbst = true }: { oben: Hochachs
     const satz = await waehleHochachse(achse);
     setLaeuft(false);
     setFehler(satz);
-    if (!satz) setOffen(false);
+    if (!satz) schliesse();
   };
   return (
     <>
@@ -210,7 +235,7 @@ function HochachseHinweis({ oben, waehlbar, vonSelbst = true }: { oben: Hochachs
       </KButton>
       {offen && typeof document !== 'undefined'
         ? createPortal(
-            <KDialog titel="Was ist oben?" onClose={() => setOffen(false)} data-testid="modell-oben">
+            <KDialog titel="Was ist oben?" onClose={schliesse} data-testid="modell-oben">
               <p style={{ margin: 0, overflowWrap: 'anywhere' }} data-testid="modell-oben-satz">{oben.satz}</p>
               {waehlbar ? (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '16px 0' }}>
@@ -220,7 +245,7 @@ function HochachseHinweis({ oben, waehlbar, vonSelbst = true }: { oben: Hochachs
                       data-testid={`modell-oben-${k.achse}`}
                       disabled={laeuft}
                       onClick={() => void waehle(k.achse)}
-                      style={{ height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                      style={DIALOG_KNOPF}
                     >
                       {k.text}
                     </KButton>

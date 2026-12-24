@@ -1832,6 +1832,9 @@ export function NodeCanvas({
    * greift unabhängig vom Fokus und leert die Auswahl bereits.
    */
   const behandleNodeTaste = (e: ReactKeyboardEvent<HTMLDivElement>, index: number, n: VisNode, label: string) => {
+    // A1690: Die Dialoge des Modell-Knotens haengen per Portal am `body`; React reicht ihre Tasten
+    // trotzdem hierher. Sie gehoeren dem Dialog, sonst verschluckte die Auswahl Enter und Leertaste.
+    if (!e.currentTarget.contains(e.target as Node)) return;
     // B1 (Nachprobe auf-20261001-230): Tasten aus einem Eingabefeld IM Knoten
     // (Prompt-Textfeld, Zahlenfelder, Auswahllisten) gehoeren dem Feld. Vorher
     // schluckte dieser Handler die Leertaste (`preventDefault` fuer die

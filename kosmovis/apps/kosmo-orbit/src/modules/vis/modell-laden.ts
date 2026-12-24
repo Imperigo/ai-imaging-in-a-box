@@ -157,8 +157,44 @@ export function modellLadenWirt(): ModellLadeWirt | null {
   return stand.wirt;
 }
 
-/** Der Wirt setzt den Zustand von aussen — etwa, wenn beim Start schon ein Modell da ist. */
+/** A1690: Was vor der laufenden Datei galt, solange sie laedt. */
+let unterwegsVorher: GeladenesModell | undefined;
+/** A1690: Fragen zur Hochachse, die durch eine gespeicherte Antwort abgeloest sind. */
+const abgeloest = new WeakMap<HochachseFrage, HochachseFrage | undefined>();
+
+/** A1690: Dieselbe Angabe desselben Modells, nur die Frage zur Hochachse ist neu. */
+function mitNeuerAchse<M extends { oben?: HochachseFrage }>(m: M): M {
+  if (!m.oben || !abgeloest.has(m.oben)) return m;
+  const { oben, ...rest } = m;
+  const neu = abgeloest.get(oben);
+  return (neu ? { ...rest, oben: neu } : rest) as M;
+}
+
+function mitNeuerAchseImZustand(z: ModellLadeZustand): ModellLadeZustand {
+  if (z.stand === 'geladen') return mitNeuerAchse(z);
+  if (z.stand === 'fehler' && z.noch) return { ...z, noch: mitNeuerAchse(z.noch) };
+  return z;
+}
+
+function gleichesModell(a: GeladenesModell | undefined, b: GeladenesModell | undefined): boolean {
+  return !!a && !!b && a.mappe === b.mappe && (a.fassung ?? 1) === (b.fassung ?? 1)
+    && a.bauteile === b.bauteile && a.herkunft === b.herkunft;
+}
+
+/**
+ * Der Wirt setzt den Zustand von aussen — etwa, wenn beim Start schon ein Modell da ist.
+ *
+ * A1690: Liest er dasselbe Modell neu (nach der Wahl der Hochachse), waehrend eine Rueckfrage offen
+ * ist oder eine Datei laedt, aendert das nur die Angabe: Frage und Laden bleiben stehen.
+ */
 export function setzeModellLadeZustand(zustand: ModellLadeZustand): void {
+  const jetzt = stand.zustand;
+  const offen = jetzt.stand === 'fehler' && jetzt.frage ? jetzt.noch : jetzt.stand === 'laeuft' ? unterwegsVorher : undefined;
+  if (zustand.stand === 'geladen' && gleichesModell(offen, geltendesModell(zustand))) {
+    if (offen?.oben) abgeloest.set(offen.oben, zustand.oben);
+    setze({ zustand: mitNeuerAchseImZustand(jetzt) });
+    return;
+  }
   setze({ zustand });
 }
 
@@ -209,9 +245,27 @@ export async function beantworteModellFrage(antwort: ModellAntwort): Promise<Mod
   if (!wirt?.antworten || zustand.stand !== 'fehler' || !zustand.frage) return null;
   const { frage, noch } = zustand;
   const antworten = wirt.antworten.bind(wirt);
-  return fuehreAus({ name: frage.datei }, async () =>
-    (await antworten(frage, antwort, (zwischen) => setze({ zustand: zwischen })))
-      ?? (noch ? { stand: 'geladen', ...noch } : { stand: 'leer' }));
+  // A1690: `melde` ruft der Wirt erst, wenn der Heim-PC die Antwort angenommen hat.
+  let angenommen = false;
+  return fuehreAus({ name: frage.datei }, async () => {
+    const melde = (zwischen: ModellLadeZustand) => {
+      angenommen = true;
+      setze({ zustand: zwischen });
+    };
+    let ende: ModellLadeZustand;
+    try {
+      ende = (await antworten(frage, antwort, melde))
+        ?? (noch ? { stand: 'geladen', ...noch } : { stand: 'leer' });
+    } catch (fehler) {
+      if (angenommen) throw fehler;
+      ende = { stand: 'fehler', datei: frage.datei, satz: fehler instanceof Error ? fehler.message : String(fehler) };
+    }
+    // Scheitert die Antwort, bleibt die Frage. Sagt der Heim-PC, die Datei sei neu zu laden, ist sie verbraucht.
+    if (ende.stand === 'fehler' && !ende.frage && !angenommen && !ende.satz.includes('Lade die Datei noch einmal')) {
+      return { ...ende, frage };
+    }
+    return ende;
+  });
 }
 
 /** Die Wahl der Hochachse im Modell-Knoten (A1481). Gibt den Satz zurück, wenn sie nicht gespeichert ist. */
@@ -222,7 +276,12 @@ export async function waehleHochachse(achse: string): Promise<string | null> {
   try {
     const neu = await wirt.achseWaehlen(oben, achse);
     // Inzwischen kann eine andere Datei laden oder geladen sein: Dann gilt deren Zustand.
-    if (stand.zustand === zustand) setze({ zustand: neu });
+    if (stand.zustand === zustand && !(zustand.stand === 'fehler' && zustand.frage)) setze({ zustand: neu });
+    else if (gleichesModell(geltendesModell(zustand), geltendesModell(neu))) {
+      // A1690: Die Achse ist gespeichert. Sie gilt dem Modell, wo immer es gerade steht.
+      abgeloest.set(oben, geltendesModell(neu)?.oben);
+      setze({ zustand: mitNeuerAchseImZustand(stand.zustand) });
+    }
     return null;
   } catch (fehler) {
     return fehler instanceof Error ? fehler.message : String(fehler);
@@ -232,6 +291,7 @@ export async function waehleHochachse(achse: string): Promise<string | null> {
 async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZustand>): Promise<ModellLadeZustand> {
   // Was jetzt gilt — bleibt es nach einem Fehler, nennt der Knoten es weiter.
   const vorher = geltendesModell(stand.zustand);
+  unterwegsVorher = vorher;
   setze({ zustand: { stand: 'laeuft', datei: datei.name, satz: `«${datei.name}» wird geladen …` } });
   let ende: ModellLadeZustand;
   try {
@@ -244,6 +304,8 @@ async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZu
     };
   }
   if (ende.stand === 'fehler' && vorher && !ende.noch) ende = { ...ende, noch: vorher };
+  ende = mitNeuerAchseImZustand(ende);
+  unterwegsVorher = undefined;
   setze({ zustand: ende });
   return ende;
 }
