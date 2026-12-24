@@ -2748,6 +2748,9 @@ def sicht(ordner) -> dict:
         "name": p.get("name"),
         "ordner": str(ordner),
         "mappe_kennung": _mappe_kennung(ordner),
+        # WORAN NICHT ABGELEGTE STRICHE IHRE MAPPE FINDEN (A1558): Der Zeitpunkt wird beim Anlegen
+        # geschrieben und nie geaendert, uebersteht also das Umbenennen. Eine Kopie traegt denselben.
+        "angelegt": p.get("angelegt") if isinstance(p.get("angelegt"), str) and p["angelegt"] else None,
         # DIE STANDNUMMER DER MAPPE (22.09.2026). Wer benennt, schickt sie als `von_stand`
         # zurueck — dann wird abgewiesen statt ueberschrieben, wenn inzwischen jemand
         # anderes geschrieben hat (`projekt.benenne`). `None`: eine Mappe von vorher.

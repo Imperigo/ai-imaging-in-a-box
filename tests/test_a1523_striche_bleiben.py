@@ -445,10 +445,14 @@ def test_verwerfen_auf_dem_weg_in_die_knotenansicht(frisch, dienst):
 
 
 def test_nie_in_einer_anderen_mappe(frisch, dienst):
-    """Auch nicht in der Kopie, deren Bilder gleich heissen und gleich aussehen."""
+    """Auch nicht in einer, deren Bilder gleich heissen und gleich aussehen. Eine Kopie derselben
+    Mappe bekommt sie seit A1558 angeboten, siehe ``test_a1558_striche_mappe.py``."""
     adresse, mappe = dienst
     andere = mappe.with_name("Kopie")
     shutil.copytree(mappe, andere)
+    datei = andere / "projekt.json"
+    datei.write_text(json.dumps({**json.loads(datei.read_text(encoding="utf-8")),
+                                 "angelegt": "2030-01-01T00:00:00Z"}), encoding="utf-8")
     _hinterlasse(frisch, adresse)
     with _seite(frisch, adresse) as tab:
         tab.warte_auf(f"{ANGEBOTE} === 1")

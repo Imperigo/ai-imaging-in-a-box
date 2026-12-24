@@ -1699,6 +1699,8 @@ let offeneMappe = null;
 let offenerOrdner = null;
 /** Woran der Server dieselbe Mappe erkennt, auch ueber eine Verknuepfung geoeffnet (A1362). */
 let offeneKennung = null;
+/** Wann die offene Mappe angelegt wurde. Das bleibt beim Umbenennen gleich, eine Kopie traegt dasselbe (A1558). */
+let offeneAngelegt = null;
 
 /** Wohin eine Handlung geht: immer die offene Mappe, nie das Feld. */
 function zielMappe() {
@@ -1797,6 +1799,7 @@ async function laden(verlangt, gezeigt = [], nachLauf = false) {
     gezeigteNummer = nr;
     offenerOrdner = d.ordner || null;
     offeneKennung = d.mappe_kennung || null;
+    offeneAngelegt = d.angelegt || null;
     // UND ZU EINER EINGABE, DIE STEHEN BLEIBT, GEHOERT, WAS BEIM TIPPEN DASTAND: Hat inzwischen
     // ein anderes Fenster das Feld gesetzt, soll das Uebernehmen es sagen und nicht ersetzen.
     const offen = eingaben.filter((m) => m.name && m.geaendert).map((m) => m.name)
@@ -2993,7 +2996,8 @@ async function zwischenstandSichern() {
     }
     // SOFORT, NICHT MIT `toBlob`: Das wartet auf einer beschaeftigten Seite eine ganze Sekunde auf
     // eine Pause (Chromium, gemessen), und beim Schliessen kaeme es gar nicht mehr dran.
-    const eintrag = {id: zwischen.id, mappe: offenerOrdner, bild: tafel.unterlagenName, bildstand: zwischen.bildstand,
+    const eintrag = {id: zwischen.id, mappe: offenerOrdner, angelegt: offeneAngelegt,
+                     bild: tafel.unterlagenName, bildstand: zwischen.bildstand,
                      breite: t.width, hoehe: t.height, zeit: Date.now(),
                      png: t.toDataURL("image/png")};
     zwischen.geschrieben = true;
@@ -3035,12 +3039,20 @@ if (fensterruf) {
   };
 }
 
+/** Ob ein Zwischenstand zur offenen Mappe passt (A1558): am Zeitpunkt, zu dem sie angelegt wurde, nicht am
+ *  Pfad. So folgt er ihr beim Umbenennen, und eine neue Mappe am alten Pfad bekommt ihn nicht. Er passt
+ *  auch zu einer Kopie; darum nennt das Angebot die Mappe, in der gezeichnet wurde. Fehlt der Zeitpunkt
+ *  (Zwischenstand von frueher), gilt der Pfad. */
+function passtZurMappe(e, mappe) {
+  return e.angelegt ? e.angelegt === offeneAngelegt : e.mappe === mappe;
+}
+
 /** Die Zwischenstaende dieser Mappe, zu denen kein offenes Fenster mehr gehoert. */
 async function verwaisteStriche(mappe) {
   zwischen.nachfragen = false;
   if (typeof indexedDB === "undefined" || !mappe) return [];
   const alle = (await imSpeicher("readonly", (s) => s.getAll()))
-    .filter((e) => e.mappe === mappe && e.id !== zwischen.id);
+    .filter((e) => passtZurMappe(e, mappe) && e.id !== zwischen.id);
   if (!alle.length || !fensterruf) return alle.sort((a, b) => b.zeit - a.zeit);
   lebende.clear();
   fensterruf.postMessage({frage: true});
@@ -3095,7 +3107,7 @@ async function zwischenstaendeZeigen(vorsatz, versuch = 0) {
         try { await imSpeicher("readwrite", (s) => s.delete(e.id)); } catch (f) { /* bleibt stehen */ }
         zwischenstaendeZeigen();
       };
-      zeile.append(zeigen, weg, feld("span", "satz", satz));
+      zeile.append(zeigen, weg, feld("span", "satz", "Aus der Mappe «" + mappenName(e.mappe) + "». " + satz));
       zeilen.push(zeile);
     }
   } catch (f) { zwischen.nachfragen = true; }
