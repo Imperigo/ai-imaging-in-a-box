@@ -157,6 +157,57 @@ final class LotStandTests: XCTestCase {
         XCTAssertNil(karten.ausgang("A-1"))
     }
 
+    /// A1675: Zwei Mappen am Heim-PC sind fuer die App dieselbe. Ob eine Karte passt, sagt erst die Seite.
+    func testZweiMappenAmHeimPC() throws {
+        var karten = Kileistenstand()
+        var ablage = Kartenablage()
+        var g = try gespraech(try json(#"{"satz":"Vorschlag liegt bereit","fest":"","karten":["A-1"]}"#))
+        func zeile() -> String? {
+            g.fuehreNach(karten)
+            return g.beitraege.last?.zeile
+        }
+        let vorschlag = try XCTUnwrap(Kikarte(try json(
+            #"{"kennung":"A-1","werkzeug":"vis_nodeSchieben","art":"aendern","urheber":"assistent","zusammenfassung":"Kamera tiefer","mappe":"Haus"}"#)))
+        func lege() {
+            karten.nimm(.karte(vorschlag))
+            ablage.lege(vorschlag, mappe: .amHeimPC)
+        }
+        /// Wie `Flaechenlotse.lade` und danach `Kizentrale.gibKartenZurueck`.
+        func lade(_ mappe: String) throws {
+            karten.nimm(.weg(grund: "neu geladen"))
+            ablage.seiteWeg()
+            karten.mappeOffen(hier: ablage.eintraege.filter { $0.mappe == .amHeimPC }.map(\.karte.kennung))
+            guard let text = ablage.uebergabeText(.amHeimPC) else { return }
+            let passt = try XCTUnwrap(try json(text).alsListe?.first?["mappe"]?.alsText) == mappe
+            if passt { lege() }
+            let satz = passt ? "Kamera tiefer"
+                : "FEHLER: Der Vorschlag gehört zur Mappe «Haus», offen ist «\(mappe)» — nichts wurde vorgeschlagen."
+            karten.passtNicht(ablage.nimmWiedergabe(try json(#"[{"kennung":"A-1","liegt":\#(passt),"text":"\#(satz)"}]"#)))
+        }
+        lege()
+        XCTAssertEqual(zeile(), "Vorschlag liegt bereit")
+        try lade("Haus")
+        XCTAssertEqual(zeile(), "Vorschlag liegt bereit", "neu geladen, dieselbe Mappe")
+        try lade("Hof")
+        XCTAssertEqual(zeile(), "Nichts geändert · Vorschlag verworfen", "wie eine Karte aus einer anderen Mappe am Mac")
+        XCTAssertEqual(karten.karten.map(\.kennung), ["A-1"], "die Karte selbst bleibt")
+        // Waehrend die Seite neu laedt, verspricht die Zeile nichts, was noch niemand geprueft hat.
+        karten.nimm(.weg(grund: "neu geladen"))
+        karten.mappeOffen(hier: ["A-1"])
+        XCTAssertEqual(zeile(), "Nichts geändert · Vorschlag verworfen")
+        try lade("Haus")
+        XCTAssertEqual(zeile(), "Vorschlag liegt bereit", "zurueck in ihrer Mappe")
+        XCTAssertEqual(ablage.entscheide("A-1", ja: true, mappe: .amHeimPC, seiteOffen: true), .anDieSeite, "und anwendbar")
+        // Angewendet bleibt angewendet, was die Seite danach auch sagt.
+        karten.nimm(.entschieden(kennung: "A-1", angewendet: true, ergebnis: Mcpergebnis(text: "ANGEWENDET")))
+        ablage.entferne("A-1")
+        for mappe in ["Hof", "Haus"] {
+            try lade(mappe)
+            karten.passtNicht(["A-1"])
+            XCTAssertEqual(zeile(), "Angewendet: Kamera tiefer", mappe)
+        }
+    }
+
     /// Was der Heim-PC an diesen Saetzen erkennt (`tests/test_a1635_werkzeuge_am_mac.py`).
     func testDieSaetzeVonLaufAbbrechen() throws {
         func satz(_ stand: String) -> String {

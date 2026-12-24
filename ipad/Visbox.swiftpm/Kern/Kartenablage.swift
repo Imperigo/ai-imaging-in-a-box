@@ -118,9 +118,13 @@ public struct Kartenablage: Equatable, Sendable {
         return eintraege.remove(at: i)
     }
 
-    /// Die Knotenansicht ist weg. **Die Karten bleiben** — nur kennt die Seite sie nicht mehr.
+    /// Die Knotenansicht ist weg. **Die Karten bleiben** — nur kennt die Seite sie nicht mehr. Was die
+    /// vorige abwies, prueft die naechste neu: Sie kann die Mappe der Karte zeigen (A1675).
     public mutating func seiteWeg() {
-        for i in eintraege.indices { eintraege[i].inDerSeite = false }
+        for i in eintraege.indices {
+            eintraege[i].inDerSeite = false
+            eintraege[i].passtNicht = nil
+        }
     }
 
     // ------------------------------------------------------------- zurueck an die Seite
