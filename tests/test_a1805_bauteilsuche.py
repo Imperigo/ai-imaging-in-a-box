@@ -454,6 +454,20 @@ def test_urteil_aus_den_seiten(art, seiten, befund):
     assert suche._urteil(art, seiten, 20.0)[0] == befund
 
 
+@pytest.mark.parametrize("grund", [suche.KI_SCHWACH, suche.KI_EINE_SEITE, "verdeckt", "zu klein"])
+def test_was_nur_im_ki_bild_unklar_ist_laesst_das_bild_offen(bericht, monkeypatch, grund):
+    echt = suche._urteil
+    monkeypatch.setattr(suche, "_urteil", lambda art, *a: (
+        ("nicht_messbar", grund) if art in ("Öffnung", "Vordach", "Fensterteilung") else echt(art, *a)))
+    e = _suche(bericht, _formen())
+    klar = grund in ("verdeckt", "zu klein")
+    assert e["ungeklaert"] == ([] if klar else ["Fenster_1", "Fenster_2", "Vordach"])
+    assert e["bestanden"] is (True if klar else None) and e["gemessen"] is True
+    # Ein Mangel daneben geht vor: durchgefallen, nicht offen.
+    e = _suche(bericht, _formen(ohne=("Stuetze_1",)))
+    assert e["bestanden"] is False and e["grund"] is None
+
+
 @pytest.fixture(scope="module")
 def pultdach(bericht, tmp_path_factory):
     """Dasselbe Haus mit Pultdach: Die Traufe liegt rechts, der First links, die Neigung steht im Bild."""
@@ -636,3 +650,33 @@ def test_unveraendertes_glas_heisst_nie_uebermalt(monkeypatch, bemalt, genannt):
     aus = fenster_bauteile.uebermalte_oeffnungen(ki, grund, [(9, 9, 9)] * (b * h), nummern, oeffnungen={7},
                                                  umgebung=set(), glas={(9, 9, 9)}, breite=b)
     assert (7 in aus) is genannt
+
+
+@pytest.mark.parametrize("bild, bleibt", [("treu", True), ("dunkler", True), ("zugemalt", False)])
+def test_ein_fenster_mit_rahmen_in_wandfarbe_besteht_nur_mit_glas(gross, bild, bleibt):
+    """Sein Umriss ist nicht zu messen, sein Glas ist im Grundrender aber klar zu sehen (G-A1805 R3)."""
+    ber, haus = gross
+    (x0, y0), _, (x1, y1), _ = haus["Fenster_1"]
+    glas = _rechteck(x0 + 26, y0 + 26, x1 - 26, y1 - 26)
+    ohne = [(e, FARBE.get(n, GLAS)) for n, e in haus.items() if n != "Fenster_1"]
+    ber = dict(ber, beauty_png=_png(ber["ordner"] / "rahmen.png", _male([*ohne, (glas, GLAS)], HIMMEL)))
+    drauf = {"treu": [(glas, GLAS)], "dunkler": [(glas, (40, 50, 60))], "zugemalt": []}[bild]
+    e = _suche(ber, [*ohne, *drauf])
+    assert _befund(e)["Fenster_1"] == "nicht_messbar" and _schlecht(e) == {} and e["erfunden"] == []
+    assert e["bestanden"] is (True if bleibt else None) and e["ungeklaert"] == ([] if bleibt else ["Fenster_1"])
+    assert e["grund"] == (None if bleibt else "offen, bitte ansehen: Fenster_1")
+
+
+@pytest.mark.parametrize("ecke", ["unten", "oben", "links", "rechts"])
+def test_eine_hausecke_nah_am_bildrand_liest_nie_daneben(monkeypatch, ecke):
+    """Erhöhte Kamera übers Eck (G-A1805 R3): Die Enden des Stücks liegen weit innen, seine Mitte am Bildrand."""
+    b, h, nah = 200, 120, 14
+    bild = ([90.0] * (b * h), [0.0] * (b * h))
+    rand = [nah + abs(k - 20) for k in range(41)]          # Abstand zum Bildrand, am kleinsten in der Mitte
+    orte = [{"unten": (h - 1 - t) * b + 80 + k, "oben": t * b + 80 + k, "links": (40 + k) * b + t,
+             "rechts": (40 + k) * b + b - 1 - t}[ecke] for k, t in enumerate(rand)]
+    weiten, echt = [], suche._profil
+    monkeypatch.setattr(suche, "_profil", lambda *a: weiten.append(a[3]) or echt(*a))
+    richtung = {"unten": b, "oben": -b, "links": -1, "rechts": 1}[ecke]
+    assert suche._nur_fuge(bild, bild, orte, richtung, b, h, 3, 25, 0.2, 0) is False
+    assert weiten and max(weiten) + 2 <= nah               # so weit greift das Profil höchstens
