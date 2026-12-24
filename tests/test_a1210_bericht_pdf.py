@@ -112,7 +112,7 @@ def test_kein_nicht_zulaessiges_paket_steht_irgendwo_in_pyproject():
 
 def test_pyproject_aendert_nichts_an_fassung_und_bestehenden_gruppen():
     p = _pyproject()
-    assert p["project"]["version"] == "0.4.0"
+    assert p["project"]["version"] == "0.4.1"
     assert p["project"]["optional-dependencies"]["mcp"] == ["mcp>=1.27,<2"]
     assert p["project"]["optional-dependencies"]["dev"][:4] == ["pytest", "numpy", "Pillow", "PyYAML"]
 
