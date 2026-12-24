@@ -1127,12 +1127,22 @@ AUSWEICHEN_GRAD = tuple(2.5 * n for n in range(11))
 AUSWEICHEN_ABSTAND = (1.0, 1.1, 0.9, 1.2, 0.8, 1.35)
 #: Ein Gebäude unter diesem Anteil am Gewicht des grössten ist eher ein Nebenbau als das Haus.
 NEBENBAU_ANTEIL = 0.2
+#: Ab dieser Höhe, kürzeren Seite und Grundfläche kann ein Gebäude ein Haus sein (A1640). Knapp angesetzt: Im
+#: Zweifel gibt es ein Bild und einen Satz, keine Absage.
+HAUS_AB_HOEHE_M, HAUS_AB_SEITE_M, HAUS_AB_GRUND_M2 = 2.2, 3.0, 12.0
 
 
-def gebaeude(huellen, luecke_m: float = 0.1) -> list:
+def kann_haus_sein(huelle) -> bool:
+    """Kann in dieser Hülle ``(lo, hi)`` ein Haus stehen, oder ist es sicher keines (A1640)?"""
+    breit, tief, hoch = (o - u for u, o in zip(*huelle))
+    return hoch >= HAUS_AB_HOEHE_M and min(breit, tief) >= HAUS_AB_SEITE_M and breit * tief >= HAUS_AB_GRUND_M2
+
+
+def gebaeude(huellen, luecke_m: float = 0.3) -> list:
     """Was beisammensteht, ist ein Gebäude (A1640): je Hülle ``(lo, hi)`` die Nummer ihres Gebäudes.
 
-    Zwei Teile gehören zusammen, wenn ihre Hüllen sich bis auf ``luecke_m`` berühren.
+    Zwei Teile gehören zusammen, wenn ihre Hüllen sich bis auf ``luecke_m`` berühren. So weit steht eine
+    Fassade vor ihrer Wand.
     """
     wurzel = list(range(len(huellen)))
 
@@ -1248,6 +1258,12 @@ def satz_verstellt(name, abstand_m: float, anteil: float, gesetzt: bool) -> str:
             if gesetzt else " Daneben fand sich keine freie Sicht. Setze den Standpunkt von Hand."))
 
 
+def satz_haus_vor_haus(name, abstand_m: float, anteil: float) -> str:
+    """Vor dem grössten Gebäude steht eines, das selbst das eigene Haus sein kann (A1640)."""
+    return (f"«{name}» steht {_meter(abstand_m)} m vor der Kamera und verdeckt {round(100 * anteil)} % des grössten "
+            "Gebäudes. Ist es dein Haus, stimmt das Bild, sonst setze den Standpunkt daneben.")
+
+
 def satz_ausgewichen(name, abstand_m: float, anteil: float, weg_m: float) -> str:
     """Die Vorgabe-Kamera steht neben ihrer gerechneten Stelle (A1640)."""
     return (f"Die Kamera steht {_meter(weg_m)} m neben der Vorgabe: Dort stand «{name}» {_meter(abstand_m)} m vor ihr "
@@ -1261,8 +1277,8 @@ def satz_ohne_haus(name=None) -> str:
 
 
 def warnung_haus_unklar() -> str:
-    return ("Im Bild ist das grösste Gebäude des Modells nicht zu sehen. Ob dein Haus darauf ist, kann die Visbox "
-            "nicht sicher sagen.")
+    return ("Das grösste Gebäude des Modells ist nicht im Bild. Ist ein anderes dein Haus, stimmt das Bild, "
+            "sonst setze den Standpunkt neu.")
 
 
 def _meter(wert: float) -> str:

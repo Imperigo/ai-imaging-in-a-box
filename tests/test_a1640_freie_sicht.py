@@ -206,6 +206,7 @@ def test_echt_ein_gesetzter_standpunkt_bleibt_und_warnt(tmp_path):
     kamera = _rechne(glb, tmp_path / "aus", auge=(0, -30, 1.7), blick_auf=(0, 0, 4))
     assert kamera["auge"] == [0, -30, 1.7]
     assert "«Schuppen» steht 3,0 m vor der Kamera und verdeckt" in kamera["im_koerper"]
+    assert "% des Hauses. Setze den Standpunkt daneben" in kamera["im_koerper"]
 
 
 NACHBARN = {**EIGENES, "Nachbar": _quader((-8, -38, -0.3), (8, -22, 9)),
@@ -243,3 +244,85 @@ def test_echt_ein_fernes_haus_faellt_nicht_durch_das_raster(tmp_path):
     glb = _flaechen_glb(tmp_path / "m.glb", {"Wand": _quader((-1, -1, 0), (1, 1, 3)), "gelaende": _platte(-600, -600, 600, 600, 0)})
     kamera = _rechne(glb, tmp_path / "aus", auge=(3, -500, 1.7), blick_auf=(0, 0, 1.7))
     assert "im_koerper" not in kamera
+
+
+# ───────────────────────────────────────────────────────────── Runde 2: im Zweifel gibt es ein Bild
+
+def _schale(x0, y0, x1, y1, h):
+    """Ein Haus aus Flächen ohne Wandstärke, die Seiten nach innen gedreht wie im Zimmer."""
+    return [list(reversed(f)) for f in _quader((x0, y0, 0), (x1, y1, h))]
+
+
+KLEIN = {"Wand": _quader((-4, -4, 0), (4, 4, 4.5)), "Dach": _quader((-4.4, -4.4, 4.5), (4.4, 4.4, 4.75)),
+         "Tuer": _quader((0.4, -4.06, 0), (1.5, -3.99, 2.1)), "gelaende": EBENE}
+MOEBEL = {"Tisch": _quader((1, 1, 0.01), (3, 2, 0.8)), "Schrank": _quader((-5.5, 3, 0.01), (-4, 4.5, 2.2))}
+EINGANG = {"auge": (-1.5, -8.4, 1.7), "blick_auf": (0, 0, 2)}
+ZIMMER = {"auge": (-3, -3, 1.6), "blick_auf": (4, 4, 1.2)}
+IM_HAUS = {"Haus": _schale(-6, -5, 6, 5, 3), **MOEBEL, "gelaende": EBENE}
+MIT_BILD = {
+    "Eingang, grosses Haus dahinter": ({**KLEIN, "Nachbar": _quader((-10, 14, 0), (10, 28, 15))}, EINGANG),
+    "Haus aus 4 m, grosses Haus dahinter": ({**EIGENES, "Block": _quader((-10, 15, 0), (10, 30, 15))},
+                                            {"auge": (0, -9, 1.7), "blick_auf": (0, 0, 3)}),
+    "Zimmer, Schopf im Garten": ({**IM_HAUS, "Schopf": _quader((15, -5, 0), (18, -2, 2.4))}, ZIMMER),
+    "Zimmer, gleich grosses Nachbarhaus": ({**IM_HAUS, "Nachbar": _quader((30, -5, 0), (42, 5, 3))}, ZIMMER),
+    "Zimmer, viel grösseres Nachbarhaus": ({**IM_HAUS, "Nachbar": _quader((30, -5, 0), (50, 15, 16))}, ZIMMER),
+    "in der eigenen Wand, Nachbarhaus": (
+        {"Wand_1": _quader((-6, -5, 0), (6, -4.4, 3)), "Wand_2": _quader((-6, 4.4, 0), (6, 5, 3)),
+         "Wand_3": _quader((5.4, -4.4, 0), (6, 4.4, 3)), "Decke": _quader((-6, -5, 3), (6, 5, 3.3)),
+         "Querwand": _quader((0.5, -4.8, 0), (0.8, 4.4, 3)), "Nachbar": _quader((30, -5, 0), (50, 15, 16)),
+         "gelaende": EBENE}, {"auge": (0.65, -4.95, 1.7), "blick_auf": (0.65, 0, 1.7)}),
+    "kleines Haus weit weg, grosses hinter der Kamera": (
+        {"Wand": _quader((-2.5, -2, 0), (2.5, 2, 3)), "Block": _quader((-30, -640, 0), (30, -610, 25)),
+         "gelaende": _platte(-700, -700, 700, 700, 0)}, {"auge": (3, -500, 1.7), "blick_auf": (0, 0, 1.7)}),
+}
+
+
+@echt
+@pytest.mark.parametrize("name", MIT_BILD)
+def test_echt_steht_ein_haus_im_bild_wird_nie_abgewiesen(tmp_path, name):
+    szene, stand = MIT_BILD[name]
+    kamera = _rechne(_flaechen_glb(tmp_path / "m.glb", szene), tmp_path / "aus", **stand)
+    assert kamera["auge"] == list(stand["auge"]) and "ausgewichen_m" not in kamera
+
+
+@echt
+def test_echt_ist_das_verdeckende_selbst_ein_haus_sagt_der_satz_beides(tmp_path):
+    szene, stand = MIT_BILD["Eingang, grosses Haus dahinter"]
+    satz = _rechne(_flaechen_glb(tmp_path / "m.glb", szene), tmp_path / "aus", **stand)["im_koerper"]
+    assert "des grössten Gebäudes" in satz and "dein Haus, stimmt das Bild" in satz
+
+
+@echt
+def test_echt_im_zimmer_steht_nur_der_satz_zum_koerper(tmp_path):
+    szene, stand = MIT_BILD["Zimmer, viel grösseres Nachbarhaus"]
+    assert _rechne(_flaechen_glb(tmp_path / "m.glb", szene), tmp_path / "aus", **stand)["im_koerper"] == \
+        kameras.warnung_im_koerper("Haus")
+
+
+@echt
+def test_echt_eine_fassade_vor_der_wand_ist_dasselbe_haus(tmp_path):
+    """Die Fassadenfläche steht 14 cm vor der Wand, und kein Dach verbindet beide."""
+    glb = _flaechen_glb(tmp_path / "m.glb", {**EIGENES, "Fassade": _quader((-6.2, -5.17, -0.1), (6.2, -5.14, 8.3))})
+    assert "im_koerper" not in _rechne(glb, tmp_path / "aus", auge=(0, -30, 1.7), blick_auf=(0, 0, 4))
+
+
+@echt
+@pytest.mark.parametrize("name, teil", [
+    ("Mauer", _quader((-30, -27, 0), (30, -26.8, 9))),
+    ("Schopf", _quader((-1.5, -28.5, 0), (1.5, -25.5, 9))),
+    ("Hecke", _quader((-30, -28, 0), (30, -24, 2.1))),
+])
+def test_echt_was_sicher_kein_haus_ist_ersetzt_keines(tmp_path, name, teil):
+    """Zu dünn, zu klein oder zu niedrig für ein Haus: Verdeckt es alles, bleibt die Absage."""
+    blick = {"blick_auf": (0, -26, 1.0), "brennweite": 120} if name != "Mauer" else {"blick_auf": (0, 0, 4)}
+    glb = _flaechen_glb(tmp_path / "m.glb", {**EIGENES, name: teil})
+    with pytest.raises(seams.SeamError) as f:
+        _rechne(glb, tmp_path / "aus", auge=(0, -30, 1.7), **blick)
+    assert kameras.satz_zum_standpunkt(f.value) == kameras.satz_ohne_haus(name)
+
+
+@pytest.mark.parametrize("huelle, soll", [
+    (_h(0, 0, 0, 4, 4, 2.4), True), (_h(0, 0, 0, 12, 10, 8), True), (_h(0, 0, 0, 3, 3, 2.4), False),
+    (_h(0, 0, 0, 60, 0.3, 3), False), (_h(0, 0, 0, 30, 4, 2.0), False)])
+def test_was_ein_haus_sein_kann(huelle, soll):
+    assert kameras.kann_haus_sein(huelle) is soll

@@ -1850,13 +1850,24 @@ class _Sicht:
         stehen = [n for n, p in enumerate(platte) if not p]
         nummern = self.kameras.gebaeude([huellen[n] for n in stehen])
         self.gebaeude = dict(zip(stehen, nummern))
-        ohne = None
+        self.huellen = huellen
+        je_bau: dict = {}
+        for n, nr in self.gebaeude.items():
+            je_bau.setdefault(nr, []).append(huellen[n])
+        self.haeuser = {nr for nr, hh in je_bau.items() if self.kameras.kann_haus_sein(_um(hh))}
+        ohne = self.raum = None
         if self.steckt_in is not None:
             namen = {obj.name for obj in self.netze if _ifc_name(obj) == self.steckt_in}
-            ohne = next((self.gebaeude.get(t) for (name, _), t in self.teil_von.items() if name in namen), None)
-        self.steckt = ohne
+            darin = [t for (name, _), t in self.teil_von.items() if name in namen]
+            # In einer Wand oder einem Schrank steckt die Kamera im eigenen Haus. In einem Körper, der selbst ein
+            # Haus sein kann, zeigt erst sein Inhalt, ob es ein Zimmer ist oder ein Nachbarhaus.
+            if darin and self.kameras.kann_haus_sein(raum := _um([huellen[t] for t in darin])):
+                self.raum, ohne = raum, self.gebaeude.get(darin[0])
+        self.steckt = self.steckt_bau = ohne
+        # Eine lange, hohe Mauer wiegt schwer und ist trotzdem kein Haus, solange eines da ist.
+        wahl = [n for n in stehen if self.gebaeude[n] in self.haeuser] or stehen
         self.haupt, self.moeglich = self.kameras.eigenes_haus(
-            [huellen[n] for n in stehen], nummern, [groesse[n] for n in stehen], ohne=ohne)
+            [huellen[n] for n in wahl], [self.gebaeude[n] for n in wahl], [groesse[n] for n in wahl], ohne=ohne)
         if self.rahmen is not None:
             self.haupt, self.moeglich, self.steckt = self.HAUS, {self.HAUS}, ("neben", ohne)
 
@@ -1914,9 +1925,26 @@ class _Sicht:
         n = bisect.bisect_right(anfang, flaeche) - 1
         return ort, netze[n], flaeche - anfang[n]
 
+    def _teil(self, obj, flaeche):
+        return self.teil_von.get((obj.name, None), self.teil_von.get((obj.name, flaeche)))
+
     def _nummer(self, obj, flaeche):
-        teil = self.teil_von.get((obj.name, None), self.teil_von.get((obj.name, flaeche)))
-        return self.gebaeude.get(teil)
+        return self.gebaeude.get(self._teil(obj, flaeche))
+
+    def _zeigt_haus(self, obj, flaeche) -> bool:
+        """Kann das hier zu einem Haus gehören, gleich zu welchem? Steckt die Kamera in einem Körper von der
+        Grösse eines Hauses, zählt von diesem Gebäude nur, was ganz darin steht: Das ist ein Zimmer."""
+        teil = self._teil(obj, flaeche)
+        if teil is None:
+            return False
+        if self.raum is not None:
+            innen, aussen = self.huellen[teil], self.raum
+            if innen != aussen and all(aussen[0][i] - 0.01 <= innen[0][i] and innen[1][i] <= aussen[1][i] + 0.01
+                                       for i in range(3)):
+                return True
+            if self.gebaeude.get(teil) == self.steckt_bau:
+                return False
+        return self.gebaeude.get(teil) in self.haeuser
 
     def _wer(self, obj, flaeche, ort, strahl):
         """Das Gebäude an diesem Punkt. Mit Rahmen ist es das Haus oder etwas daneben."""
@@ -1926,14 +1954,14 @@ class _Sicht:
         return self.HAUS if self.rahmen["ist_haus"](ort, strahl) else ("neben", nr)
 
     def _treffer(self, von, strahl):
-        """Alle Treffer auf dem Strahl der Reihe nach: Entfernung, Objekt, Gebäude oder ``None``."""
+        """Alle Treffer auf dem Strahl der Reihe nach: Entfernung, Objekt, Gebäude oder ``None``, Fläche."""
         auge = von
         for _ in range(64):
             if (trifft := self._naechster(von + strahl * 1e-4, strahl)) is None:
                 return
             ort, obj, flaeche = trifft
             if not getattr(obj, "hide_render", False) and not self.kameras.ist_raumname(_ifc_name(obj)):
-                yield (ort - auge).length, obj, self._wer(obj, flaeche, ort, strahl)
+                yield (ort - auge).length, obj, self._wer(obj, flaeche, ort, strahl), flaeche
             von = ort
 
     def miss(self, kam, breite: int, hoehe: int, spalten: int = 48) -> dict:
@@ -1948,16 +1976,18 @@ class _Sicht:
         haus = nah = fern = nebenbau = dicht = 0
         davor: dict = {}
         sichtbar: set = set()
+        gebaeude = False
         for i in range(spalten):
             for k in range(zeilen):
                 strahl = (drehung @ mathutils.Vector((
                     ((i + 0.5) / spalten - 0.5) * faktor,
                     (((k + 0.5) / zeilen - 0.5) * verhaeltnis + kam["shift_y"]) * faktor, -1.0))).normalized()
                 erster = None
-                for weit, obj, nr in self._treffer(auge, strahl):
+                for weit, obj, nr, flaeche in self._treffer(auge, strahl):
                     if erster is None:
-                        erster = (weit, obj, nr)
+                        erster = (weit, obj, nr, flaeche)
                         dicht += weit < self.kameras.VERSTELLT_NAH_M and obj.name not in self.gelaende
+                        gebaeude = gebaeude or self._zeigt_haus(obj, flaeche)
                         if nr is not None:
                             sichtbar.add(nr)
                     if nr is not None and nr == self.haupt:
@@ -1965,8 +1995,9 @@ class _Sicht:
                         if erster[2] != self.haupt:
                             if erster[0] < self.kameras.VERSTELLT_NAH_M:
                                 nah += 1
-                                zahl, naechste = davor.get(erster[1].name, (0, math.inf))
-                                davor[erster[1].name] = zahl + 1, min(naechste, erster[0])
+                                zahl, naechste, bau = davor.get(erster[1].name, (0, math.inf, False))
+                                davor[erster[1].name] = (zahl + 1, min(naechste, erster[0]),
+                                                         bau or self._zeigt_haus(erster[1], erster[3]))
                             else:
                                 fern += 1
                         break
@@ -1976,26 +2007,40 @@ class _Sicht:
         wer = max(davor, key=davor.get) if davor else None
         if spalten >= 48 and not sichtbar & self.moeglich and self._trifft_haus(auge, drehung, faktor, verhaeltnis, kam["shift_y"]):
             sichtbar |= self.moeglich
+        if spalten >= 48 and not gebaeude and not sichtbar & self.moeglich:
+            gebaeude = self._trifft_haus(auge, drehung, faktor, verhaeltnis, kam["shift_y"], irgendeines=True)
         return {"dicht": dicht / (spalten * zeilen), "nah": nah / haus if haus else 0.0, "fern": fern / haus if haus else 0.0,
                 "wer": wer, "abstand_m": davor[wer][1] if wer else None,
                 "sieht_haus": bool(sichtbar & self.moeglich), "sieht_groesstes": self.haupt in sichtbar,
-                "sieht_nebenbau": bool(nebenbau)}
+                "sieht_nebenbau": bool(nebenbau), "sieht_gebaeude": gebaeude,
+                "wer_ist_haus": wer is not None and davor[wer][2]}
 
-    def _trifft_haus(self, auge, drehung, faktor, verhaeltnis, shift_y) -> bool:
-        """Ein fernes oder schmales Haus fällt durch das Raster: Hier zielen die Strahlen auf seine Flächen."""
+    def _trifft_haus(self, auge, drehung, faktor, verhaeltnis, shift_y, irgendeines=False) -> bool:
+        """Ein fernes oder schmales Haus fällt durch das Raster: Hier zielen die Strahlen auf seine Flächen.
+        ``irgendeines``: Es genügt jedes Gebäude, das ein Haus sein kann."""
         zurueck = drehung.transposed()
+
+        def zaehlt(obj, n, nr) -> bool:
+            return self._zeigt_haus(obj, n) if irgendeines else nr in self.moeglich
+
         flaechen = [(obj, n) for obj in self.netze for n in
                     range(0, len(obj.data.polygons), max(1, len(obj.data.polygons) // 40))
-                    if self._wer(obj, n, obj.matrix_world @ obj.data.polygons[n].center, (0.0, 0.0)) in self.moeglich]
+                    if zaehlt(obj, n, None if irgendeines else self._wer(
+                        obj, n, obj.matrix_world @ obj.data.polygons[n].center, (0.0, 0.0)))]
         for obj, n in flaechen[::max(1, len(flaechen) // 4000)]:
             ort = obj.matrix_world @ obj.data.polygons[n].center
             p = zurueck @ (ort - auge)
             if p.z < 0.0 and abs(p.x / -p.z / faktor) <= 0.5 and abs(
                     p.y / -p.z / faktor - shift_y) <= verhaeltnis / 2.0:
                 erster = next(self._treffer(auge, (ort - auge).normalized()), None)
-                if erster is not None and erster[2] in self.moeglich:
+                if erster is not None and zaehlt(erster[1], erster[3], erster[2]):
                     return True
         return False
+
+
+def _um(huellen) -> tuple:
+    """Die Hülle um alle Hüllen."""
+    return tuple(tuple(f(h[k][i] for h in huellen) for i in range(3)) for k, f in ((0, min), (1, max)))
 
 
 def _ohne_pfad(name: str) -> str:
@@ -2010,7 +2055,8 @@ def _freie_sicht(a, herkunft: dict, huelle, boden, gelaende_namen, steckt_in=Non
     """Verstellt ein Körper dicht vor der Kamera das Haus, weicht die Vorgabe-Kamera aus (A1640).
 
     Gibt zurück, was sich an ``herkunft`` ändert, bei freier Sicht nichts. Einen gesetzten Standpunkt
-    verschiebt sie nie. ``satz`` steht am Bild. ``absage`` heisst: Sicher ist kein Haus im Bild.
+    verschiebt sie nie. ``satz`` steht am Bild. ``absage`` heisst: Sicher ist kein Haus im Bild, weder das
+    grösste noch ein anderes Gebäude, das eines sein kann. Welches das eigene ist, sagt das Modell nicht.
     ``rahmen``: das Haus und der Ausschnitt aus :func:`_haus_messen`, wo A1595 das Bild gestellt hat.
     """
     kameras = _kameras_modul()
@@ -2034,15 +2080,18 @@ def _freie_sicht(a, herkunft: dict, huelle, boden, gelaende_namen, steckt_in=Non
         neu = _ausweichen(a, kameras, sicht, jetzt, da, herkunft, huelle, boden, gelaende_namen, bild, rahmen)
         if neu is not None:
             return neu
-    if not da["sieht_haus"]:
+    if sicht.raum is not None and da["sieht_gebaeude"]:
+        return aus                              # ein Zimmer: Den Satz zum Körper gibt es schon
+    if not da["sieht_haus"] and not da["sieht_gebaeude"]:
         if da["sieht_nebenbau"] and da["nah"] <= kameras.VERSTELLT_AB:
             aus["satz"] = kameras.warnung_haus_unklar()
         else:
             aus["absage"] = kameras.satz_ohne_haus(
                 _ohne_pfad(_ifc_name(bpy.data.objects[da["wer"]])) if da["wer"] else None)
     elif steckt_in is None and da["nah"] > kameras.VERSTELLT_AB:
-        aus["satz"] = kameras.satz_verstellt(_ohne_pfad(_ifc_name(bpy.data.objects[da["wer"]])), da["abstand_m"],
-                                             da["nah"], herkunft["weg"] == "vorgegeben")
+        name, gesetzt = _ohne_pfad(_ifc_name(bpy.data.objects[da["wer"]])), herkunft["weg"] == "vorgegeben"
+        aus["satz"] = (kameras.satz_haus_vor_haus(name, da["abstand_m"], da["nah"]) if gesetzt and da["wer_ist_haus"]
+                       else kameras.satz_verstellt(name, da["abstand_m"], da["nah"], gesetzt))
     elif not da["sieht_groesstes"]:
         aus["satz"] = kameras.warnung_haus_unklar()
     return aus
