@@ -313,6 +313,11 @@ def material_name(kategorie: str, asset_id: str, nummer: int) -> str:
     return f"{klasse_der_kategorie(kategorie)}_Umfeld_{kategorie}_{sauber}_{int(nummer)}"
 
 
+#: «Hochwertig» (A1804): ``vis.umfeld.standort`` und wie viele gescannte Bäume es höchstens sind.
+STANDORT_MODELL = "modell"
+HOCHWERTIG_HOECHSTENS = 5
+
+
 # ============================================================ der Wunsch aus der Bestellung
 
 def lies_wunsch(roh) -> tuple[dict | None, list[str]]:
@@ -328,7 +333,7 @@ def lies_wunsch(roh) -> tuple[dict | None, list[str]]:
     if not isinstance(roh, dict):
         return None, [f"'vis.umfeld' ist {roh!r} und kein Block {{kategorien, dichte?, seed?, "
                       f"anzahl?}}."]
-    fremd = sorted(set(roh) - {"kategorien", "dichte", "seed", "anzahl"})
+    fremd = sorted(set(roh) - {"kategorien", "dichte", "seed", "anzahl", "standort"})
     if fremd:
         maengel.append(f"Unbekannte Felder in 'vis.umfeld': {', '.join(fremd)}.")
     kat = roh.get("kategorien")
@@ -355,9 +360,18 @@ def lies_wunsch(roh) -> tuple[dict | None, list[str]]:
                 for k, v in anzahl.items()):
             maengel.append(f"'vis.umfeld.anzahl' ist {anzahl!r}; erlaubt sind baeume, buesche, "
                            f"autos mit ganzen Zahlen 0..{ANZAHL_HOECHSTENS}.")
+    # «HOCHWERTIG» (A1804): CC0-Bäume nur dort, wo der Architekt einen Baum gesetzt hat.
+    standort = roh.get("standort")
+    if standort is not None and standort != STANDORT_MODELL:
+        maengel.append(f"'vis.umfeld.standort' ist {standort!r}; bekannt ist nur '{STANDORT_MODELL}'.")
+    elif standort is not None and (set(kat) != {"baeume"} or anzahl is not None):
+        maengel.append("'vis.umfeld.standort: modell' stellt nur Bäume, und ihre Zahl kommt aus dem Modell: "
+                       "'kategorien' ist dann genau ['baeume'], 'anzahl' fehlt.")
     if maengel:
         return None, maengel
     wunsch = {"kategorien": [k for k in KATEGORIEN if k in kat], "dichte": dichte, "seed": seed}
+    if standort is not None:
+        wunsch["standort"] = standort
     if anzahl:
         wunsch["anzahl"] = {k: int(anzahl[k]) for k in ("baeume", "buesche", "autos")
                             if k in anzahl}
@@ -2814,6 +2828,276 @@ def lies_glb_umfeld(pfad, *, up_axis: str = "Y") -> dict:
             "hoehe_aus": hoehe_aus}
 
 
+# ============================================================ Stellvertreter weglassen, in Worten merken (A1804)
+#
+# Kegel, Kugeln und Platten als Baum, Hecke, Mensch oder Auto liest das KI-Bild als Kegel, Kugeln und Platten und
+# hält sie fest. Der Grundrender lässt sie weg (Bild, Tiefe, Linien, Material-ID); Ort und Höhe reisen als Worte.
+# Das Modell bleibt, wie es ist: Der Runner blendet nur aus.
+
+#: So viele Dreiecke hat ein einfaches Stück höchstens (Kugel aus 32 x 16 Feldern: 960). Was feiner modelliert
+#: ist, ist kein Stellvertreter und bleibt im Bild.
+STELLVERTRETER_DREIECKE_HOECHSTENS = 5000
+#: Art -> (Wörter auf Wortgrenzen, grösste waagrechte Länge m, grösste Höhe m). Das Mass schützt Bauteile, deren
+#: Name eines der Wörter trägt («Auto_Halle»).
+_STELLVERTRETER_DINGE = (
+    ("mensch", ("person", "personen", "mensch", "menschen", "figur", "people", "human", "staffage"), 2.5, 2.3),
+    ("auto", ("auto", "autos", "pkw", "car", "cars", "fahrzeug", "fahrzeuge", "vehicle"), 7.0, 3.2),
+    ("moebel", ("moebel", "möbel", "stuhl", "stuehle", "stühle", "tisch", "sofa", "sessel", "liege", "gartenbank",
+                "sitzbank", "parkbank", "sonnenschirm", "furniture", "chair", "table"), 4.0, 3.0),
+    ("gras", ("grasbueschel", "grasbüschel", "grashalm", "grashalme", "halme"), 60.0, 1.5))
+_STELLVERTRETER_IFC = ("ifcfurniture", "ifcfurnishingelement")
+#: Steht eines davon im Namen, ist es ein Bauteil: der Unterstand, nicht das Auto.
+_STELLVERTRETER_NIE = ("unterstand", "halle", "garage", "einstellhalle", "abstellplatz", "parkplatz", "carport",
+                       "lift", "aufzug", "tor", "wand", "mauer", "stuetze", "stütze", "dach", "platte", "decke")
+_NADELWOERTER = ("tanne", "fichte", "foehre", "föhre", "kiefer", "nadelbaum", "nadel", "conifer", "pine", "spruce")
+_HECKENWOERTER = ("hecke", "hedge")
+_STRAUCHWOERTER = ("strauch", "straeucher", "sträucher", "busch", "bush", "shrub")
+_STAMMWOERTER = ("stamm", "trunk")
+PFLANZEN = ("laubbaum", "nadelbaum", "hecke", "strauch")
+_ART_WORTE = {"laubbaum": ("Laubbaum", "Laubbäume", "deciduous tree", "deciduous trees"),
+              "nadelbaum": ("Nadelbaum", "Nadelbäume", "conifer", "conifers"),
+              "hecke": ("Hecke", "Hecken", "hedge", "hedges"),
+              "strauch": ("Strauch", "Sträucher", "shrub", "shrubs"),
+              "mensch": ("Mensch", "Menschen", "", ""), "auto": ("Auto", "Autos", "", ""),
+              "moebel": ("Möbelstück", "Möbelstücke", "", ""), "gras": ("Grasstück", "Grasstücke", "", "")}
+_SEITE_WORTE = {"links": ("links vom Haus", "to the left of the house"),
+                "rechts": ("rechts vom Haus", "to the right of the house"),
+                "hinter": ("hinter dem Haus", "behind the house"),
+                "vor": ("vor dem Haus", "in front of the house")}
+_ZAHLWORT = {1: ("ein", "one"), 2: ("zwei", "two"), 3: ("drei", "three"), 4: ("vier", "four"), 5: ("fünf", "five"),
+             6: ("sechs", "six")}
+
+
+def stellvertreter_art(namen, masse, dreiecke) -> str | None:
+    """Welcher Stellvertreter ein Netz ist (``laubbaum``, ``hecke``, ``mensch`` ...), ``None`` für alles andere.
+
+    ``namen``: Objekt, Netz und Materialien (wie :func:`aiimaging.maske.ist_modellbaum`, dieselbe Regel für
+    Pflanzen). ``masse``: Kantenlängen der Box in Metern. Gelände geht immer vor.
+    """
+    from .maske import ist_gelaende, ist_modellbaum
+    namen = [str(n) for n in namen if n]
+    if int(dreiecke) > STELLVERTRETER_DREIECKE_HOECHSTENS or any(ist_gelaende(n) for n in namen):
+        return None
+    worte = {w for n in namen for w in _wortweise(n)}
+    if ist_modellbaum(namen):
+        for art, liste in (("hecke", _HECKENWOERTER), ("strauch", _STRAUCHWOERTER), ("nadelbaum", _NADELWOERTER)):
+            if worte & set(liste):
+                return art
+        return "laubbaum"
+    if worte & set(_STELLVERTRETER_NIE):
+        return None
+    ifc = any(n.lower().startswith(_STELLVERTRETER_IFC) for n in namen)
+    for art, liste, laenge, hoehe in _STELLVERTRETER_DINGE:
+        if (worte & set(liste) or (ifc and art == "moebel")) and max(masse[0], masse[1]) <= laenge \
+                and masse[2] <= hoehe:
+            return art
+    return None
+
+
+def _stuecke_vereinen(teile) -> list[dict]:
+    """Stamm und Krone sind EIN Baum: Teile gleicher Art, deren Mitten im Grundriss ineinander liegen."""
+    aus: list[dict] = []
+    # Die breiten Teile (Kronen) zuerst; ein Stamm fällt danach in seine Krone.
+    for t in sorted(teile, key=lambda t: -(t["hi"][0] - t["lo"][0])):
+        mx, my = (t["lo"][0] + t["hi"][0]) / 2, (t["lo"][1] + t["hi"][1]) / 2
+        stamm = any(w in _STAMMWOERTER for n in t.get("namen") or () for w in _wortweise(n))
+        for s in aus:
+            if s["art"] != t["art"] or t["art"] not in ("laubbaum", "nadelbaum", "strauch"):
+                continue
+            weit = math.hypot(mx - (s["lo"][0] + s["hi"][0]) / 2, my - (s["lo"][1] + s["hi"][1]) / 2)
+            breit = max(s["hi"][0] - s["lo"][0], s["hi"][1] - s["lo"][1])
+            if weit <= breit * (0.5 if stamm else 0.25):
+                s["lo"] = [min(a, b) for a, b in zip(s["lo"], t["lo"])]
+                s["hi"] = [max(a, b) for a, b in zip(s["hi"], t["hi"])]
+                break
+        else:
+            aus.append({"art": t["art"], "lo": [float(v) for v in t["lo"]], "hi": [float(v) for v in t["hi"]]})
+    return aus
+
+
+def _seite_im_bild(rahmen, lo, hi, haus) -> tuple[str | None, bool]:
+    """``(links|rechts|vor|hinter, im Bild?)``, von der Kamera aus gesehen."""
+    mitte = tuple((a + b) / 2 for a, b in zip(lo, hi))
+    punkt = _projiziere(rahmen, mitte)
+    ecken = [_projiziere(rahmen, (x, y, z)) for x in (haus[0][0], haus[1][0]) for y in (haus[0][1], haus[1][1])
+             for z in (haus[0][2], haus[1][2])]
+    if punkt is None or any(e is None for e in ecken):
+        return None, False
+    im_bild = abs(punkt[0]) <= rahmen["th"]
+    if punkt[0] < min(e[0] for e in ecken):
+        return "links", im_bild
+    if punkt[0] > max(e[0] for e in ecken):
+        return "rechts", im_bild
+    a, v = rahmen["auge"], rahmen["vorw"]
+    tiefe = lambda p: sum((p[i] - a[i]) * v[i] for i in range(3))  # noqa: E731
+    haus_mitte = tuple((haus[0][i] + haus[1][i]) / 2 for i in range(3))
+    return ("hinter" if tiefe(mitte) > tiefe(haus_mitte) else "vor"), im_bild
+
+
+def stellvertreter_in_worten(teile, kamera: dict, haus_box, *, seitenverhaeltnis: float | None = None,
+                             ersetzt=()) -> dict | None:
+    """Was weggelassen wurde: Zahl, Seite, Höhe und Abstand zum Haus, als Zahlen und als Worte.
+
+    ``teile`` ist ``[{art, namen, lo, hi}, ...]`` (Weltkoordinaten, Z oben), ``haus_box`` die Box des Bauwerks,
+    ``ersetzt`` die Orte ``(x, y)``, an denen ein gescannter Baum steht («hochwertig»): Er braucht keine Worte.
+
+    Returns:
+        ``{anzahl, stuecke, worte, prompt_en, satz}``, ``None`` ohne Teile. ``prompt_en`` nennt nur Pflanzen, die
+        im Bild der Kamera stünden, nie ein Bauteil; Menschen, Autos und Möbel nennt der ``satz``.
+    """
+    stuecke = [s for s in _stuecke_vereinen(teile) if not any(
+        math.hypot((s["lo"][0] + s["hi"][0]) / 2 - x, (s["lo"][1] + s["hi"][1]) / 2 - y) < 0.5 for x, y in ersetzt)]
+    if not stuecke:
+        return None
+    rahmen = kamera_rahmen(kamera or {}, seitenverhaeltnis=seitenverhaeltnis) if haus_box else None
+    anzahl: dict[str, int] = {}
+    gruppen: dict[tuple, list] = {}
+    draussen = 0
+    for s in stuecke:
+        anzahl[s["art"]] = anzahl.get(s["art"], 0) + 1
+        s["hoehe_m"] = round(s["hi"][2] - s["lo"][2], 2)
+        s["seite"], s["im_bild"] = (_seite_im_bild(rahmen, s["lo"], s["hi"], haus_box) if rahmen else (None, False))
+        if haus_box:
+            s["abstand_m"] = round(_abstand_box((s["lo"][0] + s["hi"][0]) / 2, (s["lo"][1] + s["hi"][1]) / 2,
+                                                _box2(haus_box)), 1)
+        s["lo"], s["hi"] = ([round(v, 2) for v in s[k]] for k in ("lo", "hi"))
+        if s["im_bild"]:
+            gruppen.setdefault((s["art"], s["seite"]), []).append(s)
+        else:
+            draussen += 1
+    worte, englisch = [], []
+    reihe = ["links", "rechts", "vor", "hinter"]
+    for (art, seite), g in sorted(gruppen.items(), key=lambda k: (list(_ART_WORTE).index(k[0][0]),
+                                                                  reihe.index(k[0][1]))):
+        n, i = len(g), int(len(g) > 1)
+        hoch = max(1, round(sum(s["hoehe_m"] for s in g) / n))
+        weit = max(1, round(sum(s["abstand_m"] for s in g) / n))
+        zahl = _ZAHLWORT.get(n, (str(n), str(n)))
+        eine = "eine" if (n, art) == (1, "hecke") else zahl[0]
+        worte.append(f"{eine} {_ART_WORTE[art][i]} {_SEITE_WORTE[seite][0]}, etwa {hoch} m hoch")
+        if art in PFLANZEN:
+            englisch.append(f"{zahl[1]} {_ART_WORTE[art][2 + i]} {_SEITE_WORTE[seite][1]}, about {hoch} m tall, "
+                            f"about {weit} m away from it")
+    liste = ", ".join(f"{n} {_ART_WORTE[a][int(n > 1)]}" for a, n in sorted(
+        anzahl.items(), key=lambda k: list(_ART_WORTE).index(k[0])))
+    satz = f"Weggelassen: {liste}. Das Modell ist unverändert, einfache Formen stehen nur nicht im Grundrender."
+    if worte:
+        satz += f" Als Worte: {'; '.join(worte)}."
+    if draussen:
+        satz += f" {draussen} davon stand{'en' if draussen > 1 else ''} ausserhalb des Bilds."
+    return {"anzahl": anzahl, "stuecke": stuecke, "worte": worte, "prompt_en": ", ".join(englisch), "satz": satz}
+
+
+# ============================================================ «hochwertig»: gescannte Bäume am Ort des Architekten
+
+#: Was niedriger ist, ist Weg, Platz oder Sockel und bestimmt nicht, wo das Haus beginnt (wie im Runner).
+HAUS_TEIL_AB_M = 1.5
+
+
+def baeume_und_haus(pfad, *, up_axis: str = "Y", gelaende_namen=()) -> tuple[list[dict], list]:
+    """``(Bäume [{x, y, hoehe_m, art}, ...], Boxen der stehenden Bauteile)`` in Weltkoordinaten (Z oben).
+
+    Die Bauwerksbox des Laufs schliesst die Bäume des Modells ein; an ihr gemessen stünde jeder Baum im Haus.
+    """
+    from . import glbbox
+    js = glbbox.lies_gltf_json(pfad)
+    netze, stoffe = js.get("meshes") or [], js.get("materials") or []
+    namen_je_knoten: dict[str, set] = {}
+    for k in js.get("nodes") or ():
+        if isinstance(k.get("mesh"), int) and k["mesh"] < len(netze):
+            netz = netze[k["mesh"]]
+            namen_je_knoten.setdefault(str(k.get("name")), set()).update(
+                filter(None, [k.get("name"), netz.get("name")] + [
+                    stoffe[p["material"]].get("name") for p in netz.get("primitives") or ()
+                    if isinstance(p.get("material"), int) and p["material"] < len(stoffe)]))
+    z_oben = str(up_axis).strip().upper() == "Z"
+    teile, haus = [], []
+    for name, lo, hi in glbbox.knotenboxen(js)["knoten"]:
+        namen = sorted(namen_je_knoten.get(str(name)) or {str(name)})
+        lo, hi = (list(lo), list(hi)) if z_oben else glbbox.nach_welt(lo, hi, up_axis=up_axis)
+        art = stellvertreter_art(namen, [hi[i] - lo[i] for i in range(3)], 0)
+        if art in ("laubbaum", "nadelbaum"):
+            teile.append({"art": art, "namen": namen, "lo": lo, "hi": hi})
+        elif art is None and name not in gelaende_namen and hi[2] - lo[2] >= HAUS_TEIL_AB_M:
+            haus.append((list(lo), list(hi)))
+    return [{"x": round((s["lo"][0] + s["hi"][0]) / 2, 3), "y": round((s["lo"][1] + s["hi"][1]) / 2, 3),
+             "hoehe_m": round(s["hi"][2] - s["lo"][2], 2), "art": s["art"]} for s in _stuecke_vereinen(teile)], haus
+
+
+def plane_baeume_am_modell(baeume, *, gelaende, haupt_box, bauwerk_boxen, kameras, seed: int = 0,
+                           seitenverhaeltnis: float | None = None) -> dict:
+    """«Hochwertig» (A1804): höchstens :data:`HOCHWERTIG_HOECHSTENS` CC0-Bäume, nur an den Orten des Modells.
+
+    Nie vor Öffnung, Stütze oder Dachkante: Ein Baum, dessen Bild (Krone samt :data:`SICHT_RAND_M`) das Bild des
+    Hauses in einer Kamera streift und der nicht ganz dahinter steht, wird verworfen und im Satz genannt.
+    """
+    plan = {"schema": PLAN_SCHEMA, "seed": int(seed), "dichte": DICHTE_VORGABE, "kategorien": ["baeume"],
+            "standort": STANDORT_MODELL, "platzierungen": [], "strasse": None, "wiese": None, "zaehlung": {},
+            "ziel": {"baeume": min(len(baeume), HOCHWERTIG_HOECHSTENS)}, "sichtkegel": [], "saetze": [],
+            "gruende": {}, "abstand_haus_m": ABSTAND_HAUS_M, "situation": False, "modellbaeume_ausblenden": True}
+    if not baeume:
+        plan["saetze"].append("Das Modell hat keinen Baum: ohne Ort des Architekten stellt Visbox keinen.")
+        return plan
+    haupt = _box2(haupt_box)
+    boxen = [_box2(b) for b in bauwerk_boxen]
+    rahmen = [r for r in (kamera_rahmen(k, seitenverhaeltnis=seitenverhaeltnis) for k in kameras) if r]
+    rng = random.Random(int(seed))
+    wahl = [e["id"] for e in vorgaben_der_kategorie("baeume")]
+    belegt: list[tuple[float, float, float]] = []
+    gruende: dict[str, int] = {}
+    # Die nächsten am Haus zuerst: Sie tragen das Bild.
+    for b in sorted(baeume, key=lambda b: _abstand_box(b["x"], b["y"], haupt)):
+        kennung = wahl[rng.randrange(len(wahl))]
+        eintrag = asset(kennung)
+        pruefe_lizenz(eintrag)
+        lo_h, hi_h = eintrag["hoehe_m"]
+        hoehe = min(max(float(b["hoehe_m"]), lo_h), hi_h)
+        r = float(eintrag["radius_m"]) * hoehe / hi_h
+        z = gelaende.hoehe(b["x"], b["y"]) if gelaende is not None and not gelaende.leer else None
+        grund = None
+        if len(plan["platzierungen"]) >= HOCHWERTIG_HOECHSTENS:
+            grund = f"mehr als {HOCHWERTIG_HOECHSTENS}"
+        elif z is None:
+            grund = "nicht auf dem Gelände"
+        elif any(_abstand_box(b["x"], b["y"], box) < r for box in boxen):
+            grund = "die Krone ragte ins Haus"
+        elif any(math.hypot(b["x"] - x, b["y"] - y) < 0.7 * (r + rr) for x, y, rr in belegt):
+            grund = "zu nah am nächsten Baum"
+        elif not rahmen or any(_deckt_haus(k, b["x"], b["y"], z, r, hoehe, haupt_box) for k in rahmen):
+            grund = "er stünde vor dem Haus"
+        if grund:
+            gruende[grund] = gruende.get(grund, 0) + 1
+            continue
+        belegt.append((b["x"], b["y"], r))
+        plan["platzierungen"].append({
+            "kategorie": "baeume", "asset": kennung, "nr": len(plan["platzierungen"]), "x": b["x"], "y": b["y"],
+            "z": round(z, 3), "radius_m": round(r, 2), "drehung_grad": round(rng.uniform(0.0, 360.0), 1),
+            "hoehe_m": round(hoehe, 2), "variante": rng.randrange(8)})
+    n = len(plan["platzierungen"])
+    plan["zaehlung"], plan["gruende"] = {"baeume": n}, {"baeume": gruende}
+    plan["saetze"].append(f"Hochwertig: {_mehrzahl(n, 'gescannter Baum', 'gescannte Bäume')} am Ort des Modells"
+                          + (". Nicht gestellt: " + ", ".join(f"{z} ({g})" for g, z in sorted(gruende.items()))
+                             if gruende else "") + ".")
+    return plan
+
+
+def _deckt_haus(rahmen, x, y, z, r, hoehe, haus) -> bool:
+    """Streift das Bild dieses Baums das Bild des Hauses, ohne dass er ganz dahinter steht?"""
+    a, v = rahmen["auge"], rahmen["vorw"]
+    ecken = [(hx, hy, hz) for hx in (haus[0][0], haus[1][0]) for hy in (haus[0][1], haus[1][1])
+             for hz in (haus[0][2], haus[1][2])]
+    tiefe = lambda p: sum((p[i] - a[i]) * v[i] for i in range(3))  # noqa: E731
+    if tiefe((x, y, z)) - r > max(tiefe(e) for e in ecken):
+        return False
+    rand = r + SICHT_RAND_M
+    baum = [_projiziere(rahmen, (x + s * rand * rahmen["rechts"][0], y + s * rand * rahmen["rechts"][1], z + h))
+            for s in (-1, 1) for h in (0.0, hoehe)]
+    bild = [_projiziere(rahmen, e) for e in ecken]
+    if any(p is None for p in baum + bild):
+        return True
+    return min(p[0] for p in baum) < max(p[0] for p in bild) and max(p[0] for p in baum) > min(p[0] for p in bild)
+
+
 def modellbaeume_im_glb(pfad) -> int:
     """Wie viele Netz-Knoten der glb sind Bäume des Modells (:func:`aiimaging.maske.ist_modellbaum`, über Knoten-,
     Netz- und Materialnamen) — die Zahl, die Blender ausblendet, wenn das Umfeld Bäume stellt (Nachprobe 0.3.67)."""
@@ -2869,6 +3153,15 @@ def plane_fuer_glb(pfad, *, wunsch: dict, kameras=None, richtungen=("s", "sSE", 
             kameras = [{"kuerzel": k["kuerzel"], "auge": k["auge"], "blick_auf": k.get("blick_auf"),
                         "brennweite_mm": f, "seitenverhaeltnis": sv,
                         "shift_mm": k.get("shift_mm")} for k in satz["kameras"]]
+    if wunsch.get("standort") == STANDORT_MODELL:
+        # A1804 «hochwertig»: die Orte kommen aus dem Modell, nicht aus einem Plan.
+        baeume, haus = baeume_und_haus(pfad, up_axis=up_axis, gelaende_namen=gelesen["gelaende_namen"])
+        haus_box = ([min(b[0][i] for b in haus) for i in range(3)],
+                    [max(b[1][i] for b in haus) for i in range(3)]) if haus else haupt
+        plan = plane_baeume_am_modell(baeume, gelaende=gelesen["gelaende"], haupt_box=haus_box, bauwerk_boxen=haus,
+                                      kameras=kameras, seed=wunsch.get("seed", 0), seitenverhaeltnis=sv)
+        return dict(plan, gelaende_namen=gelesen["gelaende_namen"], hoehe_aus=gelesen["hoehe_aus"],
+                    modellbaeume_im_modell=modellbaeume_im_glb(pfad))
     plan = plane(gelaende=gelesen["gelaende"], bauwerk_boxen=gelesen["bauwerk_boxen"],
                  haupt_box=haupt, kameras=kameras, kategorien=wunsch.get("kategorien") or (),
                  dichte=wunsch.get("dichte", DICHTE_VORGABE), seed=wunsch.get("seed", 0),

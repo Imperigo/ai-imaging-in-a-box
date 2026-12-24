@@ -101,8 +101,11 @@ HINTERGRUND_HORIZONT_GRAD = (2.0, 15.0)
 HINTERGRUND_ZENIT_GRAD = (45.0, 90.0)
 
 #: Woher die Lichtwerte je Stimmung kommen (auf-20261020-293): gesetzt, nicht gemessen.
-LICHT_HERKUNFT = ("gesetzt, nicht gemessen (auf-20261020-293); die HomeStation misst in "
-                  "auf-20261020-294")
+LICHT_HERKUNFT_HEUTE = ("gesetzt, nicht gemessen (auf-20261020-293); die HomeStation misst in "
+                        "auf-20261020-294")
+#: A1804: der Vermerk der Vorlage «wie fotografiert» (:func:`vorlage_aus_licht`).
+VORLAGE_VERMERK = "Vorlage wie fotografiert (A1804)"
+LICHT_HERKUNFT = f"{LICHT_HERKUNFT_HEUTE}; {VORLAGE_VERMERK}"
 
 #: Der feste Abstand des ruhigen Hintergrunds zum Haus, in Blendenstufen (auf-20261020-293,
 #: Punkt 1): Eine Stufe heisst halb so hell bzw. doppelt so hell. **In Stufen, nicht in
@@ -243,10 +246,12 @@ STIMMUNGEN = {
     "mittag": {
         "label": "Mittag", "hdri": "kloofendal_43d_clear_puresky",
         "hdri_vorher": None,
-        "belichtung_ev": -1.0, "staerke": 1.0, "kelvin": None,
-        "sonne": True, "sonnen_staerke": 3.0, "fuell_staerke": 0.45, "winkel_grad": 0.8,
+        # A1804: Sonne und Himmelslicht im Verhaeltnis des Himmelsbilds selbst (:data:`VORLAGE_HEUTE`
+        # nennt die Werte von vorher).
+        "belichtung_ev": -0.6, "staerke": 1.0, "kelvin": None,
+        "sonne": True, "sonnen_staerke": 4.85, "fuell_staerke": 0.95, "winkel_grad": 0.8,
         "winkel_weich_grad": 25.0, "sonne_seitlich_grad": 65.0, "sonne_seite": "links",
-        "look": "Medium High Contrast", "hintergrund_richtung": "dunkler",
+        "look": "High Contrast", "hintergrund_richtung": "dunkler",
         "prompt_de": "Mittagslicht, hohe Sonne, klarer Himmel",
         "prompt_en": "midday light, high sun, clear sky",
         "merkmale": ("midday", "noon")},
@@ -320,6 +325,129 @@ STIMMUNGEN = {
 }
 
 
+# ======================================================================== die Vorlage (A1804)
+#
+# «Vorlage wie fotografiert»: Der Weg «Haus streng, Umgebung frei» uebernimmt das Haus Punkt fuer Punkt aus dem
+# Grundrender. Licht, Belichtung und Stoff dieses Bilds SIND darum Licht und Stoff des fertigen Bilds. Bis A1804
+# war er bei «mittag» zu dunkel und zu flach. Gemessen am Himmelsbild (`sonne_aus_himmel`,
+# kloofendal_43d_clear_puresky, 4k): Sonnenscheibe 6,10, Himmel ohne Scheibe 1,256, also 4,86-fach. Gerechnet
+# wurde mit 3,0-fach, 45 % Himmelslicht und dazu eine ganze Blende dunkler; besonnter heller Putz lag bei 170 von
+# 255, das Haus im Median bei 48 bis 90. Die anderen Stimmungen lagen mit ihrem Himmelsbild richtig (Putz 194 bis
+# 228) und behalten ihr Licht.
+
+#: Der Schalter der Vorlage: ``leer`` (Vorgabe) oder ``heute`` (Wort fuer Wort das Licht vor A1804, fuer die
+#: Vergleichstafel). «hochwertig» ist ``leer`` und dazu die Bestellung ``vis.umfeld.standort: "modell"``.
+VORLAGE_ENV = "AIIMAGING_VORLAGE"
+VORLAGEN = ("leer", "heute")
+#: Das Licht vor A1804, wo es sich geaendert hat.
+VORLAGE_HEUTE = {"mittag": {"belichtung_ev": -1.0, "sonnen_staerke": 3.0, "fuell_staerke": 0.45,
+                            "look": "Medium High Contrast"}}
+
+
+def vorlage_gewaehlt(umgebung=None) -> str:
+    """``leer`` oder ``heute``, aus :data:`VORLAGE_ENV`. Ein unbekanntes Wort ist ein Fehler, keine Vorgabe."""
+    wort = str((os.environ if umgebung is None else umgebung).get(VORLAGE_ENV) or "").strip().lower()
+    if wort and wort not in VORLAGEN:
+        raise ValueError(f"{VORLAGE_ENV}={wort!r}: erlaubt sind {', '.join(VORLAGEN)}.")
+    return wort or VORLAGEN[0]
+
+
+def vorlage_aus_licht(licht) -> str:
+    """Mit welcher Vorlage diese Lichtdaten rechnen. Ohne Lichtdaten oder ohne Vermerk: ``heute``.
+
+    Der Vermerk steht in ``herkunft_licht``: Das Feld reist schon an Blender und steht im Schluessel der
+    Grundlage, ein altes Bild ist damit nie ein Treffer fuer die neue Vorlage.
+    """
+    return "leer" if VORLAGE_VERMERK in str((licht or {}).get("herkunft_licht") or "") else "heute"
+
+
+#: Ruhige Bodenzonen ohne einzelne Halme: Albedo (linear), Schwankung der Helligkeit, Koernung in Metern.
+BODENZONEN = {
+    "wiese": {"farbe": (0.125, 0.152, 0.070), "schwankung": 0.16, "koernung_m": 0.35, "relief_m": 0.02},
+    "kies": {"farbe": (0.36, 0.34, 0.30), "schwankung": 0.20, "koernung_m": 0.03, "relief_m": 0.006},
+    "belag": {"farbe": (0.27, 0.27, 0.265), "schwankung": 0.08, "koernung_m": 0.25, "relief_m": 0.001},
+}
+_ZONENWOERTER = (("kies", ("kies", "schotter", "splitt", "gravel")),
+                 ("belag", ("belag", "asphalt", "platz", "vorplatz", "strasse", "hof", "pflaster", "paving")))
+_WORTTRENNER = re.compile(r"[\W_\d]+")
+
+
+def bodenzone(name) -> str:
+    """Die Zone einer Gelaendeflaeche nach ihrem Namen; ohne Hinweis ``wiese``."""
+    worte = set(_WORTTRENNER.split(str(name or "").lower()))
+    return next((zone for zone, w in _ZONENWOERTER if worte & set(w)), "wiese")
+
+
+#: Oberflaechen in METERN: was eine glatte Farbe aus dem Modell im Licht bekommt. ``breite_m`` x ``hoehe_m`` ist
+#: Stein, Ziegel, Brett oder Tafel, ``fuge_m`` die Fuge, ``versatz`` die Verschiebung der naechsten Reihe,
+#: ``relief_m`` die Tiefe im Licht (Bump, nie eine Verschiebung: Umriss, Tiefe und Linien bleiben), ``schwankung``
+#: die Helligkeit von Stueck zu Stueck, ``fugenton`` die Helligkeit der Fuge. Die Farbe bleibt die des Modells.
+STOFFE = {
+    "holz": {"breite_m": 4.0, "hoehe_m": 0.14, "fuge_m": 0.006, "versatz": 0.37, "relief_m": 0.004,
+             "schwankung": 0.14, "fugenton": 0.45, "maserung_m": 0.02},
+    "ziegel": {"breite_m": 0.30, "hoehe_m": 0.36, "fuge_m": 0.012, "versatz": 0.5, "relief_m": 0.010,
+               "schwankung": 0.09, "fugenton": 0.55},
+    "backstein": {"breite_m": 0.26, "hoehe_m": 0.075, "fuge_m": 0.010, "versatz": 0.5, "relief_m": 0.003,
+                  "schwankung": 0.18, "fugenton": 0.80},
+    "stein": {"breite_m": 0.60, "hoehe_m": 0.30, "fuge_m": 0.008, "versatz": 0.5, "relief_m": 0.004,
+              "schwankung": 0.14, "fugenton": 0.70},
+    "beton": {"breite_m": 2.50, "hoehe_m": 1.25, "fuge_m": 0.008, "versatz": 0.0, "relief_m": 0.002,
+              "schwankung": 0.05, "fugenton": 0.80, "wolken_m": 0.8},
+    "blech": {"breite_m": 6.0, "hoehe_m": 0.50, "fuge_m": 0.020, "versatz": 0.0, "relief_m": 0.010,
+              "schwankung": 0.03, "fugenton": 0.85, "laengs": True},
+    "putz": {"relief_m": 0.0015, "schwankung": 0.04, "koernung_m": 0.004, "wolken_m": 1.2},
+    "kies": {"relief_m": 0.006, "schwankung": 0.25, "koernung_m": 0.03, "wolken_m": 1.5},
+}
+#: Wortteile je Oberflaeche, der Reihe nach geprueft (Kies vor Weg, Backstein vor Stein).
+_STOFFWOERTER = (
+    ("kies", ("kies", "schotter", "gravel")),
+    ("backstein", ("backstein", "klinker", "brick", "sichtstein")),
+    ("ziegel", ("ziegel", "dachstein", "rooftile", "roof_tile")),
+    ("stein", ("naturstein", "sandstein", "granit", "kalkstein", "steinplatte", "travertin")),
+    ("beton", ("beton", "concrete")),
+    ("holz", ("holz", "laerche", "lärche", "fichte", "eiche", "wood", "timber", "schalung", "lattung")),
+    ("putz", ("putz", "plaster", "stucco")),
+    ("blech", ("blech", "stehfalz")))
+#: Was nie eine Oberflaeche bekommt: Scheiben und schmale Profile, dort waere ein Brettmuster falsch.
+_STOFF_NIE = ("glas", "glass", "fenster", "rahmen", "window", "tuer", "türe", "door")
+
+
+def stoff_fuer(name) -> dict | None:
+    """``{"art": ..., **Masse}`` fuer einen Materialnamen, ``None``, wenn der Name keinen Stoff nennt.
+
+    Kein Raten: «Material.001» oder «Metall_Dunkel» bleiben glatt, wie das Modell sie zeichnet.
+    """
+    n = str(name or "").lower()
+    if any(w in n for w in _STOFF_NIE):
+        return None
+    art = next((a for a, worte in _STOFFWOERTER if any(w in n for w in worte)), None)
+    return None if art is None else {"art": art, **STOFFE[art]}
+
+
+def fugen_im_bild_px(mass_m: float, abstand_m: float, *, brennweite_mm: float, breite_px: int,
+                     sensor_mm: float = 36.0) -> float:
+    """Wie viele Bildpunkte ein Mass auf einer Flaeche quer zur Blickachse einnimmt (Lochkamera)."""
+    return mass_m / abstand_m * brennweite_mm / sensor_mm * breite_px
+
+
+def hauptachse_grad(flaechen) -> float:
+    """Wie weit das Haus gegen die Weltachsen gedreht steht, ``0 <= grad < 90``.
+
+    ``flaechen`` ist ``[((nx, ny, nz), m2), ...]``. Nur stehende Flaechen zaehlen; ihre Richtungen werden modulo
+    90 Grad gemittelt (vierfacher Winkel). Damit laufen die Bretter eines Decks mit dem Haus, nicht mit Norden.
+    """
+    c = s = 0.0
+    for (nx, ny, nz), m2 in flaechen:
+        if abs(nz) < 0.3 and math.hypot(nx, ny) > 0.0:
+            w = 4.0 * math.atan2(ny, nx)
+            c += m2 * math.cos(w)
+            s += m2 * math.sin(w)
+    if math.hypot(c, s) < 1e-9:
+        return 0.0
+    grad = math.degrees(math.atan2(s, c)) / 4.0 % 90.0
+    return 0.0 if 90.0 - grad < 1e-6 else grad
+
+
 def vorgabe_staerke(preset: str) -> float:
     """Die Stärke des Himmelsbilds, wenn ``intensitaet`` nicht bestellt ist — je Stimmung."""
     eintrag = STIMMUNGEN.get(preset) or {}
@@ -344,7 +472,7 @@ def toenung_fuer(kelvin) -> tuple[float, float, float] | None:
     return tuple(round(c / hell, 6) for c in roh)
 
 
-def licht_der_stimmung(preset, *, sonne_seite=None) -> dict:
+def licht_der_stimmung(preset, *, sonne_seite=None, vorlage=None) -> dict:
     """``{belichtung_ev, kelvin, toenung_linear, tonwerte}`` — die Lichtdaten einer Stimmung.
 
     ``tonwerte`` ist die Reihenfolge aus :data:`TONWERTE`; welche gegriffen hat, sagt der
@@ -352,10 +480,15 @@ def licht_der_stimmung(preset, *, sonne_seite=None) -> dict:
 
     ``sonne_seite`` (``'links'``/``'rechts'``, auf-20261020-294) wählt die Seite der Sonne
     gegen die Vorgabe der Stimmung — aus Python, ohne Oberfläche (Regel 4).
+
+    ``vorlage`` (A1804): ``leer`` oder ``heute``; ohne Angabe der Schalter (:func:`vorlage_gewaehlt`).
     """
+    vorlage = vorlage or vorlage_gewaehlt()
     if sonne_seite is not None and sonne_seite not in SONNE_SEITEN:
         raise ValueError(f"Seite {sonne_seite!r} — erlaubt: {', '.join(SONNE_SEITEN)}.")
     eintrag = STIMMUNGEN.get(preset) or {}
+    if vorlage == "heute":
+        eintrag = {**eintrag, **VORLAGE_HEUTE.get(preset, {})}
     kelvin = eintrag.get("kelvin")
     aus = {"belichtung_ev": float(eintrag.get("belichtung_ev") or 0.0),
            "kelvin": float(kelvin) if kelvin is not None else None,
@@ -386,7 +519,7 @@ def licht_der_stimmung(preset, *, sonne_seite=None) -> dict:
             haus_mass=HAUS_MASS,
             gelaende_grau=list(GELAENDE_GRAU_WEISS if preset == PRESET_WEISS
                                else GELAENDE_GRAU),
-            herkunft_licht=LICHT_HERKUNFT)
+            herkunft_licht=LICHT_HERKUNFT if vorlage != "heute" else LICHT_HERKUNFT_HEUTE)
         if sonne_seite is not None:
             aus["sonne_seite"] = sonne_seite
         # A0064: nur wo die Stimmung es nennt — die anderen bleiben Wort fuer Wort.

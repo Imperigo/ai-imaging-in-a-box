@@ -3433,7 +3433,7 @@ def _ist_gelaende_objekt(obj, maske, gelaende_namen) -> bool:
         maske is not None and any(maske.ist_gelaende(n) for n in namen))
 
 
-def _gelaende_grau(grau, gelaende_namen=(), *, schnee: bool = False) -> dict:
+def _gelaende_grau(grau, gelaende_namen=(), *, schnee: bool = False, zonen: bool = False) -> dict:
     """Die Geländeplatte als ruhiges Neutralgrau (auf-20261020-293, Punkt 3).
 
     **Anlass:** Die Platte war hellgrau wie der Himmel — Schatten waren auf ihr nicht zu
@@ -3441,10 +3441,15 @@ def _gelaende_grau(grau, gelaende_namen=(), *, schnee: bool = False) -> dict:
     diffuses Grau, leicht dunkler; bei «weiss» ein helleres, damit das Gipsmodell darauf
     steht. Wie beim Gips trägt das neue Material den alten Namen (:data:`URSPRUNG_MARKE`) —
     der ID-Pass und die Bauwerksmaske sehen dasselbe wie vorher.
+
+    ``zonen`` (A1804): statt Grau eine ruhige Zone je Material (``stimmung.bodenzone``: Wiese, Kies, Belag), im
+    Massstab in Metern und ohne einzelne Halme. Höhe und Anschluss an das Haus bleiben: nur das Material wechselt.
     """
     maske = _maske_modul()
     farbe = tuple(float(c) for c in grau)
     neu: dict = {}
+    stimmung = _stimmung_modul() if zonen and not schnee else None
+    zaehlung: dict = {}
 
     def material(ursprung):
         if ursprung not in neu:
@@ -3457,6 +3462,10 @@ def _gelaende_grau(grau, gelaende_namen=(), *, schnee: bool = False) -> dict:
                 # WINTER (A0064): Schnee statt Grau — hell, mit feinem Relief, damit das
                 # KI-Bild ihn als Schnee liest und die tiefe Sonne Zeichnung findet.
                 baum.links.new(_schnee_bsdf(baum, farbe), ausgang.inputs["Surface"])
+            elif stimmung is not None:
+                zone = stimmung.bodenzone(ursprung)
+                zaehlung[zone] = zaehlung.get(zone, 0) + 1
+                baum.links.new(_bodenzone_bsdf(baum, stimmung.BODENZONEN[zone]), ausgang.inputs["Surface"])
             else:
                 diffus = baum.nodes.new("ShaderNodeBsdfDiffuse")
                 diffus.inputs["Color"].default_value = (*farbe, 1.0)
@@ -3476,7 +3485,274 @@ def _gelaende_grau(grau, gelaende_namen=(), *, schnee: bool = False) -> dict:
             n += 1
     if schnee:
         return {"objekte": n, "farbe_linear": list(farbe), "schnee": True}
+    if stimmung is not None:
+        return {"objekte": n, "farbe_linear": list(farbe), "zonen": zaehlung}
     return {"objekte": n, "farbe_linear": list(farbe)}
+
+
+# --------------------------------------------------------------------------------------
+# Die Vorlage «wie fotografiert» (A1804): Boden, Oberflächen, Stellvertreter
+# --------------------------------------------------------------------------------------
+#
+# Was gilt, steht in `aiimaging.stimmung` (Masse, Farben) und `aiimaging.umfeld` (Stellvertreter); hier wird es
+# gestellt. Kein Eingriff ändert eine Fläche: Relief ist Bump im Licht, Weglassen ist Ausblenden.
+
+def _vorlage_leer(a, licht) -> bool:
+    """Rechnet dieser Lauf mit der neuen Vorlage? Nie beim Weissmodell und nie ohne Lichtdaten."""
+    modul = _stimmung_modul()
+    return bool(licht) and not getattr(a, "umgebung_weiss", False) \
+        and hasattr(modul, "vorlage_aus_licht") and modul.vorlage_aus_licht(licht) == "leer"
+
+
+def _rechne(baum, art: str, *werte):
+    """Ein Math-Knoten; Zahlen werden gesetzt, Ausgänge verbunden."""
+    knoten = baum.nodes.new("ShaderNodeMath")
+    knoten.operation = art
+    for i, w in enumerate(werte):
+        if isinstance(w, (int, float)):
+            knoten.inputs[i].default_value = float(w)
+        else:
+            baum.links.new(w, knoten.inputs[i])
+    return knoten.outputs["Value"]
+
+
+def _vektor(baum, art: str, *werte, ausgang: str = "Vector"):
+    knoten = baum.nodes.new("ShaderNodeVectorMath")
+    knoten.operation = art
+    for i, w in enumerate(werte):
+        if isinstance(w, (tuple, list)):
+            knoten.inputs[i].default_value = tuple(w)
+        elif isinstance(w, (int, float)):
+            knoten.inputs["Scale"].default_value = float(w)
+        else:
+            baum.links.new(w, knoten.inputs["Scale" if art == "SCALE" and i == 1 else i])
+    return knoten.outputs[ausgang]
+
+
+def _rauschen(baum, ort, groesse_m: float, *, feinheit: float = 3.0):
+    """Rauschen mit einer Korngrösse in Metern, 0 bis 1, im Mittel 0,5."""
+    knoten = baum.nodes.new("ShaderNodeTexNoise")
+    knoten.inputs["Scale"].default_value = 1.0 / float(groesse_m)
+    knoten.inputs["Detail"].default_value = feinheit
+    baum.links.new(ort, knoten.inputs["Vector"])
+    return knoten.outputs["Fac"]
+
+
+def _schwanken(baum, wert, weite: float):
+    """Aus Rauschen um 0,5 ein Faktor um 1: ``1 + 2 x weite x (wert - 0,5)``."""
+    return _rechne(baum, "ADD", 1.0 - weite, _rechne(baum, "MULTIPLY", wert, 2.0 * weite))
+
+
+def _relief(baum, hoehe, tiefe_m: float, bsdf) -> None:
+    """Bump mit einer Tiefe in Metern an den Normaleneingang. Nur Licht, nie eine Verschiebung."""
+    bump = baum.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 1.0
+    bump.inputs["Distance"].default_value = float(tiefe_m)
+    baum.links.new(hoehe, bump.inputs["Height"])
+    baum.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+
+def _bodenzone_bsdf(baum, zone: dict):
+    """Eine ruhige Bodenfläche: Farbe, breite Wolken, Körnung in Metern, wenig Relief."""
+    bsdf = baum.nodes.new("ShaderNodeBsdfDiffuse")
+    bsdf.inputs["Roughness"].default_value = 1.0
+    ort = baum.nodes.new("ShaderNodeNewGeometry").outputs["Position"]
+    korn = _rauschen(baum, ort, zone["koernung_m"], feinheit=6.0)
+    ton = _rechne(baum, "MULTIPLY", _schwanken(baum, _rauschen(baum, ort, 6.0), zone["schwankung"]),
+                  _schwanken(baum, korn, zone["schwankung"]))
+    baum.links.new(_vektor(baum, "SCALE", tuple(zone["farbe"]), ton), bsdf.inputs["Color"])
+    _relief(baum, korn, zone["relief_m"], bsdf)
+    return bsdf.outputs["BSDF"]
+
+
+def _flaechenmass(baum, achse_grad: float):
+    """``(u, v)`` in Metern auf jeder Fläche: ``u`` waagrecht, ``v`` die Falllinie hinauf.
+
+    Auf einer Wand ist ``v`` die Höhe, auf einem geneigten Dach die Länge entlang der Neigung (eine Ziegelreihe
+    misst dort ihr Mass und nicht dessen Höhe), auf ebenen Flächen laufen beide mit dem Haus.
+    """
+    geo = baum.nodes.new("ShaderNodeNewGeometry")
+
+    def gedreht(ausgang):
+        k = baum.nodes.new("ShaderNodeVectorRotate")
+        k.rotation_type = "Z_AXIS"
+        k.inputs["Angle"].default_value = -math.radians(achse_grad)
+        baum.links.new(ausgang, k.inputs["Vector"])
+        return k.outputs["Vector"]
+
+    ort, normale = gedreht(geo.outputs["Position"]), gedreht(geo.outputs["True Normal"])
+    quer = _vektor(baum, "NORMALIZE", _vektor(baum, "CROSS_PRODUCT", (0.0, 0.0, 1.0), normale))
+    hinauf = _vektor(baum, "CROSS_PRODUCT", normale, quer)
+    xyz = baum.nodes.new("ShaderNodeSeparateXYZ")
+    baum.links.new(normale, xyz.inputs["Vector"])
+    eben = _rechne(baum, "GREATER_THAN", _rechne(baum, "ABSOLUTE", xyz.outputs["Z"]), 0.985)
+    pxy = baum.nodes.new("ShaderNodeSeparateXYZ")
+    baum.links.new(ort, pxy.inputs["Vector"])
+
+    def waehle(steil, flach):
+        return _rechne(baum, "ADD", _rechne(baum, "MULTIPLY", steil, _rechne(baum, "SUBTRACT", 1.0, eben)),
+                       _rechne(baum, "MULTIPLY", flach, eben))
+
+    return (waehle(_vektor(baum, "DOT_PRODUCT", ort, quer, ausgang="Value"), pxy.outputs["X"]),
+            waehle(_vektor(baum, "DOT_PRODUCT", ort, hinauf, ausgang="Value"), pxy.outputs["Y"]), ort)
+
+
+def _zusammen(baum, x, y):
+    k = baum.nodes.new("ShaderNodeCombineXYZ")
+    for name, w in (("X", x), ("Y", y)):
+        baum.links.new(w, k.inputs[name])
+    return k.outputs["Vector"]
+
+
+def _stoff_bauen(baum, bsdf, mass: dict, achse_grad: float) -> None:
+    """Fugen, Schwankung und Relief einer Oberfläche auf die Farbe des Modells legen (``STOFFE``)."""
+    farbe = tuple(bsdf.inputs["Base Color"].default_value)[:3]
+    u, v, ort = _flaechenmass(baum, achse_grad)
+    if mass.get("laengs"):
+        u, v = v, u
+    if mass.get("breite_m"):
+        steine = baum.nodes.new("ShaderNodeTexBrick")
+        steine.offset, steine.offset_frequency = float(mass["versatz"]), 2
+        steine.squash = 1.0
+        for name, wert in (("Scale", 1.0), ("Mortar Size", mass["fuge_m"] / 2.0), ("Mortar Smooth", 0.1),
+                           ("Bias", 0.0), ("Brick Width", mass["breite_m"]), ("Row Height", mass["hoehe_m"])):
+            steine.inputs[name].default_value = float(wert)
+        for name, ton in (("Color1", 1.0 - mass["schwankung"]), ("Color2", 1.0 + mass["schwankung"]),
+                          ("Mortar", mass["fugenton"])):
+            steine.inputs[name].default_value = (ton, ton, ton, 1.0)
+        baum.links.new(_zusammen(baum, u, v), steine.inputs["Vector"])
+        ton = steine.outputs["Color"]
+        hoehe = _rechne(baum, "SUBTRACT", 1.0, steine.outputs["Fac"])
+        if mass["art"] == "ziegel":
+            # Gewölbt über die Breite, und jede Reihe liegt auf der unteren.
+            welle = _rechne(baum, "SINE", _rechne(baum, "MULTIPLY", u, 2.0 * math.pi / mass["breite_m"]))
+            stufe = _rechne(baum, "FRACT", _rechne(baum, "DIVIDE", v, mass["hoehe_m"]))
+            hoehe = _rechne(baum, "ADD", _rechne(baum, "MULTIPLY", hoehe, 0.3), _rechne(
+                baum, "SUBTRACT", _rechne(baum, "MULTIPLY", welle, 0.35), _rechne(baum, "MULTIPLY", stufe, 0.7)))
+        if mass.get("maserung_m"):
+            faser = _rauschen(baum, _zusammen(baum, _rechne(baum, "MULTIPLY", u, mass["maserung_m"]), v),
+                              mass["maserung_m"], feinheit=4.0)
+            ton = _vektor(baum, "SCALE", ton, _schwanken(baum, faser, mass["schwankung"]))
+    else:
+        korn = _rauschen(baum, ort, mass["koernung_m"], feinheit=2.0)
+        ton = _vektor(baum, "SCALE", (1.0, 1.0, 1.0), _schwanken(baum, korn, mass["schwankung"]))
+        hoehe = korn
+    if mass.get("wolken_m"):
+        ton = _vektor(baum, "SCALE", ton, _schwanken(baum, _rauschen(baum, ort, mass["wolken_m"]), 0.06))
+    baum.links.new(_vektor(baum, "MULTIPLY", farbe, ton), bsdf.inputs["Base Color"])
+    if not bsdf.inputs["Normal"].is_linked:
+        _relief(baum, hoehe, mass["relief_m"], bsdf)
+
+
+def _stoffe_setzen(gelaende_namen=()) -> dict:
+    """Glatte Farben des Modells im Licht als Stoff zeigen: Bretter, Ziegel, Tafeln, Korn, in Metern.
+
+    Nur Materialien, deren Name den Stoff nennt (``stimmung.stoff_fuer``) und die eine glatte Farbe sind:
+    Eine Karte des Modells und eine gewählte Oberfläche gehen vor. Rahmen, Türen und Scheiben bleiben glatt.
+    Die Kopie trägt den alten Namen als :data:`URSPRUNG_MARKE`; Farbe, Fläche und Material-ID bleiben.
+
+    Returns:
+        ``{materialien {Name: Art}, objekte, achse_grad}``.
+    """
+    modul, maske = _stimmung_modul(), _maske_modul()
+    haus = [o for o in bpy.data.objects if o.type == "MESH" and not _ist_kontext(o) and not _ist_umfeld_objekt(o)
+            and not o.hide_render and not _ist_gelaende_objekt(o, maske, set(gelaende_namen))]
+    flaechen = []
+    for o in haus:
+        dreh = o.matrix_world.to_3x3()
+        # Die Richtung braucht nur ein paar Flächen je Bauteil, nicht jede eines dichten Netzes.
+        flaechen += [(tuple((dreh @ p.normal).normalized()), p.area) for p in o.data.polygons[:64]]
+    achse = modul.hauptachse_grad(flaechen)
+    neu: dict = {}
+    arten: dict = {}
+    objekte = 0
+    for o in haus:
+        if any(w in o.name.lower() for w in modul._STOFF_NIE):
+            continue
+        getroffen = False
+        for slot in o.material_slots:
+            alt = slot.material
+            if alt is None or alt.get(MATERIAL_MARKE) or alt.node_tree is None or _ist_glas(alt):
+                continue
+            name = alt.get(URSPRUNG_MARKE) or alt.name
+            mass = modul.stoff_fuer(name)
+            if mass is None:
+                continue
+            if alt.name not in neu:
+                kopie = alt.copy()
+                bsdf = next((k for k in kopie.node_tree.nodes if k.type == "BSDF_PRINCIPLED"), None)
+                if bsdf is None or bsdf.inputs["Base Color"].is_linked:
+                    bpy.data.materials.remove(kopie)
+                    neu[alt.name] = None
+                    continue
+                kopie[URSPRUNG_MARKE], kopie[MATERIAL_MARKE] = name, "stoff"
+                _stoff_bauen(kopie.node_tree, bsdf, mass, achse)
+                neu[alt.name] = kopie
+                arten[str(name)] = mass["art"]
+            if neu[alt.name] is not None:
+                slot.material = neu[alt.name]
+                getroffen = True
+        objekte += int(getroffen)
+    return {"materialien": arten, "objekte": objekte, "achse_grad": round(achse, 2)}
+
+
+def _stellvertreter_weglassen(kamera_herkunft, gelaende_namen, a, *, am_modell: bool = False) -> dict | None:
+    """Kegelbäume, Plattenhecken, Figuren und Klötze als Auto aus dem Bild nehmen und in Worten merken.
+
+    Ausgeblendet, nie entfernt, und erst NACH Hüllbox und Kamera: Standpunkt, Rahmung und Material-IDs der übrigen
+    Bauteile sind mit und ohne dieselben. Im Raum bleiben die Möbel; dort sind sie der Inhalt des Bilds.
+
+    ``am_modell`` («hochwertig»): Gescannte Bäume stehen an Orten des Modells und haben dessen Kegel schon
+    ausgeblendet. Ein Kegel ohne Nachfolger (er stünde vor dem Haus) bleibt weg und reist weiter als Wort.
+    """
+    umfeld, maske = _umfeld_modul(), _maske_modul()
+    if umfeld is None or not hasattr(umfeld, "stellvertreter_art"):
+        return None
+    innen = None
+    teile, haus = [], []
+    for o in bpy.data.objects:
+        if o.type != "MESH" or (o.hide_render and not am_modell) or _ist_kontext(o) or _ist_umfeld_objekt(o) \
+                or _ist_gelaende_objekt(o, maske, set(gelaende_namen)):
+            continue
+        lo, hi = _weltbox([o])
+        if lo is None:
+            continue
+        namen = _namen_fuer_maske(o)
+        art = umfeld.stellvertreter_art(namen, [hi[i] - lo[i] for i in range(3)],
+                                        len(o.data.loops) - 2 * len(o.data.polygons))
+        if art == "moebel":
+            if innen is None:
+                innen = _innenraum_pruefen(kamera_herkunft, gelaende_namen).get("lage") == "innen"
+            if innen:
+                continue
+        if art is not None:
+            o.hide_render = True
+            teile.append({"art": art, "namen": namen, "lo": lo, "hi": hi})
+        elif hi[2] - lo[2] >= umfeld.HAUS_TEIL_AB_M:
+            haus.append(o)
+    # Das Haus sind die stehenden Bauteile, die bleiben: Die Bauwerksbox des Laufs schliesst Bäume und Vorplatz
+    # ein, und «links vom Haus» wäre dann mitten im Haus.
+    haus_box = _weltbox(haus) if haus else None
+    return umfeld.stellvertreter_in_worten(
+        teile, kamera_herkunft, haus_box, seitenverhaeltnis=a.aufloesung / float(a.hoehe or a.aufloesung),
+        ersetzt=[tuple(o.location)[:2] for o in bpy.data.objects
+                 if am_modell and o.type == "EMPTY" and _ist_umfeld_objekt(o)])
+
+
+def _bodenfarbe_der_vorlage(gelaende_namen) -> list:
+    """Die Albedo der grössten Geländefläche: Boden bis zum Horizont in derselben Farbe wie die Platte."""
+    maske, modul = _maske_modul(), _stimmung_modul()
+    gross, zone = -1.0, "wiese"
+    for o in bpy.data.objects:
+        if o.type != "MESH" or _ist_kontext(o) or _ist_umfeld_objekt(o) \
+                or not _ist_gelaende_objekt(o, maske, set(gelaende_namen)):
+            continue
+        lo, hi = _weltbox([o])
+        if lo is not None and (hi[0] - lo[0]) * (hi[1] - lo[1]) > gross:
+            gross = (hi[0] - lo[0]) * (hi[1] - lo[1])
+            stoff = next((s.material for s in o.material_slots if s.material is not None), None)
+            zone = modul.bodenzone((stoff.get(URSPRUNG_MARKE) or stoff.name) if stoff is not None else "")
+    return list(modul.BODENZONEN[zone]["farbe"])
 
 
 def _schnee_bestellt(a) -> bool:
@@ -4642,6 +4918,8 @@ def _umfeld_laden(a, gelaende_namen=(), *, weiss: bool = False, schnee: bool = F
     sammlung = bpy.context.scene.collection
     befund = {"gestellt": {}, "assets": sorted(assets), "strasse": False, "wiese": 0,
               "auf_gelaende": 0, "fehlend": [], "objekte": 0}
+    if plan.get("standort"):
+        befund["standort"] = plan["standort"]
     vorlagen: dict = {}
     importiert: list = []
     for p in plan.get("platzierungen") or ():
@@ -6028,6 +6306,15 @@ def main() -> int:
     # MIT HIMMELSBILD (Entscheid 110): das Bild als Welt, Staerke und Drehung wie bestellt.
     umgebung_befund = None
     licht = _licht_der_stimmung(a) if getattr(a, "umgebung_hdr", None) else None
+    # DIE VORLAGE «WIE FOTOGRAFIERT» (A1804): nur mit ihrem Vermerk in den Lichtdaten.
+    vorlage_leer = _vorlage_leer(a, licht)
+    weggelassen = None
+    if vorlage_leer:
+        weggelassen = _stellvertreter_weglassen(
+            kamera_herkunft, bau_form.get("gelaende_namen") or (), a,
+            am_modell=bool((umfeld_befund or {}).get("standort")))
+        if licht.get("gelaende_grau") and not licht.get("schnee"):
+            licht = dict(licht, gelaende_grau=_bodenfarbe_der_vorlage(bau_form.get("gelaende_namen") or ()))
     # DIE BLICKRICHTUNG DIESER KAMERA (auf-20261020-294, B1): Je Kamera ein eigener
     # Blender-Lauf, also hier genau eine — das Himmelsbild dreht sich zu ihr.
     _stimmung_m = _stimmung_modul() if licht is not None else None
@@ -6058,7 +6345,7 @@ def main() -> int:
     else:
         _welt_setzen((0.55, 0.60, 0.68), 0.25)           # kühles, gleichmässiges Umgebungslicht
     _, sonne_befund = _sonne_setzen(mitte, spanne, a, umgebung=umgebung_befund)
-    # DIE OBERFLAECHEN VOR DEM SCHOENBILD (Entscheid 113): «weiss» macht alles zum
+    # DIE STOFFE VOR DEM SCHOENBILD (Entscheid 113): «weiss» macht alles zum
     # Gipsmodell. Der ID-Pass danach vergibt seine Kennungen unter den alten Namen.
     material_befund = None
     if getattr(a, "umgebung_weiss", False):
@@ -6075,9 +6362,11 @@ def main() -> int:
         if licht.get("gelaende_grau"):
             umgebung_befund["gelaende"] = _gelaende_grau(
                 licht["gelaende_grau"], bau_form.get("gelaende_namen") or (),
-                schnee=bool(licht.get("schnee")))
+                schnee=bool(licht.get("schnee")), zonen=vorlage_leer)
         # WINTER ZEIGT WINTER (A0064): Schnee auf Dach und flachen Flaechen unter freiem
         # Himmel — nach Materialwahl und Glas, vor der Vorprobe (sie misst das Haus mit Schnee).
+        if vorlage_leer:
+            umgebung_befund["stoffe"] = _stoffe_setzen(bau_form.get("gelaende_namen") or ())
         if licht.get("schnee"):
             umgebung_befund["schnee"] = _schnee_aufs_haus(
                 bau_form.get("gelaende_namen") or (), licht.get("gelaende_grau"))
@@ -6319,6 +6608,9 @@ def main() -> int:
         report["materialien"] = material_befund
     if glas_befund is not None and glas_befund["materialien"]:
         report["glas_klar"] = glas_befund
+    if weggelassen is not None:
+        # Was der Grundrender weglässt (A1804), als Zahlen und als Worte für Bildauftrag und Ergebnis.
+        report["weggelassen"] = weggelassen
     if umfeld_befund is not None:
         # NUR WENN BESTELLT — ohne Umfeld bleibt der Bericht der bisherige.
         report["umfeld"] = umfeld_befund

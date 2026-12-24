@@ -1,0 +1,420 @@
+"""A1804 «Vorlage wie fotografiert»: Licht, Boden, Oberflaechen und Stellvertreter des Grundrenders.
+
+Der Weg «Haus streng, Umgebung frei» uebernimmt das Haus Punkt fuer Punkt aus dem Grundrender; Licht und Stoff
+dieses Bilds SIND darum Licht und Stoff des fertigen. Hier steht die Rechnung (ohne Blender); die Bilder, die
+Punktgleichheit und die Massstaebe am gerechneten Bild stehen im Beleg des Auftrags.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from pathlib import Path
+
+import pytest
+
+from aiimaging import abholer, maske, stimmung, umfeld
+
+WURZEL = Path(__file__).resolve().parents[1]
+RUNNER = (WURZEL / "src/aiimaging/runners/blender_depth_stage.py").read_text(encoding="utf-8")
+#: Was das Himmelsbild «mittag» selbst enthaelt (kloofendal_43d_clear_puresky, 4k, `stimmung.sonne_aus_himmel`):
+#: Sonnenscheibe senkrecht zur Sonne und Himmel ohne Scheibe auf einer waagrechten Flaeche.
+E_SONNE, E_HIMMEL = 6.10, 1.256
+
+
+# ============================================================ Licht
+
+def test_die_mittagssonne_steht_im_verhaeltnis_des_himmelsbilds():
+    """Satz 4: Schatten und Helligkeit passen zum selben Himmelsbild. Vorher 3,0 statt 4,86."""
+    licht = stimmung.licht_der_stimmung("mittag")
+    assert licht["sonnen_staerke"] == pytest.approx(E_SONNE / E_HIMMEL, rel=0.03)
+    assert 0.9 <= licht["fuell_staerke"] < 1.0, "das Himmelslicht ist das des Bilds, nicht die Haelfte"
+
+
+def test_mittag_ist_heller_belichtet_und_bleibt_unter_abend():
+    licht = stimmung.licht_der_stimmung("mittag")
+    assert -0.75 <= licht["belichtung_ev"] < stimmung.licht_der_stimmung("abend")["belichtung_ev"]
+
+
+def _putz(licht, sonnenanteil):
+    """Leuchtdichte einer Putzflaeche (Albedo 0,75) nach der Belichtung, vor der Tonwertkurve."""
+    e = licht["sonnen_staerke"] * E_HIMMEL * sonnenanteil + licht["fuell_staerke"] * E_HIMMEL * 0.5
+    return 0.75 * e / math.pi * 2.0 ** licht["belichtung_ev"]
+
+
+def test_schattenseite_saeuft_nicht_ab_und_die_sonnenseite_brennt_nicht_aus():
+    neu, alt = stimmung.licht_der_stimmung("mittag"), stimmung.licht_der_stimmung("mittag", vorlage="heute")
+    assert _putz(neu, 0.0) >= 2.0 * _putz(alt, 0.0), "Schattenseite mindestens eine Blende heller"
+    assert _putz(neu, 0.65) >= 1.8 * _putz(alt, 0.65)
+    assert _putz(neu, 0.65) < 1.0, "unter Weiss, die Tonwertkurve hat Luft"
+
+
+# ============================================================ der Schalter und der Schluessel der Grundlage
+
+def _licht_json(tmp_path, preset="mittag"):
+    szene = {"umgebung": {"preset": preset, "intensitaet": 1.0, "rotationGrad": 0.0},
+             "umgebung_datei": {"pfad": tmp_path / "h.hdr"}}
+    return abholer.umgebung_einstellungen(szene)
+
+
+def test_heute_gibt_die_lichtdaten_von_vorher_wort_fuer_wort(tmp_path, monkeypatch):
+    monkeypatch.setenv(stimmung.VORLAGE_ENV, "heute")
+    aus = _licht_json(tmp_path)
+    licht = json.loads(aus["umgebung_licht"])
+    assert aus["umgebung_belichtung"] == -1.0
+    assert (licht["sonnen_staerke"], licht["fuell_staerke"], licht["look"]) == (3.0, 0.45, "Medium High Contrast")
+    assert licht["herkunft_licht"] == ("gesetzt, nicht gemessen (auf-20261020-293); die HomeStation misst in "
+                                       "auf-20261020-294")
+    assert stimmung.vorlage_aus_licht(licht) == "heute"
+
+
+def test_die_neue_vorlage_ist_eine_andere_grundlage(tmp_path, monkeypatch):
+    """Ein altes, dunkles Bild darf nie aus dem Zwischenspeicher kommen, bei KEINER Stimmung."""
+    for preset in stimmung.PRESETS:
+        monkeypatch.delenv(stimmung.VORLAGE_ENV, raising=False)
+        neu = _licht_json(tmp_path, preset)["umgebung_licht"]
+        monkeypatch.setenv(stimmung.VORLAGE_ENV, "heute")
+        assert neu != _licht_json(tmp_path, preset)["umgebung_licht"], preset
+        assert stimmung.vorlage_aus_licht(json.loads(neu)) == "leer"
+
+
+def test_unbekannte_vorlage_wird_gesagt(monkeypatch):
+    monkeypatch.setenv(stimmung.VORLAGE_ENV, "huebsch")
+    with pytest.raises(ValueError, match="huebsch"):
+        stimmung.licht_der_stimmung("mittag")
+
+
+def test_ohne_lichtdaten_bleibt_der_runner_wie_vorher():
+    assert stimmung.vorlage_aus_licht(None) == "heute"
+    assert stimmung.vorlage_aus_licht({"sonne": True}) == "heute"
+
+
+# ============================================================ Boden
+
+@pytest.mark.parametrize("name,zone", [
+    ("Gelaende_Wiese", "wiese"), ("Gelaende_Platte", "wiese"), ("", "wiese"), ("Terrain_Kies", "kies"),
+    ("Gelaende_Schotter", "kies"), ("Gelaende_Belag", "belag"), ("Umgebung_Asphalt", "belag")])
+def test_ruhige_bodenzonen(name, zone):
+    assert stimmung.bodenzone(name) == zone
+
+
+def test_die_bodenfarben_sind_ruhig_und_die_wiese_ist_gruen():
+    for zone, z in stimmung.BODENZONEN.items():
+        assert all(0.03 <= c <= 0.45 for c in z["farbe"]), zone
+        assert z["schwankung"] <= 0.25, "keine Musterung, die das KI-Bild als Ding liest"
+        assert z["koernung_m"] > 0
+    r, g, b = stimmung.BODENZONEN["wiese"]["farbe"]
+    assert g > r > b
+
+
+# ============================================================ Oberflaechen in Metern
+
+@pytest.mark.parametrize("name,art", [
+    ("Fassade_Holz", "holz"), ("Terrasse_Holzdeck", "holz"), ("Holz_Laerche", "holz"),
+    ("Ziegel_Rot", "ziegel"), ("Putz_Hell", "putz"), ("Fassade_Sichtbeton", "beton"), ("Sockel_Beton", "beton"),
+    ("Weg_Kies", "kies"), ("Kies_Weg", "kies"), ("Naturstein_Sockel", "stein"), ("Klinker_Rot", "backstein"),
+    ("Dach_Blech", "blech"), ("Metall_Dunkel", None), ("Fensterrahmen_Metall", None), ("Glas_Klar", None),
+    ("Fenster_Holz_Glas", None), ("Material.001", None), ("", None)])
+def test_die_oberflaeche_folgt_dem_namen_des_materials(name, art):
+    treffer = stimmung.stoff_fuer(name)
+    assert (treffer or {}).get("art") == art
+
+
+def test_die_masse_sind_die_vom_bau():
+    o = stimmung.STOFFE
+    assert 0.08 <= o["holz"]["hoehe_m"] <= 0.20, "Brettbreite"
+    assert 0.20 <= o["ziegel"]["breite_m"] <= 0.33 and 0.30 <= o["ziegel"]["hoehe_m"] <= 0.42, "Dachziegel"
+    assert o["backstein"]["breite_m"] == pytest.approx(0.26, abs=0.02)
+    assert o["backstein"]["hoehe_m"] == pytest.approx(0.075, abs=0.01), "Stein 65 mm und Fuge 10 mm"
+    assert o["beton"]["breite_m"] >= 2.0 and o["beton"]["hoehe_m"] >= 1.0, "Schalungstafel"
+    for art, e in o.items():
+        assert e["relief_m"] <= 0.01, f"{art}: Relief im Licht, nie eine Verschiebung"
+        assert e.get("fuge_m", 0) <= 0.02, art
+
+
+@pytest.mark.parametrize("abstand_m", [8.0, 20.0, 45.0])
+def test_der_fugenabstand_in_drei_abstaenden(abstand_m):
+    """Satz 3: im Bild halb so gross, wo die Kamera doppelt so weit steht: Meter, nicht Bildpunkte."""
+    px = stimmung.fugen_im_bild_px(0.14, abstand_m, brennweite_mm=35.0, breite_px=1024)
+    assert px == pytest.approx(0.14 / abstand_m * 35.0 / 36.0 * 1024)
+
+
+def test_die_hauptachse_folgt_dem_gedrehten_haus():
+    def wand(grad, m2):
+        w = math.radians(grad)
+        return (math.cos(w), math.sin(w), 0.0), m2
+    flaechen = [wand(20, 30), wand(110, 20), wand(200, 30), wand(290, 20), ((0, 0, 1), 500)]
+    assert stimmung.hauptachse_grad(flaechen) == pytest.approx(20.0, abs=0.01)
+    assert stimmung.hauptachse_grad([((0, 0, 1), 5)]) == 0.0
+
+
+# ============================================================ Stellvertreter
+
+@pytest.mark.parametrize("namen,masse,dreiecke,art", [
+    (["Baum_Laub_1"], (3, 3, 4), 80, "laubbaum"), (["K1", "Baum_Stamm"], (.3, .3, 2), 32, "laubbaum"),
+    (["Tanne_1", "Baum"], (3, 3, 9), 64, "nadelbaum"), (["Hecke_Nord"], (8, .6, 1.6), 12, "hecke"),
+    (["Strauch_2"], (1, 1, 1), 80, "strauch"), (["Person_1"], (.5, .5, 1.8), 200, "mensch"),
+    (["Auto_1"], (4.5, 1.8, 1.5), 300, "auto"), (["IfcFurniture_12"], (1, 1, .8), 48, "moebel"),
+    (["Gartenstuhl"], (.6, .6, .9), 60, None), (["Garten_Stuhl"], (.6, .6, .9), 60, "moebel"),
+    # Bauteile und Gelaende nie; ein fein modelliertes Stueck ist kein Stellvertreter.
+    (["Auto_Unterstand"], (5, 3, 2.6), 12, None), (["Stuetze_1"], (.2, .2, 3), 12, None),
+    (["Gelaende_Baum"], (40, 40, 1), 12, None), (["Gartenmauer"], (9, .3, 1), 12, None),
+    (["Baum_gescannt"], (6, 6, 8), 90000, None), (["Auto_Halle"], (30, 20, 6), 12, None),
+    (["Auto_1"], (12, 9, 4), 12, None)])
+def test_was_ein_stellvertreter_ist(namen, masse, dreiecke, art):
+    assert umfeld.stellvertreter_art(namen, masse, dreiecke) == art
+
+
+KAMERA = {"auge": [0.0, -30.0, 1.7], "blick_auf": [0.0, 0.0, 3.0], "brennweite_mm": 24.0}
+HAUS = [[-5.0, -4.0, 0.0], [5.0, 4.0, 7.0]]
+
+
+def _baum(x, y, h=6.0, r=1.5, art="laubbaum"):
+    return [{"art": art, "namen": ["Baum_Stamm"], "lo": [x - .15, y - .15, 0], "hi": [x + .15, y + .15, h * .4]},
+            {"art": art, "namen": ["Baum_Laub"], "lo": [x - r, y - r, h * .35], "hi": [x + r, y + r, h]}]
+
+
+def test_zwei_laubbaeume_links_vom_haus():
+    aus = umfeld.stellvertreter_in_worten(_baum(-9, 2) + _baum(-11, -1), KAMERA, HAUS, seitenverhaeltnis=1.6)
+    assert aus["anzahl"] == {"laubbaum": 2}, "Stamm und Krone sind EIN Baum"
+    assert aus["worte"] == ["zwei Laubbäume links vom Haus, etwa 6 m hoch"]
+    assert aus["prompt_en"] == "two deciduous trees to the left of the house, about 6 m tall, about 5 m away from it"
+    assert [round(s["hoehe_m"], 1) for s in aus["stuecke"]] == [6.0, 6.0]
+    assert aus["satz"].startswith("Weggelassen: 2 Laubbäume")
+
+
+def test_jede_seite_hat_ihr_wort_und_ausserhalb_des_bilds_wird_nichts_bestellt():
+    f = umfeld.stellvertreter_in_worten
+    assert "right of the house" in f(_baum(9, 0), KAMERA, HAUS)["prompt_en"]
+    assert "behind the house" in f(_baum(0, 12, h=12), KAMERA, HAUS)["prompt_en"]
+    assert "in front of the house" in f(_baum(0, -12, h=3), KAMERA, HAUS)["prompt_en"]
+    weg = f(_baum(-90, 0), KAMERA, HAUS)
+    assert weg["prompt_en"] == "" and weg["worte"] == [] and weg["anzahl"] == {"laubbaum": 1}
+    assert "ausserhalb des Bilds" in weg["satz"]
+
+
+def test_die_worte_nennen_nie_ein_bauteil_und_nur_pflanzen():
+    from aiimaging import prompts
+    stuecke = _baum(-9, 2) + [{"art": "auto", "namen": ["Auto"], "lo": [7, -6, 0], "hi": [11, -4, 1.5]},
+                              {"art": "mensch", "namen": ["Person"], "lo": [2, -7, 0], "hi": [2.5, -6.5, 1.8]}]
+    aus = umfeld.stellvertreter_in_worten(stuecke, KAMERA, HAUS)
+    worte = set(re.findall(r"[a-z]+", aus["prompt_en"]))
+    assert not worte & (set(prompts.BAUTEILWOERTER) - {"house"})
+    assert not worte & {"car", "person", "people"}, "Menschen und Autos nennt der Satz, nicht der Bildauftrag"
+    assert aus["prompt_en"].count(" m tall") == 1, "genau der Baum, sonst nichts"
+    assert "1 Auto" in aus["satz"] and "1 Mensch" in aus["satz"]
+
+
+def test_ein_ersetzter_baum_braucht_keine_worte_der_andere_schon():
+    aus = umfeld.stellvertreter_in_worten(_baum(-9, 2) + _baum(9, 0), KAMERA, HAUS, ersetzt=[(-9.0, 2.0)])
+    assert aus["anzahl"] == {"laubbaum": 1} and "right of the house" in aus["prompt_en"]
+    assert "left" not in aus["prompt_en"]
+
+
+def test_ohne_stellvertreter_gibt_es_nichts():
+    assert umfeld.stellvertreter_in_worten([], KAMERA, HAUS) is None
+
+
+# ============================================================ der Weg in den Bildauftrag (abholer)
+
+def test_ohne_weggelassene_baeume_bleibt_der_bildauftrag_zeichengleich():
+    for bericht in ({}, {"weggelassen": None}, {"weggelassen": {"prompt_en": "", "satz": "x"}}, None):
+        assert abholer._mit_weggelassenen("a house, midday", bericht) == "a house, midday"
+
+
+def test_die_worte_haengen_am_bildauftrag_und_nie_doppelt():
+    b = {"weggelassen": {"prompt_en": "two deciduous trees to the left of the house"}}
+    neu = abholer._mit_weggelassenen("a house", b)
+    assert neu == "a house, two deciduous trees to the left of the house"
+    assert abholer._mit_weggelassenen(neu, b) == neu
+
+
+# ============================================================ «hochwertig»
+
+def test_hochwertig_ist_eine_bestellung_mit_standort_modell():
+    wunsch, maengel = umfeld.lies_wunsch({"kategorien": ["baeume"], "standort": "modell"})
+    assert not maengel and wunsch["standort"] == "modell"
+    alt, _ = umfeld.lies_wunsch({"kategorien": ["baeume"]})
+    assert "standort" not in alt, "ohne das Feld bleibt der Wunsch Wort fuer Wort"
+    assert umfeld.lies_wunsch({"kategorien": ["baeume"], "standort": "mond"})[1]
+    assert umfeld.lies_wunsch({"kategorien": ["baeume", "autos"], "standort": "modell"})[1]
+
+
+def _plan(baeume, **kw):
+    boden = umfeld.Gelaende([([-40, -40, -0.3], [40, 40, 0.0])], None)
+    return umfeld.plane_baeume_am_modell(baeume, gelaende=boden, haupt_box=HAUS,
+                                         bauwerk_boxen=[HAUS], kameras=[KAMERA], **kw)
+
+
+def test_hoechstens_fuenf_und_nur_am_ort_des_architekten():
+    orte = [(-9 - 2.2 * i, 6 + 2.5 * i) for i in range(7)]
+    plan = _plan([{"x": x, "y": y, "hoehe_m": 7.0, "art": "laubbaum"} for x, y in orte])
+    gestellt = [(p["x"], p["y"]) for p in plan["platzierungen"]]
+    assert 1 <= len(gestellt) <= 5 == umfeld.HOCHWERTIG_HOECHSTENS
+    assert set(gestellt) <= set(orte)
+    assert all(umfeld.asset(p["asset"])["lizenz"] == "CC0-1.0" for p in plan["platzierungen"])
+    assert plan["modellbaeume_ausblenden"] is True
+
+
+def test_nie_vor_dem_haus_und_nie_ohne_grund_verworfen():
+    plan = _plan([{"x": 0.0, "y": -14.0, "hoehe_m": 6.0, "art": "laubbaum"},
+                  {"x": -6.0, "y": -10.0, "hoehe_m": 6.0, "art": "laubbaum"}])
+    assert plan["platzierungen"] == []
+    assert any("vor dem Haus" in s for s in plan["saetze"])
+
+
+def test_ohne_baum_im_modell_steht_keiner():
+    plan = _plan([])
+    assert plan["platzierungen"] == [] and any("keinen Baum" in s for s in plan["saetze"])
+
+
+# ============================================================ der Runner
+
+def test_der_runner_laesst_nach_der_kamera_weg_und_vor_dem_ersten_bild():
+    """Kamera, Rahmung und Huellbox stehen, BEVOR etwas ausgeblendet wird: dieselbe Kamera mit und ohne."""
+    haupt = RUNNER[RUNNER.index("def main() -> int:"):]
+    lage = haupt.index("_stellvertreter_weglassen(")
+    assert haupt.index("_kamera_setzen(") < lage and haupt.index("_bbox_aller_meshes()") < lage
+    assert haupt.index("_umfeld_laden(a,") < lage < haupt.index("_innenlicht_setzen(")
+    assert haupt.index("_materialien_setzen(") < haupt.index("_stoffe_setzen(") < haupt.index(
+        "_material_id_zuweisen(")
+
+
+def test_der_bericht_traegt_was_weggelassen_wurde():
+    """Ohne diese Zeile bleiben die Worte in Blender liegen (so gefunden am ersten gerechneten Bild)."""
+    assert 'report["weggelassen"] = weggelassen' in RUNNER
+
+
+def test_weggelassen_heisst_ausgeblendet_nie_geloescht_oder_verschoben():
+    koerper = RUNNER[RUNNER.index("def _stellvertreter_weglassen("):]
+    koerper = koerper[:koerper.index("\ndef ", 10)]
+    assert "hide_render = True" in koerper
+    for verboten in (".remove(", ".location =", ".location +=", "vertices", "matrix_world ="):
+        assert verboten not in koerper
+    ober = RUNNER[RUNNER.index("def _stoffe_setzen("):]
+    ober = ober[:ober.index("\ndef ", 10)]
+    assert "Displacement" not in ober and "modifiers" not in ober
+
+
+def test_notice_nennt_jede_quelle_und_nichts_wird_mitgeliefert():
+    notice = (WURZEL / "NOTICE").read_text(encoding="utf-8")
+    for e in umfeld.ASSETS:
+        if e["kategorie"] == "baeume":
+            assert e["id"] in notice, e["id"]
+    assert "kloofendal_43d_clear_puresky" in notice
+    assert not [p for p in WURZEL.glob("src/**/*") if p.suffix in (".hdr", ".exr", ".gltf", ".blend")]
+
+
+def test_die_vegetationsregel_bleibt_die_der_maske():
+    assert maske.ist_modellbaum(["Baum_Laub"]) and not maske.ist_modellbaum(["Gartenmauer"])
+
+
+def _glb(ziel, stuecke):
+    """Eine kleine glb aus Quadern ``{Name: (lo, hi)}`` in Metern, Z oben (geschrieben als Y oben)."""
+    import struct
+    knoten, netze, zugriffe, sichten, roh = [], [], [], [], b""
+    for name, (lo, hi) in stuecke.items():
+        ecken = [(x, z, -y) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+        blatt = [ecken[i] for i in (0, 1, 2, 1, 3, 2, 4, 5, 6, 5, 7, 6, 1, 5, 3, 5, 7, 3,
+                                       0, 1, 4, 1, 5, 4, 2, 3, 6, 3, 7, 6, 0, 2, 4, 2, 6, 4)]
+        teil = b"".join(struct.pack("<3f", *p) for p in blatt)
+        sichten.append({"buffer": 0, "byteOffset": len(roh), "byteLength": len(teil)})
+        zugriffe.append({"bufferView": len(sichten) - 1, "componentType": 5126, "count": len(blatt), "type": "VEC3",
+                         "min": [min(p[i] for p in blatt) for i in range(3)],
+                         "max": [max(p[i] for p in blatt) for i in range(3)]})
+        netze.append({"name": name, "primitives": [{"attributes": {"POSITION": len(zugriffe) - 1},
+                                                    "material": len(netze)}]})
+        knoten.append({"name": name, "mesh": len(netze) - 1})
+        roh += teil
+    kopf = json.dumps({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(knoten)))}],
+                       "materials": [{"name": n, "doubleSided": True, "pbrMetallicRoughness": {
+                           "baseColorFactor": [0.5, 0.4, 0.3, 1.0]}} for n in stuecke],
+                       "nodes": knoten, "meshes": netze, "accessors": zugriffe, "bufferViews": sichten,
+                       "buffers": [{"byteLength": len(roh)}]}).encode()
+    kopf += b" " * (-len(kopf) % 4)
+    ziel.write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(kopf) + len(roh)) + struct.pack(
+        "<II", len(kopf), 0x4E4F534A) + kopf + struct.pack("<II", len(roh), 0x004E4942) + roh)
+    return ziel
+
+
+def test_an_einer_echten_datei_misst_das_haus_ohne_seine_baeume(tmp_path):
+    """So gefunden an den drei Haeusern der Tafel: Die Bauwerksbox schloss die Baeume ein, und keiner stand."""
+    datei = _glb(tmp_path / "h.glb", {
+        "Gelaende": ([-40, -40, -0.3], [40, 40, 0]), "Wand": ([-5, -4, 0], [5, 4, 7]),
+        "Vorplatz": ([-20, -8, 0], [20, -4, 0.1]),
+        "Baum_Stamm_1": ([-12.2, 5.8, 0], [-11.8, 6.2, 3]), "Baum_Laub_1": ([-14, 4, 2], [-10, 8, 8])})
+    wunsch, _ = umfeld.lies_wunsch({"kategorien": ["baeume"], "standort": "modell"})
+    plan = umfeld.plane_fuer_glb(datei, wunsch=wunsch, kameras=[KAMERA])
+    assert [(p["x"], p["y"]) for p in plan["platzierungen"]] == [(-12.0, 6.0)]
+    # Auch ohne mitgesandte Kamera nie ein Baum an einem erfundenen Ort.
+    ohne = umfeld.plane_fuer_glb(datei, wunsch=wunsch)
+    assert {(p["x"], p["y"]) for p in ohne["platzierungen"]} <= {(-12.0, 6.0)}
+
+
+# ============================================================ am echten Blender
+
+from test_a1596_augenhoehe import _mit_blender  # noqa: E402
+
+echt = pytest.mark.skipif(not _mit_blender(), reason="kein Blender in dieser Umgebung")
+HOF = {"Gelaende": ([-40, -40, -0.3], [40, 40, 0]), "Wand_Holz": ([-5, -4, 0], [5, 4, 7]),
+       "Baum_Stamm_1": ([-12.2, 5.8, 0], [-11.8, 6.2, 3]), "Baum_Laub_1": ([-14, 4, 2], [-10, 8, 8])}
+
+
+def _himmel(ziel):
+    """Ein eigenes Himmelsbild (Radiance, 64 x 32): blauer Himmel, eine Sonne. Kein fremdes Bild noetig."""
+    zeilen = b"".join(bytes((250, 245, 230, 140)) if (x, y) == (40, 9) else bytes((90, 120, 170, 128 if y < 16 else 126))
+                      for y in range(32) for x in range(64))
+    ziel.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 32 +X 64\n" + zeilen)
+    return ziel
+
+
+@pytest.fixture(scope="module")
+def laeufe(tmp_path_factory):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from aiimaging import seams
+    ordner = tmp_path_factory.mktemp("a1804")
+    modell, himmel = _glb(ordner / "hof.glb", HOF), _himmel(ordner / "himmel.hdr")
+
+    def lauf(name):
+        licht = stimmung.licht_der_stimmung("weiss" if name == "weiss" else "mittag",
+                                            vorlage="heute" if name == "heute" else "leer")
+        return seams.glb_zu_multipass(
+            str(modell), str(ordner / name), up_axis="Y", aufloesung=160, hoehe=100, samples=1,
+            auge=KAMERA["auge"], blick_auf=KAMERA["blick_auf"], brennweite=KAMERA["brennweite_mm"],
+            umgebung_hdr=str(himmel), umgebung_licht=licht, umgebung_weiss=True if name == "weiss" else None)
+
+    with ThreadPoolExecutor(3) as pool:
+        return dict(zip(("heute", "leer", "weiss"), pool.map(lauf, ("heute", "leer", "weiss"))))
+
+
+def _flaechen(bericht):
+    from aiimaging import bildlesen
+    farben, breite, _hoehe = bildlesen.lies_png_farben(bericht["material_id_png"])
+    namen = {tuple(e["farbe_srgb_8bit"]): e["name"] for e in bericht["material_id_tabelle"]}
+    return [namen.get(tuple(f), "") for f in farben], breite
+
+
+@echt
+def test_echt_der_baum_ist_weg_und_steht_mit_seite_in_den_worten(laeufe):
+    vorher, nachher = _flaechen(laeufe["heute"])[0], _flaechen(laeufe["leer"])[0]
+    assert "Baum_Laub_1" in vorher and "Baum_Laub_1" not in nachher and "Baum_Stamm_1" not in nachher
+    assert "weggelassen" not in laeufe["heute"]
+    assert "ein Laubbaum links vom Haus, etwa 8 m hoch" in laeufe["leer"]["weggelassen"]["worte"]
+
+
+@echt
+def test_echt_das_haus_steht_punkt_fuer_punkt_gleich(laeufe):
+    from aiimaging import bildlesen
+    a, b = _flaechen(laeufe["heute"])[0], _flaechen(laeufe["leer"])[0]
+    haus = [i for i, n in enumerate(a) if n == "Wand_Holz"]
+    assert len(haus) > 500 and all(b[i] == "Wand_Holz" for i in haus)
+    ta, tb = (bildlesen.lies_png_graustufen(laeufe[k]["depth_png"])[0] for k in ("heute", "leer"))
+    nah = [i for i in haus if abs(ta[i] - tb[i]) > 2 / 65535]
+    assert not nah and laeufe["heute"]["kamera"]["auge"] == laeufe["leer"]["kamera"]["auge"]
+
+
+@echt
+def test_echt_die_bretter_liegen_am_haus_und_das_weissmodell_bleibt_weiss(laeufe):
+    assert laeufe["leer"]["umgebung"]["stoffe"]["materialien"] == {"Wand_Holz": "holz"}
+    assert "stoffe" not in laeufe["weiss"]["umgebung"] and "weggelassen" not in laeufe["weiss"]

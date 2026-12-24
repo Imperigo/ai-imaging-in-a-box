@@ -467,6 +467,11 @@ ambientCG      CC0-1.0   https://ambientcg.com                  Grass004* (1K-JP
                                                                 4b63495f459db8481f4d5144e4e9069345c81cf898cc71f2216f5dd3bb344469
 Quaternius    CC0-1.0   https://quaternius.com                 zugelassen (Entscheid 147), noch
                                                                 kein Asset im Katalog
+Vorlage «wie fotografiert» (A1804): KEIN neues Asset. Wiese, Kies, Belag und die
+Oberflaechen (Bretter, Ziegel, Tafeln) sind gerechnet (src/aiimaging/stimmung.py,
+BODENZONEN und STOFFE), das Licht kommt aus den Himmelsbildern oben.
+«Hochwertig» (vis.umfeld.standort) stellt dieselben zwei Baeume tree_small_02 und
+island_tree_02, am Geraet geladen, nie ausgeliefert.
 Je Asset steht im Zwischenspeicher eine herkunft.json (Quelle, Lizenz, Seite,
 Pruefsumme, Ladedatum); im Ergebnis eines Laufs steht dasselbe ohne Pfad unter
 angewandt.umfeld.

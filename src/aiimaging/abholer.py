@@ -769,6 +769,12 @@ LICHT_AN_BLENDER = ("sonne", "sonnen_staerke", "fuell_staerke", "winkel_grad", "
 LICHT_A0064 = ("sonne_hart", "sonne_hoehe_hoechstens_grad", "schnee")
 
 
+def _mit_weggelassenen(prompt: str, bericht) -> str:
+    """Der Bildauftrag mit den Worten zu den weggelassenen Stellvertretern (A1804), sonst Wort fuer Wort derselbe."""
+    worte = ((bericht or {}).get("weggelassen") or {}).get("prompt_en") if isinstance(bericht, dict) else None
+    return prompt if not worte or worte in prompt else f"{prompt}, {worte}"
+
+
 def drehung_bestellt(szene: dict) -> bool:
     """Ob ``render.environment.rotationGrad`` ausdruecklich bestellt war (auf-20261020-294, B1).
 
@@ -1017,6 +1023,8 @@ def angewandt_der_szene(szene: dict, *, drehung_je_kamera: dict | None = None,
                 bericht["modellbaeume_ausgeblendet"] = aus_n
                 bericht["saetze"] = list(bericht.get("saetze") or ()) + [_umfeld.satz_modellbaeume(aus_n)]
         aus["umfeld"] = bericht
+    if szene.get("weggelassen_je_kamera"):
+        aus["weggelassen"] = {k: dict(v) for k, v in sorted(szene["weggelassen_je_kamera"].items())}
     senkrecht = [k.get("kuerzel") for k in szene.get("kameras") or ()
                  if isinstance(k, dict) and k.get("perspektive")
                  == _kosmo_szene.PERSPEKTIVE_SENKRECHT]
@@ -5741,6 +5749,10 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
                     material_je_kamera[str(kuerzel)] = {
                         k: bericht["materialien"].get(k)
                         for k in ("je_material", "nicht_im_modell", "nur_am_gelaende", "beim_namen_je_art")}
+                # A1804: was der Grundrender wegliess, je Kamera; der Satz geht ins Ergebnis.
+                if (bericht.get("weggelassen") or {}).get("satz"):
+                    szene.setdefault("weggelassen_je_kamera", {})[str(kuerzel)] = {
+                        k: bericht["weggelassen"].get(k) for k in ("anzahl", "worte", "prompt_en", "satz")}
                 # Was Blender ins Umfeld stellte (Knoten «Umfeld») — je Kamera ein Lauf.
                 if isinstance(bericht.get("umfeld"), dict):
                     umfeld_je_kamera[str(kuerzel)] = {
@@ -6008,6 +6020,10 @@ def verarbeiter(*, out_wurzel=None, auto_richtungen=AUTO_RICHTUNGEN,
             bestand_auftrag = _kosmo_szene.bildauftrag_bestand(prompt_kamera, bestand)
             if bestand_auftrag:
                 prompt_kamera = bestand_auftrag["gerechnet"]
+            # DIE WEGGELASSENEN BAEUME (A1804): Ort und Hoehe als Worte, nur wenn der Runner welche weggelassen
+            # hat. Eine Skizze (A0094) behaelt ihre eigene Anweisung.
+            if frisch is None:
+                prompt_kamera = _mit_weggelassenen(prompt_kamera, bericht)
 
             # DIE STEUERBILDER DER VORSCHAU (Entscheid 104): verkleinerte Kopien neben der
             # Kamera, die Grundlage bleibt, wie Blender sie schrieb. Bei der vollen Guete
