@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 from PIL import Image
-from test_a1588_haus_fuellt_das_bild import GELAENDE, RICHTUNGEN, _q, _rechne, _zellen
+from test_a1588_haus_fuellt_das_bild import GELAENDE, RICHTUNGEN, _q, _rechne, _zellen, server  # noqa: F401
 from test_a1595_aussenwaende import GARAGE, MAST, _haus
 from test_multipass import ohne_blender
 
@@ -318,3 +318,24 @@ def test_knapp_unter_der_grenze_wird_die_naechste_richtung_versucht():
 def test_was_im_haus_steht_liegt_nicht_daneben():
     stufen = kameras.hausgruppen([(a, b) for _, a, b in [*WEIT, *TURM, GARAGE]])
     assert stufen and all(s["weggelassen"] == 1 and s["box"][1][2] == 8 for s in stufen)
+
+
+@ohne_blender
+@pytest.mark.parametrize("richtung", ["s", "nNW"])
+def test_bekannte_grenze_ein_grosser_fluegel_ohne_dach_gilt_als_hof(tmp_path, richtung):
+    """20 mal 30 m, 3 m hoch, ohne Dach und Innenwand: im Bild angeschnitten, und der Satz sagt, was hilft."""
+    fluegel = [(n.replace("Haus", "Fluegel"), a, b) for n, a, b in _haus(4, -10, 34, 10, 3, dach=False)]
+    bericht = _rechne(tmp_path, [*_haus(-4, -4, 4, 4), *fluegel], richtung, haus_gross=True)
+    anteil, rand = _gezaehlt(bericht)
+    assert anteil >= .25 and not rand, "das Haus selbst steht ganz im Bild"
+    satz = bericht["kamera"]["haus_im_bild"]["satz"]
+    assert satz.endswith(kameras.SATZ_MAUER_FEHLT) and "von Hand" in kameras.SATZ_MAUER_FEHLT
+    # Nur der Ausschnitt richtet sich nicht nach der Mauer: Sie bleibt im Modell und im Bild.
+    farben = {tuple(e["farbe_srgb_8bit"]) for e in bericht["material_id_tabelle"] if e["name"].startswith("Fluegel")}
+    bild = Image.open(bericht["material_id_png"]).convert("RGB")
+    assert sum(n for n, f in bild.getcolors(1 << 24) if f in farben) > .01 * bild.size[0] * bild.size[1]
+
+
+def test_der_satz_zur_mauer_steht_auf_der_seite_am_bild(server):  # noqa: F811
+    eintrag = {"bild": "a.png", "herkunft": {"haus_im_bild": {"satz": kameras.SATZ_MAUER_FEHLT}}}
+    assert server._haus_im_bild(eintrag, True, True)["standpunkt_satz"] == kameras.SATZ_MAUER_FEHLT

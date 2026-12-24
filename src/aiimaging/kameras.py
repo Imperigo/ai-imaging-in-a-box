@@ -5818,7 +5818,8 @@ def naeher_heran(auge, blick_auf, anteil) -> dict | None:
 
 
 #: Wenn die Regeln im Grundriss kein Haus finden, dem die Kamera folgen dürfte (A1595).
-SATZ_MAUER_FEHLT = "Eine Mauer beim Haus ist nicht ganz im Bild."
+SATZ_MAUER_FEHLT = ("Eine Mauer beim Haus ist nicht ganz im Bild. Gehört sie zum Haus: einen Standpunkt von Hand "
+                    "setzen.")
 SATZ_KEIN_KLARES_HAUS = ("Im Modell ist kein einzelnes Haus klar zu erkennen, darum richtet sich das Bild nach allem, "
                          "was gebaut ist.")
 
