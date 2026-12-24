@@ -1772,15 +1772,17 @@ function zeigeRechnen() {
  *  mehr. Dann geht beim Oeffnen nichts verloren: Die Striche bleiben gesichert und werden dort angeboten. */
 async function stricheMitgenommen(ordner) {
   if (!offeneAngelegt || !stricheOffen()) return false;
-  const angelegt = async (weg) => {
-    const d = await (await fetch("/api/projekt?nachsehen=1&ordner=" + encodeURIComponent(weg))).json();
-    return d.fehler ? null : d.angelegt;
-  };
+  const diese = tafel.frage;
+  const schauen = async (weg) =>
+    (await fetch("/api/projekt?nachsehen=1&ordner=" + encodeURIComponent(weg))).json();
   try {
-    if (await angelegt(ordner) !== offeneAngelegt || await angelegt(zielMappe()) === offeneAngelegt) return false;
+    if ((await schauen(ordner)).angelegt !== offeneAngelegt) return false;
+    // SIE MUSS DORT FEHLEN: Laesst sie sich nur gerade nicht lesen, ist die andere eine Kopie.
+    const alt = await schauen(zielMappe());
+    if (alt.fehler ? !alt.fehler.includes("liegt kein Projekt") : alt.angelegt === offeneAngelegt) return false;
   } catch (f) { return false; }
   while (zwischen.schreibt) await new Promise((fertig) => setTimeout(fertig, 20));
-  if (!await zwischenstandSichern()) return false;
+  if (!await zwischenstandSichern() || !$("strichfrage").open || tafel.frage !== diese) return false;     // oder «Hier bleiben» gewaehlt
   zwischen.abgegeben = zwischen.id;                // der Eintrag gehoert keinem Fenster mehr
   zwischen.id = neuerSchluessel();
   zwischen.geschrieben = false;
@@ -1798,11 +1800,12 @@ async function oeffnen() {
   const lauf = laden(ordner), nr = letzteWahl;
   // Wird inzwischen eine dritte Mappe geoeffnet, gibt erst deren Antwort die Tafel frei.
   try { await lauf; } finally { if (nr === letzteWahl) tafel.wechselt = false; }
+  const abgegeben = zwischen.abgegeben;
+  zwischen.abgegeben = null;
   if (tafel.gezeichnet) {                           // nicht gewechselt: auch der Rest zaehlt (A1523)
-    if (zwischen.abgegeben) { zwischen.id = zwischen.abgegeben; zwischen.geschrieben = true; }
+    if (abgegeben) { zwischen.id = abgegeben; zwischen.geschrieben = true; }
     zwischenstandSichern();
   }
-  zwischen.abgegeben = null;
 }
 
 /** Die Nummer der letzten Anfrage, der letzten mit gewaehlter Mappe und der zuletzt gezeigten. */
@@ -3045,6 +3048,7 @@ function bildAbdruck(bild) {
 /** Die Tafel in den Speicher legen. Laeuft schon einer, folgt danach noch einer. Gibt zurueck, ob
  *  sie jetzt dort liegt. */
 async function zwischenstandSichern() {
+  if (zwischen.abgegeben) return true;              // liegt schon da, unter dem abgegebenen Schluessel (A1558)
   if (zwischen.schreibt) { zwischen.nochmal = true; return false; }
   if (!stricheOffen()) { zwischenstandWeg(); return false; }        // alles wieder ausradiert
   zwischen.schreibt = true;
@@ -3301,7 +3305,8 @@ function stricheFragen(wohin = null) {
       // sein, und die alte antwortete dann mit Ja.
       if (!frage.open || tafel.frage !== diese) return;
       // DIE MAPPE WURDE UMBENANNT, und genau dorthin geht es: Die Striche kommen mit (A1558).
-      if (fehler && wohin && await stricheMitgenommen(wohin)) { darf = true; frage.close(); return; }
+      if (fehler && wohin && await stricheMitgenommen(wohin)) { wechseln(); return; }
+      if (!frage.open || tafel.frage !== diese) return;
       // GESCHEITERT: Die Tafel bleibt, die Frage auch, und der Grund steht dabei.
       if (fehler) {
         grund.textContent = "Nicht abgelegt, deine Striche stehen noch da. " + fehler;
