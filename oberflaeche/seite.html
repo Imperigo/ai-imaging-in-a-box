@@ -86,6 +86,11 @@
   #koppelbild .knopfzeile { flex-wrap: wrap; }
   #koppelbild button { min-height: 44px; }
   #koppelcode canvas { display: block; width: min(100%, 46vh); height: auto; margin: 0 auto 12px; }
+  /* DAS KENNWORT GILT NICHT MEHR (A1627): unten am Fenster, ueber allem. So verschiebt der Satz nichts. */
+  #abgemeldet { position: fixed; z-index: 10; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 16px;
+                width: min(520px, calc(100vw - 32px)); border-color: var(--ungemessen); box-shadow: 0 8px 32px #000a; }
+  #abgemeldet p { margin: 0 0 12px; overflow-wrap: anywhere; }
+  #abgemeldet button { min-height: 44px; }
   #strichfrage button:focus { outline: 2px solid var(--schrift); outline-offset: 2px; }
   /* DER GRUND EINES LAUFS kommt aus der Bibliothek und kann lange Wörter tragen (A1195). */
   #laufsatz { overflow-wrap: anywhere; }
@@ -396,6 +401,10 @@
     <button id="koppelzu" type="button">Schliessen</button>
   </div>
 </dialog>
+<section id="abgemeldet" role="alert" hidden>
+  <p id="abgemeldetsatz"></p>
+  <button id="neuanmelden" type="button">Neu anmelden</button>
+</section>
 <main>
   <!-- GLEICHER NAME, ANDERER INHALT (A1339): die offene Rueckfrage, sonst nicht zu sehen. -->
   <section id="modellfrage" style="grid-column: 1 / -1" aria-live="polite" hidden></section>
@@ -555,6 +564,61 @@ function feld(tag, klasse, text) {
   if (klasse) e.className = klasse;
   if (text !== undefined && text !== null) e.textContent = String(text);
   return e;
+}
+
+// ---------------------------------------------------------------- das Kennwort gilt nicht mehr (A1627)
+// Nach zwei Absagen hintereinander fragt dieses Fenster den Heim-PC nichts mehr, bis man sich neu
+// anmeldet. Ein Ausfall des Netzes und ein Neustart sind keine Absage: Nur 401 zaehlt.
+const SATZ_ABGEMELDET = "Der Heim-PC nimmt das Kennwort dieses Fensters nicht mehr an. Melde dich neu an. " +
+                        "Was du hier eingetragen hast, bleibt stehen.";
+const ABSAGEN_HOECHSTENS = 2;
+const netz = fetch;
+let absagen = 0;
+fetch = async (...anfrage) => {
+  if (absagen >= ABSAGEN_HOECHSTENS) {
+    return new Response(JSON.stringify({fehler: SATZ_ABGEMELDET}),
+                        {status: 401, headers: {"Content-Type": "application/json"}});
+  }
+  const antwort = await netz(...anfrage);
+  if (antwort.status === 401) {
+    if (++absagen >= ABSAGEN_HOECHSTENS && $("abgemeldet").hidden) {
+      $("abgemeldetsatz").textContent = SATZ_ABGEMELDET;
+      $("abgemeldet").hidden = false;
+    }
+  } else if (antwort.ok) {
+    absagen = 0;
+    $("abgemeldet").hidden = true;
+  }
+  return antwort;
+};
+
+/** Eine Anfrage am Riegel vorbei: Auf die Absage zeigt der Browser sein Anmeldefenster, und was dort
+ *  stimmt, gilt danach fuer das ganze Fenster. Die Seite wird nicht neu geladen. */
+async function neuAnmelden() {
+  $("neuanmelden").disabled = true;
+  try {
+    const antwort = await netz("/api/fortschritt");
+    if (antwort.ok) {
+      absagen = 0;
+      $("abgemeldet").hidden = true;
+      fortschrittHolen();
+    } else {
+      $("abgemeldetsatz").textContent = antwort.status === 401
+        ? SATZ_ABGEMELDET : "Der Heim-PC antwortet gerade nicht richtig. Versuch es gleich noch einmal.";
+    }
+  } catch (fehler) {
+    $("abgemeldetsatz").textContent = "Der Heim-PC antwortet nicht. Versuch es gleich noch einmal.";
+  } finally {
+    $("neuanmelden").disabled = false;
+  }
+}
+$("neuanmelden").addEventListener("click", neuAnmelden);
+
+/** Der Rumpf einer Nachfrage. Eine Absage wegen des Kennworts sagt nichts ueber den Lauf oder das Laden. */
+async function auskunft(antwort) {
+  const d = await antwort.json();
+  if (antwort.status === 401) throw d.fehler;
+  return d;
 }
 
 function liste(paare) {
@@ -1846,7 +1910,7 @@ async function abbrechen() {
 let letzteFrage = -Infinity;
 async function laufstandHolen() {
   letzteFrage = performance.now();
-  return (await fetch("/api/fortschritt")).json();
+  return auskunft(await fetch("/api/fortschritt"));
 }
 
 async function fortschrittHolen() {
@@ -3050,7 +3114,7 @@ let eigeneLadung = null;           // «true», solange die eigene Antwort unter
 let beantworteteFrage = null;      // eine Antwort, die unterwegs war, holt die Frage nicht zurueck
 
 /** Der Stand des Ladens und die offene Rückfrage (A1339): eine Stelle, die danach fragt. */
-async function ladestandHolen() { return (await fetch("/knoten/modell-laden")).json(); }
+async function ladestandHolen() { return auskunft(await fetch("/knoten/modell-laden")); }
 
 async function ladenNachsehen() {
   if (document.hidden) return;

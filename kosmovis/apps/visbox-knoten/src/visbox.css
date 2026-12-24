@@ -201,3 +201,27 @@ body,
   outline: var(--k-fokusring-breite) solid var(--k-fokusring-aussen);
   outline-offset: var(--k-fokusring-versatz);
 }
+
+/* A1627: Das Kennwort gilt nicht mehr. Unten in der Mitte, über allem; die Ansicht darunter bleibt, wie sie ist. */
+.visbox-abgemeldet {
+  position: fixed;
+  z-index: calc(var(--k-ebene-meldung) + 1);
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 32px));
+  padding: 16px;
+  border: 1px solid var(--k-warning);
+  border-radius: 12px;
+  background: var(--k-raised);
+  color: var(--k-ink);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 40%);
+}
+.visbox-abgemeldet p {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.visbox-abgemeldet button {
+  min-height: 44px;
+}
