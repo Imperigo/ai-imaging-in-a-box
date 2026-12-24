@@ -63,7 +63,7 @@ liefern den Farbwert exakt so, wie er gesetzt wurde.
 Aufruf (immer über `aiimaging.seams`, nicht von Hand):
     blender --background --python blender_depth_stage.py -- \
         --glb <in.glb> --out <verzeichnis> [--aufloesung 512] [--samples 16] \
-        [--rotiere-z-up] [--ohne-beauty] [--ohne-material-id] \
+        [--rotiere-z-up] [--ohne-beauty] [--ohne-material-id] [--bauteile] \
         [--kontext-ply <splat.ply> [--kontext-matrix=m0,...,m15]]
 """
 from __future__ import annotations
@@ -138,6 +138,8 @@ def _argumente():
     ap.add_argument("--ohne-beauty", action="store_true",
                     help="Beauty-Bild nicht schreiben (der Durchgang läuft trotzdem — die "
                          "Tiefe hängt an ihm)")
+    ap.add_argument("--bauteile", action="store_true",
+                    help="zusätzlich das Bauteilbild rechnen (A1805); braucht den Material-ID-Pass")
     ap.add_argument("--ohne-material-id", action="store_true",
                     help="zweiten Renderdurchgang auslassen; spart etwa die halbe Rechenzeit")
     # --- Kamera: drei Wege, und der Bericht sagt, welcher gegriffen hat ----------------
@@ -4458,6 +4460,105 @@ def _material_id_zuweisen(kontext=None) -> tuple[list[dict], int]:
     return tabelle, n_echte_materialien
 
 
+#: Der Bauteilpass (A1805) liegt neben ``material_id.png``.
+BAUTEIL_ID_DATEI = "bauteil_id.png"
+
+
+def _bauteile_zuweisen(gelaende_namen=()) -> list[dict]:
+    """Jedem Bauteil seine Kennfarbe, unabhängig vom Material; gibt die Tabelle zurück.
+
+    Ein einziges Material für alles: Die Kennfarbe steht am Objekt (``obj.color``) und wird über
+    «Object Info» gelesen. So bleibt ein Modell mit zwanzigtausend Teilen bezahlbar, und an den
+    Netzen ändert sich nichts, auch nicht an geteilten.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    import mathutils                                        # noqa: PLC0415
+    from aiimaging import bauteilsuche                      # noqa: PLC0415
+    maske = _maske_modul()
+    netze = [o for o in bpy.data.objects if o.type == "MESH" and not _ist_kontext(o)]
+    objekte = []
+    for obj in netze:
+        ecken = [obj.matrix_world @ mathutils.Vector(e) for e in obj.bound_box]
+        objekte.append({
+            "name": obj.name, "eltern": _eltern_namen(obj), "ifc": _ifc_name(obj), "kind": _merkmal(obj, "kind"),
+            "umgebung": _ist_umfeld_objekt(obj) or _ist_gelaende_objekt(obj, maske, gelaende_namen) or (
+                hasattr(maske, "ist_umfeld") and any(maske.ist_umfeld(n) for n in _namen_fuer_maske(obj))),
+            "box": [[min(e[i] for e in ecken) for i in range(3)], [max(e[i] for e in ecken) for i in range(3)]]})
+    plan = bauteilsuche.plane_bauteile(objekte)
+
+    mat = bpy.data.materials.new("BAUTEIL_ID")
+    mat[MATERIAL_MARKE] = True
+    mat.use_nodes = True
+    baum = mat.node_tree
+    baum.nodes.clear()
+    am_objekt = baum.nodes.new("ShaderNodeObjectInfo")
+    emission = baum.nodes.new("ShaderNodeEmission")
+    ausgang = baum.nodes.new("ShaderNodeOutputMaterial")
+    baum.links.new(am_objekt.outputs["Color"], emission.inputs["Color"])
+    baum.links.new(emission.outputs["Emission"], ausgang.inputs["Surface"])
+    farben = {e["index"]: e["farbe_srgb_8bit"] for e in plan["tabelle"]}
+    for obj in netze:
+        obj.color = (*(_srgb_zu_linear(k / 255.0) for k in farben[plan["zuweisung"][obj.name]]), 1.0)
+        if not obj.material_slots:
+            obj.data.materials.append(None)
+        for slot in obj.material_slots:
+            slot.link = "OBJECT"
+            slot.material = mat
+    _daecher_vermessen(plan, netze)
+    return plan["tabelle"]
+
+
+def _daecher_vermessen(plan: dict, netze: list) -> None:
+    """Jedem Dach der Tabelle Form, Neigung, First und Traufe, die Linien auch in Bildpunkten."""
+    import mathutils                                        # noqa: PLC0415
+    from aiimaging import bauteilsuche                      # noqa: PLC0415
+    from bpy_extras.object_utils import world_to_camera_view  # noqa: PLC0415
+    szene = bpy.context.scene
+    breite, hoehe = szene.render.resolution_x, szene.render.resolution_y
+
+    def im_bild(punkt):
+        p = world_to_camera_view(szene, szene.camera, mathutils.Vector(punkt))
+        return None if p.z <= 0 else [round(p.x * breite, 1), round((1 - p.y) * hoehe, 1)]
+    daecher = {e["index"] for e in plan["tabelle"] if e["art"] == bauteilsuche.ART_DACHKANTE}
+    flaechen: dict = {}
+    for obj in netze:
+        if (nummer := plan["zuweisung"][obj.name]) in daecher:
+            flaechen.setdefault(nummer, []).extend(
+                [tuple(obj.matrix_world @ obj.data.vertices[i].co) for i in f.vertices] for f in obj.data.polygons)
+    bauteilsuche.daecher_vermessen(plan["tabelle"], flaechen)
+    for eintrag in plan["tabelle"]:
+        for linie in (eintrag.get("dach") or {"linien": ()})["linien"]:
+            for s in "ab":
+                x, y, z = linie[s]
+                ort, hoeher = im_bild((x, y, z)), im_bild((x, y, z + 1.0))
+                linie[f"{s}_px"] = ort
+                linie.setdefault("je_m", []).append(None if not ort or not hoeher else round(ort[1] - hoeher[1], 2))
+            if None in linie["je_m"] or min(linie["je_m"]) <= 0:
+                linie["a_px"] = linie["b_px"] = None
+
+
+def _bauteilpass_schreiben(out_dir: Path, beginn: float, gelaende) -> dict:
+    """Das Bauteilbild rechnen, nach dem ID-Pass und mit dessen Einstellungen: ein Strahl, kein Filter.
+
+    Es ist eine Zugabe. Scheitert es, bleibt der Lauf gültig, und ``bauteil_grund`` sagt warum; die
+    Suche sagt dann «nicht gemessen» und nie «gefunden».
+    """
+    ziel = out_dir / BAUTEIL_ID_DATEI
+    try:
+        tabelle = _bauteile_zuweisen(gelaende)
+        szene = bpy.context.scene
+        # Selbst gesetzt: Ein Pass davor darf ein anderes Bildformat stehen lassen.
+        bildart = szene.render.image_settings
+        bildart.file_format, bildart.color_mode, bildart.color_depth = "PNG", "RGB", "8"
+        szene.render.filepath = str(ziel)[:-4]
+        bpy.ops.render.render(write_still=True)
+        if not _frisch(ziel, beginn):
+            raise RuntimeError("Der Bauteilpass wurde nicht geschrieben.")
+        return {"bauteil_id_png": str(ziel), "bauteil_tabelle": tabelle, "bauteil_grund": None}
+    except Exception as e:                               # noqa: BLE001
+        return {"bauteil_id_png": None, "bauteil_tabelle": [], "bauteil_grund": f"{type(e).__name__}: {e}"}
+
+
 # --------------------------------------------------------------------------------------
 # Tiefe
 # --------------------------------------------------------------------------------------
@@ -5121,6 +5222,12 @@ def main() -> int:
         kontext_befund["verdeckung"] = {
             "anteil": None, "grund": "Ohne Material-ID-Pass nicht gemessen."}
 
+    # ── Durchgang 3: Bauteile (A1805) ─────────────────────────────────────────────────
+    # Nur auf Bestellung (--bauteile). Ohne sie bleibt es bei den Renderaufrufen von vorher.
+    bauteile_befund = {"bauteil_id_png": None, "bauteil_tabelle": [], "bauteil_grund": "Kein Bauteilpass bestellt."}
+    if a.bauteile and not a.ohne_material_id:
+        bauteile_befund = _bauteilpass_schreiben(out_dir, beginn, bau_form.get("gelaende_namen") or ())
+
     # ── Die Normalisierung passiert NICHT mehr hier ───────────────────────────────────
     # `tiefe_norm.png` entsteht seit dem 18.08.2026 auf der Produktseite
     # (`aiimaging.bildschreiben.tiefe_exr_zu_png`, aufgerufen von
@@ -5222,6 +5329,7 @@ def main() -> int:
         "n_materialien": n_materialien,
         "material_id_tabelle": tabelle,
         "material_id_quelle": sorted({e["quelle"] for e in tabelle}) or None,
+        **bauteile_befund,
         "depth_normalisierung": None,           # siehe `depth_png`
         "samples": a.samples,
         # WARUM ES HIER NICHTS ZU ENTSCHEIDEN GAB (auf-20260924-173, Zusatz A4): Der Satz

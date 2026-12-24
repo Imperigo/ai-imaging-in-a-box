@@ -1103,3 +1103,35 @@ def pruefe_bauteile(ki, grund, kennung, glas: set, *, breite: int, maske=None, a
         elif k not in ausser:
             fassade_i.append(i)
     return pruefe_indizes(ki, grund, kennung, glas_i, fassade_i, breite)
+
+
+def uebermalte_oeffnungen(ki, grund, stoff, nummern, *, oeffnungen, umgebung, glas, maske=None, breite: int) -> dict:
+    """Welche Öffnung des Bauteilpasses (A1805) ist übermalt? ``{nummer: satz}``.
+
+    Args:
+        stoff: Farben des Material-ID-Passes; daraus kommt das Glas.
+        nummern: Bauteilnummer je Bildpunkt; daraus kommt, welche Öffnung es ist.
+        oeffnungen, umgebung: die Nummern der Öffnungen und dessen, was nicht zum Haus gehört.
+    """
+    glas_i, fassade_i = [], []
+    for i, k in enumerate(nummern):
+        if not k or k in umgebung or (maske is not None and not maske[i]):
+            continue
+        if k in oeffnungen and tuple(stoff[i][:3]) in glas:
+            glas_i.append(i)
+        elif k not in oeffnungen:
+            fassade_i.append(i)
+    if not glas_i or not fassade_i:
+        return {}
+    aus: dict = {}
+    for b in pruefe_indizes(ki, grund, stoff, glas_i, fassade_i, breite)["bauteile"]:
+        if b["urteil"] != UEBERMALT:
+            continue
+        o, zahl = b["ort"], {}
+        for y in range(o["y0"], o["y1"] + 1):
+            for k in nummern[y * breite + o["x0"]:y * breite + o["x1"] + 1]:
+                if k in oeffnungen:
+                    zahl[k] = zahl.get(k, 0) + 1
+        if zahl:
+            aus.setdefault(max(zahl, key=zahl.get), f"Glas übermalt ({b['art']}), {b['lage']}")
+    return aus
