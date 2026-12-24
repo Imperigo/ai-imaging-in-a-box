@@ -298,7 +298,7 @@ def am_hang() -> bytes:
 #: Die Häuser. Kamera in Weltkoordinaten der glb (Y oben), so wie die Bestellung sie nimmt.
 HAEUSER = {
     "am-hang": {
-        "titel": "Haus am Hang", "bau": am_hang, "form": "house on a slope with a flat roof",
+        "titel": "Haus am Hang", "bau": am_hang, "form": "house on a slope",
         "kamera": {"position": [22.0, 2.2, 20.0], "target": [6.2, 3.1, -2.5], "fov": 44.0},
         "herkunft": "eigener Nachbau, frei erfunden",
         # Für die vorhandene Datei am Gerät (``--haus-glb am-hang=…``): Standpunkt der Läufe vom
@@ -306,13 +306,13 @@ HAEUSER = {
         "kamera_geraet": {"position": [23.869, 1.7, 38.237], "target": [-0.71, 3.0, 3.1345], "fov": 38.0},
     },
     "satteldach": {
-        "titel": "Haus mit Satteldach", "bau": satteldach, "form": "house with a gabled roof",
+        "titel": "Haus mit Satteldach", "bau": satteldach, "form": "house",
         "kamera": {"position": [21.0, 1.9, 17.5], "target": [5.6, 4.0, -3.0], "fov": 44.0},
         "herkunft": "frei erfunden",
     },
     "vordach": {
         "titel": "Haus mit Vordach und Stützen", "bau": vordach,
-        "form": "two-storey house with a flat roof, an entrance canopy",
+        "form": "two-storey house with an entrance canopy",
         "kamera": {"position": [23.0, 1.9, 19.0], "target": [7.0, 3.0, -2.5], "fov": 50.0},
         "herkunft": "frei erfunden",
     },
@@ -377,8 +377,9 @@ def ohne_baeume(glb: bytes) -> tuple[bytes, list[str]]:
 #: Seite, und eine zu hohe Zahl lüde das Modell ein, welche zu erfinden.
 _ZAEHLUNG = (("column", "columns", re.compile(r"^Stuetze_\d+$")),
              ("chimney", "chimneys", re.compile(r"^Kamin")))
-#: Bauteil am Namensanfang → Wort im Prompt, mit dem Material des ersten Treffers.
-_BAUTEILE = (("walls", ("Wand_",)), ("window frames", ("Fenster_",)), ("base", ("Sockel_",)), ("roof", ("Dach_",)),
+#: Bauteil am Namensanfang → Wort im Prompt, mit dem Material des ersten Treffers. Das Dach fehlt mit
+#: Absicht: Das Wort «roof» liess das Modell ein Schrägdach auf ein Flachdach malen. Seine Form sagt die Tiefe.
+_BAUTEILE = (("walls", ("Wand_",)), ("window frames", ("Fenster_",)), ("base", ("Sockel_",)),
              ("canopy", ("Vordach_",)), ("terrace", ("Terrasse",)),
              ("path", ("Weg_", "Vorplatz")))
 
@@ -408,7 +409,8 @@ def prompt_aus_glb(glb: bytes, form: str = "house") -> str:
         saetze.append(", ".join(zaehlung))
     if len(saetze) == 1:
         # Fremde glb ohne unsere Namen: die Materialnamen sind das Einzige, was sie sagt.
-        saetze += [re.sub(r"[_\W]+", " ", s).strip() for s in stoffnamen[:8] if s.strip()]
+        saetze += [re.sub(r"[_\W]+", " ", s).strip() for s in stoffnamen[:8]
+                   if s.strip() and not re.search(r"dach|roof", s, re.I)]
     umfeld = [w for s, w in (("Gelaende_Wiese", "meadow"), ("Baum_Laub", "trees")) if s in stoffnamen]
     if umfeld:
         saetze.append("surrounded by " + " and ".join(umfeld))

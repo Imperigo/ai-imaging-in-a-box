@@ -28,8 +28,13 @@ A1802; fehlen sie, steht auf der Tafel «Nicht gerechnet» mit dem Grund.
 - **Ohne Kegelbäume:** Knoten, die `Baum_…`, `Hecke_…`, `Strauch_…` oder `Busch_…` heissen, werden bei jedem
   Haus weggelassen, für alle Wege gleich. Die Datei selbst bleibt unberührt; der Laufordner trägt die Kopie,
   `plan.json` die Prüfsummen beider und die Namen der Knoten. Im Prompt steht weiter «trees».
+- **Kein «roof» im Prompt:** Das Wort liess das Modell ein Schrägdach auf ein Flachdach malen.
 - **Lässt sich ein Modell nicht laden**, endet der Lauf mit Ausgang 3, die Tafel nennt den Grund, und derselbe
   Befehl versucht es wieder. Kein Bild verliert dadurch einen Versuch.
+- **Bild und Messung sind getrennt.** `rechne --nur-karte` rechnet die Bilder und misst ihre Form, dann ist die Karte
+  frei. `lauf.py pruefe <laufordner>` misst danach Bauteile, Kanten, Fenster und Bildwerte, ohne Karte und ohne
+  `gpu-lauf`. Ändert sich die Bauteilsuche, bleiben alle Bilder gültig; nur `pruefe` läuft nochmals. Bis dahin
+  steht auf der Tafel «Nicht gemessen». Ohne `--nur-karte` macht `rechne` beides.
 - `--haus-halten 0.5` ist bei Weg E der Anteil der Schritte, in denen das Haus am Grundrender festhält.
 - `--modell ersatz --stimmung keine` prüft den Ablauf ohne Karte; die Tafel sagt es gross.
 - `--neu` beginnt einen zweiten Lauf. Ändern sich Einstellungen oder Quelltext, geschieht das von selbst.
@@ -43,7 +48,8 @@ A1802; fehlen sie, steht auf der Tafel «Nicht gerechnet» mit dem Grund.
       bilder/<haus>/s<seed>/<weg>/versuch-NN/
         beginn.json, bild.png             bild.png fehlt, wenn der Versuch scheiterte
         lauf.json                         Einstellungen, Seed, Prüfsummen, Zeiten, Speicher, Grund
-        messung-NN.json                   jeder Messwert
+        messung-NN.json                   Form des Hauses, gemessen mit der Karte
+        pruefung-NN.json                  Bauteile, Kanten, Fenster, Bildwerte, ohne Karte
         ki-urteil.json                    nur wenn eines abgelegt wird
       tafel.html                          eine Datei, am Handy lesbar
 
