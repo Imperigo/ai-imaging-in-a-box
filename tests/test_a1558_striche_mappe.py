@@ -15,8 +15,9 @@ import pytest
 
 from aiimaging import projekt
 from test_a1285_bericht_knopf import _mappe, server_modul  # noqa: F401
-from test_a1483_striche import PUNKTE, RUHT, _bilder, _klicke, _oeffne, _skizzen
-from test_a1523_striche_bleiben import (ANGEBOT, ANGEBOTE, ZEIGEN, _bietet_nichts_an, _gespeichert,  # noqa: F401
+from test_a1483_striche import (ABLEGEN, BLEIBEN, OFFEN, PUNKTE, RUHT, _antworte, _bilder, _klicke, _oeffne,
+                                _skizzen, _zeichne)
+from test_a1523_striche_bleiben import (ANGEBOT, ANGEBOTE, WEG, ZEIGEN, _bietet_nichts_an, _gespeichert,  # noqa: F401
                                         _hinterlasse, _seite, _stuerze_ab, dienst, frisch)
 
 #: Aus dem Zwischenstand machen, was die Seite vor A1558 schrieb.
@@ -172,6 +173,144 @@ def test_eine_mappe_ohne_zeitpunkt_gilt_am_pfad(frisch, dienst):
         _bietet_nichts_an(tab)
         _oeffne(tab, mappe)
         _angeboten_und_geholt(tab, mappe, n)
+
+
+def test_verliert_die_mappe_ihren_zeitpunkt_gilt_der_pfad(frisch, dienst):
+    adresse, mappe = dienst
+    n = _hinterlasse(frisch, adresse)
+    _setze_angelegt(mappe, None)
+    with _seite(frisch, adresse) as tab:
+        _angeboten_und_geholt(tab, mappe, n)
+
+
+# ======================================================== Runde 2: das Angebot stand schon vor dem Wechsel
+
+@pytest.mark.parametrize("wie", ["umbenannt", "kopie", "verweis"])
+def test_wieder_anzeigen_wirkt_auch_nach_dem_wechsel(frisch, dienst, wie):
+    """Text und Kennung sind in beiden Mappen gleich: Blieb der alte Knopf stehen, tat er nichts."""
+    adresse, mappe = dienst
+    n, neu = _hinterlasse(frisch, adresse), mappe.with_name("Zweite")
+    if wie == "kopie":
+        shutil.copytree(mappe, neu)
+    if wie == "verweis":
+        neu.symlink_to(mappe, target_is_directory=True)
+    with _seite(frisch, adresse) as tab:
+        tab.warte_auf(f"{ANGEBOTE} === 1")
+        if wie == "umbenannt":
+            mappe.rename(neu)
+        _oeffne(tab, neu)
+        tab.warte_auf("offenerOrdner.endsWith('Zweite')")
+        tab.warte_auf(RUHT)
+        time.sleep(1.5)                                    # das neue Angebot ist zusammengestellt
+        _angeboten_und_geholt(tab, neu, n)
+
+
+# =================================================== Runde 2: umbenannt, während die Striche auf der Tafel liegen
+
+def test_bei_offener_seite_umbenannt_kommen_sie_mit(frisch, dienst):
+    adresse, mappe = dienst
+    with _seite(frisch, adresse) as tab:
+        n = _zeichne(tab)
+        _gespeichert(tab)
+        neu = mappe.rename(mappe.with_name("Neu"))
+        _oeffne(tab, neu)
+        _antworte(tab, ABLEGEN)
+        tab.warte_auf("offenerOrdner.endsWith('Neu')")
+        _angeboten_und_geholt(tab, neu, n)
+
+
+def test_misslingt_das_oeffnen_dabei_bleibt_alles_wie_es_war(frisch, dienst):
+    adresse, mappe = dienst
+    with _seite(frisch, adresse) as tab:
+        n = _zeichne(tab)
+        _gespeichert(tab)
+        neu = mappe.rename(mappe.with_name("Neu"))
+        tab.werte("""(() => { const echt = globalThis.fetch;
+          globalThis.fetch = (weg, ...r) => /projekt\\?ordner=/.test(weg)
+            ? Promise.resolve(new Response(JSON.stringify({fehler: 'gerade nicht'}))) : echt(weg, ...r); })()""")
+        _oeffne(tab, neu)
+        _antworte(tab, ABLEGEN)
+        tab.warte_auf("document.getElementById('stand').textContent === 'gerade nicht'")
+        time.sleep(1)
+        assert tab.werte(PUNKTE) == n
+        _gespeichert(tab, 1)                               # einmal, nicht zweimal
+
+
+@pytest.mark.parametrize("wie", ["gleicher Tag", "alte noch da"])
+def test_mitgenommen_wird_nur_in_dieselbe_mappe(frisch, dienst, wie):
+    """Eine andere vom selben Tag ist nicht die umbenannte, und eine Kopie neben der ersten auch nicht."""
+    adresse, mappe = dienst
+    _setze_angelegt(mappe, "2030-01-01T08:00:00Z")
+    andere = _kopie(mappe)
+    if wie == "gleicher Tag":
+        _setze_angelegt(andere, "2030-01-01T08:00:01Z")
+    with _seite(frisch, adresse) as tab:
+        n = _zeichne(tab)
+        _gespeichert(tab)
+        if wie == "gleicher Tag":
+            mappe.rename(mappe.with_name("Neu"))
+        else:
+            tab.werte("""(() => { const echt = globalThis.fetch;
+              globalThis.fetch = (weg, ...r) => String(weg).startsWith('/api/skizze')
+                ? Promise.resolve(new Response(JSON.stringify({fehler: 'Platte voll'}))) : echt(weg, ...r); })()""")
+        _oeffne(tab, andere)
+        _antworte(tab, ABLEGEN)
+        tab.warte_auf("document.getElementById('strichfragegrund').textContent.startsWith('Nicht abgelegt')")
+        assert tab.werte(OFFEN)
+        _antworte(tab, BLEIBEN)
+        assert tab.werte(PUNKTE) == n and not tab.werte("offenerOrdner.endsWith('Kopie')")
+
+
+def test_zwei_mappen_vom_selben_tag_sind_zwei(frisch, dienst):
+    adresse, mappe = dienst
+    _setze_angelegt(mappe, "2030-01-01T08:00:00Z")
+    andere = _kopie(mappe)
+    _setze_angelegt(andere, "2030-01-01T08:00:01Z")
+    n = _hinterlasse(frisch, adresse)
+    with _seite(frisch, adresse) as tab:
+        _oeffne(tab, andere)
+        _bietet_nichts_an(tab)
+        _oeffne(tab, mappe)
+        _angeboten_und_geholt(tab, mappe, n)
+
+
+# ==================================================================== Nachtrag: «Verwerfen» sagt, wo es gilt
+
+KNOPF = f"document.querySelector('{WEG}').textContent"
+
+
+@pytest.mark.parametrize("wo", ["Kopie", "Archiv/Atelier"])
+def test_verwerfen_sagt_vorher_dass_es_auch_dort_gilt(frisch, dienst, wo):
+    adresse, mappe = dienst
+    andere = mappe.parent / wo
+    shutil.copytree(mappe, andere)
+    _hinterlasse(frisch, adresse)
+    with _seite(frisch, adresse) as tab:
+        tab.warte_auf(f"{ANGEBOTE} === 1")
+        assert tab.werte(KNOPF) == "Verwerfen" and "auch dort weg" not in tab.werte(ANGEBOT)
+        _oeffne(tab, andere)
+        tab.warte_auf(f"{ANGEBOTE} === 1 && {KNOPF} === 'Überall verwerfen'")
+        satz = tab.werte(ANGEBOT)
+        assert "Aus der Mappe «Atelier»" in satz and "Verwirfst du sie, sind sie auch dort weg." in satz
+        assert ("an einem anderen Ort" in satz) == (wo != "Kopie")
+        assert str(mappe.parent) not in tab.werte("document.getElementById('zwischenstaende').textContent")
+        _klicke(tab, WEG)
+        _gespeichert(tab, 0)
+        _oeffne(tab, mappe)
+        _bietet_nichts_an(tab)
+
+
+def test_ueber_einen_verweis_ist_es_dieselbe_mappe(frisch, dienst):
+    adresse, mappe = dienst
+    _hinterlasse(frisch, adresse)
+    verweis = mappe.with_name("Verweis")
+    verweis.symlink_to(mappe, target_is_directory=True)
+    with _seite(frisch, adresse) as tab:
+        _oeffne(tab, verweis)
+        tab.warte_auf("offenerOrdner.endsWith('Verweis')")
+        tab.warte_auf(f"{ANGEBOTE} === 1")
+        time.sleep(1.5)
+        assert tab.werte(KNOPF) == "Verwerfen" and "auch dort weg" not in tab.werte(ANGEBOT)
 
 
 # ========================================================================= woran die Mappe erkannt wird

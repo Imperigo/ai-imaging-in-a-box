@@ -1732,18 +1732,41 @@ function zeigeRechnen() {
   $("leerstart").hidden = offen;
 }
 
+/** Ob `ordner` die offene Mappe unter neuem Namen ist: gleicher Zeitpunkt, und am alten Ort liegt sie nicht
+ *  mehr. Dann geht beim Oeffnen nichts verloren: Die Striche bleiben gesichert und werden dort angeboten. */
+async function stricheMitgenommen(ordner) {
+  if (!offeneAngelegt || !stricheOffen()) return false;
+  const angelegt = async (weg) => {
+    const d = await (await fetch("/api/projekt?nachsehen=1&ordner=" + encodeURIComponent(weg))).json();
+    return d.fehler ? null : d.angelegt;
+  };
+  try {
+    if (await angelegt(ordner) !== offeneAngelegt || await angelegt(zielMappe()) === offeneAngelegt) return false;
+  } catch (f) { return false; }
+  while (zwischen.schreibt) await new Promise((fertig) => setTimeout(fertig, 20));
+  if (!await zwischenstandSichern()) return false;
+  zwischen.abgegeben = zwischen.id;                // der Eintrag gehoert keinem Fenster mehr
+  zwischen.id = neuerSchluessel();
+  zwischen.geschrieben = false;
+  return true;
+}
+
 /** «Öffnen» (Knopf und Eingabetaste): erst ein gelungenes Laden macht das Feld zur Mappe. */
 async function oeffnen() {
   const ordner = $("ordner").value.trim();
   // EINE ANDERE MAPPE LEERT DIE TAFEL; dieselbe noch einmal zu oeffnen nicht (A1483).
-  if (ordner !== zielMappe() && !await stricheFragen()) return;
+  if (ordner !== zielMappe() && !await stricheFragen(ordner)) return;
   berichtMappe = null;            // gelingt es, gilt der alte Satz neben dem Bericht nicht mehr
   tafel.wechselt = ordner !== zielMappe();
   if (tafel.wechselt) tafel.stift = tafel.strich = null;       // auch der Strich, der gerade angesetzt ist, endet
   const lauf = laden(ordner), nr = letzteWahl;
   // Wird inzwischen eine dritte Mappe geoeffnet, gibt erst deren Antwort die Tafel frei.
   try { await lauf; } finally { if (nr === letzteWahl) tafel.wechselt = false; }
-  if (tafel.gezeichnet) zwischenstandSichern();     // nicht gewechselt: auch der Rest zaehlt (A1523)
+  if (tafel.gezeichnet) {                           // nicht gewechselt: auch der Rest zaehlt (A1523)
+    if (zwischen.abgegeben) { zwischen.id = zwischen.abgegeben; zwischen.geschrieben = true; }
+    zwischenstandSichern();
+  }
+  zwischen.abgegeben = null;
 }
 
 /** Die Nummer der letzten Anfrage, der letzten mit gewaehlter Mappe und der zuletzt gezeigten. */
@@ -2937,6 +2960,8 @@ function tafelVergessen() {
 
 const zwischen = {
   id: neuerSchluessel(),
+  /** Der Schluessel, unter dem die Striche in eine umbenannte Mappe mitkommen, bis sie offen ist (A1558). */
+  abgegeben: null,
   schreibt: false, nochmal: false, geschrieben: false,
   /** Ob schon gesagt wurde, dass sich nichts speichern laesst; seit dem letzten Gelingen. */
   gemeldet: false,
@@ -2996,7 +3021,7 @@ async function zwischenstandSichern() {
     }
     // SOFORT, NICHT MIT `toBlob`: Das wartet auf einer beschaeftigten Seite eine ganze Sekunde auf
     // eine Pause (Chromium, gemessen), und beim Schliessen kaeme es gar nicht mehr dran.
-    const eintrag = {id: zwischen.id, mappe: offenerOrdner, angelegt: offeneAngelegt,
+    const eintrag = {id: zwischen.id, mappe: offenerOrdner, ort: offeneKennung, angelegt: offeneAngelegt,
                      bild: tafel.unterlagenName, bildstand: zwischen.bildstand,
                      breite: t.width, hoehe: t.height, zeit: Date.now(),
                      png: t.toDataURL("image/png")};
@@ -3044,7 +3069,7 @@ if (fensterruf) {
  *  auch zu einer Kopie; darum nennt das Angebot die Mappe, in der gezeichnet wurde. Fehlt der Zeitpunkt
  *  (Zwischenstand von frueher), gilt der Pfad. */
 function passtZurMappe(e, mappe) {
-  return e.angelegt ? e.angelegt === offeneAngelegt : e.mappe === mappe;
+  return e.angelegt && offeneAngelegt ? e.angelegt === offeneAngelegt : e.mappe === mappe;
 }
 
 /** Die Zwischenstaende dieser Mappe, zu denen kein offenes Fenster mehr gehoert. */
@@ -3095,11 +3120,18 @@ async function zwischenstaendeZeigen(vorsatz, versuch = 0) {
         ? "In dieser Mappe liegt gerade kein Bild, über dem sie erscheinen können." : await satzZumBild(e);
       const zeile = feld("div", "knopfzeile zwischenstand");
       zeile.dataset.id = e.id;
+      zeile.dataset.mappe = mappe;                 // in einer anderen Mappe sind es andere Knoepfe
       const wann = new Date(e.zeit).toLocaleString("de-CH",
         {day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit"});
       const zeigen = feld("button", null, "Nicht abgelegte Striche von " + wann + " wieder anzeigen");
-      const weg = feld("button", null, "Verwerfen");
-      weg.setAttribute("aria-label", "Striche von " + wann + " verwerfen");
+      // WER HIER VERWIRFT, VERWIRFT SIE AUCH DORT, wo gezeichnet wurde. Eine Kopie kann gleich heissen, darum
+      // zaehlt der Ort; ueber einen Verweis geoeffnet ist es derselbe.
+      const dort = e.ort && offeneKennung ? e.ort !== offeneKennung : e.mappe !== mappe;
+      const herkunft = "Aus der Mappe «" + mappenName(e.mappe) + "»"
+        + (dort && mappenName(e.mappe) === mappenName(mappe) ? " an einem anderen Ort. " : ". ")
+        + (dort ? "Verwirfst du sie, sind sie auch dort weg. " : "");
+      const weg = feld("button", null, dort ? "Überall verwerfen" : "Verwerfen");
+      weg.setAttribute("aria-label", (dort ? "Überall verwerfen: Striche von " : "Verwerfen: Striche von ") + wann);
       zeigen.type = weg.type = "button";
       zeigen.disabled = $("skizzenblock").hidden;
       zeigen.onclick = () => zwischenstandHolen(e.id, mappe);
@@ -3107,7 +3139,7 @@ async function zwischenstaendeZeigen(vorsatz, versuch = 0) {
         try { await imSpeicher("readwrite", (s) => s.delete(e.id)); } catch (f) { /* bleibt stehen */ }
         zwischenstaendeZeigen();
       };
-      zeile.append(zeigen, weg, feld("span", "satz", "Aus der Mappe «" + mappenName(e.mappe) + "». " + satz));
+      zeile.append(zeigen, weg, feld("span", "satz", herkunft + satz));
       zeilen.push(zeile);
     }
   } catch (f) { zwischen.nachfragen = true; }
@@ -3208,7 +3240,7 @@ async function nichtAbgelegt() {
  *  Verworfen wird hier NICHTS. Das tut erst der Wechsel selbst: Laesst sich die andere Mappe
  *  nicht oeffnen, stehen die Striche noch da. Esc und Enter heissen «Hier bleiben»; dort steht
  *  der Fokus. */
-function stricheFragen() {
+function stricheFragen(wohin = null) {
   if (!stricheOffen()) return Promise.resolve(true);
   const frage = $("strichfrage");
   if (frage.open) return Promise.resolve(false);
@@ -3232,6 +3264,8 @@ function stricheFragen() {
       // INZWISCHEN «HIER BLEIBEN» GEWAEHLT (A1561, Runde 2): Offen kann auch schon die naechste Frage
       // sein, und die alte antwortete dann mit Ja.
       if (!frage.open || tafel.frage !== diese) return;
+      // DIE MAPPE WURDE UMBENANNT, und genau dorthin geht es: Die Striche kommen mit (A1558).
+      if (fehler && wohin && await stricheMitgenommen(wohin)) { darf = true; frage.close(); return; }
       // GESCHEITERT: Die Tafel bleibt, die Frage auch, und der Grund steht dabei.
       if (fehler) {
         grund.textContent = "Nicht abgelegt, deine Striche stehen noch da. " + fehler;
