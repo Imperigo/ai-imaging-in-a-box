@@ -379,12 +379,63 @@ def starte_mit_linien(starte=None):
     return starten
 
 
+#: So weit um eine Überlappung (Bildpunkte) gilt der Wechsel zwischen ihren zwei Bauteilen nicht
+#: als Kante. Gesetzt, geprüft an «Haus am Hang» und der Variante A bei 1600 x 1000.
+UEBERLAPPUNG_PX = 8
+
+
+def _ohne_deckungsgleiche(kennung, paare) -> None:
+    """Nimmt Zufallslinien aus ``paare`` (Runde 2 von A1802, Befund am «Haus am Hang»).
+
+    Überlappen zwei Bauteile in derselben Ebene, trifft der Strahl zufällig das eine oder das
+    andere. Erkannt wird das an Punkten, die auf mindestens drei Seiten an dasselbe andere Bauteil
+    grenzen, wenn auch dieses Punkte hat, die links und rechts oder oben und unten umgeben sind.
+    Neben einer dünnen schrägen Sprosse gibt es die nicht, sie behält ihre Linie. Weg fällt nur
+    der Wechsel zwischen genau diesen zwei Bauteilen und nur in der Nähe; Knick, Sprung, Umriss
+    und die Grenze zu jedem dritten Bauteil bleiben.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    nachbar = np.repeat(kennung[None], 4, axis=0)   # links, rechts, oben, unten; sonst man selbst
+    for i, (a, b, _, _, _, nur_bauteil) in enumerate(paare):
+        nachbar[2 * i][b] = np.where(nur_bauteil, kennung[a], kennung[b])
+        nachbar[2 * i + 1][a] = np.where(nur_bauteil, kennung[b], kennung[a])
+    # Umgeben: links und rechts, oder oben und unten, liegt dasselbe andere Bauteil.
+    quer = (nachbar[0] == nachbar[1]) & (nachbar[0] != kennung)
+    zeile, spalte = np.nonzero(quer | ((nachbar[2] == nachbar[3]) & (nachbar[2] != kennung)))
+    um, selbst = nachbar[:, zeile, spalte], kennung[zeile, spalte]
+    anderes = np.where(quer[zeile, spalte], um[0], um[2])
+    drei = (um == anderes).sum(0) >= 3
+    for k1, k2 in {tuple(sorted((int(x), int(y)))) for x, y in zip(selbst[drei], anderes[drei])}:
+        eins, zwei = (selbst == k1) & (anderes == k2), (selbst == k2) & (anderes == k1)
+        if not (eins.any() and zwei.any()):
+            continue
+        kern = (eins | zwei) & drei
+        z, s = zeile[kern], spalte[kern]
+        oben, links = (max(0, int(x.min()) - UEBERLAPPUNG_PX) for x in (z, s))
+        nah = np.zeros((int(z.max()) + UEBERLAPPUNG_PX + 1 - oben,
+                        int(s.max()) + UEBERLAPPUNG_PX + 1 - links), dtype=bool)
+        nah[z - oben, s - links] = True
+        for _ in range(UEBERLAPPUNG_PX):
+            nah[1:] |= nah[:-1].copy()
+            nah[:-1] |= nah[1:].copy()
+            nah[:, 1:] |= nah[:, :-1].copy()
+            nah[:, :-1] |= nah[:, 1:].copy()
+        feld = np.zeros(kennung.shape, dtype=bool)
+        h, b = feld[oben:oben + nah.shape[0], links:links + nah.shape[1]].shape
+        feld[oben:oben + h, links:links + b] = nah[:h, :b]
+        feld &= (kennung == k1) | (kennung == k2)
+        for paar in paare:
+            paar[5] = paar[5] & ~(feld[paar[0]] & feld[paar[1]])
+
+
 def linien_aus_paessen(normalen, orte, kennung, abstand, *, winkel_grad: float = LINIE_WINKEL_GRAD,
                        sprung_m: float = LINIE_SPRUNG_M):
     """Kanten aus der Geometrie, ein Bildpunkt breit; Rückgabe: Feld ``bool`` (Höhe x Breite).
 
     Zwei Nachbarpunkte trennt eine Linie, wenn (1) nur einer von beiden das Modell trifft, (2) sie
-    zu verschiedenen Bauteilen gehören, (3) ihre Flächen um mehr als ``winkel_grad`` geneigt sind
+    zu verschiedenen Bauteilen gehören (ausser im Zufallsmuster zweier Bauteile, die sich in einer Ebene überlappen, siehe
+    :func:`_ohne_deckungsgleiche`), (3) ihre Flächen um mehr als ``winkel_grad`` geneigt sind
     oder (4) der eine aus der Ebene des anderen springt. Schatten und Texturen kommen in keinem
     der Eingänge vor. Die Linie liegt auf dem **näheren** Punkt, am Umriss also auf dem Haus.
 
@@ -397,22 +448,25 @@ def linien_aus_paessen(normalen, orte, kennung, abstand, *, winkel_grad: float =
         kennung: ganze Zahl je Bauteil (Höhe, Breite); 0 heisst Himmel.
         abstand: Abstand zur Kamera (Höhe, Breite).
 
-    Nimmt numpy-Felder, importiert numpy aber nicht: Gerechnet wird mit den Feldern selbst.
+    Nimmt numpy-Felder; das Paket selbst braucht numpy nicht, nur wer diese Funktion ruft.
     """
     cos_grenze = math.cos(math.radians(winkel_grad))
     sin_grenze = math.sin(math.radians(winkel_grad))
     linie = kennung != kennung                      # überall False, in der Form des Bildes
+    paare = []
     for a, b in (((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
                  ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))):
         da, db = kennung[a] != 0, kennung[b] != 0
         weg = orte[b] - orte[a]
         laenge = (weg * weg).sum(-1) ** 0.5
-        spruenge = [abs((normalen[x] * weg).sum(-1)) for x in (a, b)]
-        kante = kennung[a] != kennung[b]
-        kante = kante | ((normalen[a] * normalen[b]).sum(-1) < cos_grenze)
-        for sprung in spruenge:
+        kante = (normalen[a] * normalen[b]).sum(-1) < cos_grenze
+        for x in (a, b):
+            sprung = abs((normalen[x] * weg).sum(-1))
             kante = kante | ((sprung > sprung_m) & (sprung > sin_grenze * laenge))
-        beide = da & db & kante
+        paare.append([a, b, da, db, kante, da & db & (kennung[a] != kennung[b]) & ~kante])
+    _ohne_deckungsgleiche(kennung, paare)
+    for a, b, da, db, kante, nur_bauteil in paare:
+        beide = (da & db & kante) | nur_bauteil
         a_naeher = abstand[a] <= abstand[b]
         linie[a] |= (da & ~db) | (beide & a_naeher)
         linie[b] |= (db & ~da) | (beide & ~a_naeher)

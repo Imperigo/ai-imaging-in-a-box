@@ -255,3 +255,66 @@ def test_schraeg_gesehener_boden_erzeugt_keine_linie():
     p[..., 2] = np.arange(20)[:, None] ** 2 * 0.3      # nach hinten immer grössere Sprünge
     p[..., 1] = 0.0
     assert not umrisshalt.linien_aus_paessen(n, p, k, t + p[..., 2]).any()
+
+
+@pytest.mark.parametrize("anteil", (0.5, 0.3))
+def test_deckungsgleiche_bauteile_ergeben_keine_zufallslinien(anteil):
+    """Runde 2, Befund am «Haus am Hang»: Überlappen zwei Wände in derselben Ebene, trifft der
+    Strahl zufällig die eine oder andere. Die echte Ecke daneben bleibt."""
+    np = pytest.importorskip("numpy")
+    n, p, k, t = _paesse(np, 60, 60)
+    k[:, 40:] = 2
+    zufall = np.random.default_rng(3).random((60, 60)) < anteil
+    streifen = np.zeros((60, 60), dtype=bool)
+    streifen[:, 28:40] = True
+    k[streifen & zufall] = 2
+    n[:, 50:] = [1, 0, 0]                              # Hausecke, die Seitenwand läuft nach hinten
+    p[:, 50:, 2] -= p[:, 50:, 0] - p[:, 49:50, 0]
+    p[:, 50:, 0] = p[:, 49:50, 0]
+    r = umrisshalt.linien_aus_paessen(n, p, k, t)
+    assert r[:, 49:51].any(axis=1).all()
+    r[:, 49:51] = False
+    assert r.sum() <= 0.01 * streifen.sum(), r.sum()
+
+
+def test_buendige_bauteile_behalten_ihre_linie():
+    """Die Gegenseite: Rahmen, schmale Sprosse und schräge Grenze in einer Ebene sind Kanten."""
+    np = pytest.importorskip("numpy")
+    n, p, k, t = _paesse(np, 60, 60)
+    zeile, spalte = np.mgrid[0:60, 0:60]
+    k[10:50, 5:25] = 2                                 # Feld
+    k[:, 40] = 3                                       # Sprosse, ein Bildpunkt breit
+    k[(spalte > 45) & (spalte - 45 > zeile * 0.2)] = 4  # schräge Grenze
+    schraeg = spalte + zeile == 30                     # Sprosse unter 45 Grad, ein Bildpunkt breit
+    k[schraeg & (k == 2)] = 5
+    r = umrisshalt.linien_aus_paessen(n, p, k, t)
+    assert r[10:50, 4:6].any(axis=1).all() and r[10:50, 24:26].any(axis=1).all()
+    assert r[9:11, 5:25].any(axis=0).all() and r[49:51, 5:25].any(axis=0).all()
+    assert r[:, 39:42].any(axis=1).all()
+    assert r[:, 45:].any(axis=1).all()
+    assert r[schraeg & (k == 5)].all()
+
+
+def test_schmale_ueberlappung_am_umriss_bleibt_ruhig():
+    """Zwei Bildpunkte breit vor dem Himmel, wie die Ecke oben rechts am «Haus am Hang»."""
+    np = pytest.importorskip("numpy")
+    n, p, k, t = _paesse(np, 60, 60)
+    k[::2, 29] = 2                       # nur Bauteil 2 hat drei fremde Nachbarn, Bauteil 1 zwei
+    k[:, 30:] = 0
+    r = umrisshalt.linien_aus_paessen(n, p, k, t)
+    assert r[:, 29].all() and r.sum() == 60
+
+
+def test_grenze_zum_dritten_bauteil_bleibt_neben_einer_ueberlappung():
+    """Die Deckenkante läuft bis zur Hausecke, auch wenn sich dort zwei Wände überlappen."""
+    np = pytest.importorskip("numpy")
+    n, p, k, t = _paesse(np, 60, 60)
+    k[:, 40:] = 2
+    zufall = np.random.default_rng(3).random((60, 60)) < 0.5
+    zufall[:, :28] = zufall[:, 40:] = False
+    k[zufall] = 2
+    k[:20] = 3                                         # Decke, bündig mit beiden Wänden
+    r = umrisshalt.linien_aus_paessen(n, p, k, t)
+    assert r[19:21].any(axis=0).all()
+    r[19:21] = False
+    assert not r.any()

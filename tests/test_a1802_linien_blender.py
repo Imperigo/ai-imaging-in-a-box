@@ -87,15 +87,16 @@ def _dreiecke():
             for i in range(1, len(f) - 1)]
 
 
-def _glb(pfad, tmp, stoffname=None):
+def _glb(pfad, tmp, stoffname=None, dazu=None, teile=None):
     """glb von Hand: ein Netz je Bauteil, die Wand mit einem Schachbrett als Farbe.
 
-    ``stoffname`` gibt allen Materialien denselben Namen.
+    ``stoffname`` gibt allen Materialien denselben Namen, ``dazu`` nennt weitere Bauteile,
+    ``teile`` ersetzt das Haus.
     """
     muster = [1.0 if (x // 4 + y // 4) % 2 else 0.1 for y in range(64) for x in range(64)]
     bildschreiben.schreibe_graustufen_png(tmp / "muster.png", muster, 64, 64, bittiefe=8)
     roh, sichten, zugriffe, netze, knoten, stoffe = b"", [], [], [], [], []
-    for nr, (name, (flaechen, _)) in enumerate(_teile().items()):
+    for nr, (name, (flaechen, _)) in enumerate({**(teile or _teile()), **(dazu or {})}.items()):
         orte, uv = [], []
         for f in flaechen:
             for i in range(1, len(f) - 1):
@@ -287,3 +288,70 @@ def test_heissen_haus_und_boden_gleich_sagt_es_der_lauf(tmp_path):
         umrisshalt.schreibe_haus_halten_png(tmp_path / "h.png", maske.maske_aus_bericht(bericht),
                                             128, 96, bericht=bericht)
     assert not (tmp_path / "h.png").exists()
+
+
+def test_ueberlappende_waende_in_einer_ebene_bleiben_ruhig(tmp_path):
+    """Runde 2: An «Haus am Hang» füllten sich drei Hausecken mit Zufallslinien, weil sich dort
+    zwei Wände in derselben Ebene überlappen. Hier überlappt eine zweite Wand die Hausecke."""
+    _glb(tmp_path / "u.glb", tmp_path, dazu={"Wand zwei": _quader((0, 0, 0), (1.5, 4, 3))})
+    bericht = seams.glb_zu_multipass(tmp_path / "u.glb", tmp_path / "aus", up_axis="Y",
+                                     aufloesung=B, hoehe=H, samples=1, auge=AUGE, blick_auf=ZIEL,
+                                     brennweite=BRENNWEITE, _starte=umrisshalt.starte_mit_linien())
+    werte, _, _ = bildlesen.lies_png_graustufen(bericht["linien"]["png"])
+    nummern = bildlesen.lies_png_farben(bericht["material_id_png"])[0]
+
+    def flaeche(punkte):
+        orte = [_im_bild(p) for p in punkte]
+        return [int(y) * B + int(x) for x, y in orte]
+
+    vorn = flaeche([(.2 + i * .04, 0, .3 + j * .04) for i in range(28) for j in range(50)])
+    seite = flaeche([(0, .2 + i * .1, .3 + j * .04) for i in range(34) for j in range(50)])
+    assert len({nummern[i] for i in vorn}) == 2, "kein Wechsel, die Probe prüft nichts"
+    assert sum(werte[i] for i in vorn + seite) == 0
+    ecke = [_im_bild((0, 0, z / 20)) for z in range(4, 56)]
+    assert all(any(werte[int(y) * B + int(x) + d] for d in (-1, 0, 1)) for x, y in ecke)
+
+
+#: Das Demohaus «Haus am Hang» ohne Bäume und Gelände, Masse aus dem abgelegten glb (sha256
+#: 25578916175e…), dort mit y nach oben: Bauteil, kleinste und grösste Ecke in Metern.
+HAUS_AM_HANG = (
+    ("Sockel", (-8.2, 0.0, -5.2), (8.2, 0.5, 5.2)),
+    ("EG_Wand_Nord", (-8.0, 0.5, -5.0), (8.0, 3.5, -4.7)),
+    ("EG_Wand_West", (-8.0, 0.5, -5.0), (-7.7, 3.5, 5.0)),
+    ("EG_Wand_Ost", (7.7, 0.5, -5.0), (8.0, 3.5, 5.0)),
+    ("EG_Wand_Sued_West", (-8.0, 0.5, 4.7), (-3.0, 3.5, 5.0)),
+    ("EG_Wand_Sued_Ost", (5.0, 0.5, 4.7), (8.0, 3.5, 5.0)),
+    ("EG_Fensterband_Sued", (-3.0, 0.7, 4.87), (5.0, 3.3, 4.93)),
+    ("EG_Fensterrahmen_Sued", (-3.1, 3.29, 4.87), (5.1, 3.41, 4.97)),
+    ("Decke_EG", (-8.0, 3.5, -5.0), (8.0, 3.8, 5.0)),
+    ("OG_Wand_Nord", (-5.0, 3.8, -5.0), (8.0, 6.5, -4.7)),
+    ("OG_Wand_West", (-5.0, 3.8, -5.0), (-4.7, 6.5, 7.0)),
+    ("OG_Wand_Ost", (7.7, 3.8, -5.0), (8.0, 6.5, 7.0)),
+    ("OG_Wand_Sued_West", (-4.7, 3.8, 6.7), (-2.3, 6.5, 7.0)),
+    ("OG_Wand_Sued_Ost", (5.5, 3.8, 6.7), (7.7, 6.5, 7.0)),
+    ("Dach", (-5.2, 6.5, -5.2), (8.2, 6.8, 7.2)),
+)
+
+
+def test_haus_am_hang_keine_zufallslinien_an_der_hausecke(tmp_path):
+    """Runde 2, am echten Haus: Süd- und Westwand überlappen an der Ecke auf 30 cm, bündig."""
+    def ort(x, y, z):                                  # die Südwestecke steht bei (0, 0) im Bild
+        return x + 8.0, 5.0 - z, y - 0.5
+    _glb(tmp_path / "h.glb", tmp_path, teile={
+        name: _quader(tuple(map(min, ort(*lo), ort(*hi))), tuple(map(max, ort(*lo), ort(*hi))))
+        for name, lo, hi in HAUS_AM_HANG})
+    bericht = seams.glb_zu_multipass(tmp_path / "h.glb", tmp_path / "aus", up_axis="Y",
+                                     aufloesung=B, hoehe=H, samples=1, auge=AUGE, blick_auf=ZIEL,
+                                     brennweite=BRENNWEITE, _starte=umrisshalt.starte_mit_linien())
+    werte, _, _ = bildlesen.lies_png_graustufen(bericht["linien"]["png"])
+
+    def wert(p, dx=0, dy=0):
+        x, y = _im_bild(p)
+        return werte[(int(y) + dy) * B + int(x) + dx]
+
+    sued = [(.12 + i * .04, 0, .3 + j * .04) for i in range(20) for j in range(62)]
+    west = [(0, .15 + i * .05, .3 + j * .04) for i in range(20) for j in range(62)]
+    assert sum(map(wert, sued + west)) == 0
+    # Die echten Kanten daneben: Hausecke über die Wandhöhe und Deckenkante bis an die Ecke.
+    assert all(any(wert((0, 0, .1 + j * .05), dx=d) for d in (-1, 0, 1)) for j in range(56))
+    assert all(any(wert((.02 + i * .04, 0, 3.0), dy=d) for d in (-1, 0, 1)) for i in range(60))
