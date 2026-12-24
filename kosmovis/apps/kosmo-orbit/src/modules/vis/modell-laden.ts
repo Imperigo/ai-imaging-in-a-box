@@ -139,7 +139,27 @@ interface Stand {
 let stand: Stand = { wirt: null, zustand: { stand: 'leer' } };
 const hoerer = new Set<() => void>();
 
+/** A1690: Was der Architekt mit der offenen Rueckfrage schon getan hat. Gilt, solange sie im Zustand steht. */
+let weggelegt: ModellFrage | null = null;
+let gescheitert: ModellFrage | null = null;
+
+export function legeFrageWeg(frage: ModellFrage): void {
+  weggelegt = frage;
+}
+export function istFrageWeggelegt(frage: ModellFrage): boolean {
+  return weggelegt === frage;
+}
+export function istAntwortGescheitert(frage: ModellFrage): boolean {
+  return gescheitert === frage;
+}
+
 function setze(neu: Partial<Stand>): void {
+  const z = neu.zustand;
+  if (z && z.stand !== 'laeuft') {
+    const frage = z.stand === 'fehler' ? z.frage : undefined;
+    if (frage !== weggelegt) weggelegt = null;
+    if (frage !== gescheitert) gescheitert = null;
+  }
   stand = { ...stand, ...neu };
   for (const h of hoerer) h();
 }
@@ -260,10 +280,12 @@ export async function beantworteModellFrage(antwort: ModellAntwort): Promise<Mod
       if (angenommen) throw fehler;
       ende = { stand: 'fehler', datei: frage.datei, satz: fehler instanceof Error ? fehler.message : String(fehler) };
     }
-    // Scheitert die Antwort, bleibt die Frage. Sagt der Heim-PC, die Datei sei neu zu laden, ist sie verbraucht.
-    if (ende.stand === 'fehler' && !ende.frage && !angenommen && !ende.satz.includes('Lade die Datei noch einmal')) {
-      return { ...ende, frage };
+    // Scheitert die Antwort, bleibt die Frage. Sagt der Heim-PC, die Datei sei neu zu laden (auch
+    // «am Mac»), ist sie verbraucht.
+    if (ende.stand === 'fehler' && !ende.frage && !angenommen && !/Lade die Datei( am Mac)? noch einmal/.test(ende.satz)) {
+      ende = { ...ende, frage };
     }
+    if (ende.stand === 'fehler' && ende.frage) gescheitert = ende.frage;
     return ende;
   });
 }

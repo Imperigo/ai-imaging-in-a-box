@@ -6,7 +6,10 @@ import { useProject } from '../../state/project-store';
 import {
   abonniereModellLaden,
   beantworteModellFrage,
+  istAntwortGescheitert,
+  istFrageWeggelegt,
   ladeModellDatei,
+  legeFrageWeg,
   modellLadeStand,
   szeneZeile,
   szeneZeileGlb,
@@ -108,9 +111,10 @@ function ModellFenster({ hatModell, schluessel, knotenZoom }: { hatModell: boole
   );
 }
 
-/** A1690: Dialoge, die schon geschlossen oder beantwortet sind. Sie gehen nach einem Neuaufbau des
- *  Knotens nicht von selbst wieder auf; der Knopf im Knoten öffnet sie. */
-const geschlossen = new WeakSet<object>();
+/** A1690: Geschlossene Dialoge zur Hochachse, je Modell (Mappe und Fassung) und Satz. Sie gehen nach
+ *  einem Neuaufbau des Knotens und nach erneutem Lesen der Mappe nicht von selbst wieder auf; der Knopf
+ *  im Knoten öffnet sie. (Die Rückfrage zur Mappe: `legeFrageWeg`.) */
+const geschlossen = new Set<string>();
 
 /** A1690: WCAG 2.5.8 verlangt 24 px; 32 ist die Höhe von `.k-btn-sm`. */
 const DIALOG_KNOPF = {
@@ -129,10 +133,10 @@ const DIALOG_KNOPF = {
  * Heisst die offene Mappe anders als die Datei (A1423), ist es dieselbe Rückfrage mit anderen Worten;
  * vorgegeben ist die neue Mappe (erster Knopf, betont, Eingabetaste).
  */
-function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
-  const [offen, setOffen] = useState(() => !geschlossen.has(frage));
+function ModellRueckfrage({ frage, satz }: { frage: ModellFrage; satz: string }) {
+  const [offen, setOffen] = useState(() => !istFrageWeggelegt(frage));
   const schliesse = () => {
-    geschlossen.add(frage);
+    legeFrageWeg(frage);
     setOffen(false);
   };
   const { andereMappe, vorhanden } = frage;
@@ -170,17 +174,17 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
                   ? `Du hast «${frage.datei}» geladen, offen ist die Mappe «${frage.mappe}». Noch ist nichts geändert.`
                   : `Du hast «${frage.datei}» geladen. In der Mappe «${frage.mappe}» liegt schon eine Datei dieses Namens mit anderem Inhalt. Noch ist nichts geändert.`}
               </p>
+              {/* A1690: Nach einer gescheiterten Antwort steht der Grund auch hier, sonst deckte der Dialog ihn zu. */}
+              {istAntwortGescheitert(frage) ? (
+                <p role="alert" style={{ margin: '16px 0 0', overflowWrap: 'anywhere', color: 'var(--k-danger)' }} data-testid="modell-frage-fehler">{satz}</p>
+              ) : null}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '16px 0' }}>
                 {wahl.map(([antwort, wort]) => (
                   <KButton
                     key={antwort}
                     data-testid={`modell-antwort-${antwort}`}
                     {...(andereMappe && antwort === 'neue_mappe' ? { tone: 'accent' as const, autoFocus: true } : {})}
-                    onClick={() => {
-                      // Scheitert die Antwort, steht der Grund am Knoten; der Dialog deckt ihn nicht zu.
-                      geschlossen.add(frage);
-                      void beantworteModellFrage(antwort);
-                    }}
+                    onClick={() => void beantworteModellFrage(antwort)}
                     style={DIALOG_KNOPF}
                   >
                     {wort}
@@ -204,11 +208,12 @@ function ModellRueckfrage({ frage }: { frage: ModellFrage }) {
  * Was ist oben? (A1481, Visbox): derselbe Satz und dieselben Knöpfe wie auf der Web-Seite. Ist etwas
  * zu entscheiden, geht der Dialog von selbst auf; sonst sagt der Knopf im Knoten, womit gerechnet wird.
  */
-function HochachseHinweis({ oben, waehlbar, vonSelbst = true }: { oben: HochachseFrage; waehlbar: boolean; vonSelbst?: boolean }) {
+function HochachseHinweis({ modell, oben, waehlbar, vonSelbst = true }: { modell: string; oben: HochachseFrage; waehlbar: boolean; vonSelbst?: boolean }) {
+  const kennung = `${modell}|${oben.satz}`;
   const entscheiden = !oben.achse || oben.frage === true;
-  const [offen, setOffen] = useState(() => entscheiden && vonSelbst && !geschlossen.has(oben));
+  const [offen, setOffen] = useState(() => entscheiden && vonSelbst && !geschlossen.has(kennung));
   const schliesse = () => {
-    geschlossen.add(oben);
+    geschlossen.add(kennung);
     setOffen(false);
   };
   const [laeuft, setLaeuft] = useState(false);
@@ -379,7 +384,7 @@ export function ModellKnotenKoerper({
               volle Text steht im Hinweis. */}
           {knopf('Andere Datei …')}
           {zustand.oben ? (
-            <HochachseHinweis key={zustand.oben.satz} oben={zustand.oben} waehlbar={wirt.achseWaehlen !== undefined} />
+            <HochachseHinweis key={zustand.oben.satz} modell={zustandKennung(zustand)} oben={zustand.oben} waehlbar={wirt.achseWaehlen !== undefined} />
           ) : null}
           {zustand.satz ? (
             <div
@@ -405,7 +410,7 @@ export function ModellKnotenKoerper({
           >
             {zustand.satz}
           </div>
-          {zustand.frage ? <ModellRueckfrage frage={zustand.frage} /> : null}
+          {zustand.frage ? <ModellRueckfrage frage={zustand.frage} satz={zustand.satz} /> : null}
           {/* A0266: der Knopf direkt unter dem Satz, vor dem vorigen Modell und seinem 3D-Fenster. */}
           {zustand.nochmals ? (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--k-s2)' }}>
@@ -430,7 +435,7 @@ export function ModellKnotenKoerper({
               </div>
               {/* A1481: Die offene Frage bleibt; der Dialog deckt den Fehler nicht zu. */}
               {zustand.noch.oben ? (
-                <HochachseHinweis key={zustand.noch.oben.satz} oben={zustand.noch.oben} waehlbar={wirt.achseWaehlen !== undefined} vonSelbst={false} />
+                <HochachseHinweis key={zustand.noch.oben.satz} modell={zustandKennung(zustand)} oben={zustand.noch.oben} waehlbar={wirt.achseWaehlen !== undefined} vonSelbst={false} />
               ) : null}
               {fenster}
             </>

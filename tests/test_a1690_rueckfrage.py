@@ -110,9 +110,19 @@ def _ruhig(tab, selektor) -> None:
 
 
 def _zu(tab, dialog) -> None:
-    _ruhig(tab, f"{dialog} [aria-label=Schliessen]")
-    tab.klicke(f"{dialog} [aria-label=Schliessen]")
-    _warte(tab, dialog, weg=True)
+    """Auf das Kreuz klicken. Unter Last ging ein Klick vereinzelt verloren, während die Ansicht noch lud:
+    Noch einmal geklickt wird nur, wenn beim Knopf nachweislich kein Klick ankam."""
+    knopf = f"{dialog} [aria-label=Schliessen]"
+    for letzter in (False, True):
+        _ruhig(tab, knopf)
+        tab.werte(f"""(() => {{ window.__klick = false; document.querySelector({json.dumps(knopf)})
+            .addEventListener('click', () => {{ window.__klick = true; }}, {{capture: true, once: true}}); return true; }})()""")
+        tab.klicke(knopf)
+        try:
+            return _warte(tab, dialog, weg=True, frist=10)
+        except AssertionError:
+            if letzter or tab.werte("window.__klick"):
+                raise
 
 
 def _fetch_huelle(tab) -> None:
@@ -135,6 +145,7 @@ def test_taste_loest_die_antwort_im_fokus_aus(browser, lage, dateien, taste):
     adresse, mappe = lage
     with _knotenansicht(browser, adresse, FENSTER[0]) as tab:
         _rueckfrage(tab, dateien)
+        _ruhig(tab, f"{FRAGE} button")
         _fokus(tab, "[data-testid=modell-antwort-neue_fassung]")
         _druecke(tab, taste)
         _warte(tab, FRAGE, weg=True)
@@ -252,10 +263,12 @@ def test_scheitert_die_antwort_bleibt_die_frage(browser, lage, dateien):
         tab.warte_auf("(document.querySelector('[data-testid=modell-satz]') || {}).textContent"
                       "?.includes('nicht erreichbar') === true", 30)
         _warte(tab, "[data-testid=modell-frage-oeffnen]", frist=5)
-        assert not _da(tab, FRAGE), "der Dialog deckt den Grund zu"
+        _warte(tab, "[data-testid=modell-frage-fehler]", frist=5)
+        _zu(tab, FRAGE)
         tab.werte("window.__weg = null")
         tab.klicke("[data-testid=modell-frage-oeffnen]")
         _warte(tab, FRAGE)
+        _ruhig(tab, f"{FRAGE} button")
         tab.klicke("[data-testid=modell-antwort-neue_fassung]")
         _warte(tab, "[data-testid=modell-mappe]")
         assert _fassung(mappe) == 2
@@ -273,6 +286,44 @@ def test_ist_die_frage_verbraucht_kommt_sie_nicht_wieder(browser, lage, dateien)
         tab.klicke("[data-testid=modell-antwort-neue_fassung]")
         tab.warte_auf("(document.querySelector('[data-testid=modell-satz]') || {}).textContent"
                       "?.includes('Lade die Datei noch einmal') === true", 30)
+        assert not _da(tab, "[data-testid=modell-frage-oeffnen]")
+
+
+def test_verbraucht_sagt_es_auch_der_satz_fuer_den_mac(browser, lage, dateien):
+    satz = "Die Mappe «haus» ist inzwischen am Heim-PC offen. Lade die Datei am Mac noch einmal."
+    adresse, _ = lage
+    with _knotenansicht(browser, adresse, FENSTER[0]) as tab:
+        _warte(tab, OBEN)
+        _zu(tab, OBEN)
+        _rueckfrage(tab, dateien)
+        _fetch_huelle(tab)
+        tab.werte(f"window.__weg = {json.dumps(satz)}")
+        _ruhig(tab, f"{FRAGE} button")
+        tab.klicke("[data-testid=modell-antwort-neue_fassung]")
+        tab.warte_auf("(document.querySelector('[data-testid=modell-satz]') || {}).textContent"
+                      "?.includes('am Mac noch einmal') === true", 30)
+        assert not _da(tab, "[data-testid=modell-frage-oeffnen]")
+
+
+def test_eine_angenommene_antwort_kommt_nicht_als_frage_zurueck(browser, lage, dateien):
+    """Der Heim-PC hat die Antwort angenommen und ist danach nicht mehr erreichbar."""
+    adresse, _ = lage
+    with _knotenansicht(browser, adresse, FENSTER[0]) as tab:
+        _warte(tab, OBEN)
+        _zu(tab, OBEN)
+        _rueckfrage(tab, dateien)
+        tab.werte("""(() => { const echt = window.fetch.bind(window); window.fetch = async (ziel, wie) => {
+          if (String(ziel).endsWith('modell-laden') && !(wie && wie.method === 'POST'))
+            return new Response(JSON.stringify({fehler: 'weg'}), {status: 503});
+          const a = await echt(ziel, wie);
+          if (String(ziel).includes('modell-laden?kennung')) {
+            const d = await a.json(); d.laden.stand = 'laeuft';
+            return new Response(JSON.stringify(d), {status: 202}); }
+          return a; }; })()""")
+        _ruhig(tab, f"{FRAGE} button")
+        tab.klicke("[data-testid=modell-antwort-neue_fassung]")
+        tab.warte_auf("(document.querySelector('[data-testid=modell-satz]') || {}).textContent"
+                      "?.includes('antwortet nicht') === true", 60)
         assert not _da(tab, "[data-testid=modell-frage-oeffnen]")
 
 
