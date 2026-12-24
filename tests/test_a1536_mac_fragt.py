@@ -108,7 +108,9 @@ def test_ein_bild_in_anderer_groesse_leert_die_tafel_aber_nicht_die_antwort(  # 
         with Image.open(datei) as bild:
             breite, hoehe = bild.size
         Image.new("RGB", (breite * 2, hoehe * 2), "white").save(datei)
-        tab.werte("(() => { const b = document.getElementById('unterlagenbild'); b.src += '&neu=1'; return 1; })()")
+        # Ohne ``stand``: Mit ihm gälte das Bild als ausgetauscht, und die Striche wüchsen mit (A1485).
+        tab.werte("document.getElementById('unterlagenbild').src = "
+                  "tafel.unterlagenWeg.replace(/&stand=[^&]*/, '') + '&neu=1'")
         tab.warte_auf(f"{ANGEBOTE} === 1", frist=15)
         assert tab.werte(_frage()) == {"tafel": False, "mappen": [mappe.name]}
 

@@ -747,7 +747,8 @@ def test_ein_hoeheres_bild_weiter_oben_schiebt_nichts_weg(server_modul, mappe, t
         oben = tab.werte(ziel + ".getBoundingClientRect().top")
         hoehe = "document.querySelectorAll('#bilder > .bild')[1].getBoundingClientRect().height"
         vorher = tab.werte(hoehe)
-        _lege(mappe / _namen(mappe)[1], 300, 900)
+        # Die Höhe der gerechneten Bilder hängt davon ab, wie viele Proben davor schon rechneten: höchstens 64 auf 239.
+        _lege(mappe / _namen(mappe)[1], 300, 1500)
         tab.werte(NACHSEHEN)
         tab.werte("new Promise((f) => requestAnimationFrame(() => requestAnimationFrame(f)))")
         assert _breite(tab) == 300

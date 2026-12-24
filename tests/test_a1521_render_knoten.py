@@ -235,6 +235,9 @@ def test_im_bildvergleich_ist_nur_das_getauschte_bild_geaendert(mappe, tab, serv
     with _Offen(server_modul, tab, mappe) as seite:
         tab.gehe(seite.adresse + "knoten/")
         tab.warte_auf(urteile + " === 'bestanden,bestanden'", frist=30)
+        # Erst tauschen, wenn beide Bilder stehen: Ist noch keines da, fragt die Seite erst im nächsten Takt nach.
+        tab.warte_auf("[...document.querySelectorAll('[data-testid^=\"varianten-zelle-\"] img')]"
+                      f".map((b) => b.naturalWidth).join() === '{ALT},{ALT}'", frist=30)
         _lege(ablage / JOB / "nSW.png", NEU)
         _nach_vorne(tab)
         tab.warte_auf(urteile + ".includes('bild-geaendert')", frist=4)

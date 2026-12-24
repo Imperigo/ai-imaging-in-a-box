@@ -89,7 +89,7 @@ def test_die_sperre_bleibt(server_modul, mappe, tab):  # noqa: F811
     """Im ausgelieferten Stand bleibt SDXL gesperrt, und am Knoten steht warum."""
     gelesen = _lies(server_modul, tab, mappe, "sdxl")
     assert gelesen["zu"] and gelesen["name"] == "SDXL / Juggernaut — gesperrt bis Messung"
-    assert "ob es vom Beauty-Render startet, ist ungemessen" in gelesen["hinweis"]
+    assert "ob es vom Grundbild ausgeht, ist noch nicht gemessen" in gelesen["hinweis"]
     assert "RAIL" not in gelesen["hinweis"]
 
 
