@@ -127,13 +127,16 @@ def baue_plan(a) -> tuple[dict, dict]:
     for name in a.haeuser:
         h = haeuser.HAEUSER[name]
         fremd = name in eigene
-        daten = Path(eigene[name]).read_bytes() if fremd else h["bau"]()
+        original = Path(eigene[name]).read_bytes() if fremd else h["bau"]()
+        daten, weg = haeuser.ohne_baeume(original)
         dateien[name] = daten
         plan_haeuser[name] = {
             "titel": h["titel"], "glb_sha256": haeuser.sha256(daten),
-            "herkunft": "vorhandene Datei am Gerät" if fremd else h["herkunft"],
+            "original_sha256": haeuser.sha256(original), "ohne_knoten": weg,
+            "herkunft": ("vorhandene Datei am Gerät" if fremd else h["herkunft"]) + (
+                ", ohne die Stellvertreterbäume" if weg else ""),
             "kamera": h.get("kamera_geraet", h["kamera"]) if fremd else h["kamera"],
-            "prompt": haeuser.prompt_aus_glb(daten, h["form"])}
+            "prompt": haeuser.prompt_aus_glb(original, h["form"])}
     plan = {"schema": SCHEMA, "modell": a.modell, "haeuser": plan_haeuser, "seeds": a.seeds,
             "stimmung": a.stimmung, "samples": a.samples, "wege_gewaehlt": a.wege,
             "breite": grundlage.BREITE, "hoehe": grundlage.HOEHE, "vergleich": wege.beschreibung(),
@@ -228,6 +231,40 @@ def rechne_grundlagen(ordner: Path, plan: dict, halt: Halt, *, _multipass=None) 
             grundlage.schreibe_json(versuch / "fehler.json", {
                 "grund": _satz(fehler, ordner), "zeit": _jetzt(), "dauer_s": round(time.monotonic() - beginn, 1)})
             print(f"  gescheitert: {_satz(fehler, ordner)}", flush=True)
+
+
+# ------------------------------------------------------------------ Modelle laden
+
+BILDMODELL, SCHAETZER = "Bildmodell", "Tiefenschätzer"
+
+
+class NichtGeladen(Exception):
+    """Ein Modell liess sich nicht laden. Der Grund steht im Laufordner."""
+
+
+def _lade(ordner: Path, was: str, lade, halt: Halt):
+    """Laden und den Ausgang ablegen. Ein Fehlschlag zählt nicht als Versuch eines Bildes."""
+    print(f"{was} laden …", flush=True)
+    eintrag, modell = {"was": was, "zeit": _jetzt(), "status": "ok", "grund": None}, None
+    try:
+        modell = lade()
+    except Exception as fehler:                            # noqa: BLE001 — der Grund bleibt stehen
+        halt.pruefe()
+        eintrag.update(status="fehler", grund=_satz(fehler, ordner))
+    ort = ordner / "laden"
+    ort.mkdir(exist_ok=True)
+    nr = 1 + max((int(p.stem) for p in ort.glob("*.json") if p.stem.isdigit()), default=0)
+    grundlage.schreibe_json(ort / f"{nr:03d}.json", eintrag)
+    if eintrag["status"] != "ok":
+        print(f"  gescheitert: {eintrag['grund']}", flush=True)
+        raise NichtGeladen(was)
+    return modell
+
+
+def ladefehler(ordner: Path, was: str) -> str | None:
+    """Der Grund, wenn das letzte Laden scheiterte."""
+    alle = [e for p in sorted((ordner / "laden").glob("*.json")) if (e := _lies(p)) and e["was"] == was]
+    return f"{was} nicht geladen: {alle[-1]['grund']}" if alle and alle[-1]["status"] != "ok" else None
 
 
 # ------------------------------------------------------------------ Bilder
@@ -340,8 +377,7 @@ def rechne_bilder(ordner: Path, plan: dict, halt: Halt, lade) -> None:
         if gemerkt[1] is None:
             continue
         if modell is None:
-            print("Bildmodell laden …", flush=True)
-            modell = lade()
+            modell = _lade(ordner, BILDMODELL, lade, halt)
             halt.pruefe()
         erg = rechne_bild(ordner, gemerkt[1], plan, haus, seed, weg, modell)
         print(f"Bild {nr}: {haus}, Seed {seed}, Weg {weg}: {erg['status']}"
@@ -366,8 +402,7 @@ def miss_bilder(ordner: Path, plan: dict, halt: Halt, lade) -> None:
             gemerkt = (haus, grundlage_des_hauses(ordner, haus)[0])
             karten = grundlage.messkarten(gemerkt[1])
         if tiefenmodell is None:
-            print("Tiefenschätzer laden …", flush=True)
-            tiefenmodell = lade()
+            tiefenmodell = _lade(ordner, SCHAETZER, lade, halt)
         uhr = time.monotonic()
         eintrag = {"zeit": _jetzt(), "messquelle_sha256": quelle, "bild_sha256": zelle["lauf"]["pruefsummen"]["bild"]}
         try:
@@ -394,6 +429,10 @@ def baue_tafel(ordner: Path) -> tuple[Path, list[dict]]:
         zelle = lies_zelle(ordner, haus, seed, weg)
         if zelle["status"] == "offen" and grundlagen[haus]["grund"]:
             zelle["grund"] = grundlagen[haus]["grund"]
+        elif zelle["status"] == "offen":
+            zelle["grund"] = ladefehler(ordner, BILDMODELL) or zelle["grund"]
+        elif zelle["status"] == "ok" and not zelle["messung"] and (warum := ladefehler(ordner, SCHAETZER)):
+            zelle["messung"] = {"status": "fehler", "grund": warum}
         alle.append(zelle)
     ziel = ordner / "tafel.html"
     neben = ordner / "tafel.html.neu"
@@ -402,8 +441,10 @@ def baue_tafel(ordner: Path) -> tuple[Path, list[dict]]:
     return ziel, alle
 
 
-def _abschluss(alle: list[dict]) -> int:
-    schlecht = [z for z in alle if z["status"] in ("fehler", "offen")
+def _abschluss(alle: list[dict], plan: dict) -> int:
+    # Mit A1802 sind D und E zu rechnen: Fehlt dann ihr Linienbild oder ihre Maske, ist das ein Fehlschlag.
+    mangel = ("fehler", "offen", "nicht_gerechnet") if plan.get("a1802_da") else ("fehler", "offen")
+    schlecht = [z for z in alle if z["status"] in mangel
                 or (z["status"] == "ok" and (z["messung"] or {}).get("status") != "ok")]
     gerechnet = sum(z["status"] == "ok" for z in alle)
     print(f"{gerechnet} von {len(alle)} Bildern gerechnet, {len(schlecht)} gescheitert, offen oder ungemessen.")
@@ -437,9 +478,11 @@ def befehl_rechne(a, *, _multipass=None) -> int:
             unterbrochen = False
             try:
                 rechne_grundlagen(ordner, plan, halt, _multipass=_multipass)
-                rechne_bilder(ordner, plan, halt, lambda: _lade_bildmodell(plan["modell"]))
+                with contextlib.suppress(NichtGeladen):    # was schon gerechnet ist, wird trotzdem gemessen
+                    rechne_bilder(ordner, plan, halt, lambda: _lade_bildmodell(plan["modell"]))
                 render.gib_grafikspeicher_frei()           # das Bildmodell ist fort, Platz für den Schätzer
-                miss_bilder(ordner, plan, halt, lambda: _lade_tiefenmodell(plan["modell"]))
+                with contextlib.suppress(NichtGeladen):
+                    miss_bilder(ordner, plan, halt, lambda: _lade_tiefenmodell(plan["modell"]))
             except Unterbrochen:
                 unterbrochen = True
             ziel, alle = baue_tafel(ordner)
@@ -447,7 +490,7 @@ def befehl_rechne(a, *, _multipass=None) -> int:
             if unterbrochen:
                 print("Unterbrochen. Derselbe Befehl setzt beim nächsten Bild fort.")
                 return UNTERBROCHEN
-            return _abschluss(alle)
+            return _abschluss(alle, plan)
     finally:
         for s, alt in vorher.items():
             signal.signal(s, alt)
@@ -456,7 +499,7 @@ def befehl_rechne(a, *, _multipass=None) -> int:
 def befehl_tafel(a) -> int:
     ziel, alle = baue_tafel(Path(a.lauf).resolve())
     print(f"Tafel: {ziel}")
-    return _abschluss(alle)
+    return _abschluss(alle, _lies(Path(a.lauf) / "plan.json") or {})
 
 
 def _liste(erlaubt, umwandeln=str):

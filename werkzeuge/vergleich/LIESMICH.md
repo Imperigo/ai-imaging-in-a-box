@@ -25,6 +25,11 @@ A1802; fehlen sie, steht auf der Tafel «Nicht gerechnet» mit dem Grund.
   2 nicht gestartet. 75 bis 77 gehören `gpu-lauf`.
 - Ohne `gpu-lauf` startet der echte Lauf nicht.
 - `--haus-glb am-hang=<datei.glb>` nimmt das vorhandene Haus statt des Nachbaus.
+- **Ohne Kegelbäume:** Knoten, die `Baum_…`, `Hecke_…`, `Strauch_…` oder `Busch_…` heissen, werden bei jedem
+  Haus weggelassen, für alle Wege gleich. Die Datei selbst bleibt unberührt; der Laufordner trägt die Kopie,
+  `plan.json` die Prüfsummen beider und die Namen der Knoten. Im Prompt steht weiter «trees».
+- **Lässt sich ein Modell nicht laden**, endet der Lauf mit Ausgang 3, die Tafel nennt den Grund, und derselbe
+  Befehl versucht es wieder. Kein Bild verliert dadurch einen Versuch.
 - `--haus-halten 0.5` ist bei Weg E der Anteil der Schritte, in denen das Haus am Grundrender festhält.
 - `--modell ersatz --stimmung keine` prüft den Ablauf ohne Karte; die Tafel sagt es gross.
 - `--neu` beginnt einen zweiten Lauf. Ändern sich Einstellungen oder Quelltext, geschieht das von selbst.
@@ -44,6 +49,6 @@ A1802; fehlen sie, steht auf der Tafel «Nicht gerechnet» mit dem Grund.
 
 Kein Versuch überschreibt einen anderen. Ein gescheitertes Bild wird einmal wiederholt.
 Ein KI-Urteil hat die Felder `geometrie`, `bildqualitaet` (Text) und `fehlt`, `veraendert`,
-`erfunden` (Listen); die Tafel nennt es immer KI-Urteil.
+`erfunden` (Listen, leer heisst «nichts»). Fehlt eine der drei, bleibt die Bauteilstufe offen. Die Tafel nennt es immer KI-Urteil.
 
 Welcher Weg weiterkommt, steht in [REGEL.md](REGEL.md), festgelegt vor dem ersten Bild.

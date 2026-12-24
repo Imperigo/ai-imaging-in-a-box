@@ -308,6 +308,41 @@ def test_ein_gescheitertes_bild_bleibt_mit_grund_und_wird_begrenzt_wiederholt(tm
     assert "Gescheitert" in text and "Karte voll" in text
 
 
+@pytest.mark.parametrize("stelle, was", [("_lade_bildmodell", "Bildmodell"), ("_lade_tiefenmodell", "Tiefenschätzer")])
+def test_laesst_sich_ein_modell_nicht_laden_gibt_es_die_tafel_mit_grund(tmp_path, monkeypatch, stelle, was):
+    echt = getattr(lauf, stelle)
+
+    def voll(art):
+        raise RuntimeError("Karte belegt: 20 GB fehlen")
+    monkeypatch.setattr(lauf, stelle, voll)
+    a = _befehl(tmp_path, "--wege", "A,C")
+    for _ in range(3):
+        assert lauf.befehl_rechne(a, _multipass=_blender) == lauf.MIT_FEHLERN
+    ordner = next(p for p in tmp_path.iterdir())
+    assert f"{was} nicht geladen: RuntimeError: Karte belegt" in (ordner / "tafel.html").read_text(encoding="utf-8")
+    monkeypatch.setattr(lauf, stelle, echt)                # Karte wieder frei: derselbe Befehl, kein Versuch verloren
+    assert lauf.befehl_rechne(a, _multipass=_blender) == lauf.FERTIG
+    assert "nicht geladen" not in (ordner / "tafel.html").read_text(encoding="utf-8")
+    assert [lauf.lies_zelle(ordner, "satteldach", 0, w)["fehlschlaege"] for w in "AC"] == [0, 0]
+
+
+def test_ein_alter_ladefehler_gilt_nach_geglueckten_laden_nicht_mehr(tmp_path):
+    def voll():
+        raise RuntimeError("Karte belegt")
+    with pytest.raises(lauf.NichtGeladen):
+        lauf._lade(tmp_path, lauf.BILDMODELL, voll, lauf.Halt())
+    assert "Karte belegt" in lauf.ladefehler(tmp_path, lauf.BILDMODELL)
+    assert lauf.ladefehler(tmp_path, lauf.SCHAETZER) is None
+    lauf._lade(tmp_path, lauf.BILDMODELL, object, lauf.Halt())
+    assert lauf.ladefehler(tmp_path, lauf.BILDMODELL) is None
+
+
+@pytest.mark.parametrize("a1802, ausgang", [(True, lauf.MIT_FEHLERN), (False, lauf.FERTIG)])
+def test_d_und_e_ohne_linienbild_sind_mit_a1802_ein_mangel(a1802, ausgang):
+    z = {"status": "nicht_gerechnet", "messung": None}
+    assert lauf._abschluss([z], {"a1802_da": a1802}) == ausgang
+
+
 def test_eine_gescheiterte_grundlage_bleibt_mit_grund(tmp_path):
     def nichts(*a, **k):
         raise RuntimeError("Blender endete mit Code 1")
@@ -520,7 +555,7 @@ def test_ein_schlechtes_bild_genuegt_und_ein_fehlendes_ist_kein_bestandenes():
 
 
 def test_das_ki_urteil_bleibt_als_quelle_bezeichnet():
-    b = regel.bauteile_der_zelle(_zelle(gemessen=False, ki={"geometrie": "alles da"}))
+    b = regel.bauteile_der_zelle(_zelle(gemessen=False, ki={"geometrie": "alles da", "fehlt": [], "veraendert": [], "erfunden": []}))
     assert b["stand"] == regel.BESTANDEN and b["quelle"] == "KI-Urteil"
 
 
@@ -545,6 +580,22 @@ def test_die_bauteilsuche_wird_angeschlossen_und_geprueft(monkeypatch):
         messen.bauteile("x", {}, None)
 
 
+@pytest.mark.parametrize("ki, stand", [
+    ({"bildqualitaet": "schön"}, "offen"), ({"fehlt": "keine"}, "offen"), ({"fehlt": []}, "offen"), ("gut", "offen"),
+    ({"fehlt": [], "veraendert": [], "erfunden": []}, "bestanden"), ({"fehlt": ["Kamin"]}, "durchgefallen"),
+])
+def test_ein_ki_urteil_ohne_angabe_zu_bauteilen_ist_offen(ki, stand):
+    z = {"status": "ok", "messung": None, "ki_urteil": ki}
+    assert regel.bauteile_der_zelle(z)["stand"] == stand
+
+
+def test_nicht_beurteilbar_ist_nicht_durchgefallen():
+    z = _zelle()
+    z["messung"]["geometrie"]["tiefe"].update(bestanden=None, begruendung="das Haus füllt nur 12 %")
+    b = regel.schwellen_der_zelle(z)
+    assert b["stand"] == regel.OFFEN and "nicht beurteilbar: das Haus" in b["gruende"][0]
+
+
 # ================================================================ die Häuser
 
 @pytest.mark.parametrize("name", list(haeuser.HAEUSER))
@@ -560,6 +611,69 @@ def test_die_haeuser_sind_wiederholbar_und_haben_benannte_bauteile(name, tmp_pat
     assert any(k.startswith("Dach_") for k in knoten) and any(k.startswith("Baum_Laub") for k in knoten)
     if name == "vordach":
         assert "Vordach_Platte" in knoten and sum(bool(re.match(r"Stuetze_\d$", k)) for k in knoten) == 4
+
+
+def _ansicht(glb):
+    """Je Knoten Name, Stoff und Punkte, wie sie in der Datei stehen."""
+    kopf, aus = haeuser.lies_kopf(glb), {}
+    binaer = glb[28 + int.from_bytes(glb[12:16], "little"):]
+    gerufen = [i for s in kopf["scenes"] for i in s["nodes"]]
+    assert sorted(gerufen) == list(range(len(kopf["nodes"])))
+    for k in kopf["nodes"]:
+        p = kopf["meshes"][k["mesh"]]["primitives"][0]
+        v = kopf["bufferViews"][kopf["accessors"][p["attributes"]["POSITION"]]["bufferView"]]
+        ab = v.get("byteOffset", 0)
+        aus[k["name"]] = (kopf["materials"][p["material"]]["name"], binaer[ab:ab + v["byteLength"]])
+    return aus
+
+
+@pytest.mark.parametrize("name", list(haeuser.HAEUSER))
+def test_ohne_baeume_bleibt_alles_andere_gleich(name):
+    original = haeuser.HAEUSER[name]["bau"]()
+    glb, weg = haeuser.ohne_baeume(original)
+    vorher, nachher = _ansicht(original), _ansicht(glb)
+    assert len(weg) == 6 and all(n.startswith("Baum_") for n in weg)
+    assert nachher == {n: w for n, w in vorher.items() if n not in weg}
+    assert int.from_bytes(glb[8:12], "little") == len(glb) and "Baum" not in json.dumps(haeuser.lies_kopf(glb))
+    assert haeuser.ohne_baeume(glb) == (glb, [])
+
+
+def test_ein_baum_mitten_in_der_datei_verschiebt_keine_nummer():
+    """In den drei Häusern stehen die Bäume zuletzt; hier stehen sie vorn."""
+    glb = haeuser.satteldach()
+    kopf = haeuser.lies_kopf(glb)
+    ende = 20 + int.from_bytes(glb[12:16], "little")
+    for feld in ("nodes", "meshes", "materials"):
+        kopf[feld].reverse()
+    for k in kopf["nodes"]:
+        k["mesh"] = len(kopf["meshes"]) - 1 - k["mesh"]
+    for m in kopf["meshes"]:
+        m["primitives"][0]["material"] = len(kopf["materials"]) - 1 - m["primitives"][0]["material"]
+    js = json.dumps(kopf).encode()
+    js += b" " * (-len(js) % 4)
+    gedreht = glb[:12] + len(js).to_bytes(4, "little") + b"JSON" + js + glb[ende:]
+    ohne, weg = haeuser.ohne_baeume(gedreht)
+    assert len(weg) == 6 and _ansicht(ohne) == {n: w for n, w in _ansicht(glb).items() if n not in weg}
+
+
+def test_der_lauf_rechnet_ohne_baeume_und_nennt_es(fertig):
+    plan = json.loads((fertig[1] / "plan.json").read_text(encoding="utf-8"))["haeuser"]["satteldach"]
+    glb = (fertig[1] / "haeuser" / "satteldach.glb").read_bytes()
+    assert not [n for n in _ansicht(glb) if n.startswith("Baum")]
+    assert plan["glb_sha256"] == haeuser.sha256(glb) != plan["original_sha256"]
+    assert len(plan["ohne_knoten"]) == 6 and "ohne die Stellvertreterbäume" in plan["herkunft"]
+    assert "trees" in plan["prompt"]
+    assert "vom Prompt kommen und nicht vom Weg" in (fertig[1] / "tafel.html").read_text(encoding="utf-8")
+
+
+def test_ein_baum_an_dem_etwas_haengt_wird_nicht_still_weggelassen():
+    glb = haeuser.satteldach()
+    kopf = haeuser.lies_kopf(glb)
+    next(k for k in kopf["nodes"] if k["name"] == "Baum_Laub_1")["children"] = [0]
+    js = json.dumps(kopf).encode()
+    js += b" " * (-len(js) % 4)
+    with pytest.raises(ValueError, match="hängt noch"):
+        haeuser.ohne_baeume(glb[:12] + len(js).to_bytes(4, "little") + b"JSON" + js)
 
 
 def test_eine_oeffnung_ist_ein_loch_in_der_wand():
@@ -587,7 +701,10 @@ def test_eine_vorhandene_glb_ersetzt_den_nachbau(tmp_path):
     a = _befehl(tmp_path / "z", "--haus-glb", f"am-hang={glb}", haeuser_="am-hang")
     plan, dateien = lauf.baue_plan(a)
     h = plan["haeuser"]["am-hang"]
-    assert dateien["am-hang"] == glb.read_bytes() and h["herkunft"] == "vorhandene Datei am Gerät"
+    assert glb.read_bytes() == haeuser.vordach(), "die Datei am Gerät bleibt unberührt"
+    assert dateien["am-hang"] == haeuser.ohne_baeume(haeuser.vordach())[0]
+    assert h["herkunft"] == "vorhandene Datei am Gerät, ohne die Stellvertreterbäume"
+    assert h["original_sha256"] == haeuser.sha256(glb.read_bytes())
     assert h["kamera"] == haeuser.HAEUSER["am-hang"]["kamera_geraet"]
     assert str(tmp_path) not in json.dumps(plan)
 
