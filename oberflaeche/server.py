@@ -1932,7 +1932,7 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
             datei = bildpfad(ordner, str(eintrag["bild"]))
             befund = bericht_pdf.bild_befund(eintrag, datei)
             vorhanden, lesbar = True, befund != "unlesbar"
-            geaendert = befund == "geaendert" and urteil is not None
+            geaendert = befund == "geaendert" and (urteil is not None or stufe is not None)
         except BildnameUnlesbar as fehler:
             vorhanden, name_kaputt = False, True
             ausserhalb = isinstance(fehler, BildAusserhalb)
@@ -1945,7 +1945,7 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         # OHNE BILD KEIN URTEIL (A1361): In der Mappe bleibt es stehen und gilt wieder, sobald
         # die Datei an ihrem Ort liegt. Kein neues Zeichen, damit aeltere Apps es lesen.
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_FEHLT
-    elif lesbar is False and urteil is not None:    # leer oder beschaedigt (A1374), ebenso
+    elif lesbar is False and (urteil is not None or stufe is not None):    # leer oder beschaedigt (A1374), ebenso
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_NICHT_LESBAR
     elif geaendert:                  # heil, aber nicht die Datei, zu der das Urteil gehoert (A1369)
         urteil, zeichen, satz = None, "nicht-gemessen", SATZ_BILD_GEAENDERT
@@ -1979,7 +1979,7 @@ def _bild_fuer_die_flaeche(eintrag: dict, ordner=None, *, bilder_der_mappe=None)
         "schicht": eintrag.get("schicht"),
         "zeichen": zeichen,
         **({"stufe": stufe} if stufe is not None and vorhanden is not False and lesbar is not False
-           and eintrag.get("entwurf") is not True else {}),
+           and not geaendert and eintrag.get("entwurf") is not True else {}),
         "satz": satz,
         "erzeugt": eintrag.get("erzeugt"),
         # WANN ZULETZT VERMERKT (A0851 Runde 2, Mangel 2): ein Neuvermerk laesst den Eintrag an
@@ -2102,7 +2102,7 @@ def _urteil_ohne_seine_datei(p: dict, bilder: list, staende: dict) -> set:
             if isinstance(b.get("bild"), str)}
     for eintrag, b in zip(eintraege, bilder):
         basis = b["basis"] if isinstance(b["basis"], dict) else {}
-        for e, summe, urteil in ((b, projekt.bild_summe(eintrag), b["zeichen"] in ("bestanden", "durchgefallen")),
+        for e, summe, urteil in ((b, projekt.bild_summe(eintrag), b["zeichen"] in ("bestanden", "durchgefallen") or "stufe" in b),
                                  (basis, soll.get(str(basis.get("bild"))), basis.get("geometrie_bestanden") is not None)):
             if not isinstance(e.get("bild"), str):
                 continue

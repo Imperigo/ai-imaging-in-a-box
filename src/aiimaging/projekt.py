@@ -2113,7 +2113,10 @@ def vermerke_bild(projekt: dict, *, bild: str, schicht: str, urteil=None,
         "basis": dict(basis) if basis else None,
         "herkunft": dict(herkunft or {}),
     }
-    if urteil is not None and abdruck:
+    from . import haustreue  # noqa: PLC0415 - erst hier, das Modul braucht sonst niemand in dieser Datei
+
+    # AUCH «UNSICHER» IST EIN BEFUND ZU GENAU DIESER DATEI (A1592), obwohl es kein Urteil trägt.
+    if abdruck and (urteil is not None or haustreue.stufe_von(eintrag)):
         # DAS URTEIL GEHÖRT ZU DIESER DATEI (A1369). Kein Abdruck, keine Behauptung: Aus der Datei,
         # die gerade da liegt, wird er nie gebildet, sie kann inzwischen eine andere sein.
         eintrag[BILD_ABDRUCK] = dict(abdruck)

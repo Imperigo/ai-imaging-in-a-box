@@ -137,6 +137,22 @@ def test_ohne_urteil_keine_pruefsumme(tmp_path):
         (False, None)]
 
 
+def test_ein_unsicheres_bild_verliert_seine_stufe_mit_seiner_datei(server_modul, mappe):  # noqa: F811
+    """Naht A1369 und A1592: «unsicher» trägt kein Urteil, gehört aber ebenso zu genau dieser Datei."""
+    name = _namen(mappe)[1]
+    p = projekt.oeffne(mappe)["projekt"]
+    projekt.vermerke_bild(p, bild=name, schicht="geometrielayer", abdruck=projekt.bild_abdruck(mappe / name),
+                          herkunft={"grund": "Unsicher, bitte ansehen.",
+                                    "messung": {"stufe": "unsicher", "gesamtwert_anwendbar": False}})
+    projekt.speichere(p, mappe)
+    with _Flaeche(server_modul, mappe) as adresse:
+        assert _hole(adresse, mappe)[1]["stufe"] == "unsicher"
+        _tausche(mappe)
+        b = _hole(adresse, mappe)[1]
+    assert "stufe" not in b and b["zeichen"] == "nicht-gemessen" and b["geaendert"] is True
+    assert f"Urteil: {GEAENDERT}" in _bericht(mappe)[2]
+
+
 def test_speichern_und_benennen_schreiben_die_pruefsumme_nicht_neu(mappe):
     vorher = [b["bild_abdruck"] for b in _eintraege(mappe)]
     _tausche(mappe)
