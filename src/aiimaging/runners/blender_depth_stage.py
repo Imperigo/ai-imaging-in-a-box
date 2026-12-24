@@ -5079,7 +5079,11 @@ def main() -> int:
         orte = {} if z_oben else {obj: obj.matrix_world @ obj.data.vertices[0].co for obj in bpy.data.objects
                                   if obj.type == "MESH" and obj.parent_type == "OBJECT" and obj.data.vertices}
         for netz in bpy.data.meshes:
+            # G-A1648: Eigene Normalen an Dreiecken ohne Fläche dreht Blender falsch mit, darum einzeln.
+            eigene = [dreh.to_3x3() @ n.vector for n in netz.corner_normals] if netz.has_custom_normals else None
             netz.transform(dreh, shape_keys=True)
+            if eigene:
+                netz.normals_split_custom_set(eigene)
         for obj in bpy.data.objects:
             # Drehung und Massstab gehen einzeln: Aus einer Matrix liest Blender sie bei Massstab 0 falsch zurück.
             obj.rotation_mode = "QUATERNION"
