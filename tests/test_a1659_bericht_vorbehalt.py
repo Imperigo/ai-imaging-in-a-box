@@ -5,6 +5,7 @@ muss auf den Seiten dieses Bildes im PDF stehen. Gelesen wird das PDF mit dem Te
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 import zlib
@@ -15,8 +16,11 @@ import pytest
 WURZEL = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(WURZEL / "tests"), str(WURZEL / "oberflaeche")]
 
-from aiimaging import bericht_pdf, kette  # noqa: E402
+from aiimaging import arbeitsgang, bericht_pdf, kette  # noqa: E402
+from aiimaging import projekt as projekt_mod  # noqa: E402
 import server  # noqa: E402
+import test_skizze_folge as folge  # noqa: E402
+from test_skizze_folge import mappe  # noqa: E402, F401
 from test_a1210_bericht_pdf import _eintrag, _png, textauszug  # noqa: E402
 
 SKIZZE = kette.HINWEIS_SKIZZE_NICHT_ANGEKOMMEN.format(backbone="z-image-turbo", beleg="Probe")
@@ -49,6 +53,11 @@ def _projekt(wurzel: Path, *herkuenfte) -> dict:
     return {"schema": "visbox.projekt/v1", "name": "Probe", "modell": {"pfad": "modell.glb"}, "bilder": bilder}
 
 
+def _fluss(seiten: list[str]) -> str:
+    """Ohne die Marke der Bildseite und die Kopfzeilen der Folgeseiten, die einen Satz teilen können."""
+    return re.sub(r"Marke: [^\n]*|Bild \d+ von \d+ · Hinweise \(Fortsetzung\)", "", "\n".join(seiten))
+
+
 def _ohne_leer(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
@@ -57,19 +66,41 @@ def _seiten(projekt: dict, wurzel: Path) -> list[str]:
     return ["\n".join(s) if isinstance(s, list) else s for s in textauszug(bericht_pdf.baue(projekt, wurzel))]
 
 
-def _auf_der_seite(eintrag: dict) -> list[str]:
-    b = server._bild_fuer_die_flaeche(eintrag)
+def _auf_der_seite(b: dict, heutige=None) -> list[str]:
+    """Jeder Satz, den die Bildkarte der Web-Seite zu diesem Bild zeigt: aus dem, was der Server liefert."""
     saetze = [b.get("skizze_hinweis"), *(b.get("hinweise") or ()), b.get("unterlage_hinweis"),
               b.get("standpunkt_vorgabe")]
+    stand = (b.get("herkunft") or {}).get("modell_stand")
+    if stand not in (None, "", "unveraendert"):
+        saetze.append(f"Modellstand: {stand}")
+    if heutige and b.get("modell_fassung") and b["modell_fassung"] != heutige and not b.get("modell_gleich") \
+            and b.get("vorhanden") and b.get("lesbar") is not False and not b.get("geaendert"):
+        saetze.append("Das Urteil galt dem Modell von damals.")
+    u = b.get("basis")
+    if u:
+        urteil = u.get("geometrie_bestanden")
+        wort = "bestanden" if urteil is True else "durchgefallen" if urteil is False else "nicht gemessen"
+        saetze.append(f"Darunter liegt {u.get('bild') or 'ein Bild'}" + (
+            " — dieses Bild fehlt." if u.get("vorhanden") is False else
+            " — dieses Bild ist nicht lesbar." if u.get("lesbar") is False else
+            " — dieses Bild wurde geändert." if u.get("geaendert") else f" — dessen Geometrie ist {wort}."))
+        saetze.append(u.get("grund"))
+        saetze.append(f"Zuordnung: {u['herkunft']}" if u.get("herkunft") else None)
     return [s for s in saetze if s]
+
+
+def _bild(projekt: dict, wurzel: Path, stelle: int = -1) -> dict:
+    stelle = stelle % len(projekt["bilder"])
+    return {**server._bild_fuer_die_flaeche(projekt["bilder"][stelle], wurzel, bilder_der_mappe=projekt["bilder"]),
+            **server._fassung_fuer_die_flaeche(projekt, stelle)}
 
 
 @pytest.mark.parametrize("fall", FAELLE)
 def test_was_die_seite_am_bild_zeigt_steht_im_bericht(tmp_path, fall):
     projekt = _projekt(tmp_path, FAELLE[fall])
-    erwartet = _auf_der_seite(projekt["bilder"][0])
+    erwartet = _auf_der_seite(_bild(projekt, tmp_path, 0))
     assert erwartet, "der Fall trifft nichts"
-    text = _ohne_leer("".join(_seiten(projekt, tmp_path)[1:]))
+    text = _ohne_leer(_fluss(_seiten(projekt, tmp_path)[1:]))
     for satz in erwartet:
         assert _ohne_leer(satz) in text, satz
 
@@ -152,3 +183,108 @@ def test_nichts_rutscht_unter_den_seitenrand(tmp_path, zahl):
         except zlib.error:
             pass
     assert hoehen and min(hoehen) >= bericht_pdf._UNTEN - 0.1, min(hoehen)
+
+
+# ── Runde 2: Unterlage, Modellstand, frühere Fassung, Wege mit Leerzeichen ──────────────────
+
+def _mit_unterlage(wurzel: Path, urteil, zustand: str) -> dict:
+    projekt = _projekt(wurzel, {"messung": {"hinweise": []}}, {"messung": {"hinweise": []}})
+    unten, oben = projekt["bilder"]
+    oben["basis"] = {"bild": unten["bild"], "geometrie_bestanden": urteil, "grund": "Die Traufe fehlt.",
+                     "herkunft": "über die Skizze zugeordnet"}
+    if zustand == "fehlt":
+        (wurzel / unten["bild"]).unlink()
+    elif zustand == "unlesbar":
+        (wurzel / unten["bild"]).write_bytes(b"")
+    elif zustand == "geaendert":
+        unten[projekt_mod.BILD_ABDRUCK] = {"summe": "0" * 64}
+    elif zustand == "draussen":
+        oben["basis"]["bild"] = "../fremd.png"
+    elif zustand == "ohne-namen":
+        oben["basis"].pop("bild")
+    return projekt
+
+
+@pytest.mark.parametrize("urteil", [True, False, None])
+@pytest.mark.parametrize("zustand", ["heil", "fehlt", "unlesbar", "geaendert", "draussen", "ohne-namen"])
+def test_die_unterlage_steht_im_bericht_wie_auf_der_seite(tmp_path, urteil, zustand):
+    projekt = _mit_unterlage(tmp_path, urteil, zustand)
+    erwartet = _auf_der_seite(_bild(projekt, tmp_path))
+    assert any(s.startswith("Darunter liegt") for s in erwartet)
+    if zustand == "geaendert":
+        assert any(s.endswith("dieses Bild wurde geändert.") for s in erwartet), erwartet
+    text = _ohne_leer(_seiten(projekt, tmp_path)[2])
+    for satz in erwartet:
+        assert _ohne_leer(satz) in text, satz
+
+
+@pytest.mark.parametrize("stand", ["veraendert", "unbekannt", "unveraendert", None])
+def test_der_modellstand_steht_wie_auf_der_seite(tmp_path, stand):
+    projekt = _projekt(tmp_path, {"messung": {"hinweise": []}, "modell_stand": stand})
+    text = _seiten(projekt, tmp_path)[1]
+    assert ("Modellstand:" in text) == (stand in ("veraendert", "unbekannt"))
+
+
+@pytest.mark.parametrize("gleich", [False, True])
+def test_das_urteil_von_damals_steht_wie_auf_der_seite(tmp_path, gleich):
+    projekt = _projekt(tmp_path, {"messung": {"hinweise": []}, "modell_fassung": 1})
+    projekt["modell"]["fassung"] = 2
+    projekt["modell_fassungen"] = [{"fassung": 1, "bilder_bis_dahin": 1, "gleicher_inhalt_wie_die_naechste": gleich}]
+    erwartet = _auf_der_seite(_bild(projekt, tmp_path), heutige=2)
+    assert ("Das Urteil galt dem Modell von damals." in erwartet) != gleich
+    assert ("galt dem Modell von damals" in " ".join(_seiten(projekt, tmp_path)[1].split())) != gleich
+
+
+def test_ein_echter_skizzenlauf_steht_satz_fuer_satz_im_bericht(mappe):
+    unten = folge._bild_von_hand(mappe, auge=folge.AUGE, blick_auf=folge.ZIEL)
+    folge._skizze_auf(mappe, "skizze-b.png", unten)
+    arbeitsgang.rechne_skizze(mappe, "skizze-b.png", anweisung="Vordach aus Holz",
+                              ausfuehrer=folge._tabelle(folge._Modell()), cache=None)
+    seite = server.sicht(mappe)
+    erwartet = _auf_der_seite(seite["bilder"][-1], heutige=seite["modell"].get("fassung"))
+    assert any(s.startswith("Darunter liegt") for s in erwartet)
+    p = json.loads((mappe / "projekt.json").read_text(encoding="utf-8"))
+    text = _ohne_leer(_fluss(_seiten(p, mappe)[len(p["bilder"]):]))
+    for satz in erwartet:
+        assert _ohne_leer(server.bericht_pdf._ohne_weg(satz)) in text, satz
+
+
+#: Was die Bildkarte vom Bild liest. Im Bericht als Vorbehalt oder als eigene Angabe, oder bewusst nicht.
+IM_BERICHT = {"basis", "bild", "herkunft", "hinweise", "modell_fassung", "skizze_hinweis", "skizze_nicht_angekommen",
+              "standpunkt_vorgabe", "titel", "unterlage_hinweis"}
+KEIN_VORBEHALT = {"schicht", "schwelle", "score",             # Messzahlen: Owner-Antworten 10 und 30
+                  "variantengruppe", "zuletzt_vermerkt"}
+
+
+def test_ein_neues_feld_an_der_bildkarte_faellt_auf():
+    html = (WURZEL / "oberflaeche" / "seite.html").read_text(encoding="utf-8")
+    ab = html.rindex("for (const b of", 0, html.index("karte.append(kopf);"))
+    karte = html[ab:html.index('karte.append(benennFeld(d, "bild", b))')]
+    gelesen = set(re.findall(r"\bb\.([a-z_]+)", karte))
+    assert gelesen, "die Bildkarte wurde nicht gefunden"
+    assert gelesen <= IM_BERICHT | KEIN_VORBEHALT, gelesen - IM_BERICHT - KEIN_VORBEHALT
+
+
+@pytest.mark.parametrize("roh, erwartet", [
+    ("Aus C:\\Meine Projekte\\Kunde Muster\\haus.ifc geladen.", "Aus haus.ifc geladen."),
+    ("Aus /Volumes/Platte 1/Kunde Muster/haus.ifc geladen.", "Aus haus.ifc geladen."),
+    ("Aus /srv/Büro Ablage/Haus am See/haus.ifc geladen.", "Aus haus.ifc geladen."),
+    ("Aus \\\\RECHNERX\\Ablage 2\\haus.ifc geladen.", "Aus haus.ifc geladen."),
+    ("Ordner /home/vorname-nachname fehlt.", "Ordner Benutzerordner fehlt."),
+    ("Ordner /Users/jemand Muster, leer.", "Ordner Benutzerordner, leer."),
+    ("Ordner C:\\Users\\jemand fehlt und/oder ist leer.", "Ordner Benutzerordner fehlt und/oder ist leer."),
+    ("Siehe https://example.com/a/b und dort.", "Siehe https://example.com/a/b und dort."),
+    ("Wahl a / b / c, 16/9, 3 km/h.", "Wahl a / b / c, 16/9, 3 km/h."),
+])
+def test_wege_mit_leerzeichen_fallen_ganz_und_saetze_bleiben(roh, erwartet):
+    assert bericht_pdf._ohne_weg(roh) == erwartet
+
+
+def test_begruendung_titel_und_unterlage_laufen_durch_denselben_filter(tmp_path):
+    projekt = _mit_unterlage(tmp_path, False, "heil")
+    weg = "/srv/Kunde Muster/haus.ifc"
+    oben = projekt["bilder"][1]
+    oben["titel"], oben["herkunft"]["grund"] = f"Stand {weg}", f"Gemessen an {weg}."
+    oben["basis"]["grund"] = f"Grund aus {weg}."
+    text = _seiten(projekt, tmp_path)[2]
+    assert "Kunde Muster" not in text and text.count("haus.ifc") == 3

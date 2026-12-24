@@ -791,18 +791,89 @@ def _satz_boden(herkunft) -> str | None:
 
 SATZ_NICHT_GEMESSEN = "Hinweise der Bildstufe: nicht gemessen."
 
-#: Der Benutzerordner darf Leerzeichen tragen; er fällt, bevor der Rest des Weges gekürzt wird.
-_HEIM = re.compile(r"(?:/home/|/Users/|\\Users\\)[^/\\'\"«»\n]+(?=[/\\])", re.IGNORECASE)
-#: Die Ordner eines absoluten Weges (``/…``, ``C:\\…``, ``\\\\rechner\\…``, ``file:…``). «16/9» und «km/h» sind keiner.
-_WEG = re.compile(r"(?:\bfile:/*|(?<![\w.])(?:[a-z]:[/\\]|\\\\|/))(?:[^\s'\"«»/\\]*[/\\])+", re.IGNORECASE)
+_TEIL = r"""[^\s/\\'"«»,;:!?]+"""
+#: Nach einem Trenner geht der Weg sichtbar weiter oder ist dort zu Ende. «und/oder ist leer» tut beides nicht.
+_NAME = _TEIL + r"(?: " + _TEIL + r"){0,8}"
+_WEITER = (r"""(?=[/\\](?:""" + _NAME + r"""(?:[/\\]|\.[A-Za-z0-9]{1,5}\b)|[^\s/\\]*\s*(?:$|[.,;:»")])))""")
+#: Der Benutzerordner. Mit Unterordner darf der Name Leerzeichen tragen; am Ende des Weges zählen nur das erste
+#: Wort und höchstens zwei grossgeschriebene danach, damit der Satz stehen bleibt.
+_HEIM = re.compile(
+    r"""(?:[A-Za-z]:)?[/\\](?i:home|users)[/\\](?:(?P<mitte>""" + _TEIL + r"(?: " + _TEIL + r")*" + _WEITER
+    + r")|(?P<ende>" + _TEIL + r"(?: [A-ZÄÖÜ]" + _TEIL[:-1] + r"*){0,2}))")
+#: Die Ordner eines absoluten Weges (``/…``, ``C:\…``, ``\\rechner\…``, ``file:…``), auch mit Leerzeichen.
+#: «16/9», «km/h», «a / b» und eine Internetadresse sind keiner.
+_ORDNER = (r"(?:" + _TEIL + r"[/\\]|" + _TEIL + r"(?: " + _TEIL + r"){1,8}" + _WEITER + r"[/\\])")
+_WEG = re.compile(r"(?:\b(?i:file):/*|(?<![\w./])(?:[a-zA-Z]:[/\\]|\\\\|/(?![/\s])))" + _ORDNER + "+")
 
 
 def _ohne_weg(text: str) -> str:
-    """Von jedem absoluten Weg bleibt nur der Dateiname (Regel 3)."""
-    return _WEG.sub("", _HEIM.sub("/n", text))
+    """Von jedem absoluten Weg bleibt nur der Dateiname, von einem Benutzerordner nichts (Regel 3)."""
+    text = _HEIM.sub(lambda m: "/n" if m.group("mitte") else "Benutzerordner", text)
+    return _WEG.sub("", text)
 
 
-def _vorbehalte(eintrag: dict) -> list[str]:
+#: Die Sätze der Web-Seite zu einer Unterlage, deren Datei nicht mehr trägt, was beurteilt wurde.
+_UNTERLAGE_FEHLT = ("Bild fehlt: Die Datei liegt nicht in der Mappe. Liegt sie wieder an ihrem "
+                    "Ort, gilt wieder, was in der Mappe zu ihm steht.")
+_UNTERLAGE_UNLESBAR = ("Bild nicht lesbar: Die Datei ist leer oder beschädigt. Liegt sie wieder "
+                       "heil an ihrem Ort, gilt wieder, was in der Mappe zu ihm steht.")
+_UNTERLAGE_GEAENDERT = ("Bild geändert, Urteil gilt nicht: Die Datei ist nicht mehr dieselbe wie "
+                        "beim Urteil. Liegt die ursprüngliche wieder an ihrem Ort, gilt es wieder.")
+
+
+def _unterlage(projekt: dict, eintrag: dict, wurzel: Path) -> list[str]:
+    """Der Block «Darunter liegt …» der Bildkarte; ohne geerbtes Urteil, wenn die Datei nicht mehr passt."""
+    basis = eintrag.get("basis")
+    if not isinstance(basis, dict) or not basis:
+        return []
+    name, urteil, grund = basis.get("bild"), basis.get("geometrie_bestanden"), basis.get("grund")
+    zustand = None
+    if name:
+        if _bild_fehlt(wurzel, name):
+            zustand, urteil, grund = " — dieses Bild fehlt.", None, _UNTERLAGE_FEHLT
+        else:
+            eigener = next((b for b in _bilder(projekt) if isinstance(b, dict) and b.get("bild") == name), None)
+            befund = bild_befund(eigener, wurzel / name)
+            if befund == "unlesbar":
+                zustand, grund = " — dieses Bild ist nicht lesbar.", _UNTERLAGE_UNLESBAR
+            elif befund == "geaendert":
+                zustand, grund = " — dieses Bild wurde geändert.", _UNTERLAGE_GEAENDERT
+    if zustand is None:
+        wort = "bestanden" if urteil is True else "durchgefallen" if urteil is False else "nicht gemessen"
+        zustand = f" — dessen Geometrie ist {wort}."
+    saetze = [f"Darunter liegt {_bildname(name) if name else 'ein Bild'}{zustand}"]
+    if grund:
+        saetze.append(str(grund))
+    if basis.get("herkunft"):
+        saetze.append(f"Zuordnung: {basis['herkunft']}")
+    return saetze
+
+
+def _von_damals(projekt: dict, index: int, eintrag: dict, wurzel: Path) -> list[str]:
+    """«Das Urteil galt dem Modell von damals», unter denselben Bedingungen wie auf der Web-Seite."""
+    modell = projekt.get("modell") if isinstance(projekt.get("modell"), dict) else {}
+    heutige = modell.get("fassung")
+    name = eintrag.get("bild")
+    if not isinstance(heutige, int) or _bild_fehlt(wurzel, name) or \
+            bild_befund(eintrag, wurzel / name) in ("unlesbar", "geaendert"):
+        return []
+    herkunft = eintrag.get("herkunft") if isinstance(eintrag.get("herkunft"), dict) else {}
+    fassung = int(_fassung(projekt, index, herkunft).split()[-1])
+    verlauf = [v for v in (projekt.get("modell_fassungen") or []) if isinstance(v, dict)]
+    if herkunft.get("modell_fassung") is None:
+        # Nach dem Wechsel noch einmal gerechnet: an der alten Stelle, aber am neuen Modell (A1339).
+        ersetzt = {v.get("fassung"): v.get("ersetzt") for v in verlauf}
+        vermerkt = eintrag.get("zuletzt_vermerkt")
+        while isinstance(vermerkt, str) and isinstance(ersetzt.get(fassung), str) and vermerkt > ersetzt[fassung]:
+            fassung += 1
+    gleich = {v.get("fassung") for v in verlauf if v.get("gleicher_inhalt_wie_die_naechste") is True}
+    if fassung == heutige or all(f in gleich for f in range(fassung, heutige)):
+        return []
+    return [f"Gehört zu Fassung {fassung} des Modells, geladen ist Fassung {heutige}. "
+            "Das Urteil galt dem Modell von damals."]
+
+
+def _vorbehalte(projekt: dict, index: int, eintrag: dict, wurzel: Path) -> list[str]:
     """Jeder Satz, den die Web-Seite an diesem Bild zeigt, in ihrer Reihenfolge.
 
     Gegenstück zu ``_hinweise_zum_bild`` und ``_standpunkt_zeile`` im Server der Web-Seite;
@@ -818,7 +889,10 @@ def _vorbehalte(eintrag: dict) -> list[str]:
     roh = teil(herkunft.get("messung"), "hinweise")
     gemessen = isinstance(roh, (list, tuple))
     saetze = [str(h) for h in roh if h not in (None, "")] if gemessen else [SATZ_NICHT_GEMESSEN]
-    weitere = []
+    weitere = [*_von_damals(projekt, index, eintrag, wurzel), *_unterlage(projekt, eintrag, wurzel)]
+    stand = herkunft.get("modell_stand")
+    if stand not in (None, "", "unveraendert"):
+        weitere.append(f"Modellstand: {stand}")
     if teil(herkunft.get("standpunkt_skizze"), "von") == "mappe":
         weitere.append(teil(herkunft.get("standpunkt_skizze"), "zeile"))
     unterlage = herkunft.get("unterlage") if herkunft.get("skizze") else None
@@ -843,9 +917,9 @@ def _vorbehalte(eintrag: dict) -> list[str]:
 _PLATZ_MARKE = 6 + 2 * _ZEILE
 
 
-def _schreibe_vorbehalte(seite: _Seite, eintrag: dict) -> list[bytes]:
+def _schreibe_vorbehalte(seite: _Seite, saetze: list[str]) -> list[bytes]:
     """Die Sätze vor die Marke, so weit Platz ist. Zurück kommen die Zeilen für die Folgeseiten."""
-    zeilen = [roh for satz in _vorbehalte(eintrag) for roh in _umbrechen(satz, 10.0)]
+    zeilen = [roh for satz in saetze for roh in _umbrechen(satz, 10.0)]
     if not zeilen:
         return []
     seite.luecke(6)
@@ -943,7 +1017,7 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     herkunft = eintrag.get("herkunft") if isinstance(eintrag.get("herkunft"), dict) else {}
     name = eintrag.get("bild")
     titel = eintrag.get("titel") if isinstance(eintrag.get("titel"), str) else None
-    seite.absatz(f"Bild {index + 1} von {gesamt} · {titel or _bildname(name)}", fett=True,
+    seite.absatz(f"Bild {index + 1} von {gesamt} · {_ohne_weg(titel) if titel else _bildname(name)}", fett=True,
                  groesse=14, abstand=18, hoechstens=2)
     seite.absatz(f"Datei: {_bildname(name)}", groesse=9, abstand=12, hoechstens=2)
 
@@ -980,7 +1054,7 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen, mit der Kamera 7)
     # und Marke.
     frei = int((seite.platz() - (8 if kamera else 6) * _ZEILE - 30) // _ZEILE)
-    seite.absatz(f"Begründung: {grund}", hoechstens=max(1, frei))
+    seite.absatz(f"Begründung: {_ohne_weg(grund)}", hoechstens=max(1, frei))
     seite.luecke(6)
     seite.zeile(_kodiere("Herkunft"), fett=True)
     seite.absatz(f"Modell: {_angabe(herkunft.get('backbone'))}", hoechstens=1)
@@ -988,7 +1062,7 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     seite.absatz(f"Seed: {_angabe(herkunft.get('seed'))}", hoechstens=1)
     if kamera:
         seite.absatz(f"Kamera: {kamera}", hoechstens=2)
-    seite.rest = _schreibe_vorbehalte(seite, eintrag)
+    seite.rest = _schreibe_vorbehalte(seite, _vorbehalte(projekt, index, eintrag, wurzel))
     seite.luecke(6)
     seite.absatz(f"Marke: {_marke(herkunft)}", fett=True, hoechstens=2)
     return seite
