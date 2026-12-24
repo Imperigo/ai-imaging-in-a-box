@@ -1858,19 +1858,26 @@ class _Sicht:
         for n, nr in self.gebaeude.items():
             je_bau.setdefault(nr, []).append(huellen[n])
         self.haeuser = {nr for nr, hh in je_bau.items() if self.kameras.kann_haus_sein(_um(hh))}
+        self.schmale = {nr for nr in self.haeuser if not self.kameras.hat_platz_fuer_raeume(_um(je_bau[nr]))}
         ohne = self.raum = None
         if self.steckt_in is not None:
             namen = {obj.name for obj in self.netze if _ifc_name(obj) == self.steckt_in}
             darin = [t for (name, _), t in self.teil_von.items() if name in namen]
             # In einer Wand oder einem Schrank steckt die Kamera im eigenen Haus. In einem Körper, der selbst ein
             # Haus sein kann, zeigt erst sein Inhalt, ob es ein Zimmer ist oder ein Nachbarhaus.
-            if darin and self.kameras.kann_haus_sein(raum := _um([huellen[t] for t in darin])):
+            if darin and self.kameras.hat_platz_fuer_raeume(raum := _um([huellen[t] for t in darin])):
                 self.raum, ohne = raum, self.gebaeude.get(darin[0])
         self.steckt = self.steckt_bau = ohne
-        # Eine lange, hohe Mauer wiegt schwer und ist trotzdem kein Haus, solange eines da ist.
-        wahl = [n for n in stehen if self.gebaeude[n] in self.haeuser] or stehen
-        self.haupt, self.moeglich = self.kameras.eigenes_haus(
-            [huellen[n] for n in wahl], [self.gebaeude[n] for n in wahl], [groesse[n] for n in wahl], ohne=ohne)
+
+        def eigenes(wahl):
+            return self.kameras.eigenes_haus(
+                [huellen[n] for n in wahl], [self.gebaeude[n] for n in wahl], [groesse[n] for n in wahl], ohne=ohne)
+
+        self.haupt, self.moeglich = eigenes([n for n in stehen if self.gebaeude[n] in self.haeuser] or stehen)
+        # Eine lange, hohe Mauer wiegt schwer und ist trotzdem nicht das Haus, solange daneben eines steht. Wiegt
+        # das andere weniger als ein Nebenbau, ist es die Garage hinter der Fassade.
+        if self.haupt in self.schmale and self.moeglich - self.schmale:
+            self.haupt, _ = eigenes([n for n in stehen if self.gebaeude[n] in self.moeglich - self.schmale])
         if self.rahmen is not None:
             self.haupt, self.moeglich, self.steckt = self.HAUS, {self.HAUS}, ("neben", ohne)
 
@@ -1934,16 +1941,23 @@ class _Sicht:
     def _nummer(self, obj, flaeche):
         return self.gebaeude.get(self._teil(obj, flaeche))
 
+    #: So weit stehen Türen und Fenster höchstens vor der Wand, in der sie sitzen.
+    VOR_DER_WAND_M = 0.31
+
+    def _steht_darin(self, teil) -> bool:
+        """Gehört das Teil zum Inhalt des Körpers um die Kamera: Möbel, Tür, Fenster, Treppenkern?"""
+        innen, aussen, m = self.huellen[teil], self.raum, self.VOR_DER_WAND_M
+        return innen != aussen and all(
+            aussen[0][i] - m <= innen[0][i] and innen[1][i] <= aussen[1][i] + m for i in range(3))
+
     def _zeigt_haus(self, obj, flaeche) -> bool:
         """Kann das hier zu einem Haus gehören, gleich zu welchem? Steckt die Kamera in einem Körper von der
-        Grösse eines Hauses, zählt von diesem Gebäude nur, was ganz darin steht: Das ist ein Zimmer."""
+        Grösse eines Hauses, zählt von diesem Gebäude nur, was darin steht: Das ist ein Zimmer."""
         teil = self._teil(obj, flaeche)
         if teil is None:
             return False
         if self.raum is not None:
-            innen, aussen = self.huellen[teil], self.raum
-            if innen != aussen and all(aussen[0][i] - 0.01 <= innen[0][i] and innen[1][i] <= aussen[1][i] + 0.01
-                                       for i in range(3)):
+            if self._steht_darin(teil):
                 return True
             if self.gebaeude.get(teil) == self.steckt_bau:
                 return False
@@ -1979,7 +1993,7 @@ class _Sicht:
         haus = nah = fern = nebenbau = dicht = 0
         davor: dict = {}
         sichtbar: set = set()
-        gebaeude = False
+        gebaeude, schmal = False, None
         for i in range(spalten):
             for k in range(zeilen):
                 strahl = (drehung @ mathutils.Vector((
@@ -1991,6 +2005,8 @@ class _Sicht:
                         erster = (weit, obj, nr, flaeche)
                         dicht += weit < self.kameras.VERSTELLT_NAH_M and obj.name not in self.gelaende
                         gebaeude = gebaeude or self._zeigt_haus(obj, flaeche)
+                        if schmal is None and self._nummer(obj, flaeche) in self.schmale:
+                            schmal = obj.name
                         if nr is not None:
                             sichtbar.add(nr)
                     if nr is not None and nr == self.haupt:
@@ -2015,7 +2031,7 @@ class _Sicht:
         return {"dicht": dicht / (spalten * zeilen), "nah": nah / haus if haus else 0.0, "fern": fern / haus if haus else 0.0,
                 "wer": wer, "abstand_m": davor[wer][1] if wer else None,
                 "sieht_haus": bool(sichtbar & self.moeglich), "sieht_groesstes": self.haupt in sichtbar,
-                "sieht_nebenbau": bool(nebenbau), "sieht_gebaeude": gebaeude,
+                "sieht_nebenbau": bool(nebenbau), "sieht_gebaeude": gebaeude, "schmal": schmal,
                 "wer_ist_haus": wer is not None and davor[wer][2]}
 
     def _trifft_haus(self, auge, drehung, faktor, verhaeltnis, shift_y, irgendeines=False) -> bool:
@@ -2096,7 +2112,8 @@ def _freie_sicht(a, herkunft: dict, huelle, boden, gelaende_namen, steckt_in=Non
         aus["satz"] = (kameras.satz_haus_vor_haus(name, da["abstand_m"], da["nah"]) if gesetzt and da["wer_ist_haus"]
                        else kameras.satz_verstellt(name, da["abstand_m"], da["nah"], gesetzt))
     elif not da["sieht_groesstes"]:
-        aus["satz"] = kameras.warnung_haus_unklar()
+        aus["satz"] = (kameras.warnung_nur_schmaler_bau(_ohne_pfad(_ifc_name(bpy.data.objects[da["schmal"]])))
+                       if da["schmal"] else kameras.warnung_haus_unklar())
     return aus
 
 

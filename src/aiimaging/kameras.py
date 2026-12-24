@@ -1130,10 +1130,19 @@ NEBENBAU_ANTEIL = 0.2
 #: Ab dieser Höhe, kürzeren Seite und Grundfläche kann ein Gebäude ein Haus sein (A1640). Knapp angesetzt: Im
 #: Zweifel gibt es ein Bild und einen Satz, keine Absage.
 HAUS_AB_HOEHE_M, HAUS_AB_SEITE_M, HAUS_AB_GRUND_M2 = 2.2, 3.0, 12.0
+#: So hoch und so lang ist auch ein schmaler Bau oder eine Fassade ohne Tiefe ein mögliches Haus (A1730). Von einer
+#: Mauer dieser Grösse ist sie an den Massen nicht zu unterscheiden, also gibt es auch dort ein Bild und einen Satz.
+SCHMAL_AB_HOEHE_M, SCHMAL_AB_LAENGE_M = 4.0, 5.0
 
 
 def kann_haus_sein(huelle) -> bool:
     """Kann in dieser Hülle ``(lo, hi)`` ein Haus stehen, oder ist es sicher keines (A1640)?"""
+    breit, tief, hoch = (o - u for u, o in zip(*huelle))
+    return hat_platz_fuer_raeume(huelle) or (hoch >= SCHMAL_AB_HOEHE_M and max(breit, tief) >= SCHMAL_AB_LAENGE_M)
+
+
+def hat_platz_fuer_raeume(huelle) -> bool:
+    """Ist die Hülle auch tief genug für ein Zimmer? Eine hohe Wand ist es nicht (A1730)."""
     breit, tief, hoch = (o - u for u, o in zip(*huelle))
     return hoch >= HAUS_AB_HOEHE_M and min(breit, tief) >= HAUS_AB_SEITE_M and breit * tief >= HAUS_AB_GRUND_M2
 
@@ -1278,6 +1287,12 @@ def satz_ohne_haus(name=None) -> str:
 
 def warnung_haus_unklar() -> str:
     return ("Das grösste Gebäude des Modells ist nicht im Bild. Ist ein anderes dein Haus, stimmt das Bild, "
+            "sonst setze den Standpunkt neu.")
+
+
+def warnung_nur_schmaler_bau(name) -> str:
+    """Im Bild steht ein schmaler Bau, das grösste Gebäude nicht: Es kann das Haus sein oder eine Mauer (A1730)."""
+    return (f"Vielleicht zeigt das Bild nur «{name}» und nicht dein Haus. Ist «{name}» dein Haus, stimmt das Bild, "
             "sonst setze den Standpunkt neu.")
 
 

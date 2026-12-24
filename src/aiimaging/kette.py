@@ -329,8 +329,9 @@ FASSUNGEN: dict[str, int] = {
     # nicht mehr ab der Unterkante der Huellbox. Ein alter Treffer zeigte das Haus weiter von unten.
     # Ansage an den Heim-PC: jede Mappe und der Speicher des Abholers rechnen den Blender-Schritt und
     # alles danach beim naechsten Mal einmal neu.
-    # A1753, 24.12.2026: noch einmal, zusammen fuer A1705 und A1777 (Kuppel ohne Fleck). Die 0.4.0 steht schon
-    # auf +2; ohne diese Zahl bliebe in ihren Mappen das alte Bild mit dem Fleck liegen.
+    # A1753 und A1730, 24.12.2026: noch einmal, einmal fuer alles. Kuppeln sind ohne Fleck (A1705, A1777), und die
+    # Kamera stellt sich nach dem Haus, geht naeher heran und weicht Koerpern aus (A1588, A1595, A1640, A1714). Die
+    # 0.4.0 steht schon auf +2; ohne diese Zahl bliebe in ihren Mappen das alte Bild liegen.
     # Ansage an den Heim-PC: wie bei A1596, der Blender-Schritt und alles danach beim naechsten Rechnen einmal neu.
     ART_MULTIPASS: FASSUNG_ANFANG + 3,
     # A0065 (G-A0051 R4, Mangel 3), 31.10.2026: hochgezaehlt, weil seit A0051b/c und A0065 ein

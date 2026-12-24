@@ -131,6 +131,7 @@ HOCHGEZAEHLT_A0065 = {kette.ART_RENDER, kette.ART_NACHRENDER}
 #: gleichen Parametern anders gerahmt, und ein alter Treffer zeigte das falsche Bild weiter.
 #: A1596 (23.12.2026): noch einmal, weil die Kamera seither über dem Gelände steht.
 #: A1753 (24.12.2026): noch einmal, zusammen für A1705 und A1777 (Kuppel ohne Fleck).
+#: A1730 (24.12.2026): noch einmal, zusammen für A1588, A1595, A1640 und A1714 (Kamera nach dem Haus gestellt).
 HOCHGEZAEHLT_A1403 = {kette.ART_MULTIPASS}
 #: A1591 (23.12.2026): qa hochgezählt. Fällt ein Bild durch, misst die Prüfung ein zweites Mal ohne
 #: den gemalten Boden, und ein alter Treffer zeigte weiter das alte Urteil.

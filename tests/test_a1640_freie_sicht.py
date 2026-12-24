@@ -213,7 +213,7 @@ NACHBARN = {**EIGENES, "Nachbar": _quader((-8, -38, -0.3), (8, -22, 9)),
             "Zweiter": _quader((-30, -38, -0.3), (-7.98, -22, 9))}
 OHNE_HAUS = {
     "zwei Nachbarhäuser greifen ineinander": (NACHBARN, {"blick_auf": (-10, -30, 1.7)}),
-    "nur der Schuppen im Bild": ({**EIGENES, "Schuppen": _quader((-4, -28, 0), (4, -27, 4))}, {}),
+    "nur der Schuppen im Bild": ({**EIGENES, "Schuppen": _quader((-4, -28, 0), (4, -27, 3.9))}, {}),
     "nur Himmel und Gelände im Bild": ({**EIGENES, "Himmel": [list(reversed(f)) for f in _quader(
         (-150, -150, -5), (150, 150, 150))]}, {"blick_auf": (0, -60, 0)}),
     "nur Gelände im Bild": (EIGENES, {"blick_auf": (0, -60, 0)}),
@@ -308,17 +308,26 @@ def test_echt_eine_fassade_vor_der_wand_ist_dasselbe_haus(tmp_path):
 
 @echt
 @pytest.mark.parametrize("name, teil", [
-    ("Mauer", _quader((-30, -27, 0), (30, -26.8, 9))),
     ("Schopf", _quader((-1.5, -28.5, 0), (1.5, -25.5, 9))),
     ("Hecke", _quader((-30, -28, 0), (30, -24, 2.1))),
 ])
 def test_echt_was_sicher_kein_haus_ist_ersetzt_keines(tmp_path, name, teil):
     """Zu dünn, zu klein oder zu niedrig für ein Haus: Verdeckt es alles, bleibt die Absage."""
-    blick = {"blick_auf": (0, -26, 1.0), "brennweite": 120} if name != "Mauer" else {"blick_auf": (0, 0, 4)}
+    blick = {"blick_auf": (0, -26, 1.0), "brennweite": 120}
     glb = _flaechen_glb(tmp_path / "m.glb", {**EIGENES, name: teil})
     with pytest.raises(seams.SeamError) as f:
         _rechne(glb, tmp_path / "aus", auge=(0, -30, 1.7), **blick)
     assert kameras.satz_zum_standpunkt(f.value) == kameras.satz_ohne_haus(name)
+
+
+@echt
+@pytest.mark.parametrize("name, teil", [
+    ("Mauer", _quader((-30, -27, 0), (30, -26.8, 9))), ("Schuppen", _quader((-4, -28, 0), (4, -27, 4)))])
+def test_echt_was_hoch_und_lang_ist_gibt_ein_bild_mit_satz(tmp_path, name, teil):
+    """Seit A1730: An den Massen ist eine solche Mauer von einer Fassade nicht zu unterscheiden."""
+    glb = _flaechen_glb(tmp_path / "m.glb", {**EIGENES, name: teil})
+    satz = _rechne(glb, tmp_path / "aus", auge=(0, -30, 1.7), blick_auf=(0, 0, 4))["im_koerper"]
+    assert satz.startswith(f"«{name}» steht") and "Ist es dein Haus, stimmt das Bild" in satz
 
 
 @pytest.mark.parametrize("huelle, soll", [
