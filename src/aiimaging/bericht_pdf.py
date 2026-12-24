@@ -791,25 +791,15 @@ def _satz_boden(herkunft) -> str | None:
 
 SATZ_NICHT_GEMESSEN = "Hinweise der Bildstufe: nicht gemessen."
 
-_TEIL = r"""[^\s/\\'"«»,;:!?]+"""
-#: Nach einem Trenner geht der Weg sichtbar weiter oder ist dort zu Ende. «und/oder ist leer» tut beides nicht.
-_NAME = _TEIL + r"(?: " + _TEIL + r"){0,8}"
-_WEITER = (r"""(?=[/\\](?:""" + _NAME + r"""(?:[/\\]|\.[A-Za-z0-9]{1,5}\b)|[^\s/\\]*\s*(?:$|[.,;:»")])))""")
-#: Der Benutzerordner. Mit Unterordner darf der Name Leerzeichen tragen; am Ende des Weges zählen nur das erste
-#: Wort und höchstens zwei grossgeschriebene danach, damit der Satz stehen bleibt.
-_HEIM = re.compile(
-    r"""(?:[A-Za-z]:)?[/\\](?i:home|users)[/\\](?:(?P<mitte>""" + _TEIL + r"(?: " + _TEIL + r")*" + _WEITER
-    + r")|(?P<ende>" + _TEIL + r"(?: [A-ZÄÖÜ]" + _TEIL[:-1] + r"*){0,2}))")
-#: Die Ordner eines absoluten Weges (``/…``, ``C:\…``, ``\\rechner\…``, ``file:…``), auch mit Leerzeichen.
-#: «16/9», «km/h», «a / b» und eine Internetadresse sind keiner.
-_ORDNER = (r"(?:" + _TEIL + r"[/\\]|" + _TEIL + r"(?: " + _TEIL + r"){1,8}" + _WEITER + r"[/\\])")
-_WEG = re.compile(r"(?:\b(?i:file):/*|(?<![\w./])(?:[a-zA-Z]:[/\\]|\\\\|/(?![/\s])))" + _ORDNER + "+")
+#: Der Benutzerordner darf Leerzeichen tragen; er fällt, bevor der Rest des Weges gekürzt wird.
+_HEIM = re.compile(r"(?:/home/|/Users/|\\Users\\)[^/\\'\"«»\n]+(?=[/\\])", re.IGNORECASE)
+#: Die Ordner eines absoluten Weges (``/…``, ``C:\\…``, ``\\\\rechner\\…``, ``file:…``). «16/9» und «km/h» sind keiner.
+_WEG = re.compile(r"(?:\bfile:/*|(?<![\w.])(?:[a-z]:[/\\]|\\\\|/))(?:[^\s'\"«»/\\]*[/\\])+", re.IGNORECASE)
 
 
 def _ohne_weg(text: str) -> str:
-    """Von jedem absoluten Weg bleibt nur der Dateiname, von einem Benutzerordner nichts (Regel 3)."""
-    text = _HEIM.sub(lambda m: "/n" if m.group("mitte") else "Benutzerordner", text)
-    return _WEG.sub("", text)
+    """Von jedem absoluten Weg bleibt nur der Dateiname (Regel 3)."""
+    return _WEG.sub("", _HEIM.sub("/n", text))
 
 
 #: Die Sätze der Web-Seite zu einer Unterlage, deren Datei nicht mehr trägt, was beurteilt wurde.
@@ -849,6 +839,21 @@ def _unterlage(projekt: dict, eintrag: dict, wurzel: Path) -> list[str]:
     return saetze
 
 
+def _fassung_des_bildes(projekt: dict, index: int, eintrag: dict) -> int:
+    """Zu welcher Fassung das Bild gehört, gerechnet wie auf der Web-Seite: für die Zeile «Fassung»
+    und den Satz zum alten Modell dieselbe Zahl."""
+    herkunft = eintrag.get("herkunft") if isinstance(eintrag.get("herkunft"), dict) else {}
+    fassung = int(_fassung(projekt, index, herkunft).split()[-1])
+    if herkunft.get("modell_fassung") is None:
+        # Nach dem Wechsel noch einmal gerechnet: an der alten Stelle, aber am neuen Modell (A1339).
+        ersetzt = {v.get("fassung"): v.get("ersetzt") for v in (projekt.get("modell_fassungen") or [])
+                   if isinstance(v, dict)}
+        vermerkt = eintrag.get("zuletzt_vermerkt")
+        while isinstance(vermerkt, str) and isinstance(ersetzt.get(fassung), str) and vermerkt > ersetzt[fassung]:
+            fassung += 1
+    return fassung
+
+
 def _von_damals(projekt: dict, index: int, eintrag: dict, wurzel: Path) -> list[str]:
     """«Das Urteil galt dem Modell von damals», unter denselben Bedingungen wie auf der Web-Seite."""
     modell = projekt.get("modell") if isinstance(projekt.get("modell"), dict) else {}
@@ -857,15 +862,8 @@ def _von_damals(projekt: dict, index: int, eintrag: dict, wurzel: Path) -> list[
     if not isinstance(heutige, int) or _bild_fehlt(wurzel, name) or \
             bild_befund(eintrag, wurzel / name) in ("unlesbar", "geaendert"):
         return []
-    herkunft = eintrag.get("herkunft") if isinstance(eintrag.get("herkunft"), dict) else {}
-    fassung = int(_fassung(projekt, index, herkunft).split()[-1])
+    fassung = _fassung_des_bildes(projekt, index, eintrag)
     verlauf = [v for v in (projekt.get("modell_fassungen") or []) if isinstance(v, dict)]
-    if herkunft.get("modell_fassung") is None:
-        # Nach dem Wechsel noch einmal gerechnet: an der alten Stelle, aber am neuen Modell (A1339).
-        ersetzt = {v.get("fassung"): v.get("ersetzt") for v in verlauf}
-        vermerkt = eintrag.get("zuletzt_vermerkt")
-        while isinstance(vermerkt, str) and isinstance(ersetzt.get(fassung), str) and vermerkt > ersetzt[fassung]:
-            fassung += 1
     gleich = {v.get("fassung") for v in verlauf if v.get("gleicher_inhalt_wie_die_naechste") is True}
     if fassung == heutige or all(f in gleich for f in range(fassung, heutige)):
         return []
@@ -889,7 +887,7 @@ def _vorbehalte(projekt: dict, index: int, eintrag: dict, wurzel: Path) -> list[
     roh = teil(herkunft.get("messung"), "hinweise")
     gemessen = isinstance(roh, (list, tuple))
     saetze = [str(h) for h in roh if h not in (None, "")] if gemessen else [SATZ_NICHT_GEMESSEN]
-    weitere = [*_von_damals(projekt, index, eintrag, wurzel), *_unterlage(projekt, eintrag, wurzel)]
+    weitere = [*_unterlage(projekt, eintrag, wurzel)]
     stand = herkunft.get("modell_stand")
     if stand not in (None, "", "unveraendert"):
         weitere.append(f"Modellstand: {stand}")
@@ -1050,6 +1048,8 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
         urteil = "Bild fehlt" if fehlt else "Bild nicht lesbar"
         grund = "Liegt die Datei wieder an ihrem Ort, steht hier das frühere Urteil."
     seite.zeile(_kodiere(f"Urteil: {urteil}"), fett=True, groesse=12, abstand=16)
+    for satz in _von_damals(projekt, index, eintrag, wurzel):
+        seite.absatz(satz)                       # direkt unter dem Urteil, das er einschränkt
     kamera = satz_augenhoehe(herkunft)
     # Begründung bekommt, was die Seite hergibt, abzüglich der Herkunft (5 Zeilen, mit der Kamera 7)
     # und Marke.
@@ -1058,7 +1058,7 @@ def _bildseite(projekt: dict, index: int, eintrag, wurzel: Path, bilder_res: dic
     seite.luecke(6)
     seite.zeile(_kodiere("Herkunft"), fett=True)
     seite.absatz(f"Modell: {_angabe(herkunft.get('backbone'))}", hoechstens=1)
-    seite.absatz(f"Fassung: {_fassung(projekt, index, herkunft)}", hoechstens=1)
+    seite.absatz(f"Fassung: Modellfassung {_fassung_des_bildes(projekt, index, eintrag)}", hoechstens=1)
     seite.absatz(f"Seed: {_angabe(herkunft.get('seed'))}", hoechstens=1)
     if kamera:
         seite.absatz(f"Kamera: {kamera}", hoechstens=2)
