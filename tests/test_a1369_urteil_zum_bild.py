@@ -173,8 +173,8 @@ def test_ein_ausgetauschtes_bild_verliert_sein_urteil(server_modul, tmp_path, ur
 
         deckblatt, _, seite, _ = _bericht(wurzel)
         flach = " ".join(deckblatt.split())
-        zahlen = "2 bestanden, 0 nicht" if urteil else "0 bestanden, 2 nicht"
-        assert (f"3 Bilder: {zahlen} bestanden, 0 ohne Urteil, "
+        zahlen = "2 bestanden, 0" if urteil else "0 bestanden, 2"
+        assert (f"3 Bilder. Grobprüfung: {zahlen} durchgefallen, 0 ohne Urteil, "
                 "1 mit geändertem Bild (Urteil gilt nicht).") in flach
         assert f"Urteil: {GEAENDERT}" in seite and not BEHAUPTET.search(seite), seite
         assert _abdruck(wurzel) == stand, "Ansehen ändert nichts in der Mappe"
@@ -352,7 +352,7 @@ def test_fremde_jpeg_und_webp(server_modul, mappe, fall):  # noqa: F811
     (mappe / _namen(mappe)[1]).write_bytes({**HEIL, **KAPUTT}[fall])
     erwartet = "bestanden" if fall in HEIL else "nicht-gemessen"
     assert _zeichen(server_modul, mappe) == ["bestanden", erwartet, "bestanden"]
-    wort = "bestanden" if fall in HEIL else "Bild nicht lesbar"
+    wort = "Grobprüfung bestanden" if fall in HEIL else "Bild nicht lesbar"
     assert f"Urteil: {wort}" in _bericht(mappe)[2]
 
 
