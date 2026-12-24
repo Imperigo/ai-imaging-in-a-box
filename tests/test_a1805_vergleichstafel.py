@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "werkzeuge" / "verg
 import grundlage                                           # noqa: E402
 import haeuser                                             # noqa: E402
 import messen                                              # noqa: E402
+import regel                                               # noqa: E402
+import tafel                                               # noqa: E402
 
 
 def _blender_fehlt() -> bool:
@@ -51,3 +53,24 @@ def test_die_messung_der_tafel_urteilt_ueber_bauteile(tmp_path):
     assert e["gemessen"] is True, e["grund"]
     assert [b for b in e["bauteile"] if b["befund"] in ("fehlt", "veraendert")] == [] and e["erfunden"] == []
     assert "Vordach" in {b["art"] for b in e["bauteile"] if b["befund"] == "gefunden"}
+
+
+@pytest.mark.parametrize("ungeklaert, befund, stand, sagt", [
+    ([], "nicht_messbar", regel.BESTANDEN, "alle messbaren gefunden"),
+    (["Fenster_1"], "nicht_messbar", regel.OFFEN, "offen, bitte ansehen: Fenster_1"),
+    (["Fenster_1"], "fehlt", regel.DURCHGEFALLEN, "Fenster_1 fehlt")])
+def test_ein_unklares_bauteil_heisst_auf_der_tafel_offen(ungeklaert, befund, stand, sagt):
+    zelle = {"weg": "E", "haus": "h", "seed": 0, "status": "ok", "ki_urteil": None}
+    zelle["messung"] = {"status": "ok", "geometrie": {
+        "tiefe": {"bestanden": True, "score": 0.9, "schwelle": 0.65}, "kanten": {"kanten_iou": 0.4, "schwelle": 0.25},
+        "fenster": None, "bauteile": {
+            "gemessen": True, "quelle": regel.QUELLE_SUCHE_NAME, "erfunden": [], "ungeklaert": ungeklaert, "bauteile": [
+                {"kennung": "Dach", "art": "Dachkante", "befund": "gefunden"},
+                {"kennung": "Fenster_1", "art": "Öffnung", "befund": befund}]}}}
+    assert regel.bauteile_der_zelle(zelle)["stand"] == stand
+    ausgang = regel.urteile([zelle], ("E",))["E"]["ausgang"]
+    assert ausgang == {regel.BESTANDEN: regel.AUSGANG_OWNER, regel.OFFEN: regel.AUSGANG_OFFEN,
+                       regel.DURCHGEFALLEN: regel.AUSGANG_AUS}[stand]
+    html = tafel._geometrie(zelle)
+    zeile = html[html.index("<dt>Bauteile</dt>"):].split("</div>")[0]
+    assert sagt in zeile and "nicht gemessen" not in zeile

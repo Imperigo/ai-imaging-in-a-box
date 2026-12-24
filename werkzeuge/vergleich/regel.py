@@ -14,6 +14,9 @@ QUELLE_KI = "KI-Urteil"
 QUELLE_SUCHE_NAME = "Bauteilsuche"
 
 
+#: So heisst ein Bild, in dem ein klar sichtbares Bauteil nicht zu beurteilen ist. Es ist nie bestanden.
+ANSEHEN = "offen, bitte ansehen: "
+
 #: Alle drei Listen gehören zu einem KI-Urteil über Bauteile; eine leere Liste heisst «nichts».
 KI_FELDER = {"fehlt": "fehlt", "veraendert": "verändert", "erfunden": "erfunden"}
 
@@ -36,6 +39,9 @@ def bauteile_der_zelle(zelle: dict) -> dict:
         if not funde and not any(x["befund"] == "gefunden" for x in b["bauteile"]):
             return {"stand": OFFEN, "quelle": b["quelle"], "gruende": ["kein Bauteil gefunden oder messbar"],
                     "nicht_messbar": unmessbar}
+        if not funde and b.get("ungeklaert"):              # A1805: im Grundrender klar, im KI-Bild nicht
+            return {"stand": OFFEN, "quelle": b["quelle"], "nicht_messbar": unmessbar,
+                    "gruende": [ANSEHEN + ", ".join(map(str, b["ungeklaert"]))]}
         quelle = b["quelle"]
     elif isinstance(ki, dict) and ki:
         funde = [f"{n} {wort}" for feld, wort in KI_FELDER.items() for n in ki_liste(ki, feld) or ()]

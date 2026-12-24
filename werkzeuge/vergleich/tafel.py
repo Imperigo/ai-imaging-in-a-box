@@ -69,7 +69,8 @@ def _geometrie(z: dict) -> str:
     b = regel.bauteile_der_zelle(z)
     if b["quelle"] == regel.QUELLE_SUCHE_NAME:
         zeilen.append(_zeile("Bauteile", "; ".join(b["gruende"]) or "alle messbaren gefunden",
-                             {regel.BESTANDEN: True, regel.DURCHGEFALLEN: False}.get(b["stand"])))
+                             {regel.BESTANDEN: True, regel.DURCHGEFALLEN: False}.get(
+                                 b["stand"], "zahl" if "".join(b["gruende"]).startswith(regel.ANSEHEN) else None)))
         if b["nicht_messbar"]:
             zeilen.append(_zeile("Nicht messbar", ", ".join(b["nicht_messbar"]), "zahl"))
     else:
