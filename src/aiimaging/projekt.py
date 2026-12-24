@@ -517,7 +517,7 @@ def _ohne_feldsaetze(projekt: dict) -> dict:
     einfuhr = projekt.get("import")
     if not isinstance(einfuhr, dict) or not isinstance(einfuhr.get("hinweise"), list):
         return projekt
-    bleibt = [h for h in einfuhr["hinweise"] if not (isinstance(h, str) and h.startswith(FELD_ANFANG))]
+    bleibt = [h for h in einfuhr["hinweise"] if not (isinstance(h, str) and h.startswith((FELD_ANFANG, KOPIE_ANFANG)))]
     weg = projekt.get(BESCHAEDIGT)
     if not bleibt and einfuhr["hinweise"] and isinstance(weg, dict) and any(_feldname(k) == "import.hinweise" for k in weg):
         # WAR DIE LISTE SELBST VERBOGEN, fehlt sie nach dem Weglegen. Eine leere gäbe sich als neu geladen aus.
@@ -525,8 +525,46 @@ def _ohne_feldsaetze(projekt: dict) -> dict:
     return {**projekt, "import": {**einfuhr, "hinweise": bleibt}}
 
 
+def _kopienamen(ziel: Path):
+    for nummer in range(1, 1000):
+        yield ziel.with_name(f"{ziel.name}.vorher" + (f"-{nummer}" if nummer > 1 else ""))
+
+
+def _projektdatei_fuehrt_hinaus(ziel: Path) -> bool:
+    """Ob die Projektdatei eine Verknüpfung auf etwas ausserhalb der Mappe ist."""
+    try:
+        return ziel.is_symlink() and not ziel.resolve().is_relative_to(ziel.parent.resolve())
+    except (OSError, RuntimeError):
+        return True
+
+
+def _lege_kopie_an(kopie: Path, roh: bytes, rechte: int) -> None:
+    """Erst unter vorläufigem Namen: Den Namen der Kopie bekommt nur, was ganz ist (A1712)."""
+    fd, temp = tempfile.mkstemp(dir=str(kopie.parent), prefix=f".{kopie.name}-", suffix=".teil")
+    try:
+        with os.fdopen(fd, "wb") as datei:
+            datei.write(roh)
+            datei.flush()
+            os.fsync(datei.fileno())
+        os.chmod(temp, rechte)
+        try:
+            os.link(temp, kopie)                              # überschreibt nie, was schon da ist
+        except FileExistsError:
+            raise
+        except OSError:                                       # Dateisystem ohne harte Verknüpfungen
+            os.replace(temp, kopie)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
 def _sichere_vor_dem_schreiben(ziel: Path) -> None:
-    """Trägt die Datei auf der Platte Beschädigtes, liegt vor dem Überschreiben eine Kopie daneben (A1630)."""
+    """Trägt die Datei auf der Platte Beschädigtes, liegt vor dem Überschreiben eine Kopie daneben (A1630).
+
+    Die Kopie ist ganz oder gar nicht da und nie weiter lesbar als für das eigene Konto (A1712). Eine
+    Verknüpfung zählt nie als Kopie.
+    """
+    if _projektdatei_fuehrt_hinaus(ziel):
+        return                                               # nichts von aussen mitnehmen; dort bleibt es, wie es ist
     try:
         roh = ziel.read_bytes()
         alt = json.loads(roh)
@@ -535,16 +573,47 @@ def _sichere_vor_dem_schreiben(ziel: Path) -> None:
         return                                               # keine Mappe: dann gibt es nichts zu retten
     if not beschaedigt:
         return
-    for nummer in range(1, 1000):
-        kopie = ziel.with_name(f"{ziel.name}.vorher" + (f"-{nummer}" if nummer > 1 else ""))
-        try:
-            with kopie.open("xb") as datei:
-                datei.write(roh)
-            return
-        except FileExistsError:
-            if kopie.is_file() and kopie.read_bytes() == roh:
+    try:
+        rechte = stat.S_IMODE(ziel.stat().st_mode) & 0o600
+        for kopie in _kopienamen(ziel):
+            if os.path.lexists(kopie):
+                if not kopie.is_symlink() and kopie.is_file() and kopie.read_bytes() == roh:
+                    if stat.S_IMODE(kopie.stat().st_mode) & ~rechte:
+                        os.chmod(kopie, rechte)
+                    return
+                continue
+            try:
+                _lege_kopie_an(kopie, roh, rechte)
                 return
+            except FileExistsError:
+                continue
+    except OSError as fehler:
+        raise ProjektError("Die Kopie der beschädigten Projektdatei liess sich nicht schreiben (Platz oder "
+                           "Rechte). Gespeichert wurde nichts, die Projektdatei ist unverändert.") from fehler
     raise ProjektError("Vor dem Speichern liess sich keine Kopie der beschädigten Projektdatei anlegen.")
+
+
+#: So beginnen die Sätze zu dem, was beim Kopieren ausgelassen wird. Nie mitgespeichert.
+KOPIE_ANFANG = "Zur Kopie der Projektdatei: "
+
+
+def _nenne_ausgelassenes(projekt: dict, ziel: Path) -> None:
+    if not projekt.get(BESCHAEDIGT):
+        return
+    saetze = []
+    if _projektdatei_fuehrt_hinaus(ziel):
+        saetze.append(f"{KOPIE_ANFANG}{ziel.name} ist eine Verknüpfung aus der Mappe hinaus. Beim Speichern "
+                      "entsteht keine Kopie; die Datei am anderen Ort bleibt, wie sie ist.")
+    for kopie in _kopienamen(ziel):
+        if not os.path.lexists(kopie):
+            break
+        if kopie.is_symlink():
+            saetze.append(f"{KOPIE_ANFANG}{kopie.name} ist eine Verknüpfung. Sie wird ausgelassen und zählt "
+                          "nicht als Kopie.")
+    if saetze:
+        einfuhr = projekt.get("import") or {}
+        projekt["import"] = einfuhr
+        einfuhr["hinweise"] = [*(einfuhr.get("hinweise") or []), *saetze]
 
 
 def _ohne_beschaedigtes(projekt: dict) -> bool:
@@ -1950,6 +2019,7 @@ def oeffne(wurzel) -> dict:
 
     _ohne_beschaedigtes(projekt)
     _nenne_beschaedigtes(projekt)
+    _nenne_ausgelassenes(projekt, Path(wurzel) / PROJEKTDATEI)
     modell = projekt.get("modell") or {}
     stand, grund = _modellstand(modell.get("abdruck") or {},
                                 fingerabdruck(loese_pfad(modell.get("pfad"), wurzel)),
