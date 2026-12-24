@@ -25,6 +25,10 @@ try:                                                       # A1802, sobald einge
     from aiimaging import umrisshalt
 except ImportError:                                        # pragma: no cover
     umrisshalt = None
+try:                                                       # A1805, sobald eingespielt
+    from aiimaging import bauteilsuche
+except ImportError:                                        # pragma: no cover
+    bauteilsuche = None
 
 SCHEMA = "visbox.vergleich.grundlage/v1"
 DATEI = "grundlage.json"
@@ -69,6 +73,11 @@ def schreibe_json(ziel, inhalt) -> None:
 def linien_da() -> bool:
     """Ob diese Fassung die Schalter der Wege D und E kennt (A1802)."""
     return hasattr(render, "Bildwegschalter") and hasattr(umrisshalt, "starte_mit_linien")
+
+
+def bauteile_da() -> bool:
+    """Ob diese Fassung den Bauteilpass bestellen kann (A1805)."""
+    return hasattr(bauteilsuche, "starte_mit_bauteilen")
 
 
 def bestellung(glb_name: str, kamera: dict, prompt: str, *, stimmung: str | None = STIMMUNG,
@@ -134,10 +143,13 @@ def rechne(ordner, glb, kamera: dict, prompt: str, *, stimmung: str | None = STI
 
     gefangen: dict = {}
     mit_linien = _multipass is None and linien_da()
+    mit_bauteilen = _multipass is None and bauteile_da()
 
     def multipass(glb_pfad, aus, **einstellungen):
+        if mit_bauteilen:
+            einstellungen["_starte"] = bauteilsuche.starte_mit_bauteilen(einstellungen.get("_starte"))
         if mit_linien:
-            einstellungen["_starte"] = umrisshalt.starte_mit_linien()
+            einstellungen["_starte"] = umrisshalt.starte_mit_linien(einstellungen.get("_starte"))
         bericht = (_multipass or seams.glb_zu_multipass)(glb_pfad, aus, **einstellungen)
         gefangen["bericht"] = bericht
         gefangen["einstellungen"] = {k: v for k, v in einstellungen.items() if k != "_starte"}
