@@ -1177,6 +1177,19 @@ def _vergleichbar(wort: str) -> bytes:
     return unicodedata.normalize("NFC", wort).encode("utf-8", "surrogatepass")
 
 
+#: So viele Zeichen «Benutzer:Kennwort» werden mindestens verglichen, damit die Grenze über ein übliches Kennwort nichts
+#: verrät. Nur ein längeres eigenes hebt sie an.
+ANMELDUNG_HOECHSTENS = 256
+
+
+def _anmeldung_zu_lang(angabe: str, kennwort: str) -> bool:
+    """Ob ``angabe`` länger ist als jede Schreibweise der richtigen (A1747). Vereinheitlichen kostet je nach
+    Python-Fassung im Quadrat der Länge, und schicken darf hier jeder. Ganz zerlegt (NFD) ist die Schreibweise mit den
+    meisten Zeichen: Was darüber liegt, kann nicht stimmen, und kein gesetztes Kennwort fällt weg."""
+    richtig = f"{BENUTZER}:{kennwort}"
+    return len(angabe) > max(ANMELDUNG_HOECHSTENS, len(unicodedata.normalize("NFD", richtig)))
+
+
 def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
     """Darf diese Anfrage herein?
 
@@ -1222,6 +1235,8 @@ def pruefe_anmeldung(kopfzeile, kennwort: str | None) -> bool:
         roh = roh.decode("utf-8")
     except UnicodeDecodeError:                         # verlangt ist UTF-8, manche Browser schicken Latin-1
         roh = roh.decode("latin-1")
+    if _anmeldung_zu_lang(roh, kennwort):              # dieselbe Absage wie bei einem falschen
+        return False
     name, _, gegeben = roh.partition(":")
     # BEIDE VERGLEICHE LAUFEN IMMER. Ein `and` waere hier eine Abkuerzung, die bei
     # falschem Namen frueher zurueckkaeme — und damit wieder eine Dauer, die etwas verraet.
