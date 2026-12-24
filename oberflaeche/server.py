@@ -113,6 +113,7 @@ import http.client
 import io
 import math
 import importlib.util
+import ipaddress
 import json
 import re
 import secrets
@@ -810,6 +811,33 @@ BENUTZER = "visbox"
 #: Wie lang ein selbst erzeugtes Kennwort ist. 32 Zeichen aus ``secrets`` sind mehr, als
 #: ein Heimnetz je erraten würde, und kurz genug, um es einmal abzutippen.
 KENNWORTLAENGE = 32
+
+#: So lang muss ein selbst gesetztes Kennwort sein, sobald andere Rechner es ausprobieren können (A1642).
+MINDESTLAENGE = 12
+
+
+def kennwort_zu_kurz(kennwort) -> bool:
+    """Leerzeichen am Rand zählen nicht: Sie verlängern ein Wort, ohne es schwerer erratbar zu machen."""
+    return bool(kennwort) and len(kennwort.strip()) < MINDESTLAENGE
+
+
+def satz_kennwort_zu_kurz(in_datei: bool, im_netz: bool) -> str:
+    """Grund und Weg zu einem erzeugten Kennwort. Weder das Kennwort noch seine Länge stehen darin."""
+    weg = ("ruf denselben Befehl einmal zusätzlich mit --kennwort-erneuern auf und starte neu, dann steht ein "
+           "sicheres in der Datei." if in_datei else
+           "starte mit --kennwort-erzeugen statt --kennwort, dann bekommst du ein sicheres.")
+    if im_netz:
+        return f"Nicht gestartet: Dein Kennwort hat weniger als zwölf Zeichen und wäre im Netz schnell erraten; {weg}"
+    return ("Dein Kennwort hat weniger als zwölf Zeichen, das genügt für diesen Rechner allein, aber nicht über "
+            f"Tailscale Serve; {weg}")
+
+
+def nur_dieser_rechner(adresse: str) -> bool:
+    """Ist die Adresse nur von diesem Rechner aus zu erreichen? Was unklar ist, gilt als Netz."""
+    try:
+        return adresse == "localhost" or ipaddress.ip_address(adresse).is_loopback
+    except ValueError:
+        return False
 
 
 def erzeuge_kennwort() -> str:
@@ -5865,7 +5893,7 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
         *Eine Sperre, die man vergessen kann, ist im entscheidenden Augenblick vergessen.*
 
     Raises:
-        FlaechenError: Nicht-lokale Adresse ohne Kennwort.
+        FlaechenError: Nicht-lokale Adresse ohne Kennwort, oder mit einem unter :data:`MINDESTLAENGE`.
     """
     if adresse != VORGABE_ADRESSE and not kennwort:
         raise FlaechenError(
@@ -5874,6 +5902,8 @@ def baue_server(*, ordner=None, adresse: str = VORGABE_ADRESSE,
             f"Gerät im selben Netz käme heran.\n"
             f"Mit --kennwort ein eigenes setzen, oder --kennwort-erzeugen und das "
             f"angezeigte verwenden.")
+    if kennwort_zu_kurz(kennwort) and not nur_dieser_rechner(adresse):
+        raise FlaechenError(satz_kennwort_zu_kurz(kennwort_in_datei, im_netz=True))
 
     if kopplung_offen is not None and not kennwort:
         # OHNE KENNWORT GAEBE ES NICHTS ZU TAUSCHEN, und der Weg waere eine Tuer, die ins
@@ -6029,6 +6059,8 @@ def baue_heimnetz_server(haupt: ThreadingHTTPServer, *, adresse: str,
     if zertifikat is None or schluessel is None:
         raise FlaechenError("Ohne Zertifikat hört im Heimnetz nichts — Klartext mit "
                             "Kennwort im WLAN ist ausgeschlossen (Entscheid 83b).")
+    if kennwort_zu_kurz(klasse.kennwort) and not nur_dieser_rechner(adresse):
+        raise FlaechenError(satz_kennwort_zu_kurz(klasse.kennwort_in_datei, im_netz=True))
     try:
         kontext = heimnetz.tls_kontext(zertifikat, schluessel)
         abdruck = heimnetz.fingerabdruck(zertifikat)
@@ -6320,6 +6352,9 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
         print("--heimnetz verlangt --kennwort-datei: Das Zertifikat liegt neben dem Kennwort "
               "im Dienstordner (betrieb/README.md).")
         return 2
+    if a.heimnetz and kennwort_zu_kurz(kennwort):       # bevor ein Zertifikat entsteht (A1642)
+        print(satz_kennwort_zu_kurz(True, im_netz=True))
+        return 2
 
     try:
         server = baue_server(ordner=a.ordner, adresse=adresse, anschluss=a.anschluss,
@@ -6357,8 +6392,12 @@ def main(argv=None, *, ende: _Ende | None = None) -> int:
             datei, neu = kennwort_aus_datei
             print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort in der Datei "
                   f"{'(eben neu angelegt)' if neu else '(vorhanden)'}: {Path(datei).name}")
+        elif a.kennwort:                                # wer es selbst setzt, kennt es (A1642)
+            print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort: das von --kennwort")
         elif kennwort:
             print(f"  Anmeldung:  Benutzer {BENUTZER!r}   Kennwort {kennwort}")
+        if kennwort_zu_kurz(kennwort):
+            print(f"  ACHTUNG: {satz_kennwort_zu_kurz(kennwort_aus_datei is not None, im_netz=False)}")
         if offen is not None:
             minuten = int(kopplung.FRIST_S // 60)
             print(f"  Verbinden:  Zahl {offen.pin}   — gilt {minuten} Minuten, für EIN Gerät")

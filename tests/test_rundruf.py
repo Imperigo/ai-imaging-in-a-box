@@ -393,7 +393,7 @@ def test_mit_heimnetz_startet_er_auf_dem_wirklichen_anschluss_und_endet_mit(
     gerufen, attrappe = [], _Attrappe()
     monkeypatch.setattr(server, "starte_rundruf",
                         lambda anschluss: gerufen.append(anschluss) or (attrappe, "  Finden: x"))
-    assert server.main(["--im-heimnetz", "--kennwort", "geheim", "--anschluss", "0"]) == 0
+    assert server.main(["--im-heimnetz", "--kennwort", "geheim-der-probe", "--anschluss", "0"]) == 0
     assert gerufen == [gebaut.liste[0].server_address[1]], (
         "angekündigt wird der Anschluss, auf dem die Fläche WIRKLICH hört")
     assert attrappe.beendet == 1, "beim Beenden der Fläche endet auch der Rundruf"
@@ -406,7 +406,7 @@ def test_ohne_ermittelte_adresse_laeuft_die_flaeche_trotzdem_und_sagt_warum(
     und der Satz sagt, dass die Adresse einzutippen ist."""
     _Gebaut(server, monkeypatch)
     monkeypatch.setattr(server, "heimnetz_adresse", lambda: None)
-    assert server.main(["--im-heimnetz", "--kennwort", "geheim", "--anschluss", "0"]) == 0
+    assert server.main(["--im-heimnetz", "--kennwort", "geheim-der-probe", "--anschluss", "0"]) == 0
     aus = capsys.readouterr().out
     assert "kein Rundruf" in aus and "nicht ermittelt" in aus
     assert "0.0.0.0" not in aus
