@@ -183,7 +183,7 @@ def _krone(mitte_x, unten, oben, halb, saat):
 
 
 @pytest.mark.parametrize("was, saat", [(w, n) for w in ("baum rechts", "baum links", "hecke", "baumreihe dahinter")
-                                       for n in range(4)] + [("baumreihe dahinter", 22)])
+                                       for n in range(4)] + [("baumreihe dahinter", n) for n in (8, 9, 12, 22)])
 def test_erfundene_baeume_und_hecken_sind_kein_bauteil(bericht, was, saat):
     """Das Modell hat keine Bäume mehr, die KI malt sie frei neben das Haus (O-20261224-09)."""
     if was == "hecke":
@@ -261,6 +261,83 @@ def test_schatten_spiegelung_und_textur_sind_nicht_erfunden(bericht, was):
         formen = formen[:2] + formen[-1:] + formen[2:-1]
     e = _suche(bericht, formen)
     assert e["erfunden"] == [], e["erfunden"]
+
+
+def _schalung(brett: int, dunkel: float, von: int, ausser=()) -> list:
+    """Senkrechte Fugen über die ganze Südwand, zwei Punkte breit; ``ausser`` bleibt frei."""
+    fuge = tuple(round(k * (1 - dunkel)) for k in WAND)
+    return [(((x, 110), (x + 2, 110), (x + 2, 230), (x, 230)), fuge) for x in range(90 + von, 328, brett)]
+
+
+def _mit_schalung(brett, dunkel, von, ohne=()) -> list:
+    """Wand, dann Fugen, dann alles, was vor der Wand steht."""
+    formen = _formen(ohne=ohne)
+    n = 1 + formen.index((HAUS["Wand_Sued"], WAND))
+    return formen[:n] + _schalung(brett, dunkel, von) + formen[n:]
+
+
+SCHALUNGEN = [(8, 0.12, 0), (8, 0.25, 3), (11, 0.12, 5), (11, 0.18, 9), (14, 0.25, 6), (22, 0.18, 20), (22, 0.25, 7)]
+
+
+@pytest.mark.parametrize("brett, dunkel, von", SCHALUNGEN)
+def test_ein_mit_schalung_zugemaltes_fenster_ist_nie_gefunden(bericht, brett, dunkel, von):
+    """Irgendeine Fuge trifft immer auf den alten Rand; sie ist kein Fenster."""
+    for weg in ("Fenster_1", "Fenster_2"):
+        ohne = {weg, "Fenster_2_Sprosse"} if weg == "Fenster_2" else {weg}
+        e = _suche(bericht, _mit_schalung(brett, dunkel, von, ohne))
+        assert _befund(e)[weg] in ("fehlt", "nicht_messbar", "veraendert"), weg
+
+
+@pytest.mark.parametrize("brett, dunkel, von", SCHALUNGEN)
+def test_schalung_an_einem_treuen_bild_ist_kein_befund(bericht, brett, dunkel, von):
+    e = _suche(bericht, _mit_schalung(brett, dunkel, von))
+    assert e["erfunden"] == [] and _schlecht(e) == {} and _befund(e)["Fenster_1"] == "gefunden"
+
+
+def test_in_reinem_rauschen_wird_nichts_gefunden(bericht):
+    z = random.Random(4)
+    bild = [(z.randrange(256), z.randrange(256), z.randrange(256)) for _ in range(B * H)]
+    e = suche.suche(_png(bericht["ordner"] / "rausch.png", bild), bericht)
+    assert "gefunden" not in _befund(e).values() and e["bestanden"] is False
+
+
+@pytest.mark.parametrize("x0, x1, hoch, farbe", [
+    (180, 232, 40, (110, 75, 60)), (110, 162, 24, (70, 72, 75)), (80, 145, 40, (150, 140, 130)),
+    (275, 340, 30, (110, 75, 60)), (240, 262, 30, (90, 60, 50))])
+def test_ein_schmaler_aufbau_auf_dem_dach_wird_genannt(bericht, x0, x1, hoch, farbe):
+    e = _suche(bericht, [*_formen(), (((x0, 92 - hoch), (x1, 92 - hoch), (x1, 92), (x0, 92)), farbe)])
+    assert e["bestanden"] is False
+    assert [(f["art"], f["an"]) for f in e["erfunden"]] == [("Volumen", "Dach_Platte")]
+    k = e["erfunden"][0]["kasten"]
+    assert abs(k[0] - x0) <= 4 and abs(k[2] - x1) <= 4
+
+
+def test_eine_baumreihe_mit_geraden_seiten_ist_kein_aufbau(bericht):
+    """Oben gezackt: eine Hecke hinter dem Dach. Ein Aufbau hat eine Oberkante."""
+    zacken = [(x, 46 + (0 if (x // 9) % 2 else 14)) for x in range(130, 221, 9)]
+    e = _suche(bericht, [(((130, 92), *zacken, (220, 92)), (84, 110, 60)), *_formen()])
+    assert e["erfunden"] == [] and _schlecht(e) == {}
+
+
+@pytest.mark.parametrize("x0", [70, 60])
+def test_ein_aufbau_an_der_dachecke_vor_einem_baum_wird_genannt(bericht, tmp_path, x0):
+    """Der Rand des Baums im Grundrender verdeckt die eine Kante des Aufbaus; die andere genügt."""
+    baum = (((x0, 40), (84, 40), (84, 92), (78, 230), (40, 230)), (70, 120, 60))
+    mit = dict(bericht, beauty_png=_png(tmp_path / "grund.png", _male([baum, *_formen()], HIMMEL)))
+    aufbau = (((80, 60), (145, 60), (145, 92), (80, 92)), (110, 75, 60))
+    ki = _png(tmp_path / "ki.png", _ki([baum, *_formen(), aufbau]))
+    assert [f["art"] for f in suche.suche(ki, mit)["erfunden"]] == ["Volumen"]
+    treu = _png(tmp_path / "treu.png", _ki([baum, *_formen()]))
+    assert suche.suche(treu, mit)["erfunden"] == []
+
+
+def test_ein_kleiner_fleck_ohne_vier_seiten_ist_kein_fenster(bericht):
+    dreieck = (((180, 150), (194, 126), (208, 150)), (110, 108, 104))
+    winkel = [(((180, 126), (184, 126), (184, 150), (180, 150)), (110, 108, 104)),
+              (((180, 146), (208, 146), (208, 150), (180, 150)), (110, 108, 104))]
+    for flecken in ([dreieck], winkel):
+        e = _suche(bericht, [*_formen(), *flecken])
+        assert e["erfunden"] == [] and _schlecht(e) == {}
 
 
 def test_ohne_bauteilpass_und_bei_falscher_groesse_wird_nichts_behauptet(bericht, tmp_path):
@@ -345,6 +422,20 @@ def test_wolken_ueber_dem_dach_sind_kein_dach(bericht):
 
 def _seite(messbar, da, schwach=0, laenge=None):
     return {"laenge": laenge or messbar, "messbar": messbar, "da": da, "schwach": schwach}
+
+
+@pytest.mark.parametrize("ki, urteil", [
+    ({100: 220, 101: 220, 85: 220, 86: 220, 115: 220, 116: 220}, True),       # beidseits weitere Fugen: ein Muster
+    ({100: 220, 101: 220, 115: 220, 116: 220}, None),                          # nur rechts: ein neuer Rahmen daneben
+    ({100: 220, 101: 220}, False),                                             # nichts Neues in der Nähe
+    ({**dict.fromkeys(range(100), 200), 85: 80, 86: 80, 115: 220, 116: 220}, False)])    # trennt zwei Flächen
+def test_fuge_nur_mit_muster_auf_beiden_seiten(ki, urteil):
+    breite, hoehe, versatz, weit = 200, 40, 3, 12
+    grund = ([200.0 if x < 100 else 60.0 for x in range(breite)] * hoehe, [0.0] * breite * hoehe)
+    bild = ([float(ki.get(x, 60)) for x in range(breite)] * hoehe, [0.0] * breite * hoehe)
+    orte = [y * breite + 99 for y in range(12, 28)]
+    spitze = max(suche._profil(bild, orte, 1, weit)[weit - versatz:weit + versatz + 1])
+    assert suche._nur_fuge(bild, grund, orte, 1, breite, hoehe, versatz, 16, spitze, 0) is urteil
 
 
 @pytest.mark.parametrize("art, seiten, befund", [
@@ -465,3 +556,83 @@ def test_jedes_bauteil_hat_kennung_art_lage_und_eigene_farbe():
     assert all(e["art"] and e["lage"] for e in plan["tabelle"])
     farben = {suche.farbe(n) for n in range(1, 5001)}
     assert len(farben) == 5000 and (0, 0, 0) not in farben
+
+
+@pytest.fixture(scope="module")
+def gross(tmp_path_factory):
+    """Dasselbe Haus in der Bildgrösse des Produkts (1008 Punkte breit), wo Bretter und Rahmen fein sind."""
+    ordner, f = tmp_path_factory.mktemp("a1805gross"), 2.4
+    alt = (globals()["B"], globals()["H"])
+    globals().update(B=1008, H=720)
+    masse = {**HAUS, "Fenster_3": _rechteck(100, 180, 106, 222)}    # schmal, wie ein Fenster an der Seitenwand
+    haus = {n: [(round(x * f), round(y * f)) for x, y in e] for n, e in masse.items()}
+    objekte = [{"name": n, "umgebung": n == "Gelaende",
+                "box": [[e[0][0] / 20, 0, (230 - e[2][1]) / 20], [e[1][0] / 20, 1, (230 - e[0][1]) / 20]]}
+               for n, e in masse.items()]
+    tabelle = suche.plane_bauteile(objekte)["tabelle"]
+    farben = {e["kennung"]: tuple(e["farbe_srgb_8bit"]) for e in tabelle}
+    ber = {"bauteil_id_png": _png(ordner / "id.png", _male([(e, farben[n]) for n, e in haus.items()], (0, 0, 0))),
+           "beauty_png": _png(ordner / "grund.png", _male([(e, FARBE.get(n, GLAS)) for n, e in haus.items()], HIMMEL)),
+           "bauteil_tabelle": tabelle, "bauteil_grund": None, "ordner": ordner}
+    yield ber, haus
+    globals().update(B=alt[0], H=alt[1])
+
+
+def _rechteck(x0, y0, x1, y1):
+    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+
+@pytest.mark.parametrize("brett, dunkel, von", [(8, 0.25, 0), (12, 0.25, 0), (14, 0.18, 9), (15, 0.25, 9)])
+def test_feine_schalung_in_produktgroesse(gross, brett, dunkel, von):
+    ber, haus = gross
+    fugen = [(_rechteck(x, 264, x + 2, 552), tuple(round(k * (1 - dunkel)) for k in WAND))
+             for x in range(216 + von, 788, brett)]
+    for weg in ((), ("Fenster_1", "Fenster_3")):
+        formen = [(e, FARBE.get(n, GLAS)) for n, e in haus.items() if n not in weg]
+        e = _suche(ber, [*formen[:2], *fugen, *formen[2:]], saat=brett)
+        assert e["erfunden"] == []
+        if weg:
+            assert "gefunden" not in {_befund(e)[w] for w in weg}
+        else:
+            assert _schlecht(e) == {} and _befund(e)["Fenster_1"] == _befund(e)["Fenster_3"] == "gefunden"
+
+
+@pytest.mark.parametrize("x, y, b, h", [(430, 310, 26, 24), (520, 330, 40, 26)])
+def test_ein_kleines_neues_fenster_wird_genannt(gross, x, y, b, h):
+    ber, haus = gross
+    formen = [(e, FARBE.get(n, GLAS)) for n, e in haus.items()]
+    e = _suche(ber, [*formen, (_rechteck(x - 2, y - 2, x + b + 2, y + h + 2), (225, 222, 215)),
+                     (_rechteck(x, y, x + b, y + h), GLAS)])
+    assert e["bestanden"] is False and [(f["art"], f["an"]) for f in e["erfunden"]] == [("Öffnung", "Wand_Sued")]
+
+
+@pytest.mark.parametrize("was", ["zwei Striche", "leerer Rahmen", "Schmutzfahne"])
+def test_striche_und_plattenfugen_sind_kein_kleines_fenster(gross, was):
+    ber, haus = gross
+    formen, dunkel = [(e, FARBE.get(n, GLAS)) for n, e in haus.items()], (110, 108, 104)
+    teile = [_rechteck(430, 310, 434, 332), _rechteck(462, 310, 466, 332)]
+    if was == "leerer Rahmen":
+        teile += [_rechteck(430, 310, 466, 314), _rechteck(430, 328, 466, 332)]
+    teile = [(t, dunkel) for t in teile]
+    if was == "Schmutzfahne":                              # seitlich scharf, oben und unten läuft sie aus
+        teile = [(_rechteck(430, y, 466, y + 1), tuple(round(k * (1 - 0.45 * min(1, (17 - abs(y - 321)) / 13)))
+                                                       for k in WAND)) for y in range(305, 338)]
+    e = _suche(ber, [*formen, *teile])
+    assert e["erfunden"] == [] and _schlecht(e) == {}
+
+
+@pytest.mark.parametrize("bemalt, genannt", [(0.0, False), (0.05, False), (0.25, True), (1.0, True)])
+def test_unveraendertes_glas_heisst_nie_uebermalt(monkeypatch, bemalt, genannt):
+    """Vergleichstafel, Haus am Hang, Weg E: Das Glas war gleich wie im Grundrender, nur die Wand daneben dunkler."""
+    from aiimaging import fenster_bauteile
+    b, h, glas, wand = 40, 20, (93, 121, 134), (20, 20, 20)
+    nummern = [7 if 10 <= i % b < 30 else 1 for i in range(b * h)]
+    grund = [glas if k == 7 else (60, 60, 60) for k in nummern]
+    ki = [((150, 120, 80) if i % b < 10 + 20 * bemalt else (97, 118, 140)) if k == 7 else wand
+          for i, k in enumerate(nummern)]
+    ort = {"x0": 10, "y0": 0, "x1": 29, "y1": h - 1}
+    monkeypatch.setattr(fenster_bauteile, "pruefe_indizes", lambda *a: {"bauteile": [
+        {"urteil": fenster_bauteile.UEBERMALT, "art": "warm uebermalt", "lage": "Bildmitte", "ort": ort}]})
+    aus = fenster_bauteile.uebermalte_oeffnungen(ki, grund, [(9, 9, 9)] * (b * h), nummern, oeffnungen={7},
+                                                 umgebung=set(), glas={(9, 9, 9)}, breite=b)
+    assert (7 in aus) is genannt

@@ -1105,6 +1105,11 @@ def pruefe_bauteile(ki, grund, kennung, glas: set, *, breite: int, maske=None, a
     return pruefe_indizes(ki, grund, kennung, glas_i, fassade_i, breite)
 
 
+#: Bis zu diesem Farbabstand (halb so viel, wie Glas und Wand trennt) und auf diesem Anteil der Scheibe gilt Glas als
+#: unverändert.
+GLAS_UNVERAENDERT, GLAS_UNVERAENDERT_ANTEIL = 12.0, 0.9
+
+
 def uebermalte_oeffnungen(ki, grund, stoff, nummern, *, oeffnungen, umgebung, glas, maske=None, breite: int) -> dict:
     """Welche Öffnung des Bauteilpasses (A1805) ist übermalt? ``{nummer: satz}``.
 
@@ -1128,6 +1133,11 @@ def uebermalte_oeffnungen(ki, grund, stoff, nummern, *, oeffnungen, umgebung, gl
         if b["urteil"] != UEBERMALT:
             continue
         o, zahl = b["ort"], {}
+        # Sieht das Glas aus wie im Grundrender, ist nichts übermalt; dann hat nur die Wand ihre Farbe gewechselt.
+        scheibe = [i for i in glas_i if o["y0"] <= i // breite <= o["y1"] and o["x0"] <= i % breite <= o["x1"]]
+        gleich = sum(_v._abstand(ki[i], grund[i]) <= GLAS_UNVERAENDERT for i in scheibe)      # noqa: SLF001
+        if gleich >= GLAS_UNVERAENDERT_ANTEIL * len(scheibe):
+            continue
         for y in range(o["y0"], o["y1"] + 1):
             for k in nummern[y * breite + o["x0"]:y * breite + o["x1"] + 1]:
                 if k in oeffnungen:

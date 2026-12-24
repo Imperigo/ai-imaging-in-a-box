@@ -191,6 +191,12 @@ SCHWACH_UEBER_TEXTUR = 3.0
 #: Steht dicht daneben eine weitere Kante (ein Pfosten vor einem Pfosten), hilft der Vergleich mit der Umgebung
 #: nicht. Dann muss das ganze Muster quer zum Umriss dem Grundrender entsprechen.
 MUSTER_GLEICH = 0.7
+#: Fugen und Muster: Steht so weit neben der Kante (Anteil der Bildbreite) eine weitere, die der Grundrender nicht
+#: hat und die so viel von ihr erreicht, kann auch die Kante selbst eine Fuge sein. Dann zählt nur noch, ob sie zwei
+#: Flächen trennt: eine Fuge hat beidseits dieselbe Wand.
+FUGE_WEIT, FUGE_ANTEIL = 0.028, 0.6
+#: So viel vom Farbsprung der Flächen im Grundrender muss dann im KI-Bild stehen; darunter ist nur eine Fuge da.
+FLAECHE_DA, FLAECHE_WEG = 0.35, 0.15
 #: Eine Seite, die weniger als dieser Anteil des messbaren Umrisses ist, trägt allein kein «verändert».
 SEITE_MIN_ANTEIL = 0.1
 #: Liegt ein Bauteil weiter hinten als sein Nachbar, gehört die Kante dem Nachbarn (Meter).
@@ -235,6 +241,48 @@ def _profil(bild, orte, richtung, weit) -> list[float]:
     return [_sprung((mh[k - 1] + mh[k]) / 2, (mb[k - 1] + mb[k]) / 2,
                     (mh[k + 1] + mh[k + 2]) / 2, (mb[k + 1] + mb[k + 2]) / 2)
             for k in range(2, 2 * weit + 3)]
+
+
+def _flaechensprung(bild, orte, richtung, von: int, bis: int) -> float:
+    """Farbsprung zwischen den Flächen beidseits eines Umrissstücks, je ``von`` bis ``bis`` Punkte davon entfernt."""
+    hell, bunt = bild
+
+    def mittel(ab):
+        alle = [i + d * richtung for d in ab for i in orte]
+        return sum(hell[i] for i in alle) / len(alle), sum(bunt[i] for i in alle) / len(alle)
+    return _sprung(*mittel(range(-bis, -von + 1)), *mittel(range(von + 1, bis + 2)))
+
+
+def _nur_fuge(ki, grund, orte, richtung, breite: int, hoehe: int, versatz: int, weit: int, spitze: float,
+              schub: int) -> bool | None:
+    """Kann die gefundene Kante eine Fuge oder ein Muster sein? ``False`` nein, ``True`` ja, ``None`` unklar."""
+    y0, x0 = divmod(orte[0], breite)
+    y1, x1 = divmod(orte[-1], breite)
+    dy, dx = divmod(schub + breite // 2, breite) if schub else (0, breite // 2)
+    dx -= breite // 2
+    if abs(richtung) == 1:
+        platz = min(x0, x1, x0 + dx, x1 + dx, breite - 1 - max(x0, x1), breite - 1 - max(x0, x1) - dx)
+    else:
+        platz = min(y0, y1, y0 + dy, y1 + dy, hoehe - 1 - max(y0, y1), hoehe - 1 - max(y0, y1) - dy)
+    w = min(platz - 4, max(weit, round(FUGE_WEIT * breite)))
+    if w <= versatz + 3:
+        return False
+    dort = [i + schub for i in orte] if schub else orte
+    jetzt, vorher = _profil(ki, dort, richtung, w), _profil(grund, orte, richtung, w)
+    fremd = {j > w for j in range(len(jetzt))
+             if abs(j - w) > versatz + 3 and jetzt[j] >= max(FUGE_ANTEIL * spitze, *jetzt[max(0, j - 2):j + 3])
+             and max(vorher[max(0, j - versatz - 2):j + versatz + 3]) < KANTE_GRUND}
+    if not fremd:
+        return False
+    bis = min(w, versatz + 9)
+    soll = _flaechensprung(grund, orte, richtung, versatz + 1, bis)
+    ist = _flaechensprung(ki, dort, richtung, versatz + 1, bis)
+    if soll < KANTE_GRUND:
+        return None
+    if ist >= max(KANTE_KI, FLAECHE_DA * soll):
+        return False
+    # Ein Muster läuft beidseits weiter. Steht nur auf einer Seite etwas Neues (ein Fenster daneben), bleibt es offen.
+    return True if ist < FLAECHE_WEG * soll and len(fremd) == 2 else None
 
 
 def _umrisse(ids, tiefe, arten, breite, hoehe, rand, punkte=None) -> dict:
@@ -327,7 +375,11 @@ def _miss_umriss(seiten: dict, ki, grund, breite: int, versatz: int, weit: int, 
             ruhig = daneben[len(daneben) // 2] if daneben else 0.0
             if spitze >= max(KANTE_KI, KANTE_UEBER_TEXTUR * ruhig) or (
                     not schub and spitze >= KANTE_ERFUNDEN and _gleichlauf(jetzt, vorher) >= MUSTER_GLEICH):
-                w["da"] += len(stueck)
+                fuge = _nur_fuge(ki, grund, orte, richtung, breite, len(ki[0]) // breite, versatz, weit, spitze, schub)
+                if fuge and len(stueck) < STUECK // 2 + 2:     # zu kurz, um seine Flächen zu vergleichen
+                    fuge = None
+                if fuge is not True:
+                    w["da" if fuge is False else "schwach"] += len(stueck)
             elif spitze >= max(KANTE_SCHWACH, SCHWACH_UEBER_TEXTUR * ruhig):
                 w["schwach"] += len(stueck)
         aus[seite] = w
@@ -408,6 +460,9 @@ ERFUNDEN_MIN_HOCH = 0.09
 ERFUNDEN_MIN_PUNKTE = 14
 #: Anteil einer Seite, auf dem die Kante stehen muss, damit ein Rechteck geschlossen ist.
 ERFUNDEN_SEITE = 0.55
+#: Ein kleineres Fenster zählt ab so vielen Bildpunkten und diesem Anteil der Haushöhe, wenn alle vier Seiten zu
+#: so viel Kante sind und es sich ringsum gleich abhebt.
+KLEIN_MIN, KLEIN_MIN_HOCH, KLEIN_SEITE = 14, 0.04, 0.75
 #: Eine Teilung läuft über mindestens diesen Anteil der Höhe ihres Fensters.
 TEILUNG_ANTEIL = 0.6
 #: Eine Linie so nah am Rand des Fensters ist sein verschobener Rand und keine Teilung (Anteil der Breite).
@@ -419,6 +474,10 @@ STAB_ANTEIL = 0.25
 ANBAU_WEIT = 0.45
 ANBAU_MIN_HOCH = 0.15
 ANBAU_OBEN = 0.85
+#: Ein Aufbau auf dem Dach: so breit und hoch mindestens (Bildpunkte, Anteil der Haushöhe).
+AUFBAU_MIN, AUFBAU_MIN_HOCH = 14, 0.04
+#: Fällt die Dachlinie von einer Spalte zur nächsten um mehr Bildpunkte ab, endet dort das Dach.
+ECKE_STUFE = 12
 
 
 def _kantenkarte(bild, breite, hoehe, senkrecht: bool, wo) -> dict:
@@ -460,7 +519,8 @@ def _senkrechte(karte: dict, breite: int, min_lang: int, schwelle: float = KANTE
     for z in zuege + offen:
         lang = z["y1"] - z["y0"] + 1
         if lang >= min_lang and z["n"] >= 0.75 * lang and z["s"] / z["n"] >= schwelle:
-            aus.append({"x": sorted(z["xs"])[len(z["xs"]) // 2], "y0": z["y0"], "y1": z["y1"], "s": z["s"] / z["n"]})
+            aus.append({"x": sorted(z["xs"])[len(z["xs"]) // 2], "y0": z["y0"], "y1": z["y1"], "s": z["s"] / z["n"],
+                        "streu": max(z["xs"]) - min(z["xs"])})
     return aus
 
 
@@ -494,6 +554,32 @@ def _seite_zu(waagrecht: set, ids, breite: int, a: dict, b: dict, ende: str, nah
         am_rand += any(ids[(y + aussen * d) * breite + x] != k for d in range(1, nah + 4))
     n = max(1, x1 - x0 - 1)
     return neu / n, am_rand / n
+
+
+def _kleines_rechteck(bild, waag_alle: set, waag_neu: set, ids, breite: int, a: dict, b: dict, nah: int) -> bool:
+    """Ein Rechteck, das für eine lange Kante zu klein ist: Dafür muss es ringsum zu sein und sich abheben.
+
+    Am Rand eines Schattens, den schon der Grundrender hat, zählt auch dessen Kante mit, solange genug neu ist.
+    """
+    if abs(a["y0"] - b["y0"]) > nah + 3 or abs(a["y1"] - b["y1"]) > nah + 3 or b["x"] - a["x"] < KLEIN_MIN:
+        return False
+    for ende in ("y0", "y1"):
+        if (_seite_zu(waag_alle, ids, breite, a, b, ende, nah)[0] < KLEIN_SEITE
+                or _seite_zu(waag_neu, ids, breite, a, b, ende, nah)[0] < KLEIN_SEITE / 2):
+            return False
+    hell, bunt = bild
+    x0, x1, y0, y1 = a["x"], b["x"], max(a["y0"], b["y0"]), min(a["y1"], b["y1"])
+    mx, my = (x1 - x0) // 4, (y1 - y0) // 4
+
+    def mittel(xs, ys):
+        orte = [y * breite + x for y in ys for x in xs]
+        return sum(hell[i] for i in orte) / len(orte), sum(bunt[i] for i in orte) / len(orte)
+    innen = mittel(range(x0 + mx, x1 - mx + 1), range(y0 + my, y1 - my + 1))
+    aussen = [mittel(range(x0 - 9, x0 - 4), range(y0 + my, y1 - my + 1)),
+              mittel(range(x1 + 6, x1 + 11), range(y0 + my, y1 - my + 1)),
+              mittel(range(x0 + mx, x1 - mx + 1), range(y0 - 9, y0 - 4)),
+              mittel(range(x0 + mx, x1 - mx + 1), range(y1 + 6, y1 + 11))]
+    return all(_sprung(*innen, *q) >= KANTE_ERFUNDEN for q in aussen) and len({innen[0] > q[0] for q in aussen}) == 1
 
 
 def _streifen(bild, breite: int, a: dict, b: dict) -> str | None:
@@ -557,9 +643,11 @@ def _erfundene(ki, grund, ids, arten, breite, hoehe, rand, versatz, haus_hoch) -
         for y in range(z["y0"], z["y1"] + 1):
             gesperrt.update(range(y * breite + z["x"] - nah, y * breite + z["x"] + nah + 1))
     senk = _kantenkarte(ki, breite, hoehe, True, frei)
-    waag = {i for i in _kantenkarte(ki, breite, hoehe, False, frei) if i not in gesperrt}
+    waag_alle = set(_kantenkarte(ki, breite, hoehe, False, frei))
+    waag = waag_alle - gesperrt
     neu = {i: s for i, s in senk.items() if i not in gesperrt}
-    zuege = _durchgehende(_senkrechte(neu, breite, min_hoch // 3), min_hoch, lambda i: (
+    stuecke = _senkrechte(neu, breite, min_hoch // 3)
+    zuege = _durchgehende(stuecke, min_hoch, lambda i: (
         i in gesperrt or arten.get(ids[i]) == ART_OEFFNUNG), breite)
 
     def host(z):
@@ -616,7 +704,19 @@ def _erfundene(ki, grund, ids, arten, breite, hoehe, rand, versatz, haus_hoch) -
                 funde.append({"art": art, "in": host(a),
                               "kasten": [a["x"], min(a["y0"], b["y0"]), b["x"], max(a["y1"], b["y1"])]})
                 break
+    klein = max(KLEIN_MIN, round(KLEIN_MIN_HOCH * haus_hoch))
+    kurze = sorted((z for z in stuecke if klein <= z["y1"] - z["y0"] + 1 and arten.get(host(z)) != ART_OEFFNUNG),
+                   key=lambda z: z["x"])
+    for n, a in enumerate(kurze):
+        for b in kurze[n + 1:]:
+            if b["x"] - a["x"] > 6 * (a["y1"] - a["y0"]):
+                break
+            if host(a) == host(b) and _kleines_rechteck(ki, waag_alle, waag, ids, breite, a, b, nah):
+                funde.append({"art": ART_OEFFNUNG, "in": host(a),
+                              "kasten": [a["x"], min(a["y0"], b["y0"]), b["x"], max(a["y1"], b["y1"])]})
+                break
     haus = {k for k, a in arten.items() if a != ART_UMGEBUNG}
+    funde += _aufbauten(ki, grund, ids, haus, breite, hoehe, rand, versatz, haus_hoch)
     funde += _anbauten(ki, grund, ids, haus, breite, hoehe, rand, versatz, haus_hoch)
     return _zusammen(funde), schmaler
 
@@ -690,6 +790,132 @@ def _anbauten(ki, grund, ids, haus: set, breite, hoehe, rand, versatz, haus_hoch
         if zu(y) and (steht or zu(z["y1"])) and _gefuellt(ki, breite, a, b, y, z["y1"], z["x"] < links[y]):
             wand = ids[y * breite + (links[y] if z["x"] < links[y] else rechts[y])]
             funde.append({"art": ART_VOLUMEN, "in": wand, "kasten": [a, y, b, z["y1"]]})
+    return funde
+
+
+def _gerade_dazwischen(waag: set, breite: int, a: dict, b: dict, ende: str, band: int) -> float:
+    """Anteil der Strecke zwischen zwei Kanten, auf dem eine GERADE waagrechte Kante steht."""
+    n = b["x"] - a["x"] - 1
+    y0, y1 = a[ende], b[ende]
+    je = []
+    for k in range(n):
+        y = round(y0 + (y1 - y0) * (k + 0.5) / n)
+        je.append({y + d for d in range(-band - 1, band + 2) if (y + d) * breite + a["x"] + 1 + k in waag})
+    best = 0
+    for d0 in range(-band, band + 1):
+        for d1 in range(-band, band + 1):
+            zahl = 0
+            for k in range(n):
+                y = round(y0 + d0 + (y1 + d1 - y0 - d0) * (k + 0.5) / n)
+                zahl += y in je[k] or y - 1 in je[k] or y + 1 in je[k]
+            best = max(best, zahl)
+    return best / max(1, n)
+
+
+def _aufbauten(ki, grund, ids, haus: set, breite, hoehe, rand, versatz, haus_hoch) -> list:
+    """Neues auf dem Dach, schmaler als eine halbe Dachkante: ein Aufbau, ein Kamin, ein Stück Geschoss.
+
+    Verlangt werden zwei neue senkrechte Kanten, die am Dach beginnen, oben eine gerade Kante dazwischen
+    und ein Körper, der sich von beiden Seiten abhebt. Eine Wolke und eine Baumkrone haben das nicht.
+    """
+    oben = {}
+    for x in range(rand, breite - rand):
+        y = next((y for y in range(hoehe) if ids[y * breite + x] in haus), None)
+        if y is not None:
+            oben[x] = y
+    if not oben:
+        return []
+    nah = versatz + 2
+    # Wo die Dachlinie aufhört oder tief abfällt, ist eine Ecke; am Bildrand geht das Haus weiter.
+    haus_an = dict(oben)
+    ecken = [x for x in sorted(oben) if any(
+        rand < x + d < breite - rand - 1 and oben.get(x + d, hoehe) - oben[x] > ECKE_STUFE for d in (-1, 1))]
+    # Am Kamin ist es umgekehrt: Ein Aufbau, der an ihn stösst, hat dort keine eigene Kante.
+    ecken += [x for x in sorted(oben) if any(oben[x] - oben.get(x + d, hoehe) > ECKE_STUFE for d in (-1, 1))]
+    for ecke, schritt in ((min(oben), -1), (max(oben), 1)):   # bündig mit der Ecke steht die Kante knapp daneben
+        oben.update({x: oben[ecke] for d in range(1, nah + 7) if rand <= (x := ecke + d * schritt) < breite - rand})
+    frei = [y * breite + x for x, o in oben.items() for y in range(4, o - 1)]
+    min_hoch = max(AUFBAU_MIN, round(AUFBAU_MIN_HOCH * haus_hoch))
+    alt = {i + d for i, s in _kantenkarte(grund, breite, hoehe, True, frei).items() if s >= KANTE_GRUND
+           for d in range(-nah, nah + 1)}
+    neu = {i: s for i, s in _kantenkarte(ki, breite, hoehe, True, frei).items() if i not in alt}
+    waag_alt = _kantenkarte(grund, breite, hoehe, False, frei)
+    waag = {i for i in _kantenkarte(ki, breite, hoehe, False, frei)
+            if not any(i + d * breite in waag_alt for d in range(-nah, nah + 1))}
+    hell, bunt = ki
+
+    def dach(z):
+        """Die Dachlinie unter einer Kante; an der Ecke steht die Kante knapp neben dem Dach."""
+        return min(oben.get(z["x"] + d, hoehe) for d in range(-2, 3))
+
+    def fuss(z):
+        return dach(z) - z["y1"] <= nah + 6 + (z["y1"] - z["y0"]) // 4
+
+    def hebt_ab(a, b):
+        """Jede Seite in ihren eigenen Zeilen: Auf einem schrägen Dachrand steht die eine höher als die andere."""
+        viertel = min(8, max(1, (b["x"] - a["x"]) // 4))     # schmal, sonst ragt es unter einer steilen Oberkante heraus
+        for z, innen, aussen in ((a, (a["x"] + 3, a["x"] + 3 + viertel), (a["x"] - 9, a["x"] - 3)),
+                                 (b, (b["x"] - 2 - viertel, b["x"] - 2), (b["x"] + 4, b["x"] + 10))):
+            if "ecke" in z:
+                continue
+            zeilen = range(z["y0"] + 3, z["y1"] - 2)
+            gut = 0
+            for y in zeilen:
+                def mittel(l, m, o=y * breite):
+                    l, m = max(0, l), min(breite, m)
+                    return sum(hell[o + l:o + m]) / (m - l), sum(bunt[o + l:o + m]) / (m - l)
+                gut += _sprung(*mittel(*innen), *mittel(*aussen)) >= KANTE_GRUND
+            if not zeilen or gut < 0.7 * len(zeilen):
+                return False
+        return True
+    alle = waag | set(neu)
+
+    def oben_zu(a, b):
+        """Läuft oben von der einen zur anderen Seite eine Kante, gerade oder gleichlaufend mit der Dachlinie?"""
+        steil = abs(a["y0"] - b["y0"]) > 0.6 * (b["x"] - a["x"])
+        if _gerade_dazwischen(alle if steil else waag, breite, a, b, "y0", 4) >= ANBAU_OBEN:
+            return True
+        spalten = range(a["x"] + 1, b["x"])
+        hoch = {dach(z) - z["y0"] + d for z in (a, b) for d in range(-4, 5)}
+        for h in hoch:
+            im_bild = [x for x in spalten if oben.get(x, hoehe) - h >= 6]
+            if h >= min_hoch and len(im_bild) >= max(AUFBAU_MIN, len(spalten) / 2) and sum(
+                    any((oben.get(x, hoehe) - h + d) * breite + x in alle for d in (-1, 0, 1))
+                    for x in im_bild) >= ANBAU_OBEN * len(im_bild):
+                return True
+        return False
+
+    def eckig(z):
+        """Schnurgerade und oben scharf abgewinkelt: Eine Baumkrone ist krumm, und ihre Schulter ist rund."""
+        return z["streu"] <= 2 and (z["y0"] <= 8 or any(all(any((z["y0"] + d) * breite + z["x"] + seite * k in alle
+                                               for d in range(-3 - k, 4 + k)) for k in (2, 3, 4, 5))
+                                       for seite in (-1, 1))) and (
+            dach(z) - z["y0"] <= 1.35 * (z["y1"] - z["y0"] + 1))
+    kanten = sorted((z for z in _senkrechte(neu, breite, min_hoch) if fuss(z) and eckig(z)), key=lambda z: z["x"])
+    funde = []
+    for n, a in enumerate(kanten):
+        for b in kanten[n + 1:]:
+            weite = b["x"] - a["x"]
+            hoch = min(a["y1"] - a["y0"], b["y1"] - b["y0"])
+            if weite < AUFBAU_MIN or hoch < 0.6 * max(a["y1"] - a["y0"], b["y1"] - b["y0"]) - nah:
+                continue
+            if oben_zu(a, b) and hebt_ab(a, b):
+                x = min(haus_an, key=lambda q: abs(q - (a["x"] + b["x"]) / 2))
+                funde.append({"art": ART_VOLUMEN, "in": ids[haus_an[x] * breite + x],
+                              "kasten": [a["x"], min(a["y0"], b["y0"]), b["x"], max(a["y1"], b["y1"])]})
+                break
+    # Bündig mit der Dachecke kann ein Baum dahinter die eine Kante verdecken: Dann genügt die andere, wenn oben
+    # eine gerade Kante, gleich geneigt wie das Dach, von ihr bis zur Ecke läuft.
+    for z in kanten:
+        hoch = dach(z) - z["y0"]
+        for x in ecken:
+            if sum(y * breite + x in alt for y in range(oben[x] - hoch, oben[x])) < hoch / 3:
+                continue                                   # dort wäre die Kante zu sehen
+            a, b = sorted((z, {"x": x, "y0": oben[x] - hoch, "y1": oben[x], "ecke": True}), key=lambda e: e["x"])
+            if b["x"] - a["x"] >= 2 * AUFBAU_MIN and min(a["y0"], b["y0"]) > 8 and (
+                    hebt_ab(a, b) and oben_zu(a, b)):
+                funde.append({"art": ART_VOLUMEN, "in": ids[haus_an[x] * breite + x],
+                              "kasten": [a["x"], min(a["y0"], b["y0"]), b["x"], max(a["y1"], b["y1"])]})
     return funde
 
 
