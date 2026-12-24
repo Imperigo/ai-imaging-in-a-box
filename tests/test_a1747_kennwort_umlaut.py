@@ -98,6 +98,75 @@ def test_der_vergleich_nimmt_sich_fuer_richtig_und_falsch_dieselben_wege(server_
         assert verglichen == [(bytes, bytes)] * 2
 
 
+# ------------------------------------------------------------------------ Überlange Angaben (Runde 2)
+def _roh(anschluss, roh: bytes):
+    """Status, Köpfe ohne die Uhrzeit, Inhalt."""
+    leitung = http.client.HTTPConnection("127.0.0.1", anschluss, timeout=10)
+    try:
+        leitung.request("GET", "/api/fortschritt", headers={"Authorization": "Basic " + base64.b64encode(roh).decode()})
+        antwort = leitung.getresponse()
+        return antwort.status, [k for k in antwort.getheaders() if k[0] != "Date"], antwort.read()
+    finally:
+        leitung.close()
+
+
+@pytest.fixture
+def vereinheitlicht(server_modul, monkeypatch):  # noqa: F811
+    """Die Länge von allem, was der Dienst vereinheitlicht. Gezählt statt gestoppt: Wie viel es kostet, hängt an der
+    Python-Fassung (3.13.13 braucht für 31000 Zeichen 700 ms, 3.13.18 weniger als zwei)."""
+    laengen, echt = [], unicodedata.normalize
+
+    class Zaehlt:
+        def __getattr__(self, name):
+            return getattr(unicodedata, name)
+
+        def normalize(self, form, text):
+            laengen.append(len(text))
+            return echt(form, text)
+
+    monkeypatch.setattr(server_modul, "unicodedata", Zaehlt())
+    return laengen
+
+
+@pytest.mark.parametrize("roh", ["visbox:a" + "\u0301\u0323" * 11000, "a" + "\u0301\u0323" * 11000 + ":x", "ö" * 22000,
+                                 f"visbox:{UMLAUT}" + "\u0301" * 20000, "visbox:" + "x" * 45000],
+                         ids=["Kennwort", "Name", "ohne Doppelpunkt", "richtiger Anfang", "nur ASCII"])
+def test_eine_ueberlange_angabe_wird_nicht_erst_vereinheitlicht(heim, vereinheitlicht, roh):
+    anschluss = heim(UMLAUT)
+    vereinheitlicht.clear()
+    assert _antwort(anschluss, roh.encode()) == 401
+    assert max(vereinheitlicht) <= 256
+    assert _antwort(anschluss, f"visbox:{UMLAUT}".encode()) == 200
+
+
+def test_bis_zur_grenze_wird_verglichen_und_darueber_nicht(server_modul, vereinheitlicht):  # noqa: F811
+    def gemessen(zeichen):
+        vereinheitlicht.clear()
+        kopf = "Basic " + base64.b64encode(b"visbox:" + b"x" * (zeichen - 7)).decode()
+        assert not server_modul.pruefe_anmeldung(kopf, UMLAUT)
+        return max(vereinheitlicht)
+
+    assert [gemessen(256), gemessen(257) <= 50] == [249, True]
+
+
+def test_die_absage_verraet_nicht_ob_der_anfang_stimmt(heim):
+    anschluss = heim(UMLAUT)
+    falsch = _roh(anschluss, b"visbox:ein-anderes-wort")
+    assert falsch[0] == 401
+    for wort in (UMLAUT, "ein-anderes-wort"):
+        for fuellung in (" ", "x", "\u0301", "\0"):
+            assert _roh(anschluss, f"visbox:{wort}{fuellung * 5000}".encode()) == falsch
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("wort", ["ö" * 3000, "한" * 1000, "\u1f82" * 500, "x" * 249, "x" * 250, "ö" * 200],
+                         ids=["Umlaut", "drei aus einem", "vier aus einem", "an der Grenze", "darüber", "zerlegt darüber"])
+def test_ein_langes_eigenes_kennwort_geht_in_jeder_schreibweise(heim, wort, form):
+    anschluss = heim(wort)
+    assert _antwort(anschluss, f"visbox:{unicodedata.normalize(form, wort)}".encode()) == 200
+    assert _antwort(anschluss, f"visbox:{wort}x".encode()) == 401
+
+
 def test_ueber_den_link_kommt_das_kennwort_so_an_dass_es_hineinlaesst(server_modul, heim):  # noqa: F811
     """Was App und Koppelseite nach dem Verbinden bekommen, schicken sie als UTF-8 zurück."""
     anschluss = heim(ZERLEGT)
