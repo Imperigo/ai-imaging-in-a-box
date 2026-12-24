@@ -100,6 +100,58 @@ def test_echt_eine_hohe_mauer_neben_dem_haus_nimmt_ihm_nicht_den_platz(tmp_path)
     assert _kamera(tmp_path, szene, {"auge": (-30, 0, 1.7), "blick_auf": (0, 0, 4), "brennweite": 60}) is None
 
 
+# ───────────────────────────────────────────────────────────── Runde 2: eine hohe Mauer im Modell
+MAUERN = {"5 mal 4 m": _quader((20, -2.5, 0), (20.3, 2.5, 4)), "40 mal 4,5 m": _quader((20, -20, 0), (20.3, 20, 4.5)),
+          "keine, ein Nachbarhaus": NACHBAR}
+RAGT = {"Kamin": _quader((2, 2, 0), (2.6, 2.6, 5)), "Treppenkern": _quader((1, 0, 0), (5, 4, 6)),
+        "Balkonplatte": _quader((-2, 3, 2.2), (4, 6.5, 2.4))}
+
+
+@echt
+@pytest.mark.parametrize("mauer", MAUERN)
+@pytest.mark.parametrize("teil", RAGT)
+def test_echt_das_zimmer_behaelt_sein_bild(tmp_path, teil, mauer):
+    """Ein Teil des Hauses steht im Zimmer und ragt weit darüber hinaus. Die Mauer steht nicht im Bild."""
+    szene = {"Haus": _schale(-6, -5, 6, 5, 3), teil: RAGT[teil], "Weit weg": MAUERN[mauer]}
+    assert _kamera(tmp_path, szene, ZIMMER) == kameras.warnung_im_koerper("Haus")
+
+
+BUNGALOW = {"Haus": _quader((-5, -4, 0), (5, 4, 3))}
+
+
+@echt
+@pytest.mark.parametrize("lang, hoch", [(60, 6), (80, 5), (100, 5)])
+def test_echt_ein_bungalow_bleibt_neben_einer_langen_mauer_das_haus(tmp_path, lang, hoch):
+    mauer = _quader((-lang / 2, -60, 0), (lang / 2, -59.7, hoch))
+    assert _kamera(tmp_path, {**BUNGALOW, "Mauer": mauer}, {"auge": (0, -18, 1.7), "blick_auf": (0, 0, 1.7)}) is None
+
+
+@echt
+def test_echt_zeigt_das_bild_statt_des_bungalows_nur_die_mauer_steht_es_da(tmp_path):
+    szene = {**BUNGALOW, "Mauer": _quader((-50, 20, 0), (50, 20.3, 5))}
+    satz = _kamera(tmp_path, szene, {"auge": (0, 40, 1.7), "blick_auf": (0, 20, 2.5)})
+    assert satz and "«Mauer»" in satz
+
+
+@echt
+def test_echt_eine_mauer_von_der_stirn_kommt_nicht_ohne_satz(tmp_path):
+    szene = {**EIGENES, "Mauer": _quader((-.1, -140, 0), (.1, -80, 9))}
+    satz = _kamera(tmp_path, szene, {"auge": (0, -30, 1.7), "blick_auf": (0, -60, 1.7)})
+    assert satz == kameras.warnung_haus_unklar()
+
+
+@echt
+def test_echt_steht_ein_haus_im_bild_heisst_es_nicht_nur_mauer(tmp_path):
+    szene = {"Haus": _quader((-4, -4, 0), (4, 4, 5)), "Mauer": _quader((-30, 25, 0), (30, 25.3, 6)),
+             "Nachbar": _quader((-15, -90, 0), (15, -60, 25))}
+    assert _kamera(tmp_path, szene, {"auge": (0, -20, 1.7), "blick_auf": (0, 0, 2.5)}) == kameras.warnung_haus_unklar()
+
+
+@pytest.mark.parametrize("lang, tief, soll", [(6, 7.5, False), (7, 7, True), (10, 8, True), (4, 12, True)])
+def test_auf_so_viel_grund_steht_keine_garage(lang, tief, soll):
+    assert kameras.groesser_als_garage(_h(0, 0, 0, lang, tief, 3)) is soll
+
+
 # ───────────────────────────────────────────────────────────── Satz 4: was abgewiesen bleibt
 ABSAGE = {
     "Gartenmauer von 3,9 m": ("Mauer", _quader((-30, -27, 0), (30, -26.8, 3.9))),

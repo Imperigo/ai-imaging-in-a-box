@@ -1875,9 +1875,15 @@ class _Sicht:
 
         self.haupt, self.moeglich = eigenes([n for n in stehen if self.gebaeude[n] in self.haeuser] or stehen)
         # Eine lange, hohe Mauer wiegt schwer und ist trotzdem nicht das Haus, solange daneben eines steht. Wiegt
-        # das andere weniger als ein Nebenbau, ist es die Garage hinter der Fassade.
-        if self.haupt in self.schmale and self.moeglich - self.schmale:
-            self.haupt, _ = eigenes([n for n in stehen if self.gebaeude[n] in self.moeglich - self.schmale])
+        # das andere weniger als ein Nebenbau und ist so klein wie eine Garage, ist es die Garage hinter der Fassade.
+        # Steckt die Kamera in einem Zimmer, macht eine Mauer im Garten daraus kein Nachbarhaus.
+        if self.haupt in self.schmale:
+            echte = {nr for nr in self.haeuser - self.schmale
+                     if nr != ohne and (nr in self.moeglich or self.kameras.groesser_als_garage(_um(je_bau[nr])))}
+            if echte or ohne is not None:
+                echte = echte or {ohne}
+                self.haupt, _ = eigenes([n for n in stehen if self.gebaeude[n] in echte])
+                self.moeglich = self.moeglich | echte
         if self.rahmen is not None:
             self.haupt, self.moeglich, self.steckt = self.HAUS, {self.HAUS}, ("neben", ohne)
 
@@ -1947,8 +1953,13 @@ class _Sicht:
     def _steht_darin(self, teil) -> bool:
         """Gehört das Teil zum Inhalt des Körpers um die Kamera: Möbel, Tür, Fenster, Treppenkern?"""
         innen, aussen, m = self.huellen[teil], self.raum, self.VOR_DER_WAND_M
-        return innen != aussen and all(
-            aussen[0][i] - m <= innen[0][i] and innen[1][i] <= aussen[1][i] + m for i in range(3))
+        if innen == aussen:
+            return False
+        if all(aussen[0][i] - m <= innen[0][i] and innen[1][i] <= aussen[1][i] + m for i in range(3)):
+            return True
+        # Dach mit Überstand, Kamin, Balkonplatte: Ragt es ins Zimmer und ist es von dort zu sehen, gehört es dazu.
+        return self.gebaeude.get(teil) == self.steckt_bau and all(
+            innen[0][i] < aussen[1][i] - m and aussen[0][i] + m < innen[1][i] for i in range(3))
 
     def _zeigt_haus(self, obj, flaeche) -> bool:
         """Kann das hier zu einem Haus gehören, gleich zu welchem? Steckt die Kamera in einem Körper von der
@@ -1993,7 +2004,7 @@ class _Sicht:
         haus = nah = fern = nebenbau = dicht = 0
         davor: dict = {}
         sichtbar: set = set()
-        gebaeude, schmal = False, None
+        gebaeude, schmal, breit = False, None, False
         for i in range(spalten):
             for k in range(zeilen):
                 strahl = (drehung @ mathutils.Vector((
@@ -2005,8 +2016,10 @@ class _Sicht:
                         erster = (weit, obj, nr, flaeche)
                         dicht += weit < self.kameras.VERSTELLT_NAH_M and obj.name not in self.gelaende
                         gebaeude = gebaeude or self._zeigt_haus(obj, flaeche)
-                        if schmal is None and self._nummer(obj, flaeche) in self.schmale:
+                        bau = self._nummer(obj, flaeche)
+                        if schmal is None and bau in self.schmale:
                             schmal = obj.name
+                        breit = breit or bau in self.haeuser - self.schmale
                         if nr is not None:
                             sichtbar.add(nr)
                     if nr is not None and nr == self.haupt:
@@ -2024,17 +2037,17 @@ class _Sicht:
                     if erster is not None and erster[2] is not None and erster[2] not in {*self.moeglich, self.steckt}:
                         nebenbau += 1
         wer = max(davor, key=davor.get) if davor else None
-        if spalten >= 48 and not sichtbar & self.moeglich and self._trifft_haus(auge, drehung, faktor, verhaeltnis, kam["shift_y"]):
-            sichtbar |= self.moeglich
+        if spalten >= 48 and not sichtbar & self.moeglich:
+            sichtbar |= self._trifft_haus(auge, drehung, faktor, verhaeltnis, kam["shift_y"])
         if spalten >= 48 and not gebaeude and not sichtbar & self.moeglich:
-            gebaeude = self._trifft_haus(auge, drehung, faktor, verhaeltnis, kam["shift_y"], irgendeines=True)
+            gebaeude = bool(self._trifft_haus(auge, drehung, faktor, verhaeltnis, kam["shift_y"], irgendeines=True))
         return {"dicht": dicht / (spalten * zeilen), "nah": nah / haus if haus else 0.0, "fern": fern / haus if haus else 0.0,
                 "wer": wer, "abstand_m": davor[wer][1] if wer else None,
                 "sieht_haus": bool(sichtbar & self.moeglich), "sieht_groesstes": self.haupt in sichtbar,
-                "sieht_nebenbau": bool(nebenbau), "sieht_gebaeude": gebaeude, "schmal": schmal,
+                "sieht_nebenbau": bool(nebenbau), "sieht_gebaeude": gebaeude, "schmal": None if breit else schmal,
                 "wer_ist_haus": wer is not None and davor[wer][2]}
 
-    def _trifft_haus(self, auge, drehung, faktor, verhaeltnis, shift_y, irgendeines=False) -> bool:
+    def _trifft_haus(self, auge, drehung, faktor, verhaeltnis, shift_y, irgendeines=False) -> set:
         """Ein fernes oder schmales Haus fällt durch das Raster: Hier zielen die Strahlen auf seine Flächen.
         ``irgendeines``: Es genügt jedes Gebäude, das ein Haus sein kann."""
         zurueck = drehung.transposed()
@@ -2053,8 +2066,8 @@ class _Sicht:
                     p.y / -p.z / faktor - shift_y) <= verhaeltnis / 2.0:
                 erster = next(self._treffer(auge, (ort - auge).normalized()), None)
                 if erster is not None and zaehlt(erster[1], erster[3], erster[2]):
-                    return True
-        return False
+                    return {erster[2]}
+        return set()
 
 
 def _um(huellen) -> tuple:

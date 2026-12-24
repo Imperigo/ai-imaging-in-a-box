@@ -1133,6 +1133,8 @@ HAUS_AB_HOEHE_M, HAUS_AB_SEITE_M, HAUS_AB_GRUND_M2 = 2.2, 3.0, 12.0
 #: So hoch und so lang ist auch ein schmaler Bau oder eine Fassade ohne Tiefe ein mögliches Haus (A1730). Von einer
 #: Mauer dieser Grösse ist sie an den Massen nicht zu unterscheiden, also gibt es auch dort ein Bild und einen Satz.
 SCHMAL_AB_HOEHE_M, SCHMAL_AB_LAENGE_M = 4.0, 5.0
+#: Auf so viel Grund steht höchstens eine Doppelgarage.
+GARAGE_BIS_GRUND_M2 = 45.0
 
 
 def kann_haus_sein(huelle) -> bool:
@@ -1288,6 +1290,11 @@ def satz_ohne_haus(name=None) -> str:
 def warnung_haus_unklar() -> str:
     return ("Das grösste Gebäude des Modells ist nicht im Bild. Ist ein anderes dein Haus, stimmt das Bild, "
             "sonst setze den Standpunkt neu.")
+
+
+def groesser_als_garage(huelle) -> bool:
+    """Steht das auf mehr Grund als eine Doppelgarage, ist es neben einer hohen Mauer das Haus (A1730)."""
+    return (huelle[1][0] - huelle[0][0]) * (huelle[1][1] - huelle[0][1]) > GARAGE_BIS_GRUND_M2
 
 
 def warnung_nur_schmaler_bau(name) -> str:
