@@ -175,7 +175,7 @@ def _schritt(job: dict, name: str) -> dict:
 def test_der_probenlauf_ist_in_vier_teile_geteilt_und_keiner_bricht_die_anderen_ab():
     job = _jobs()["proben"]
     assert job["strategy"]["fail-fast"] is False
-    assert job["strategy"]["matrix"] == {"teil": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]}
+    assert job["strategy"]["matrix"] == {"teil": list(range(1, 23))}
     assert "max-parallel" not in job["strategy"]
     assert job["timeout-minutes"] == 15
     assert "if" not in job and "continue-on-error" not in job
