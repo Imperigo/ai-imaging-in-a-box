@@ -14,6 +14,16 @@ QUELLE_KI = "KI-Urteil"
 QUELLE_SUCHE_NAME = "Bauteilsuche"
 
 
+#: Alle drei Listen gehören zu einem KI-Urteil über Bauteile; eine leere Liste heisst «nichts».
+KI_FELDER = {"fehlt": "fehlt", "veraendert": "verändert", "erfunden": "erfunden"}
+
+
+def ki_liste(ki: dict, feld: str) -> list | None:
+    """Die Liste eines KI-Urteils, ``None`` wenn dort keine steht."""
+    wert = ki.get(feld)
+    return wert if isinstance(wert, list) else None
+
+
 def bauteile_der_zelle(zelle: dict) -> dict:
     """``{stand, quelle, gruende, nicht_messbar}`` eines Bildes: zuerst die Suche, sonst ein KI-Urteil."""
     b = (((zelle.get("messung") or {}).get("geometrie") or {}).get("bauteile")) or {}
@@ -27,9 +37,12 @@ def bauteile_der_zelle(zelle: dict) -> dict:
             return {"stand": OFFEN, "quelle": b["quelle"], "gruende": ["kein Bauteil gefunden oder messbar"],
                     "nicht_messbar": unmessbar}
         quelle = b["quelle"]
-    elif ki:
-        funde = [f"{n} {wort}" for feld, wort in (("fehlt", "fehlt"), ("veraendert", "verändert"),
-                                                  ("erfunden", "erfunden")) for n in ki.get(feld) or ()]
+    elif isinstance(ki, dict) and ki:
+        funde = [f"{n} {wort}" for feld, wort in KI_FELDER.items() for n in ki_liste(ki, feld) or ()]
+        ohne = [wort for feld, wort in KI_FELDER.items() if ki_liste(ki, feld) is None]
+        if ohne and not funde:
+            return {"stand": OFFEN, "quelle": QUELLE_KI, "nicht_messbar": [],
+                    "gruende": [f"KI-Urteil ohne Liste dazu, was {', '.join(ohne)} ist"]}
         unmessbar, quelle = [], QUELLE_KI
     else:
         return {"stand": OFFEN, "quelle": None, "gruende": ["Bauteile nicht geprüft"], "nicht_messbar": []}
@@ -44,7 +57,9 @@ def schwellen_der_zelle(zelle: dict) -> dict:
         return {"stand": OFFEN, "gruende": ["nicht gemessen"]}
     aus, offen = [], []
     tiefe = g["tiefe"]
-    if tiefe.get("bestanden") is not True:
+    if tiefe.get("bestanden") is None:
+        offen.append(f"Geometrie nicht beurteilbar: {tiefe.get('begruendung') or 'kein Grund gemeldet'}")
+    elif tiefe["bestanden"] is not True:
         aus.append(f"Geometriewert {_zahl(tiefe.get('score'))} unter {_zahl(tiefe.get('schwelle'))}")
     kanten = g.get("kanten")
     if not kanten or kanten.get("kanten_iou") is None:

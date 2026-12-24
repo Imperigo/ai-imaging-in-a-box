@@ -329,6 +329,50 @@ def lies_kopf(glb: bytes) -> dict:
     return json.loads(glb[20:20 + laenge])
 
 
+_BAUM = re.compile(r"^(Baum|Hecke|Strauch|Busch)(_|$)")
+
+
+def ohne_baeume(glb: bytes) -> tuple[bytes, list[str]]:
+    """Die glb ohne ihre Stellvertreterbäume und deren Namen; alles andere bleibt Punkt für Punkt gleich.
+
+    Die KI hält fest, was in der Tiefe steht: Ein Kegel bleibt ein Kegel (O-20261224-09). Bäume
+    kommen darum nur noch als Wort in den Prompt.
+    """
+    kopf = lies_kopf(glb)
+    knoten = kopf.get("nodes", [])
+    weg = {i for i, k in enumerate(knoten) if _BAUM.match(k.get("name", ""))}
+    if not weg:
+        return glb, []
+    if any(set(knoten[i].get("children", ())) - weg for i in weg) or kopf.get("skins") or kopf.get("animations"):
+        raise ValueError("An einem Baum hängt noch etwas anderes; so lässt er sich nicht weglassen.")
+    namen = [knoten[i]["name"] for i in sorted(weg)]
+
+    def rest(liste, bleibt):
+        neu = {alt: nr for nr, alt in enumerate(sorted(bleibt))}
+        return [liste[i] for i in sorted(bleibt)], neu
+    kopf["nodes"], nr = rest(knoten, set(range(len(knoten))) - weg)
+    for traeger, feld in [(k, "children") for k in kopf["nodes"]] + [(s, "nodes") for s in kopf.get("scenes", [])]:
+        if feld in traeger:
+            traeger[feld] = [nr[i] for i in traeger[feld] if i in nr]
+            if not traeger[feld]:
+                del traeger[feld]
+    kopf["meshes"], nr = rest(kopf["meshes"], {k["mesh"] for k in kopf["nodes"] if "mesh" in k})
+    for k in kopf["nodes"]:
+        if "mesh" in k:
+            k["mesh"] = nr[k["mesh"]]
+    teile = [p for m in kopf["meshes"] for p in m["primitives"] if "material" in p]
+    if teile:
+        kopf["materials"], nr = rest(kopf["materials"], {p["material"] for p in teile})
+        for p in teile:
+            p["material"] = nr[p["material"]]
+    js = json.dumps(kopf, separators=(",", ":"), ensure_ascii=False).encode()
+    js += b" " * (-len(js) % 4)
+    alt = struct.unpack("<I", glb[12:16])[0]
+    hinten = glb[20 + alt:]
+    return (struct.pack("<III", 0x46546C67, 2, 20 + len(js) + len(hinten))
+            + struct.pack("<II", len(js), 0x4E4F534A) + js + hinten), namen
+
+
 #: Dinge, die der Prompt mit Anzahl nennt. Fenster nicht: Die glb kennt auch die der abgewandten
 #: Seite, und eine zu hohe Zahl lüde das Modell ein, welche zu erfinden.
 _ZAEHLUNG = (("column", "columns", re.compile(r"^Stuetze_\d+$")),
@@ -381,7 +425,7 @@ def schreibe(ordner, namen=None) -> dict:
     for name in namen or HAEUSER:
         ziel = Path(ordner) / f"{name}.glb"
         ziel.parent.mkdir(parents=True, exist_ok=True)
-        daten = HAEUSER[name]["bau"]()
+        daten, _ = ohne_baeume(HAEUSER[name]["bau"]())
         ziel.write_bytes(daten)
         aus[name] = {"pfad": str(ziel), "sha256": sha256(daten)}
     return aus

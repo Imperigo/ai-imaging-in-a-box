@@ -38,6 +38,11 @@ def _zahl(wert, stellen=2) -> str:
     return "ohne Wert" if not isinstance(wert, (int, float)) or isinstance(wert, bool) else f"{wert:.{stellen}f}"
 
 
+#: Ohne diesen Satz läse sich ein verputztes Dach als Fehler des Wegs.
+SATZ_PROMPT = ("Das Produkt stellt dem Prompt den ersten Baustoff voran, für alle Wege gleich («made entirely of …»). Ein Dach "
+               "aus dem Stoff der Wand kann darum vom Prompt kommen und nicht vom Weg. Bäume stehen nur im Prompt, nicht im Modell.")
+
+
 def _zeile(name, wert, stand=None) -> str:
     klasse = {True: "gut", False: "schlecht", None: "offen"}[stand] if stand != "zahl" else "zahl"
     wort = {"gut": "hält", "schlecht": "hält nicht", "offen": "nicht gemessen", "zahl": ""}[klasse]
@@ -94,7 +99,7 @@ def _ki(z: dict) -> str:
         return '<p class="grund">Kein KI-Urteil abgelegt.</p>'
     saetze = [f"<b>{t}:</b> {_h(ki[f])}" for t, f in (("Geometrie", "geometrie"), ("Bildqualität", "bildqualitaet"))
               if ki.get(f)]
-    saetze += [f"<b>{t}:</b> {_h(', '.join(ki[f]))}" for t, f in
+    saetze += [f"<b>{t}:</b> {_h(', '.join(map(str, ki[f])) if isinstance(ki[f], list) else ki[f])}" for t, f in
                (("Fehlt", "fehlt"), ("Verändert", "veraendert"), ("Erfunden", "erfunden")) if ki.get(f)]
     return "".join(f"<p>{s}</p>" for s in saetze) or '<p class="grund">Ohne Angabe.</p>'
 
@@ -185,7 +190,7 @@ def baue(plan: dict, grundlagen: dict, zellen: list[dict]) -> str:
 <title>Vergleichstafel KI-Bilder</title><style>{_CSS}</style></head>
 <body data-lauf="{_h(plan['fingerabdruck'][:16])}"><header><h1>Vergleichstafel KI-Bilder</h1>
 <p>Fünf Wege vom selben Haus zum KI-Bild. Seitlich wischen zeigt die Wege, Antippen wechselt zum Grundrender.</p>{warnung}
-<p class=klein>Lauf vom {datum} · {_h(wege.SATZ_F)}</p></header>
+<p class=klein>Lauf vom {datum} · {_h(wege.SATZ_F)}</p><p class=klein>{SATZ_PROMPT}</p></header>
 <main>{''.join(teile)}
 <section class=regel><h2>Welcher Weg weiterkommt</h2>
 <p>Die Regel stand vor dem ersten Bild fest: Zuerst darf kein Bauteil fehlen, verändert oder erfunden sein, dann müssen die
