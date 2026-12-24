@@ -269,7 +269,9 @@ def _blender_import(quelle: Path, ziel: Path, *, timeout: float, starte) -> dict
             bericht["warnungen"] = [*(bericht.get("warnungen") or ()), *einlass.satz_bilder(
                 bereit["weg"] + (bericht.get("bilder_weg") or 0),
                 bereit["fehlen"] + (bericht.get("bilder_fehlen") or 0)), *einlass.satz_fehlende_namen(
-                [*bereit.get("namen", ()), *(bericht.get("bilder_fehlen_namen") or ())])]
+                [*bereit.get("namen", ()), *(bericht.get("bilder_fehlen_namen") or ())]),
+                *einlass.satz_gleiche_bilder([*bereit.get("gleich", ()), *(bericht.get("bilder_gleich_namen") or ())]),
+                *einlass.satz_zuviel(bereit.get("zuviel") or bericht.get("bilder_zuviel"))]
             return bericht
         raise ImporteurError(
             f"Blender konnte {quelle.name} nicht lesen: {bericht.get('error')}")

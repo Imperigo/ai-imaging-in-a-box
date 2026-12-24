@@ -874,14 +874,31 @@ def satz_bilder(weg: int, fehlen: int) -> list[str]:
 def satz_fehlende_namen(namen) -> list[str]:
     """Welche Bilder fehlen (A1562), nur mit ihrem Namen, nie mit einem Pfad. Ein eigener Satz hinter
     :func:`satz_bilder`. Von einem Bild ausserhalb steht hier nichts."""
+    klar, text = _namen(namen)
+    return [f"{'Fehlendes Bild' if len(klar) == 1 else 'Fehlende Bilder'}: {text}."] if klar else []
+
+
+def _namen(namen) -> tuple[list[str], str]:
+    """Namen für einen Satz: lesbar, gekürzt, höchstens drei. ``(alle, «a», «b» und 2 weitere)``."""
     klar = [re.sub(r"\s+", " ", "".join(z if z.isprintable() else " " for z in _letzter_teil(n))).strip()
             for n in namen]
     klar = sorted({k if len(k) <= 60 else k[:59] + "…" for k in klar if k})
-    if not klar:
-        return []
     teile = [f"«{k}»" for k in klar[:3]] + ([f"{len(klar) - 3} weitere"] if len(klar) > 3 else [])
-    return [f"{'Fehlendes Bild' if len(klar) == 1 else 'Fehlende Bilder'}: "
-            + " und ".join([", ".join(teile[:-1]), teile[-1]] if len(teile) > 1 else teile) + "."]
+    return klar, " und ".join([", ".join(teile[:-1]), teile[-1]] if len(teile) > 1 else teile)
+
+
+def satz_gleiche_bilder(namen) -> list[str]:
+    """Mehrere Verweise aus verschiedenen fremden Ordnern bekamen dasselbe Bild daneben (A1562)."""
+    klar, text = _namen(namen)
+    return [f"ACHTUNG: {text} {'steht' if len(klar) == 1 else 'stehen'} in der Datei mit verschiedenen Ordnern, "
+            f"daneben liegt je nur ein Bild dieses Namens. Es gilt für alle diese Oberflächen; bitte "
+            f"prüfen."] if klar else []
+
+
+def satz_zuviel(zuviel) -> list[str]:
+    """Die Suche nach Bildern neben der Datei hörte an ihrer Obergrenze auf (A1562)."""
+    return ["ACHTUNG: Die Datei nennt zu viele verschiedene Bilder. Visbox hat nicht für alle neben der Datei "
+            "gesucht."] if zuviel else []
 
 
 def _im_ordner(verweis: str, von: Path) -> list[Path]:
@@ -921,6 +938,35 @@ def _letzter_teil(verweis: str) -> str:
     return re.split(r"[/\\]", verweis)[-1].strip(_RAND + '"')
 
 
+#: Woran der Inhalt ein Bild verrät: alles, was Blender als Bild liest. TGA hat keine feste Kennung.
+_BILD_ANFANG = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"BM", b"II*\0", b"MM\0*", b"II+\0", b"MM\0+", b"\x76\x2f\x31\x01",
+                b"#?RADIANCE", b"#?RGBE", b"DDS ", b"8BPS", b"SDPX", b"XPDS", b"\x80\x2a\x5f\xd7", b"\xd7\x5f\x2a\x80",
+                b"\x01\xda", b"GIF8", b"\0\0\0\x0cjP  ", b"\xff\x4f\xff\x51")
+
+
+def _ist_bild(datei: Path) -> bool:
+    """Ist ``datei`` dem Inhalt nach ein Bild (A1562)? Der Name allein kann einen Teil der Szene tarnen."""
+    try:
+        with datei.open("rb") as offen:
+            a = offen.read(32)
+    except OSError:
+        return False
+    return (a.startswith(_BILD_ANFANG) or a[:4] == b"RIFF" and a[8:12] == b"WEBP" or a[4:12] in (b"ftypavif", b"ftypavis")
+            or len(a) > 18 and a[1] in (0, 1) and a[2] in (1, 2, 3, 9, 10, 11) and a[16] in (8, 15, 16, 24, 32)
+            and any(a[12:14]) and any(a[14:16]))
+
+
+#: Für so viele verschiedene Bilder sucht Visbox in einem Collada eines daneben (A1562).
+BILDER_HOECHSTENS = 20_000
+
+
+def _herkunft(verweis: str, von: Path) -> str:
+    """Der Ordner, den ``verweis`` nennt, damit zwei gleiche Namen von verschiedenen Orten auffallen."""
+    klar = re.sub(r"^file:/*", "", unquote(verweis).strip().replace("\\", "/"), flags=re.IGNORECASE).rpartition("/")[0]
+    fest = klar.startswith("/") or _SCHEMA.match(klar)
+    return os.path.normpath(klar if fest else os.path.join(von, klar)).lstrip("/").casefold()
+
+
 def _bild_daneben(verweis: str, von: Path, ordner: Path) -> Path | None:
     """Das gleichnamige Bild neben der Datei, die ``verweis`` nennt, oder neben dem Modell (A1562).
 
@@ -932,7 +978,7 @@ def _bild_daneben(verweis: str, von: Path, ordner: Path) -> Path | None:
         for kandidat in (ort / name for ort in dict.fromkeys((von, ordner)) for name in namen
                          if name not in ("", ".", "..") and not _SCHEMA.match(name)):
             if not kandidat.is_symlink() and kandidat.is_file() and not liegt_draussen(
-                    kandidat.name, ordner, von=kandidat.parent):
+                    kandidat.name, ordner, von=kandidat.parent) and _ist_bild(kandidat):
                 return kandidat
     except (OSError, ValueError):
         pass
@@ -1073,7 +1119,7 @@ def _als_verweis(bild: Path, teil: Path) -> bytes:
 
 def _bereite_collada(pfad: Path, buehne: Path) -> dict:
     ordner, teile, offen, braucht = pfad.parent, {}, [pfad], []
-    weg, fehlt, ersetzt = set(), set(), False
+    weg, fehlt, ersetzt, gesucht, zuviel = set(), set(), {}, {}, False
     while offen:                                            # endlich: `_xml_draussen` hat gezählt
         teil = Path(os.path.normpath(offen.pop().absolute()))
         if teil in teile:
@@ -1086,11 +1132,17 @@ def _bereite_collada(pfad: Path, buehne: Path) -> dict:
                 braucht += da
                 continue
             # Ein Pfad von einem anderen Rechner, und das Bild liegt daneben: Dann gilt es, wie bei OBJ (A1562).
-            neu, nah = b"", verweis and _bild_daneben(verweis, teil.parent, ordner)
+            neu, nah, frage = b"", None, (verweis, teil.parent)
+            if verweis and (frage in gesucht or len(gesucht) < BILDER_HOECHSTENS):
+                if frage not in gesucht:
+                    gesucht[frage] = _bild_daneben(verweis, teil.parent, ordner)
+                nah = gesucht[frage]
+            elif verweis:
+                zuviel = True
             if nah:
                 braucht.append(nah)
                 neu = _als_verweis(nah, teil)
-                ersetzt = True
+                ersetzt.setdefault(nah, set()).add(_herkunft(verweis, teil.parent))
             elif draussen:
                 weg.add(verweis or (teil, nummer))
             else:
@@ -1098,7 +1150,8 @@ def _bereite_collada(pfad: Path, buehne: Path) -> dict:
             teile[teil] += [(*stelle, neu) for stelle in stellen]
         for verweis in _xml_verweise(teil, ".dae"):
             offen += _im_ordner(verweis, teil.parent)
-    ergebnis = {"datei": pfad, "weg": len(weg), "fehlen": len(fehlt), "namen": [unquote(v) for v in fehlt]}
+    ergebnis = {"datei": pfad, "weg": len(weg), "fehlen": len(fehlt), "namen": [unquote(v) for v in fehlt],
+                "gleich": [bild.name for bild, woher in ersetzt.items() if len(woher) > 1], "zuviel": zuviel}
     if not weg and not fehlt and not ersetzt:
         return ergebnis
     for datei in dict.fromkeys(braucht):
@@ -1132,7 +1185,8 @@ def bereite_vor(pfad, buehne) -> dict:
     ``buehne`` ist ein leerer Ordner. Vorher muss :func:`satz_fremde_verweise` ``None`` gesagt haben.
 
     Returns:
-        ``{datei, weg, fehlen, ohne_material}``, beim Collada dazu ``namen`` der fehlenden Bilder.
+        ``{datei, weg, fehlen, ohne_material}``, beim Collada dazu ``namen`` der fehlenden Bilder,
+        ``gleich`` (ein Bild daneben für mehrere Orte) und ``zuviel`` (Suche an der Obergrenze).
     """
     pfad, buehne = Path(pfad), Path(buehne)
     bereite = {".obj": _bereite_obj, ".dae": _bereite_collada}.get(pfad.suffix.lower())

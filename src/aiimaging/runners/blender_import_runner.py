@@ -46,6 +46,7 @@ Aufruf (immer über :mod:`aiimaging.importeur`, nicht von Hand):
 from __future__ import annotations
 
 import argparse
+import errno
 import html
 import json
 import os
@@ -405,29 +406,126 @@ def _mtlx_pruefen(datei: Path, name: str, ordner: Path) -> None:
                        f"nur, was in der Datei selbst oder neben ihr liegt.")
 
 
-def _kacheln(datei: Path) -> list[Path]:
-    """Was zu einem Namen mit Platzhalter («holz.<UDIM>.png», «teil.#.usd») im Ordner liegt."""
-    muster = re.sub(r"<[^>]*>|\\#+", ".*", re.escape(datei.name).replace("\\<", "<").replace("\\>", ">"))
-    return [d for d in datei.parent.glob("*") if re.fullmatch(muster, d.name)] if datei.parent.is_dir() else []
+#: Woran der Inhalt ein Bild verrät: alles, was Blender als Bild liest. TGA hat keine feste Kennung.
+_BILD_ANFANG = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"BM", b"II*\0", b"MM\0*", b"II+\0", b"MM\0+", b"\x76\x2f\x31\x01",
+                b"#?RADIANCE", b"#?RGBE", b"DDS ", b"8BPS", b"SDPX", b"XPDS", b"\x80\x2a\x5f\xd7", b"\xd7\x5f\x2a\x80",
+                b"\x01\xda", b"GIF8", b"\0\0\0\x0cjP  ", b"\xff\x4f\xff\x51")
 
 
-def _bild_daneben(ziel: str, von: Path, ordner: Path) -> tuple[Path, list[Path]] | None:
-    """Das gleichnamige Bild neben der Ebene, die ``ziel`` nennt, oder neben dem Modell (A1562): sein Ort und
-    die Dateien dazu. Vom fremden Pfad zählt nur der letzte Teil. Eine Verknüpfung gilt nicht, und das wird
-    geprüft, bevor ihr jemand folgt."""
-    namen = dict.fromkeys(re.split(r"[/\\]", z)[-1].strip() for z in (ziel, unquote(ziel)))
-    for ort in dict.fromkeys((von, ordner)):
+def _ist_bild(datei: Path) -> bool:
+    """Ist ``datei`` dem Inhalt nach ein Bild (A1562)? Der Name allein kann einen Teil der Szene tarnen."""
+    try:
+        with datei.open("rb") as offen:
+            a = offen.read(32)
+    except OSError:
+        return False
+    return (a.startswith(_BILD_ANFANG) or a[:4] == b"RIFF" and a[8:12] == b"WEBP" or a[4:12] in (b"ftypavif", b"ftypavis")
+            or len(a) > 18 and a[1] in (0, 1) and a[2] in (1, 2, 3, 9, 10, 11) and a[16] in (8, 15, 16, 24, 32)
+            and any(a[12:14]) and any(a[14:16]))
+
+
+#: So viel sucht Visbox für eine USD höchstens (A1562): je Name hundert Schritte, je Datei im Ordner einer bei Kacheln.
+#: Das reicht für 20 000 Bilder und ist in Sekunden getan.
+SUCHE_HOECHSTENS = 2_000_000
+#: Ein Name, unter dem USD einen Teil der Szene läse: am Ende, vor einem Eintrag im Archiv oder vor Angaben.
+_TEIL_NAME = re.compile(r"\.(?:usd[acz]?|mtlx|abc|sdf)(?:[\s.]*$|[\[:])", re.IGNORECASE)
+
+
+def _gibt_es(frage) -> bool:
+    """``pfad.is_file`` oder ``pfad.is_dir``. Fasst das Dateisystem den Namen nicht, gibt es ihn nicht (A1562)."""
+    try:
+        return frage()
+    except OSError as fehler:
+        if fehler.errno != errno.ENAMETOOLONG:
+            raise
+        return False
+
+
+class _Suche:
+    """Was neben der Datei liegt. Jeder Ordner wird einmal gelesen und jede Datei einmal beurteilt."""
+
+    def __init__(self, ordner: Path):
+        self.ordner, self.rest, self.zuviel = ordner, SUCHE_HOECHSTENS, False
+        self.inhalt: dict[Path, list[str]] = {}
+        self.bilder: dict[Path, bool] = {}
+        self.gefunden: dict[tuple, tuple[Path, list[Path]] | None] = {}
+
+    def _reicht(self, schritte: int) -> bool:
+        self.rest -= schritte
+        self.zuviel = self.zuviel or self.rest < 0
+        return self.rest >= 0
+
+    def kacheln(self, datei: Path) -> list[Path] | None:
+        """Was zu einem Namen mit Platzhalter («holz.<UDIM>.png», «teil.#.usd») im Ordner liegt. ``None``: zu viel."""
+        if len(datei.name) > 1000:                          # so lang ist kein Dateiname
+            return []
+        von = datei.parent
+        if von not in self.inhalt:
+            self.inhalt[von] = os.listdir(von) if _gibt_es(von.is_dir) else []
+        if not self._reicht(len(self.inhalt[von])):
+            return None
+        # Stück um Stück und nie zurück: Viele Platzhalter in einem Namen kosten so nicht mehr als einer.
+        vorn, *mitte = re.split(r"<[^>]*>|#+", datei.name)
+        hinten = mitte.pop() if mitte else None
+
+        def passt(name: str) -> bool:
+            if hinten is None:
+                return name == vorn
+            if len(name) < len(vorn) + len(hinten) or not name.startswith(vorn) or not name.endswith(hinten):
+                return False
+            stelle, ende = len(vorn), len(name) - len(hinten)
+            for stueck in mitte:
+                stelle = name.find(stueck, stelle, ende)
+                if stelle < 0:
+                    return False
+                stelle += len(stueck)
+            return True
+        return [von / name for name in self.inhalt[von] if passt(name)]
+
+    def _bild(self, datei: Path) -> bool:
+        if datei not in self.bilder:
+            self.bilder[datei] = (_gibt_es(lambda: not datei.is_symlink() and datei.is_file())
+                                  and not _liegt_draussen(datei, self.ordner) and _ist_bild(datei))
+        return self.bilder[datei]
+
+    def bild_daneben(self, ziel: str, von: Path) -> tuple[Path, list[Path]] | None:
+        """Das gleichnamige Bild neben der Ebene, die ``ziel`` nennt, oder neben dem Modell (A1562): sein Ort und
+        die Dateien dazu. Vom fremden Pfad zählt nur der letzte Teil. Eine Verknüpfung gilt nicht, und das wird
+        geprüft, bevor ihr jemand folgt."""
+        namen = tuple(dict.fromkeys(re.split(r"[/\\]", z)[-1].strip() for z in (ziel, unquote(ziel))))
+        if (namen, von) not in self.gefunden:
+            self.gefunden[namen, von] = self._bild_daneben(namen, von) if self._reicht(100) else None
+        return self.gefunden[namen, von]
+
+    def _bild_daneben(self, namen, von: Path) -> tuple[Path, list[Path]] | None:
         for name in namen:
-            if name in ("", ".", "..") or "\0" in name or _SCHEMA.match(name):
-                continue
-            dateien = _kacheln(ort / name) if "<" in name else [ort / name]
-            if dateien and not any(d.is_symlink() or not d.is_file() or _liegt_draussen(d, ordner) for d in dateien):
-                return ort / name, dateien
-    return None
+            if len(name) > 1000:                            # so lang ist kein Dateiname
+                return None
+            klar, vorher = name, None
+            while klar != vorher:
+                klar, vorher = unquote(klar), klar
+            # Aufgelöst kann aus dem Bild ein Teil der Szene werden («clip%2Eusda»). Den hätte niemand geprüft.
+            if _TEIL_NAME.search(klar):
+                return None
+        for ort in dict.fromkeys((von, self.ordner)):
+            for name in namen:
+                if name in ("", ".", "..") or "\0" in name or _SCHEMA.match(name):
+                    continue
+                dateien = self.kacheln(ort / name) if "<" in name else [ort / name]
+                if dateien and all(map(self._bild, dateien)):
+                    return ort / name, dateien
+        return None
 
 
-def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, list[str]]:
-    """``(was Blender liest, Bilder von draussen, fehlende Bilder)``.
+def _herkunft(verweis: str, von: Path) -> str:
+    """Der Ordner, den ``verweis`` nennt, damit zwei gleiche Namen von verschiedenen Orten auffallen."""
+    klar = re.sub(r"^file:/*", "", unquote(verweis).strip().replace("\\", "/"), flags=re.IGNORECASE).rpartition("/")[0]
+    fest = klar.startswith("/") or _SCHEMA.match(klar)
+    return os.path.normpath(klar if fest else os.path.join(von, klar)).lstrip("/").casefold()
+
+
+def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, list[str], dict]:
+    """``(was Blender liest, Bilder von draussen, fehlende Bilder, was der Bericht dazu nennt)``.
 
     Raises:
         _UsdHalt: Ein Teil der Szene käme von ausserhalb, oder es lässt sich nicht prüfen.
@@ -438,19 +536,25 @@ def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, list[str]]:
         raise _UsdHalt("Diese Blender-Fassung kann nicht prüfen, welche Dateien eine USD nachlädt.") from None
     ordner = pfad.parent
     ebenen, offen, neben = {}, [pfad], set()
-    weg, fehlt, teile, ersetzt = set(), set(), set(), set()
+    weg, fehlt, teile, ersetzt = set(), set(), set(), {}
+    suche, geurteilt = _Suche(ordner), {}
 
     def ersatz(verweis: str, ziel: str, ist_teil: bool, von: Path, wohin: set) -> str:
         """Was so nicht mitkommt: Für ein Bild gilt das daneben (A1562), für einen Teil nichts."""
-        nah = None if ist_teil else _bild_daneben(ziel, von, ordner)
+        nah = None if ist_teil else suche.bild_daneben(ziel, von)
         if nah is None:
             wohin.add(verweis)
             return ""
         neben.update(nah[1])
-        ersetzt.add(verweis)
+        ersetzt.setdefault(nah[0], set()).add(_herkunft(ziel, von))
         return "./" + os.path.relpath(nah[0], von).replace(os.sep, "/")
 
     def beurteile(verweis: str, ist_teil: bool, von: Path) -> str:
+        if (verweis, ist_teil, von) not in geurteilt:       # derselbe Verweis steht oft tausendfach da
+            geurteilt[verweis, ist_teil, von] = urteil(verweis, ist_teil, von)
+        return geurteilt[verweis, ist_teil, von]
+
+    def urteil(verweis: str, ist_teil: bool, von: Path) -> str:
         # «teil.usda:SDF_FORMAT_ARGS:a=b» ist die Datei «teil.usda».
         ziel = re.sub(r"(\.usdz)\[.*", r"\1", verweis.partition(":SDF_FORMAT_ARGS:")[0],
                       flags=re.DOTALL | re.IGNORECASE)
@@ -461,9 +565,11 @@ def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, list[str]]:
             return ersatz(verweis, ziel, ist_teil, von, teile if ist_teil else weg)
         datei = Path(os.path.normpath(von / ziel))
         if "<" in ziel or "#" in ziel and ist_teil:         # Kacheln und Zeitfolgen: viele Dateien
-            nah = _kacheln(datei)
+            nah = suche.kacheln(datei)
+            if nah is None:
+                raise _UsdHalt(f"{pfad.name} nennt zu viele Dateien mit Platzhalter, um sie zu prüfen.")
         else:
-            nah = [datei] if datei.is_file() else []
+            nah = [datei] if _gibt_es(datei.is_file) else []
         if any(_liegt_draussen(n, ordner) for n in nah):
             return ersatz(verweis, ziel, ist_teil, von, teile if ist_teil else weg)
         if not nah and not ist_teil:                        # Blender suchte es sonst im Arbeitsordner
@@ -505,7 +611,7 @@ def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, list[str]]:
             f"ausserhalb ihres Ordners. Visbox liest nur, was in der Datei selbst oder neben ihr liegt.")
     if not weg and not fehlt and not ersetzt:
         ebenen.clear()
-        return pfad, 0, []
+        return pfad, 0, [], {}
     kopien = buehne / "kopie"
     for datei, ebene in ebenen.items():
         ziel = kopien / datei.relative_to(ordner)
@@ -522,7 +628,9 @@ def _usd_vorbereiten(pfad: Path, buehne: Path) -> tuple[Path, int, list[str]]:
                 os.link(datei.resolve(), ziel)
             except OSError:
                 shutil.copyfile(datei, ziel)
-    return kopien / pfad.name, len(weg), sorted(fehlt)
+    return kopien / pfad.name, len(weg), sorted(fehlt), {
+        "bilder_gleich_namen": sorted(ort.name for ort, woher in ersetzt.items() if len(woher) > 1),
+        "bilder_zuviel": suche.zuviel}
 
 
 def importiere(quelle: str, glb: str, ohne_material: bool = False, ordner=None) -> dict:
@@ -562,10 +670,11 @@ def _importiere(pfad: Path, glb: str, ohne_material: bool, ordner: Path, buehne:
     # EIN MODELL LIEST NUR SICH (A1492), UND GEPRÜFT WIRD VOR DEM LESEN (A1524).
     weg = fehlen = 0
     namen: list[str] = []
+    dazu: dict = {}
     suche = None
     if operator_name == "wm.usd_import":
         try:
-            pfad, weg, namen = _usd_vorbereiten(pfad, buehne)
+            pfad, weg, namen, dazu = _usd_vorbereiten(pfad, buehne)
             fehlen = len(namen)
         except _UsdHalt as halt:
             return {"status": "abgelehnt", "glb_path": None, "error": str(halt)}
@@ -642,6 +751,7 @@ def _importiere(pfad: Path, glb: str, ohne_material: bool, ordner: Path, buehne:
         "bilder_weg": bilder_weg,                       # die Sätze dazu: `einlass.satz_bilder`
         "bilder_fehlen": fehlen,
         "bilder_fehlen_namen": [re.split(r"[/\\]", n)[-1] for n in namen],       # nur USD, nie ein Pfad (A1562)
+        **dazu,
         "error": None,
         **gemessen,
     }
