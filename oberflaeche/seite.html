@@ -2170,7 +2170,7 @@ async function fortschrittHolen() {
     await laufAnzeigen(await laufstandHolen());
   } catch (fehler) {
     // OHNE LAUF GEHOERT EINE ABSAGE NICHT IN DEN KOPF (A1813): Dafuer kommt der Hinweis «Neu anmelden».
-    const still = fehler instanceof Absage && !laufUhr;
+    const still = fehler instanceof Absage && !laufUhr && !endeAusstehend;  // eben gestartet: noch ohne Uhr
     if (laufUhr) { clearInterval(laufUhr); laufUhr = null; }
     endeAusstehend = false;
     zeigeLaufOben(null);               // ob er noch rechnet, weiss gerade niemand

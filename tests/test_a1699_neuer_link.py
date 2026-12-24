@@ -20,6 +20,7 @@ from aiimaging import kopplung
 from test_a0851_klick_zum_bild import _mappe_mit, browser, server_modul  # noqa: F401
 from test_a1285_bericht_knopf import _chromium
 from test_a1483_striche import _waehle, _zeichne
+from test_a1508_handy_breite import eigener_laufstand, werk  # noqa: F401
 from test_a1529_koppelbild import (_oeffne_bild, _PUNKTE, daheim, dienst,  # noqa: F401
                                    fenster, lies_bild, modul, seite)
 from test_a1627_alte_seite import NEU, _da, _Heim, _Mensch, _warte as _bediene, heim, oeffne  # noqa: F401
@@ -533,6 +534,27 @@ def test_waehrend_eines_laufs_sagt_der_kopf_dass_die_frage_nicht_ankam(heim, oef
     kopf = tab.werte("""(async () => { const s = document.getElementById('stand'); s.textContent = 'rechnet …';
         laufUhr = setInterval(() => {}, 1e6); await fortschrittHolen(); return s.textContent; })()""")
     assert "abfragen" in kopf and "rechnet" not in kopf, kopf
+
+
+def test_nach_rechnen_sagt_der_kopf_dass_schon_die_erste_frage_nicht_ankam(heim, oeffne, werk, monkeypatch):  # noqa: F811
+    """Bis zur ersten Antwort läuft noch keine Uhr. «rechnet …» bliebe sonst stehen, auch nach dem Ende des Laufs."""
+    lauf, verzug = werk(halt_bei=1), threading.Event()
+    echt = heim.modul.Flaeche.do_GET
+    monkeypatch.setattr(heim.modul.Flaeche, "do_GET", lambda h: (
+        verzug.is_set() and h.path.startswith("/api/fortschritt") and time.sleep(1), echt(h))[1])
+    tab, mensch = oeffne("")
+    kopf = "document.getElementById('stand').textContent"
+    verzug.set()
+    tab.werte("(rechnen(), 1)")
+    tab.warte_auf(f"{kopf} === 'rechnet …' && endeAusstehend", 20)
+    assert tab.werte("laufUhr === null"), "die erste Antwort ist schon da, die Probe misst nichts"
+    heim.kennwort(NEU)
+    mensch.weiss = None
+    tab.warte_auf(_da(""), 15)
+    _bediene(tab, 1.5)
+    satz = tab.werte(kopf)
+    lauf.weiter.set()
+    assert "abfragen" in satz and "rechnet" not in satz, satz
 
 
 def test_eine_absage_heisst_nicht_dass_das_laden_abbrach(heim, oeffne):  # noqa: F811
