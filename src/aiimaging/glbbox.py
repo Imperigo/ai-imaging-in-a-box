@@ -1040,6 +1040,32 @@ def szenenbox(pfad, *, up_axis: str = "Y"):
     return [list(v) for v in nach_welt(lo, hi, up_axis="Y")]
 
 
+def weitere_szenen(pfad) -> int:
+    """Wie viele Szenen der Datei neben der gerechneten noch eigene Körper tragen (A1672).
+
+    Gerechnet wird überall nur die Standardszene (``scene``, sonst die erste), wie in :func:`knotenboxen`. ``0`` auch
+    bei einer Datei, die sich nicht lesen lässt: Das sagt der Weg, der sie braucht.
+    """
+    def koerper(szene):
+        gesehen, stapel = set(), list(szene.get("nodes") or ())
+        while stapel:
+            nummer = stapel.pop()
+            if nummer not in gesehen:
+                gesehen.add(nummer)
+                stapel += knoten[nummer].get("children") or ()
+        return {n for n in gesehen if "mesh" in knoten[n]}
+
+    try:
+        js = lies_gltf_json(pfad)
+        knoten, szenen, nummer = js.get("nodes") or [], js.get("scenes") or [], js.get("scene", 0)
+        if len(szenen) < 2:
+            return 0
+        dabei = koerper(szenen[nummer])
+        return sum(bool(koerper(szene) - dabei) for n, szene in enumerate(szenen) if n != nummer)
+    except Exception:                                        # noqa: BLE001
+        return 0
+
+
 def _huelle(eintraege):
     lo = [math.inf] * 3
     hi = [-math.inf] * 3
