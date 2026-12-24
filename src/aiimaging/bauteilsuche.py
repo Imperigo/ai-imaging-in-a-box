@@ -418,7 +418,7 @@ STAB_ANTEIL = 0.25
 #: welchem Anteil seiner Breite oben eine neue Kante bis zur Wand steht.
 ANBAU_WEIT = 0.45
 ANBAU_MIN_HOCH = 0.15
-ANBAU_OBEN = 0.7
+ANBAU_OBEN = 0.85
 
 
 def _kantenkarte(bild, breite, hoehe, senkrecht: bool, wo) -> dict:
@@ -621,13 +621,36 @@ def _erfundene(ki, grund, ids, arten, breite, hoehe, rand, versatz, haus_hoch) -
     return _zusammen(funde), schmaler
 
 
+def _gefuellt(bild, breite: int, a: int, b: int, y0: int, y1: int, links_vom_haus: bool) -> bool:
+    """Steht zwischen der neuen Kante und der Wand ein Körper, oder geht dort der Garten weiter?
+
+    Hinter einem Baumstamm sieht es gleich aus wie auf seiner anderen Seite, auch wenn die Krone oben
+    bis zur Wand reicht. Verglichen wird je Zeile, dicht neben der Kante und weiter weg.
+    """
+    hell, bunt = bild
+    viertel, weit = max(1, (b - a) // 4), max(16, (b - a) // 2)
+    aussen = [(a - 9, a - 3), (a - weit - 8, a - weit)] if links_vom_haus else [(b + 3, b + 9), (b + weit, b + weit + 8)]
+    aussen = [(max(0, l), min(breite, m)) for l, m in aussen if min(breite, m) - max(0, l) >= 3]
+    rand = (y1 - y0) // 10
+
+    def mittel(y, l, m):
+        o = y * breite
+        return sum(hell[o + l:o + m]) / (m - l), sum(bunt[o + l:o + m]) / (m - l)
+    zeilen = range(y0 + rand, y1 - rand)
+    anders = 0
+    for y in zeilen:
+        innen = mittel(y, a + viertel, max(a + viertel + 1, b - viertel))
+        anders += all(_sprung(*innen, *mittel(y, l, m)) >= KANTE_KI for l, m in aussen)
+    return bool(aussen) and anders >= 0.6 * len(zeilen)
+
+
 def _anbauten(ki, grund, ids, haus: set, breite, hoehe, rand, versatz, haus_hoch) -> list:
     """Neues neben dem Haus, das an seine Wand anschliesst: ein Anbau, eine angebaute Mauer.
 
     Verlangt wird eine neue lange senkrechte Kante neben dem Haus und oben eine neue Kante, die von
     ihr bis zur Wand reicht. Ein Baum hat das eine nicht, ein Pfosten im Garten das andere nicht.
     """
-    weit = round(ANBAU_WEIT * haus_hoch)
+    weit = max(round(ANBAU_WEIT * haus_hoch), _rand_mindestens(breite))
     nah = versatz + 2
     links, rechts = {}, {}
     for y in range(rand, hoehe - rand):
@@ -655,8 +678,16 @@ def _anbauten(ki, grund, ids, haus: set, breite, hoehe, rand, versatz, haus_hoch
         if b - a < 8:
             continue                                       # so nah ist es der versetzte Rand der Wand
         band = max(4, (b - a) // 3)
-        oben = [x for x in range(a, b) if any((y + d) * breite + x in waag for d in range(-band, band + 1))]
-        if len(oben) >= ANBAU_OBEN * (b - a):
+
+        def zu(zeile):
+            """Steht dort eine neue GERADE Kante von der Seite bis zur Wand? Laub und Hecke sind nicht gerade."""
+            je = [{d for d in range(-band - 1, band + 2) if (zeile + d) * breite + x in waag} for x in range(a, b)]
+            n = b - a
+            return any(sum(not je[k].isdisjoint(range((m := round(d0 + (d1 - d0) * (k + 0.5) / n)) - 1, m + 2))
+                           for k in range(n)) >= ANBAU_OBEN * n
+                       for d0 in range(-band, band + 1) for d1 in range(-band, band + 1))
+        steht = z["y1"] >= max(links) - nah - round(0.15 * haus_hoch)    # am Boden; sonst muss er unten zu sein
+        if zu(y) and (steht or zu(z["y1"])) and _gefuellt(ki, breite, a, b, y, z["y1"], z["x"] < links[y]):
             wand = ids[y * breite + (links[y] if z["x"] < links[y] else rechts[y])]
             funde.append({"art": ART_VOLUMEN, "in": wand, "kasten": [a, y, b, z["y1"]]})
     return funde
@@ -691,6 +722,8 @@ LINIE_DA, LINIE_ANDERSWO, LINIE_DARUEBER = 0.6, 0.7, 0.85
 #: So weit neben ihrem Ort wird eine Dachlinie gesucht: Anteil ihrer Länge im Bild.
 LINIE_SUCHE = 0.4
 LINIE_MIN_PUNKTE = 24
+#: Obergrenze dieser Suche, Anteil der Bildbreite. Darüber sucht :func:`_hoch_oben` bis zum Bildrand.
+LINIE_SUCHE_BREITE = 0.075
 #: Ein Grat, der aus dem Dachrand aufsteigt: Mindestlänge, Mindestanstieg in Bildpunkten, Anteil klarer Stufen.
 GRAT_MIN_STUFEN = 8
 GRAT_MIN_ANTEIL = 0.2
@@ -970,7 +1003,7 @@ def _miss_dach(dach: dict, ki, grund, ids, breite: int, hoehe: int, versatz: int
         if lang < LINIE_MIN_PUNKTE:
             continue
         stufen = max(8, min(48, int(lang // 6)))
-        r = max(10, min(120, round(LINIE_SUCHE * lang)))
+        r = max(10, min(max(120, round(LINIE_SUCHE_BREITE * breite)), round(LINIE_SUCHE * lang)))
         vorher = _klare(_linienprofile(grund, breite, hoehe, a, b, r, r, stufen), KANTE_GRUND, 2)
         sicht = [k for k in range(stufen) if any(abs(j - r) <= 2 for j in vorher[k])]
         if len(sicht) < LINIE_DA * stufen:
@@ -1005,11 +1038,50 @@ def _miss_dach(dach: dict, ki, grund, ids, breite: int, hoehe: int, versatz: int
                 grat = _grat(profil, vorher, r, versatz)
                 if grat:
                     von, bis, d0, d1 = grat
+                else:
+                    oben = _hoch_oben(ki, grund, breite, hoehe, a, b, r, stufen)
+                    von, bis, d0, d1 = oben or (0, stufen, 0, 0)
+                if grat or oben:
                     eintrag["darueber"] = {"versatz_px": [d0, d1], "teil": [von / stufen, bis / stufen],
                                            "ist_grad": _steigung(linie, d0, d1, von / stufen, bis / stufen)}
         aus.append(eintrag)
     return {"form": dach["form"], "neigung_grad": dach["neigung_grad"], "first_m": dach["first_m"],
             "traufe_m": dach["traufe_m"], **_dachurteil(dach, aus), "linien": aus}
+
+
+def _hoch_oben(ki, grund, breite: int, hoehe: int, a, b, r: int, stufen: int) -> tuple | None:
+    """Eine neue lange gerade Kante höher über dem Dach als ``r``: ``(von, bis, d0, d1)`` oder ``None``.
+
+    Wo die Umgebung frei gerechnet wird, hält den Himmel nichts fest: Ein aufgesetztes Geschoss kann
+    beliebig hoch sein. Gesucht wird darum bis zum Bildrand, längs des ganzen Dachrands oder einer Hälfte.
+    """
+    hoch = int(max(a[1], b[1])) - 4
+    if hoch <= r:
+        return None
+    stark = _klare(_linienprofile(ki, breite, hoehe, a, b, 0, hoch, stufen), KANTE_ERFUNDEN)
+    vorher = _klare(_linienprofile(grund, breite, hoehe, a, b, 0, hoch, stufen), KANTE_KI)
+    neu = [{j for j in js if not vorher[k].intersection(range(j - 3, j + 4))} for k, js in enumerate(stark)]
+    for von, bis in ((0, stufen), (0, stufen // 2), (stufen // 2, stufen)):
+        n = bis - von
+        rand = max(1, n // 5)                              # 85 % der Stufen: vorn und hinten steht sicher eine
+        for k0 in range(von, von + rand):
+            for k1 in range(bis - rand, bis):
+                for j0 in neu[k0]:
+                    for j1 in neu[k1]:
+                        je = (j1 - j0) / (k1 - k0)
+                        d0, d1 = j0 - je * (k0 - von + 0.5), j1 + je * (bis - k1 - 0.5)
+                        if max(d0, d1) <= r or min(d0, d1) < 0:
+                            continue
+                        fehl = n - math.ceil(LINIE_DARUEBER * n)
+                        for k in range(von, bis):
+                            j = round(j0 + je * (k - k0))
+                            if neu[k].isdisjoint((j - 1, j, j + 1)):
+                                fehl -= 1
+                                if fehl < 0:
+                                    break
+                        else:
+                            return von, bis, round(d0), round(d1)
+    return None
 
 
 def _innen(ids, a, b, breite, hoehe, stufen) -> bool:
@@ -1185,8 +1257,13 @@ def suche(bild_png, bericht: dict, *, maske=None, grund_png=None) -> dict:
 RAND = 20
 
 
+def _rand_mindestens(breite: int) -> int:
+    """So weit neben dem Haus wird mindestens gesucht: «Umriss halten» gibt dort bis 47 Bildpunkte frei."""
+    return max(48, round(0.03 * breite))
+
+
 def _kasten(ids, haus: set, breite: int, hoehe: int, rand: int = RAND + 4):
-    """Der Ausschnitt um das Haus; oben und seitlich mehr, damit ein neues Dach oder ein Anbau hineinpasst."""
+    """Der Ausschnitt um das Haus: der ganze Himmel darüber, seitlich Platz für einen Anbau."""
     zeilen = [y for y in range(hoehe) if not haus.isdisjoint(ids[y * breite:(y + 1) * breite])]
     if not zeilen:
         return None
@@ -1196,8 +1273,10 @@ def _kasten(ids, haus: set, breite: int, hoehe: int, rand: int = RAND + 4):
         links = next(x for x, k in enumerate(zeile) if k in haus)
         rechts = breite - next(x for x, k in enumerate(reversed(zeile)) if k in haus)
         x0, x1 = min(x0, links), max(x1, rechts)
-    mehr = (zeilen[-1] - zeilen[0]) // 2 if rand else 0
-    return (max(0, x0 - rand - mehr), max(0, zeilen[0] - rand - mehr), min(breite, x1 + rand + mehr),
+    if not rand:
+        return (x0, zeilen[0], x1, zeilen[-1] + 1)
+    mehr = max((zeilen[-1] - zeilen[0]) // 2, _rand_mindestens(breite))
+    return (max(0, x0 - rand - mehr), 0, min(breite, x1 + rand + mehr),
             min(hoehe, zeilen[-1] + 1 + rand))
 
 

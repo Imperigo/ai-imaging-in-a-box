@@ -5,6 +5,7 @@ als Grundrender, einmal als «KI-Bild» in anderen Farben, mit Rauschen und mit 
 """
 from __future__ import annotations
 
+import math
 import random
 import struct
 import zlib
@@ -163,6 +164,76 @@ def test_ein_anbau_neben_der_wand_wird_genannt(bericht, anbau):
     e = _suche(bericht, _formen() + [(anbau, (215, 205, 190))])
     assert e["bestanden"] is False
     assert [(f["art"], f["an"]) for f in e["erfunden"]] == [("Volumen", "Wand_Sued")], e["erfunden"]
+
+
+def _krone(mitte_x, unten, oben, halb, saat):
+    """Ein unregelmässiger Umriss aus Laub, hell und dunkel gefleckt."""
+    zufall = random.Random(saat)
+    links, rechts, hoch = [], [], max(1, unten - oben)
+    for y in range(oben, unten, 4):
+        w = halb * math.sin(math.pi * min(0.95, 0.12 + (y - oben) / hoch * 0.85)) ** 0.5
+        links.append((mitte_x - w + zufall.randint(-4, 4), y))
+        rechts.append((mitte_x + w + zufall.randint(-4, 4), y))
+    aus = [((*links, *reversed(rechts)), (70, 105, 55))]
+    for _ in range(40):
+        x, y = zufall.randint(mitte_x - halb // 2, mitte_x + halb // 2), zufall.randint(oben + 8, unten - 12)
+        f = zufall.randint(-25, 40)
+        aus.append((((x, y), (x + 7, y + 2), (x + 5, y + 8), (x - 2, y + 6)), (70 + f, 105 + f, 55 + f // 2)))
+    return aus
+
+
+@pytest.mark.parametrize("was, saat", [(w, n) for w in ("baum rechts", "baum links", "hecke", "baumreihe dahinter")
+                                       for n in range(4)] + [("baumreihe dahinter", 22)])
+def test_erfundene_baeume_und_hecken_sind_kein_bauteil(bericht, was, saat):
+    """Das Modell hat keine Bäume mehr, die KI malt sie frei neben das Haus (O-20261224-09)."""
+    if was == "hecke":
+        zufall = random.Random(saat)
+        oben = [(x, 196 + zufall.randint(-4, 4)) for x in range(333, 416, 5)]
+        gruen = [((*oben, (415, 234), (333, 234)), (60, 95, 50))]
+        formen = _formen() + gruen + _krone(374, 232, 192, 36, saat)
+    elif was == "baumreihe dahinter":
+        formen = [f for x in (60, 130, 210, 290, 365) for f in _krone(x, 200, 60 + (x * 7 + saat * 11) % 25, 48, saat + x)]
+        formen += _formen()
+    else:
+        x = 376 if was == "baum rechts" else 46
+        stamm = ((x - 4, 170), (x + 4, 170), (x + 5, 236), (x - 5, 236))
+        formen = _formen() + [(stamm, (80, 62, 45))] + _krone(x, 182, 70, 42, saat)
+    e = _suche(bericht, formen)
+    assert e["erfunden"] == [] and _schlecht(e) == {}, (e["erfunden"], _schlecht(e))
+
+
+@pytest.mark.parametrize("x", [362, 372, 384])
+def test_ein_kastenbaum_mit_gerader_unterkante_ist_kein_anbau(bericht, x):
+    """Zwischen Stamm und Wand geht der Garten weiter; nur die Krone reicht gerade bis zum Haus."""
+    krone, stamm = ((334, 108), (406, 108), (406, 160), (334, 160)), ((x - 4, 160), (x + 4, 160), (x + 4, 232), (x - 4, 232))
+    e = _suche(bericht, _formen() + [(stamm, (80, 62, 45)), (krone, (70, 105, 55))])
+    assert e["erfunden"] == [] and _schlecht(e) == {}, (e["erfunden"], _schlecht(e))
+
+
+@pytest.mark.parametrize("breite", [200, 1600, 3200])
+def test_gesucht_wird_im_ganzen_himmel_und_neben_dem_haus_ueber_den_freien_rand(breite):
+    """Freigegeben sind bis 47 Bildpunkte, bei «Haus halten» der ganze Himmel."""
+    hoehe = 300
+    ids = [0] * (breite * hoehe)
+    for y in range(280, 290):
+        ids[y * breite + breite // 2] = 1
+    x0, y0, x1, y1 = suche._kasten(ids, {1}, breite, hoehe)
+    seite = max(48, round(0.03 * breite))
+    assert y0 == 0 and y1 == 300 and x0 <= max(0, breite // 2 - seite) and x1 >= min(breite, breite // 2 + seite)
+    assert suche._kasten(ids, {1}, breite, hoehe, 0) == (breite // 2, 280, breite // 2 + 1, 290)
+
+
+@pytest.mark.parametrize("dach", [((80, 12), (340, 12), (340, 93), (80, 93)), ((210, 14), (340, 14), (340, 93), (210, 93))])
+def test_ein_hoch_aufgesetztes_geschoss_faellt_durch(bericht, dach):
+    """Höher als die Suche am Dachrand reicht: ein ganzes oder halbes Geschoss mehr."""
+    grund_r = suche.LINIE_SUCHE
+    try:
+        suche.LINIE_SUCHE = 0.2                            # im kleinen Probebild sonst schon in der ersten Suche
+        e = _suche(bericht, [(dach, (215, 205, 190))] + _formen())
+    finally:
+        suche.LINIE_SUCHE = grund_r
+    b = next(b for b in e["bauteile"] if b["kennung"] == "Dach_Platte")
+    assert b["befund"] == "veraendert" and "darüber" in b["grund"] and e["bestanden"] is False
 
 
 def test_baum_und_pfosten_neben_dem_haus_sind_kein_anbau(bericht):
