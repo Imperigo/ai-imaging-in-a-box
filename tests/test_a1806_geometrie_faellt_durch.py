@@ -120,6 +120,8 @@ def test_die_bestellung_faellt_durch_und_die_datei_nennt_das_dach(tmp_path):
     assert [k["geometry"]["passed"] for k in e["qa_je_kamera"]] == [True, False]
     befund = abholer.lies_befund(ordner)
     assert [k["geometrie"]["bestanden"] for k in befund["kameras"]] == [True, False]
+    kurz = str(abholer.befund_kurz(befund))
+    assert "durchgefallen. Dach verändert" in kurz and "Tiefe allein: 0.95" in kurz and "Geometrie: 0.95" not in kurz
 
 
 def test_die_mappe_laesst_das_falsche_dach_durchfallen(tmp_path, fertig):
@@ -149,7 +151,8 @@ def test_ohne_bauteilpass_heisst_kein_bild_bestanden(tmp_path, monkeypatch):
     ohne = paesse(bauteil_id_png=None, bauteil_grund="Kein Bauteilpass bestellt.")
     ordner, _ = bestellung(tmp_path / "a", [HEIL], bericht=ohne)
     e = vertrag(ordner)
-    assert e["qa"]["verdict"]["passed"] is False and "nicht durchgefallen" in e["qa"]["verdict"]["reason"]
+    assert e["qa"]["verdict"]["passed"] is False and "NICHT durchgefallen" in e["qa"]["verdict"]["reason"], (
+        "an diesem Wort erkennt die Knotenansicht «kein Urteil»")
     assert e["geometrie"][0]["wort"] == "nicht gemessen"
     wurzel = mappe(tmp_path, monkeypatch, HEIL, bericht=ohne)
     (b,) = eintraege(wurzel)
@@ -283,6 +286,7 @@ def test_offen_ist_weder_bestanden_noch_durchgefallen(tmp_path, monkeypatch):
     assert e["geometrie_bestanden"] is None and f["zeichen"] == "nicht-beurteilbar"
     assert f["geometrie"]["wort"] == "offen, bitte ansehen" and "EG_Tuer" in f["satz"] and "Eigenschatten" in f["satz"]
     pdf = text_des_pdf(wurzel)
+    assert bericht_pdf._urteil(e) == "offen, bitte ansehen", "so zählt die Vorführkette"
     assert "Geometrie: offen, bitte ansehen" in pdf and "0 bestanden, 0 durchgefallen, 0 ohne Urteil, 1 offen" in pdf
 
 

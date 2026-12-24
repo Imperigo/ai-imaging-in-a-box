@@ -152,6 +152,8 @@
   .rahmen.entwurf .auflage { color: var(--entwurf); }
   .rahmen .auflage { z-index: 2; }
   .rahmen .auflage .angabe { display: block; color: var(--leise); }
+  /* Ein Bauteilname aus dem CAD kann lang und ohne Leerzeichen sein. */
+  .bild .satz, .angabe, ul.funde { overflow-wrap: anywhere; }
   ul.funde { margin: 4px 0 0; padding-left: 18px; }
   .rahmen .auflage .zweit { display: block; font-weight: 600; color: var(--durchgefallen); }
   .zahl { font-variant-numeric: tabular-nums; }

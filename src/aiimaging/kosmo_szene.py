@@ -6046,8 +6046,9 @@ def _lage_ohne_urteil(geometrie_urteil: dict) -> str:
                 "nicht anwendbar.")
     haus = _haus_im_bild(geometrie_urteil)
     if haus is not None and (haus.get("werte") or {}).get("tiefe_bestanden") is not None:
+        # «NICHT durchgefallen» in Grossbuchstaben: An dieser Marke erkennt die Knotenansicht «kein Urteil».
         # DIE TIEFE URTEILTE, DAS HAUS NICHT (A1806): offen, nicht gemessen oder eine Vorschau ohne Mangel.
-        return (f"GEOMETRIE: {haus['wort']}. {haus['satz']} 'passed: false' heisst hier nicht durchgefallen, "
+        return (f"GEOMETRIE: {haus['wort']}. {haus['satz']} 'passed: false' heisst hier NICHT durchgefallen, "
                 f"sondern ohne Urteil «bestanden».")
     if geometrie_urteil.get("gesamtwert_anwendbar") is False:
         # Owner-Entscheid 08.10.2026 (Visbox-Entscheid 70): unter 20 % Gebaeudeanteil ist

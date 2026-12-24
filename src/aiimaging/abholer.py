@@ -1757,7 +1757,10 @@ def befund_kurz(befund: dict | None) -> tuple[str, ...]:
     urteil = befund.get("geometrie_urteil") or {}
     spanne = urteil.get("kameraspanne") or {}
     if spanne.get("n_gemessen"):
-        teil = (f"Geometrie: {spanne.get('schlechtester'):.4f} "
+        # Neben dem Urteil über das Haus (A1806) ist diese Zahl nur die Tiefe und darf nicht «Geometrie» heissen.
+        haeuser = [(k.get("kamera"), k["geometrie"]) for k in kameras if isinstance(k.get("geometrie"), dict)]
+        zeilen += [f"GEOMETRIE, Kamera {name}: {haus.get('wort')}. {haus.get('satz')}" for name, haus in haeuser]
+        teil = (f"{'Tiefe allein' if haeuser else 'Geometrie'}: {spanne.get('schlechtester'):.4f} "
                 + ("(einzige gemessene Kamera" if spanne["n_gemessen"] == 1 else
                    f"(schlechteste von {spanne['n_gemessen']} Kameras"))
         if spanne.get("bester") is not None and spanne["n_gemessen"] > 1:

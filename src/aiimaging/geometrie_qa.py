@@ -4521,7 +4521,9 @@ def geometrieurteil(tiefe: dict | None, *, bauteile: dict | None = None, kanten:
         satz = "; ".join(funde) + "."
     elif "Bauteile" in luecken:
         stand, bestanden = STAND_NICHT_GEMESSEN, None
-        satz = f"Bauteile nicht gemessen: {teile.get('grund') or 'Der Lauf hat keinen Bauteilpass.'}"
+        grund = teile.get("grund") or "Der Lauf hat keinen Bauteilpass."
+        satz = f"Bauteile nicht gemessen: {grund}" + (
+            " Nächster Schritt: das Modell neu rendern." if "keinen Bauteilpass" in grund else "")
     elif ungeklaert:
         stand, bestanden = STAND_OFFEN, None
         satz = f"Nicht messbar, bitte ansehen: {', '.join(ungeklaert)}."

@@ -418,7 +418,8 @@ def _urteil(eintrag: dict) -> str:
     if urteil is False:
         return "nicht bestanden"
     if urteil is None:
-        return "nicht gemessen"
+        haus = geometrie_qa.zwei_angaben(eintrag)[geometrie_qa.FELD_GEOMETRIE]
+        return haus["wort"] if haus and not haus["frueher"] else "nicht gemessen"
     # `is` und nicht `==`: eine 1 ist kein Urteil (projekt.vermerke_bild, Befund 21.09.2026).
     return "unklar (der Eintrag trägt kein gültiges Urteil)"
 
