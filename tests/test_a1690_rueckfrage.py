@@ -274,6 +274,42 @@ def test_scheitert_die_antwort_bleibt_die_frage(browser, lage, dateien):
         assert _fassung(mappe) == 2
 
 
+@pytest.mark.parametrize("groesse", FENSTER, ids=lambda g: f"{g[0]}x{g[1]}")
+@pytest.mark.parametrize("vorher", ["geschlossen", "achse_gewaehlt"])
+def test_scheitert_die_antwort_nach_dem_wiederoeffnen_steht_der_grund_im_dialog(browser, lage, dateien, vorher, groesse):
+    """Runde 2 (M1): Wer den Dialog geschlossen und über «Antworten …» wieder geöffnet hat, sieht den Grund auch dort."""
+    adresse, mappe = lage
+    with _knotenansicht(browser, adresse, groesse) as tab:
+        _warte(tab, OBEN)
+        _zu(tab, OBEN)
+        _rueckfrage(tab, dateien)
+        _zu(tab, FRAGE)
+        if vorher == "achse_gewaehlt":
+            tab.klicke("[data-testid=modell-oben-oeffnen]")
+            _warte(tab, OBEN)
+            _ruhig(tab, f"{OBEN} button")
+            tab.klicke("[data-testid=modell-oben-Z]")
+            _warte(tab, OBEN, weg=True)
+        _fetch_huelle(tab)
+        for grund in ("Der Heim-PC ist gerade nicht erreichbar.", "Der Heim-PC ist noch immer nicht erreichbar."):
+            if not _da(tab, FRAGE):
+                tab.klicke("[data-testid=modell-frage-oeffnen]")
+                _warte(tab, FRAGE)
+            tab.werte(f"window.__weg = {json.dumps(grund)}")
+            _ruhig(tab, f"{FRAGE} button")
+            tab.klicke("[data-testid=modell-antwort-neue_fassung]")
+            tab.warte_auf("(document.querySelector('[data-testid=modell-frage-fehler]') || {}).textContent"
+                          f" === {json.dumps(grund)}", 10)
+            _zu(tab, FRAGE)
+        tab.werte("window.__weg = null")
+        tab.klicke("[data-testid=modell-frage-oeffnen]")
+        _warte(tab, FRAGE)
+        _ruhig(tab, f"{FRAGE} button")
+        tab.klicke("[data-testid=modell-antwort-neue_fassung]")
+        _warte(tab, "[data-testid=modell-mappe]")
+        assert _fassung(mappe) == 2
+
+
 def test_ist_die_frage_verbraucht_kommt_sie_nicht_wieder(browser, lage, dateien):
     """Ein anderes Fenster hat schon geantwortet: Der Heim-PC sagt, die Datei sei neu zu laden."""
     adresse, _ = lage
@@ -368,6 +404,45 @@ def test_ein_geschlossener_dialog_bleibt_zu_und_die_frage_erreichbar(browser, la
         assert not _da(tab, OBEN)
         tab.klicke("[data-testid=modell-frage-oeffnen]")
         _warte(tab, FRAGE)
+
+
+@pytest.mark.parametrize("teile", ["gleich_viele", "eines_weniger"])
+def test_eine_andere_mappe_gleichen_namens_fragt_von_selbst(browser, lage, dateien, tmp_path, teile):
+    """Runde 2 (F1): Gleicher Name, gleiche Fassung, gleicher Satz, aber ein anderes Modell an einem anderen Ort."""
+    adresse, mappe = lage
+    datei = dateien["zweite"]
+    if teile == "eines_weniger":
+        (tmp_path / "weniger").mkdir()
+        datei = _schreibe(tmp_path / "weniger" / NAME, _z_oben(SZENE_Y_OBEN[:-1]))
+    with _knotenansicht(browser, adresse, FENSTER[0]) as tab:
+        _warte(tab, OBEN)
+        _zu(tab, OBEN)
+        # Die neue Mappe bekommt dieselbe Frage; das Umbenennen macht ihren Namen wieder frei.
+        tab.werte("""(async () => { const frage = (await (await fetch('./mappe')).json()).oben;
+          if (!frage) throw new Error('ohne Frage'); const echt = window.fetch.bind(window);
+          window.fetch = async (ziel, wie) => { const a = await echt(ziel, wie);
+            if (!/\\/mappe(\\?|$)/.test(String(ziel)) || !a.ok) return a;
+            return new Response(JSON.stringify({...(await a.json()), oben: frage}), {status: 200}); };
+          window.__alt = document.querySelector('[data-testid=modell-mappe]').textContent; return true; })()""")
+        mappe.rename(mappe.parent / "woanders")
+        _waehle_datei(tab, datei)
+        _warte(tab, OBEN)
+        assert tab.werte("document.querySelector('[data-testid=modell-mappe]').textContent === window.__alt")
+        assert _fassung(mappe) == 1
+
+
+def test_nichts_aendern_oeffnet_die_geschlossene_frage_zur_achse_nicht(browser, lage, dateien):
+    adresse, _ = lage
+    with _knotenansicht(browser, adresse, FENSTER[0]) as tab:
+        _warte(tab, OBEN)
+        _zu(tab, OBEN)
+        _rueckfrage(tab, dateien)
+        _ruhig(tab, f"{FRAGE} button")
+        tab.klicke("[data-testid=modell-antwort-nichts]")
+        _warte(tab, "[data-testid=modell-mappe]")
+        _warte(tab, "[data-testid=modell-oben-oeffnen]")
+        tab.werte("new Promise((r) => setTimeout(r, 1000))")
+        assert not _da(tab, OBEN), "«Was ist oben?» ging wieder auf"
 
 
 # ---------------------------------------------------------------------------- Satz 6

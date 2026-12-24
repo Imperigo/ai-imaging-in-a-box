@@ -146,11 +146,22 @@ let gescheitert: ModellFrage | null = null;
 export function legeFrageWeg(frage: ModellFrage): void {
   weggelegt = frage;
 }
+/** Wieder geoeffnet: Scheitert danach die Antwort, geht der Dialog mit dem Grund wieder auf. */
+export function holeFrageZurueck(frage: ModellFrage): void {
+  if (weggelegt === frage) weggelegt = null;
+}
 export function istFrageWeggelegt(frage: ModellFrage): boolean {
   return weggelegt === frage;
 }
 export function istAntwortGescheitert(frage: ModellFrage): boolean {
   return gescheitert === frage;
+}
+
+/** A1690: Wie viele Dateien seit dem Start angekommen sind. Name und Fassung unterscheiden zwei Mappen an
+ *  verschiedenen Orten nicht; eine neu geladene Datei stellt ihre Frage zur Hochachse darum immer selbst. */
+let ladung = 0;
+export function modellLadung(): number {
+  return ladung;
 }
 
 function setze(neu: Partial<Stand>): void {
@@ -215,6 +226,7 @@ export function setzeModellLadeZustand(zustand: ModellLadeZustand): void {
     setze({ zustand: mitNeuerAchseImZustand(jetzt) });
     return;
   }
+  if (jetzt.stand === 'laeuft' && zustand.stand === 'geladen') ladung += 1;
   setze({ zustand });
 }
 
@@ -253,7 +265,7 @@ export function abonniereModellLaden(h: () => void): () => void {
 export async function ladeModellDatei(datei: File): Promise<ModellLadeZustand | null> {
   const wirt = stand.wirt;
   if (!wirt || stand.zustand.stand === 'laeuft') return null;
-  return fuehreAus(datei, () => wirt.laden(datei, (zwischen) => setze({ zustand: zwischen })));
+  return fuehreAus(datei, true, () => wirt.laden(datei, (zwischen) => setze({ zustand: zwischen })));
 }
 
 /**
@@ -267,7 +279,7 @@ export async function beantworteModellFrage(antwort: ModellAntwort): Promise<Mod
   const antworten = wirt.antworten.bind(wirt);
   // A1690: `melde` ruft der Wirt erst, wenn der Heim-PC die Antwort angenommen hat.
   let angenommen = false;
-  return fuehreAus({ name: frage.datei }, async () => {
+  return fuehreAus({ name: frage.datei }, antwort !== 'nichts', async () => {
     const melde = (zwischen: ModellLadeZustand) => {
       angenommen = true;
       setze({ zustand: zwischen });
@@ -310,7 +322,7 @@ export async function waehleHochachse(achse: string): Promise<string | null> {
   }
 }
 
-async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZustand>): Promise<ModellLadeZustand> {
+async function fuehreAus(datei: { name: string }, neuesModell: boolean, tu: () => Promise<ModellLadeZustand>): Promise<ModellLadeZustand> {
   // Was jetzt gilt — bleibt es nach einem Fehler, nennt der Knoten es weiter.
   const vorher = geltendesModell(stand.zustand);
   unterwegsVorher = vorher;
@@ -328,6 +340,8 @@ async function fuehreAus(datei: { name: string }, tu: () => Promise<ModellLadeZu
   if (ende.stand === 'fehler' && vorher && !ende.noch) ende = { ...ende, noch: vorher };
   ende = mitNeuerAchseImZustand(ende);
   unterwegsVorher = undefined;
+  // Legte der Wirt das Modell schon selbst vor (`setzeModellLadeZustand`), ist es dort gezaehlt.
+  if (neuesModell && ende.stand === 'geladen' && stand.zustand.stand === 'laeuft') ladung += 1;
   setze({ zustand: ende });
   return ende;
 }

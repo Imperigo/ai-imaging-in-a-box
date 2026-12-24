@@ -6,11 +6,13 @@ import { useProject } from '../../state/project-store';
 import {
   abonniereModellLaden,
   beantworteModellFrage,
+  holeFrageZurueck,
   istAntwortGescheitert,
   istFrageWeggelegt,
   ladeModellDatei,
   legeFrageWeg,
   modellLadeStand,
+  modellLadung,
   szeneZeile,
   szeneZeileGlb,
   waehleHochachse,
@@ -111,7 +113,7 @@ function ModellFenster({ hatModell, schluessel, knotenZoom }: { hatModell: boole
   );
 }
 
-/** A1690: Geschlossene Dialoge zur Hochachse, je Modell (Mappe und Fassung) und Satz. Sie gehen nach
+/** A1690: Geschlossene Dialoge zur Hochachse, je geladener Datei, Modell (Mappe und Fassung) und Satz. Sie gehen nach
  *  einem Neuaufbau des Knotens und nach erneutem Lesen der Mappe nicht von selbst wieder auf; der Knopf
  *  im Knoten öffnet sie. (Die Rückfrage zur Mappe: `legeFrageWeg`.) */
 const geschlossen = new Set<string>();
@@ -139,6 +141,10 @@ function ModellRueckfrage({ frage, satz }: { frage: ModellFrage; satz: string })
     legeFrageWeg(frage);
     setOffen(false);
   };
+  const oeffne = () => {
+    holeFrageZurueck(frage);
+    setOffen(true);
+  };
   const { andereMappe, vorhanden } = frage;
   const wahl: [ModellAntwort, string][] = andereMappe
     ? [
@@ -160,7 +166,7 @@ function ModellRueckfrage({ frage, satz }: { frage: ModellFrage; satz: string })
         size="sm"
         tone="accent"
         data-testid="modell-frage-oeffnen"
-        onClick={() => setOffen(true)}
+        onClick={oeffne}
         onPointerDown={(e) => e.stopPropagation()}
         className="vis-modell-knopf"
       >
@@ -209,7 +215,7 @@ function ModellRueckfrage({ frage, satz }: { frage: ModellFrage; satz: string })
  * zu entscheiden, geht der Dialog von selbst auf; sonst sagt der Knopf im Knoten, womit gerechnet wird.
  */
 function HochachseHinweis({ modell, oben, waehlbar, vonSelbst = true }: { modell: string; oben: HochachseFrage; waehlbar: boolean; vonSelbst?: boolean }) {
-  const kennung = `${modell}|${oben.satz}`;
+  const kennung = `${modellLadung()}|${modell}|${oben.satz}`;
   const entscheiden = !oben.achse || oben.frage === true;
   const [offen, setOffen] = useState(() => entscheiden && vonSelbst && !geschlossen.has(kennung));
   const schliesse = () => {
