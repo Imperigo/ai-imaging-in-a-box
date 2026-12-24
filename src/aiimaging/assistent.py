@@ -2756,7 +2756,10 @@ _STAND_GETAN = re.compile(r"\s*ANGEWENDET\b[^:]*:\s*")
 _STAND_KENNUNGEN = re.compile(r"\s—\s+(?:NEUE |betroffene Kennungen)")
 _LANGER_LEERRAUM = re.compile(r"(\s\s)\s+")
 _STAND_TEIL = re.compile(r"\s*FEHLGESCHLAGEN\b.*\bteilweise angewendet\b", re.S)
-_STAND_NICHTS = re.compile(r"\s*(?:FEHLER|FEHLGESCHLAGEN|VERWEIGERT|OHNE ÄNDERUNG|ABGELEHNT|VERWORFEN)\b")
+#: Dazu ``Kibruecke.nichtOffen`` der Mac-App: Die Knotenansicht war beim Schritt zu, der Aufruf kam nie an (A1675).
+#: ``Kibruecke.unlesbar`` gehört nicht hierher: Da kam er an, und niemand weiss, was er tat.
+_STAND_NICHTS = re.compile(r"\s*(?:(?:FEHLER|FEHLGESCHLAGEN|VERWEIGERT|OHNE ÄNDERUNG|ABGELEHNT|VERWORFEN)\b"
+                           r"|Die Knotenansicht ist in \S{1,40} nicht offen — nichts wurde ausgeführt\.)")
 #: ``Macwerkzeuge.abbrechenErgebnis``: nur der erste Satz sagt, dass der Lauf wirklich abgebrochen ist.
 _STAND_ABGEBROCHEN = re.compile(r"\s*Lauf \S+ abgebrochen\b")
 _STAND_NICHT_ABGEBROCHEN = re.compile(r"\s*Lauf \S+ war schon beendet\b|.*\bnichts wurde ausgeführt\.\s*$", re.S | re.I)

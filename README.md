@@ -195,7 +195,7 @@ Oberfläche aussehen soll, die darüber liegt:
 Arbeit an der Oberfläche auffällt und an den UI-Worker geht:
 [`docs/UI_BEFUNDE.md`](docs/UI_BEFUNDE.md).
 
-Tests: **23478**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
+Tests: **23489**, alle grün, ohne GPU. *Die Zahl steht unter einem Wächter
 (`tests/test_readme.py`) — sie kann nicht mehr still veralten.*
 
 ---

@@ -331,6 +331,9 @@ public struct Kileistenstand: Equatable, Sendable {
     public private(set) var kartensaetze: [String: String] = [:]
     /// Die offenen Karten, die zu einer anderen als der offenen Mappe gehoeren.
     public private(set) var ausAndererMappe: Set<String> = []
+    /// Die offenen Karten, die die Knotenansicht nicht zuruecknahm (A1675): Mappen am Heim-PC kennt nur sie
+    /// auseinander, fuer die App heissen alle «am Heim-PC».
+    public private(set) var unpassend: Set<String> = []
     /// Was gerade laeuft oder eben endete (fuer den kurzen Nachlauf).
     public private(set) var taetigkeiten: [Kitaetigkeit] = []
     /// Je Urheber der letzte KI-Schritt ohne Karte, den man zuruecknehmen kann.
@@ -364,6 +367,7 @@ public struct Kileistenstand: Equatable, Sendable {
             taetigkeiten.removeAll { $0.kennung == karte.kennung }
             entscheide[karte.kennung] = nil
             ausAndererMappe.remove(karte.kennung)
+            unpassend.remove(karte.kennung)
             kartensaetze[karte.kennung] = karte.zusammenfassung
             // ZURUECKGEGEBEN (die Seite lud neu): an ihrem Platz, nicht hinten angehaengt.
             if let i = karten.firstIndex(where: { $0.kennung == karte.kennung }) {
@@ -402,10 +406,17 @@ public struct Kileistenstand: Equatable, Sendable {
         ausAndererMappe = Set(karten.map(\.kennung)).subtracting(hier)
     }
 
+    /// Diese Karten wies die Knotenansicht beim Zurueckgeben ab (`Kartenablage.nimmWiedergabe`). Das gilt, bis
+    /// sie eine wieder legt, auch waehrend sie neu laedt.
+    public mutating func passtNicht(_ kennungen: [String]) {
+        unpassend.formUnion(kennungen)
+    }
+
     /// Was unter der Antwort ueber eine Karte steht; `nil`: Sie liegt bereit. Nach einem Wechsel der
     /// Mappe «verworfen» wie im Browser, und wieder «bereit», sobald ihre Mappe offen ist.
     public func ausgang(_ kennung: String) -> Kartenausgang? {
-        entscheide[kennung] ?? (ausAndererMappe.contains(kennung) ? .verworfen : nil)
+        entscheide[kennung]
+            ?? (ausAndererMappe.contains(kennung) || unpassend.contains(kennung) ? .verworfen : nil)
     }
 
     /// Der Taetigkeitsstrom — **nur, solange die KI arbeitet** (Entscheid 108 C), dazu ein kurzer

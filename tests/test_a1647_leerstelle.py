@@ -130,6 +130,7 @@ def test_die_zeile_hat_nie_einen_umbruch(frage):
     (f"{COOP}: — NEUE Kamera", "Angewendet: — NEUE Kamera"),
     (f"{COOP}: Weg —  NEUE nodeId «a» — NEUE nodeId «b»", "Angewendet: Weg"),
     (f"{COOP}: Weg —NEUE nodeId", "Angewendet: Weg —NEUE nodeId"),
+    (f"{COOP}: Weg — betroffene Kennungen «a», «b»", "Angewendet: Weg"),
     (f"{COOP}: Weg — NEUE\tnodeId", "Angewendet: Weg — NEUE nodeId"),
     (f"{COOP}:", "Angewendet: ein Schritt"),
     (f"{COOP}: Gesetzt. Der Architektin gemeldet", "Angewendet: Gesetzt. Dem Architekten gemeldet"),

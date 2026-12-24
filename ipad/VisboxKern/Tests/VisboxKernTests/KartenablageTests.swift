@@ -247,6 +247,19 @@ final class KartenablageTests: XCTestCase {
         XCTAssertEqual(antwort, Kibruecke.verworfen("Der Vorschlag passt nicht mehr zum Graph (Node «n1» existiert nicht)"))
     }
 
+    /// A1675: Die naechste Knotenansicht kann die Mappe der Karte zeigen, darum prueft sie neu.
+    func testNachDemNeuladenPrueftDieSeiteAbgewieseneKartenNeu() throws {
+        var ablage = Kartenablage()
+        ablage.lege(try karte(), mappe: a, jetzt: t0)
+        ablage.seiteWeg()
+        ablage.nimmWiedergabe(try json(#"[{"kennung":"K-3","liegt":false,"text":"FEHLER: x"}]"#))
+        XCTAssertNil(ablage.uebergabeText(a), "dieselbe Seite fragt die App nicht zweimal")
+        ablage.seiteWeg()
+        XCTAssertNotNil(ablage.uebergabeText(a))
+        XCTAssertEqual(ablage.entscheide("K-3", ja: true, mappe: a, seiteOffen: true),
+                       .wartet(meldung: Kartenablage.wirdZurueckgegebenSatz), "ungeprueft weist die App nichts ab")
+    }
+
     func testUnpassendeKarteLaesstSichAblehnen() throws {
         var ablage = Kartenablage()
         ablage.lege(try karte(), mappe: a, jetzt: t0)

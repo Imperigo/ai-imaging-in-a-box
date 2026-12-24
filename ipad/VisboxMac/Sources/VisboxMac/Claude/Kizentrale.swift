@@ -292,6 +292,7 @@ final class Kizentrale: ObservableObject {
         let text = await knoten(Kibruecke.rumpf("stelleWieder(JSON.parse(karten))"), ["karten": karten])
         let antwort = text.flatMap { try? JSONWert.lies(Data($0.utf8)) }
         let unpassend = ablage.nimmWiedergabe(antwort)
+        stand.passtNicht(unpassend)
         if !unpassend.isEmpty {
             meldung = "\(unpassend.joined(separator: ", ")) passt nicht mehr zum Graph — «Anwenden» "
                 + "ändert nichts; lehne den Vorschlag ab oder lass Claude einen neuen stellen."
