@@ -8125,6 +8125,9 @@ def _je_kamera_mit_lieferung(kameras) -> list[dict]:
             iou = (urteil.get("deckung") or {}).get("kanten_iou")
             if isinstance(iou, (int, float)) and not isinstance(iou, bool) and 0.0 <= iou <= 1.0:
                 zusatz["deckung"] = float(iou)
+            # Auch ohne Tiefenmessung: Der Eintrag trägt dann kein Urteil, das Haus im Bild steht trotzdem da.
+            if isinstance(urteil.get("geometrie"), dict):
+                zusatz["haus"] = urteil["geometrie"]
             aus.append(dict(eintrag[0], **_lieferung_der_kamera(urteil), **zusatz))
     return aus
 
@@ -9036,13 +9039,16 @@ def _schlechtestes(urteile: list[dict]) -> dict | None:
     Ein Mittelwert über Urteile liesse ein durchgefallenes Bild hinter zwei bestandenen
     verschwinden. Ein Auftrag ist so gut wie sein schwächstes Bild.
 
-    Urteile ohne Wert (``score is None`` — die Messung ist gar nicht gelaufen) gelten als
-    die schlechtesten überhaupt: *ungemessen* ist nicht *in Ordnung*.
+    Seit A1806 gilt ``geometrie_qa.RANGFOLGE``: durchgefallen vor nicht gemessen vor offen vor bestanden, bei
+    gleichem Stand der kleinere Score. Ein Urteil ohne Wert (``score is None``) und ohne Stand zählt als nicht
+    gemessen: *ungemessen* ist nicht *in Ordnung*.
     """
     if not urteile:
         return None
-    # Seit A1806 kann ein Bild mit guter Tiefennote durchfallen: Unter den gemessenen geht es darum vor.
-    rang = {False: 0, None: 1}
-    return min(urteile, key=lambda u: (u.get("score") is not None,
-                                       rang.get(u.get("bestanden"), 2) if u.get("geometrie") else 2,
-                                       u.get("score") if u.get("score") is not None else 0.0))
+    from .geometrie_qa import FELD_GEOMETRIE, RANGFOLGE, STAND_BESTANDEN, STAND_NICHT_GEMESSEN  # noqa: PLC0415
+
+    def rang(u):
+        stand = (u.get(FELD_GEOMETRIE) or {}).get("stand") or (
+            STAND_NICHT_GEMESSEN if u.get("score") is None else STAND_BESTANDEN)
+        return RANGFOLGE.index(stand), u.get("score") is not None, u.get("score") or 0.0
+    return min(urteile, key=rang)

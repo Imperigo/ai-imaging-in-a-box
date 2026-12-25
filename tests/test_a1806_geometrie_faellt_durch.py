@@ -6,6 +6,7 @@ Produkts, der Abholer bis in die Ergebnisdatei und die Mappe bis zu Seite und Be
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import re
 import shutil
@@ -346,3 +347,47 @@ def test_aeltere_leser_der_vertragsdatei_finden_jedes_feld_wie_bisher():
     vorher, nachher = dict(arten(datei(alt))), dict(arten(datei({**alt, "geometrie": haus, "bestanden": None})))
     assert {k: nachher.get(k) for k in vorher} == vorher
     assert {k.split("/")[1] for k in nachher.keys() - vorher.keys() if k.count("/") == 1} == {"geometrie", "bildqualitaet"}
+
+
+OHNE_TIEFE = {"status": "fehler", "score": None, "bestanden": False, "geom_iou": None, "error": "Schätzer nicht geladen"}
+
+
+def _kamera(name, stand):
+    teile = {"durchgefallen": {"bauteile": [{"kennung": "Dach", "befund": "fehlt", "grund": None}], "bestanden": False},
+             "offen": {"bestanden": None, "ungeklaert": ["Tuer"]}}.get(stand, {})
+    tiefe = OHNE_TIEFE if stand == "nicht gemessen" else GUT
+    haus = qa.geometrieurteil(tiefe, bauteile={**GANZ, **teile}, kanten={"kanten_iou": 0.7, "schwelle": 0.25})
+    assert haus["stand"] == stand
+    return {**tiefe, "kamera": name, "geometrie": haus, "bestanden": haus["bestanden"]}
+
+
+@pytest.mark.parametrize("staende", list(itertools.permutations(["durchgefallen", "nicht gemessen", "offen", "bestanden"])))
+def test_die_rangfolge_haengt_nicht_an_der_reihenfolge_der_kameras(staende):
+    kameras = [_kamera(str(i), stand) for i, stand in enumerate(staende)]
+    for erwartet in ("durchgefallen", "nicht gemessen", "offen", "bestanden"):
+        assert abholer._schlechtestes(kameras)["geometrie"]["stand"] == erwartet
+        kameras = [k for k in kameras if k["geometrie"]["stand"] != erwartet]
+
+
+@pytest.mark.parametrize("bilder", [[HEIL, DACH], [DACH, HEIL]])
+def test_durchgefallen_geht_vor_nicht_gemessen_und_die_andere_kamera_steht_daneben(tmp_path, bilder):
+    offen = iter(bilder)
+    ordner, _ = bestellung(tmp_path, bilder, qa=lambda *a, **k: (
+        dict(OHNE_TIEFE) if next(offen) == HEIL else tiefenlob(*a, **k)))
+    e = vertrag(ordner)
+    dach, heil = [("s", "sSE")[bilder.index(b)] for b in (DACH, HEIL)]
+    grund = e["qa"]["verdict"]["reason"]
+    assert grund.startswith(f"GEOMETRIE: durchgefallen, Kamera '{dach}': Dach verändert")
+    assert f"GEOMETRIE: nicht gemessen, Kamera '{heil}': Tiefe nicht gemessen: Schätzer nicht geladen" in grund
+    assert e["qa"]["geometry"]["geometry_fidelity"] == 0.954, "die Zahlen gehören zur durchgefallenen Kamera"
+    assert {g["kamera"]: g["wort"] for g in e["geometrie"]} == {dach: "durchgefallen", heil: "nicht gemessen"}
+    assert abholer.lies_befund(ordner)["geometrie_urteil"]["geometrie"]["stand"] == "durchgefallen"
+    tore = e["geometry_gates"]
+    assert (tore["passed"], tore["released"]) == (False, False) and f"haus_nicht_bestanden:{dach}" in tore["fail_reasons"]
+
+
+def test_faellt_auch_die_tiefe_durch_nennt_der_grund_trotzdem_das_bauteil():
+    haus = qa.geometrieurteil({**GUT, "bestanden": False, "score": 0.4}, kanten={"kanten_iou": 0.7, "schwelle": 0.25},
+                              bauteile={**GANZ, "bauteile": [{"kennung": "Dach", "befund": "fehlt", "grund": None}]})
+    e = kosmo_szene.als_ergebnis("x", [], geometrie_urteil={**GUT, "score": 0.4, "bestanden": False, "geometrie": haus})
+    assert "Dach fehlt" in e["qa"]["verdict"]["reason"]

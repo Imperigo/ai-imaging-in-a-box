@@ -6208,7 +6208,8 @@ def _haus_im_bild(urteil) -> dict | None:
 
 def _haeuser_je_kamera(geometrie_urteil, je_kamera) -> list[tuple[str, dict]]:
     """``(kamera, haus)`` je geprüftem Bild; ohne ``je_kamera`` das eine Gesamturteil."""
-    paare = [(e.get("kamera"), e.get("geometrie_urteil")) for e in je_kamera or () if isinstance(e, dict)]
+    paare = [(e.get("kamera"), e.get("geometrie_urteil") or {geometrie_qa.FELD_GEOMETRIE: e.get("haus")})
+             for e in je_kamera or () if isinstance(e, dict)]
     if not any(_haus_im_bild(u) for _, u in paare):
         paare = [((geometrie_urteil or {}).get("kamera"), geometrie_urteil)]
     return [(str(name), haus) for name, u in paare if (haus := _haus_im_bild(u)) is not None]
@@ -6288,6 +6289,18 @@ def _tore_gemessen_durchgefallen(tore) -> bool:
     return any(isinstance(t, dict) and t.get("gemessen") is True
                and t.get("bestanden") is False
                for t in (tore.get("tor_folgt"), tore.get("tor_dieses")))
+
+
+def _haeuser_einrechnen(block: dict, haeuser) -> None:
+    """Die zwei Tore lesen nur die Tiefe. Ist ein Haus durchgefallen, darf daneben nicht ``passed: true`` stehen."""
+    falsch = [(name, haus) for name, haus in haeuser if haus.get("bestanden") is False]
+    if not falsch:
+        return
+    block.update(passed=False, released=False,
+                 fail_reasons=[*block.get("fail_reasons", ()), *(f"haus_nicht_bestanden:{n}" for n, _ in falsch)])
+    block["reason"] = ("NICHT BESTANDEN: Geometrie durchgefallen, " + "; ".join(
+        f"Kamera {n!r}: {'; '.join(h['funde'])}" for n, h in falsch)
+        + f". Die zwei Tore für sich: {block.get('reason', '')}")
 
 
 def _andere_kameras_einrechnen(block: dict, je_kamera, eigene) -> None:
@@ -6672,8 +6685,14 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
     # DAS HAUS IST FALSCH, AUCH WENN DIE TIEFE LOBT (A1806): je Kamera, was fehlt oder erfunden ist.
     haeuser = [] if uebersprungen else _haeuser_je_kamera(geometrie_urteil, je_kamera)
     for name, haus in reversed(haeuser):
-        if haus.get("bestanden") is False and (haus.get("werte") or {}).get("tiefe_bestanden") is not False:
+        if haus.get("bestanden") is False and (haus.get("bauteile") or haus.get("erfunden") or (
+                haus.get("werte") or {}).get("tiefe_bestanden") is not False):
             teile.insert(0, f"GEOMETRIE: {haus['wort']}, Kamera {name!r}: {'; '.join(haus['funde'])}.")
+    # Und daneben, was nicht gemessen ist: Ohne Tiefe trägt der Eintrag je Kamera kein Urteil, das es sagen könnte.
+    ohne = {str(e.get("kamera")) for e in je_kamera or () if isinstance(e, dict) and not e.get("geometrie_urteil")}
+    n_vorn = sum(t.startswith("GEOMETRIE: ") for t in teile)
+    teile[n_vorn:n_vorn] = [f"GEOMETRIE: {haus['wort']}, Kamera {name!r}: {haus['satz']}" for name, haus in haeuser
+                            if name in ohne and haus.get("bestanden") is None]
 
     # DAS LOCH, DAS OFFEN BLEIBT — und darum im Vertragsgrund steht.
     #
@@ -6970,6 +6989,7 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
             ergebnis[FELD_ZWEI_TORE]["camera"] = geometrie_urteil.get("kamera")
             _andere_kameras_einrechnen(ergebnis[FELD_ZWEI_TORE], je_kamera,
                                        geometrie_urteil.get("kamera"))
+            _haeuser_einrechnen(ergebnis[FELD_ZWEI_TORE], haeuser)
         _pruefe_ein_name_eine_zahl(ergebnis[FELD_ZWEI_TORE], geometrie_urteil)
 
     saetze = _qa_je_kamera(job_id, je_kamera) if je_kamera else None

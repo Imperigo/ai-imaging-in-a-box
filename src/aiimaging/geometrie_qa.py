@@ -4448,6 +4448,9 @@ QUALITAET_OFFEN = "noch nicht beurteilt"
 FELD_GEOMETRIE = "geometrie"
 FELD_BILDQUALITAET = "bildqualitaet"
 
+#: Ein Auftrag ist so gut wie sein schwächstes Bild: Der erste Stand, der vorkommt, ist der des Ganzen.
+RANGFOLGE = (STAND_DURCHGEFALLEN, STAND_NICHT_GEMESSEN, STAND_OFFEN, STAND_BESTANDEN)
+
 _BEFUND_WORT = {"fehlt": "fehlt", "veraendert": "verändert"}
 
 
@@ -4481,6 +4484,10 @@ def geometrieurteil(tiefe: dict | None, *, bauteile: dict | None = None, kanten:
         Keine Schwelle steht hier: Jede Messung bringt ihre eigene mit.
     """
     tiefe, teile = tiefe or {}, bauteile or {}
+    # Eine gescheiterte Messung trägt ``bestanden: False`` ohne Zahl. Das ist kein Mangel am Haus.
+    ohne_tiefe = tiefe.get("status") not in (None, "ok") and not _ist_zahl(tiefe.get("score"))
+    if ohne_tiefe:
+        tiefe = {**tiefe, "bestanden": None}
     funde, luecken = [], []
     betroffen = [{k: b.get(k) for k in ("kennung", "art", "lage", "befund", "grund")}
                  for b in teile.get("bauteile") or () if b.get("befund") in _BEFUND_WORT]
@@ -4524,6 +4531,9 @@ def geometrieurteil(tiefe: dict | None, *, bauteile: dict | None = None, kanten:
         grund = teile.get("grund") or "Der Lauf hat keinen Bauteilpass."
         satz = f"Bauteile nicht gemessen: {grund}" + (
             " Nächster Schritt: das Modell neu rendern." if "keinen Bauteilpass" in grund else "")
+    elif ohne_tiefe:
+        stand, bestanden = STAND_NICHT_GEMESSEN, None
+        satz = f"Tiefe nicht gemessen: {str(tiefe.get('error') or tiefe.get('grund') or 'ohne Grund').rstrip('.')}."
     elif ungeklaert:
         stand, bestanden = STAND_OFFEN, None
         satz = f"Nicht messbar, bitte ansehen: {', '.join(ungeklaert)}."
