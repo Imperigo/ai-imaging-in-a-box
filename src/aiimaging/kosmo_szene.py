@@ -6045,7 +6045,7 @@ def _lage_ohne_urteil(geometrie_urteil: dict) -> str:
                 "die falsche Frage. 'passed: false' heisst hier nicht durchgefallen, sondern "
                 "nicht anwendbar.")
     haus = _haus_im_bild(geometrie_urteil)
-    if haus is not None and (haus.get("werte") or {}).get("tiefe_bestanden") is not None:
+    if haus is not None and (haus.get("werte") or {}).get("tiefe_erreicht") is not None:
         # «NICHT durchgefallen» in Grossbuchstaben: An dieser Marke erkennt die Knotenansicht «kein Urteil».
         # DIE TIEFE URTEILTE, DAS HAUS NICHT (A1806): offen, nicht gemessen oder eine Vorschau ohne Mangel.
         return (f"GEOMETRIE: {haus['wort']}. {haus['satz']} 'passed: false' heisst hier NICHT durchgefallen, "
@@ -6237,7 +6237,7 @@ def _score_besteht_maske_widerspricht(urteil) -> bool:
     paar = urteil.get("paarurteil")
     # Seit A1806 kann `bestanden` am Haus haengen; der Widerspruch steckt in der Tiefe und bleibt sichtbar.
     haus = _haus_im_bild(urteil)
-    score_besteht = (haus.get("werte") or {}).get("tiefe_bestanden") if haus else urteil.get("bestanden")
+    score_besteht = (haus.get("werte") or {}).get("tiefe_erreicht") if haus else urteil.get("bestanden")
     return (score_besteht is True and isinstance(paar, dict)
             and paar.get("bestanden") is False)
 
@@ -6292,15 +6292,31 @@ def _tore_gemessen_durchgefallen(tore) -> bool:
 
 
 def _haeuser_einrechnen(block: dict, haeuser) -> None:
-    """Die zwei Tore lesen nur die Tiefe. Ist ein Haus durchgefallen, darf daneben nicht ``passed: true`` stehen."""
+    """``passed: true`` und «BESTANDEN» trägt der Block nur, wenn jedes Haus im Bild besteht (A1806).
+
+    Die zwei Tore lesen nur die Tiefe. ``rho_mask_passed`` und ``geom_iou_passed`` bleiben als Einzelmessungen stehen.
+    """
     falsch = [(name, haus) for name, haus in haeuser if haus.get("bestanden") is False]
-    if not falsch:
+    ohne = [(name, haus) for name, haus in haeuser if haus.get("bestanden") is None]
+    # Ein gemessen durchgefallenes Tor, auch an einer anderen Kamera, bleibt durchgefallen. ``None`` sagt schon
+    # selbst, dass nichts entschieden ist.
+    sagt_es_selbst = block.get("passed") is None or any(
+        block.get(f"{t}_status") == STATUS_OK and block.get(f"{t}_passed") is False for t in ("rho_mask", "geom_iou")
+    ) or any(str(g).startswith("kamera_nicht_bestanden:") for g in block.get("fail_reasons", ()))
+    if not falsch and (not ohne or sagt_es_selbst):
         return
-    block.update(passed=False, released=False,
-                 fail_reasons=[*block.get("fail_reasons", ()), *(f"haus_nicht_bestanden:{n}" for n, _ in falsch)])
-    block["reason"] = ("NICHT BESTANDEN: Geometrie durchgefallen, " + "; ".join(
-        f"Kamera {n!r}: {'; '.join(h['funde'])}" for n, h in falsch)
-        + f". Die zwei Tore für sich: {block.get('reason', '')}")
+    # «BESTANDEN» gilt hier nur der Tiefe und läse sich neben dem Urteil als Widerspruch.
+    tore = re.sub(r"(?<!NICHT )\bBESTANDEN\b", "Schwellen erreicht", str(block.get("reason", "")))
+    if falsch:
+        satz = "NICHT BESTANDEN: Geometrie durchgefallen, " + "; ".join(
+            f"Kamera {n!r}: {'; '.join(h['funde'])}" for n, h in falsch) + "."
+    else:
+        satz = "OHNE URTEIL: " + " ".join(f"Geometrie {h['wort']}, Kamera {n!r}: {h['satz']}" for n, h in ohne) + (
+            " 'passed: false' heisst hier NICHT durchgefallen.")
+    grund = "haus_nicht_bestanden" if falsch else "haus_ohne_urteil"
+    # ``None`` wird in :func:`tore_in_ihren_worten` zu ``false`` mit ``status: not_applicable``.
+    block.update(passed=False if falsch else None, released=False, reason=f"{satz} Die zwei Tore für sich: {tore}",
+                 fail_reasons=[*block.get("fail_reasons", ()), *(f"{grund}:{n}" for n, _ in falsch or ohne)])
 
 
 def _andere_kameras_einrechnen(block: dict, je_kamera, eigene) -> None:
@@ -6686,7 +6702,7 @@ def als_ergebnis(job_id: str, bilder, *, geometrie_urteil=None, stil_urteil=None
     haeuser = [] if uebersprungen else _haeuser_je_kamera(geometrie_urteil, je_kamera)
     for name, haus in reversed(haeuser):
         if haus.get("bestanden") is False and (haus.get("bauteile") or haus.get("erfunden") or (
-                haus.get("werte") or {}).get("tiefe_bestanden") is not False):
+                haus.get("werte") or {}).get("tiefe_erreicht") is not False):
             teile.insert(0, f"GEOMETRIE: {haus['wort']}, Kamera {name!r}: {'; '.join(haus['funde'])}.")
     # Und daneben, was nicht gemessen ist: Ohne Tiefe trägt der Eintrag je Kamera kein Urteil, das es sagen könnte.
     ohne = {str(e.get("kamera")) for e in je_kamera or () if isinstance(e, dict) and not e.get("geometrie_urteil")}

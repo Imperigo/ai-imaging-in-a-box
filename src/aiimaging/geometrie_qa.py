@@ -4438,6 +4438,8 @@ STAND_BESTANDEN = "bestanden"
 STAND_DURCHGEFALLEN = "durchgefallen"
 STAND_OFFEN = "offen"
 STAND_NICHT_GEMESSEN = "nicht gemessen"
+#: Eine Vorschau ohne Mangel. Auch ihr ``stand`` heisst nicht «bestanden».
+STAND_OHNE_FUND = "ohne Fund"
 WORT_OFFEN = "offen, bitte ansehen"
 WORT_VORSCHAU = "Vorschau, Geometrie geprüft"
 WORT_VORSCHAU_UNGEPRUEFT = "Vorschau, Geometrie nicht gemessen"
@@ -4449,7 +4451,7 @@ FELD_GEOMETRIE = "geometrie"
 FELD_BILDQUALITAET = "bildqualitaet"
 
 #: Ein Auftrag ist so gut wie sein schwächstes Bild: Der erste Stand, der vorkommt, ist der des Ganzen.
-RANGFOLGE = (STAND_DURCHGEFALLEN, STAND_NICHT_GEMESSEN, STAND_OFFEN, STAND_BESTANDEN)
+RANGFOLGE = (STAND_DURCHGEFALLEN, STAND_NICHT_GEMESSEN, STAND_OFFEN, STAND_OHNE_FUND, STAND_BESTANDEN)
 
 _BEFUND_WORT = {"fehlt": "fehlt", "veraendert": "verändert"}
 
@@ -4550,7 +4552,7 @@ def geometrieurteil(tiefe: dict | None, *, bauteile: dict | None = None, kanten:
     elif vorschau:
         wort = WORT_VORSCHAU
         if bestanden:
-            bestanden, satz = None, "Keine Abweichung gefunden."
+            stand, bestanden, satz = STAND_OHNE_FUND, None, "Keine Abweichung gefunden."
     else:
         wort = WORT_OFFEN if stand == STAND_OFFEN else stand
     # ``vorbehalt`` gehört in jeder Anzeige neben ``satz``: Er sagt, was auch ein «bestanden» offen lässt.
@@ -4560,7 +4562,7 @@ def geometrieurteil(tiefe: dict | None, *, bauteile: dict | None = None, kanten:
             "funde": funde, "bauteile": betroffen, "erfunden": erfunden, "ungeklaert": ungeklaert,
             "nicht_gemessen": luecken, "vorschau": bool(vorschau), "vorbehalt": vorbehalt,
             "verfahren": VERFAHREN_HAUS, "datum": datum,
-            "werte": {"tiefe": tiefe.get("score"), "tiefe_bestanden": tiefe.get("bestanden"), "kanten": iou,
+            "werte": {"tiefe": tiefe.get("score"), "tiefe_erreicht": tiefe.get("bestanden"), "kanten": iou,
                       "fenster": (fenster or {}).get("anteil")}}
 
 

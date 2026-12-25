@@ -113,7 +113,6 @@ def _vertragsdatei(tmp_path, *, eingang, uebersicht, soll=None, gemessen=None) -
 # (a) Nicht nur die schlechteste Kamera spricht
 # --------------------------------------------------------------------------------------
 
-@pytest.mark.usefixtures("haus_gefunden")
 def test_der_widerspruch_der_nicht_schlechtesten_kamera_steht_im_vertragsgrund(tmp_path):
     """Der Kernfall: Die SCHLECHTERE Kamera besteht sauber, die BESSERE traegt den
     Widerspruch. Vor dem 22.09.2026 stand davon nichts in ``verdict.reason``."""
@@ -165,6 +164,7 @@ def test_eine_kamera_mit_gescheiterter_messung_traegt_weiter_nur_ihren_namen(tmp
 # (b) `geometry_gates` auf dem Produktweg
 # --------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_geometry_gates_ist_auf_dem_produktweg_gefuellt(tmp_path):
     """Die Zahlen stammen von DERSELBEN Kamera wie der `qa`-Block — ``geom_iou`` heisst
     in beiden dasselbe (siehe `_pruefe_ein_name_eine_zahl`)."""
@@ -228,6 +228,7 @@ def test_der_grund_widerspricht_dem_feld_nicht_wenn_die_eigene_fehlt_und_eine_an
     assert "'passed: false' kommt von Kamera 'Uebersicht'" in tore["reason"], tore["reason"]
 
 
+@pytest.mark.usefixtures("haus_gefunden")
 def test_eine_andere_kamera_ohne_maske_zaehlt_nicht_als_durchgefallen(tmp_path):
     """Tor A ohne ``rho_maske`` ist fail-closed ``bestanden: False`` — aber NICHT
     GEMESSEN. Fuer die Kamera selbst ist das richtig; als «andere Kamera faellt durch»
@@ -235,13 +236,14 @@ def test_eine_andere_kamera_ohne_maske_zaehlt_nicht_als_durchgefallen(tmp_path):
     erg = _vertragsdatei(tmp_path, eingang=SAUBER, uebersicht=MASKENLOS)
 
     tore = erg["geometry_gates"]
-    assert tore["camera"] == "Eingang"
+    # Seit A1806 beschreibt der Block die Kamera ohne Urteil: «offen» geht vor «bestanden», und solange eine
+    # Kamera ohne Urteil ist, steht nirgends ``passed: true``. Durchgefallen ist sie darum nicht.
+    assert tore["camera"] == "Uebersicht"
     assert "kamera_nicht_bestanden:Uebersicht" not in tore["fail_reasons"], tore
-    assert tore["passed"] is True
+    assert tore["passed"] is False and "NICHT durchgefallen" in tore["reason"]
     assert not tore["reason"].startswith("NICHT BESTANDEN wegen")
 
 
-@pytest.mark.usefixtures("haus_gefunden")
 def test_der_widerspruch_der_schlechtesten_kamera_steht_genau_einmal(tmp_path):
     """Traegt die SCHLECHTESTE Kamera den Widerspruch, spricht der Gesamtsatz fuer sie —
     und der Satz je Kamera nennt sie nicht ein zweites Mal."""
@@ -265,7 +267,6 @@ def test_ein_paarurteil_ohne_entscheid_widerspricht_nicht(tmp_path):
     assert "MASKENWEG WIDERSPRICHT" not in erg["qa"]["verdict"]["reason"]
 
 
-@pytest.mark.usefixtures("haus_gefunden")
 def test_geometry_gates_kommt_auch_ueber_die_eigene_ablage_an(tmp_path, monkeypatch):
     """Der zweite Weg: ein ueber den MCP-Einlass bestellter Auftrag, abgeholt aus der
     eigenen Ablage und ueber ``eigene_quelle.schreibe_ergebnis`` geschrieben. Der

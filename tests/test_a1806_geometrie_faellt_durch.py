@@ -391,3 +391,89 @@ def test_faellt_auch_die_tiefe_durch_nennt_der_grund_trotzdem_das_bauteil():
                               bauteile={**GANZ, "bauteile": [{"kennung": "Dach", "befund": "fehlt", "grund": None}]})
     e = kosmo_szene.als_ergebnis("x", [], geometrie_urteil={**GUT, "score": 0.4, "bestanden": False, "geometrie": haus})
     assert "Dach fehlt" in e["qa"]["verdict"]["reason"]
+
+
+# ---------------------------------------------------------------- Kein Feld der Datei widerspricht dem Gesamturteil
+def _lob_mit_toren(*a, **k):
+    """Beide Tore der Tiefe gemessen und erreicht; ohne diese Zahlen bliebe ``geometry_gates`` leer."""
+    return {**tiefenlob(*a, **k), "rho_maske": {"rho": 0.93, "gerichtet": 0.93, "anteil_maske": 0.3}}
+
+
+TEILE = {"bestanden": GANZ,
+         "offen": {**GANZ, "bestanden": None, "ungeklaert": ["Tuer"]},
+         "nicht gemessen": {"gemessen": False, "bestanden": None, "grund": "Der Lauf hat keinen Bauteilpass."},
+         "durchgefallen": {**GANZ, "bestanden": False, "bauteile": [{"kennung": "Dach", "befund": "fehlt", "grund": None}]}}
+#: Einzelmessungen, keine Urteile: Die Tiefe kann ihre Schwelle erreichen, während das Haus falsch ist.
+EINZELMESSUNG = {"rho_mask_passed", "geom_iou_passed"}
+WAHR_HEISST_BESTANDEN = {"passed", "released", "bestanden"}
+
+
+def _felder(wert, weg=()):
+    if isinstance(wert, (dict, list)):
+        for k, v in wert.items() if isinstance(wert, dict) else enumerate(wert):
+            yield from _felder(v, (*weg, k))
+    else:
+        yield weg, wert
+
+
+def _sagt_bestanden(weg, wert) -> bool:
+    if wert is True:
+        name = str(weg[-1])
+        return name not in EINZELMESSUNG and (name in WAHR_HEISST_BESTANDEN or name.endswith(("_passed", "bestanden")))
+    if not isinstance(wert, str):
+        return False
+    rest = re.sub(r"(?i)nicht[ _]bestanden|ohne Urteil «bestanden»|'passed: true'", "", wert)
+    return re.search(r"(?i)bestanden", rest) is not None
+
+
+@pytest.mark.parametrize("vorschau", [False, True])
+@pytest.mark.parametrize("staende", [*((s,) for s in TEILE), ("bestanden", "offen"), ("bestanden", "nicht gemessen"),
+                                     ("offen", "durchgefallen"), ("nicht gemessen", "durchgefallen")])
+def test_kein_feld_der_datei_widerspricht_dem_gesamturteil(tmp_path, monkeypatch, staende, vorschau):
+    folge = iter(staende)
+    monkeypatch.setattr("aiimaging.bauteilsuche.suche", lambda *a, **k: TEILE[next(folge)])
+    zusatz = {"vis": {"guete": "vorschau"}, "vorschau_lange_seite": 128} if vorschau else {}
+    if vorschau:                                   # Verkleinert ändern sich Kanten und Glas; hier zählt nur der Ausgang.
+        monkeypatch.setattr("aiimaging.varianten.deckung_aus_bildern", lambda *a, **k: varianten.deckung(True, 0.7))
+        monkeypatch.setattr("aiimaging.varianten.fenster_aus_bildern", lambda *a, **k: {"anteil": 0.9, "gehalten": True})
+    ordner, antwort = bestellung(tmp_path, [HEIL] * len(staende), qa=_lob_mit_toren, **zusatz)
+    e = vertrag(ordner)
+    ganz = set(staende) == {"bestanden"} and not vorschau
+    tore = e["geometry_gates"]
+    assert e["qa"]["verdict"]["passed"] is ganz and tore["passed"] is ganz and tore["reason"].startswith("BESTANDEN") is ganz
+    if not ganz and "durchgefallen" not in staende:
+        assert "NICHT durchgefallen" in tore["reason"], tore["reason"]
+    heile = {("s", "sSE")[i] for i, stand in enumerate(staende) if stand == "bestanden" and not vorschau}
+
+    def eigenes_urteil(weg):
+        """Ein Eintrag je Kamera darf «bestanden» sagen, wenn genau diese Kamera besteht."""
+        return weg[0] in ("geometrie", "qa_je_kamera") and e[weg[0]][weg[1]]["kamera"] in heile
+    falsch = [(weg, wert) for weg, wert in _felder(e) if _sagt_bestanden(weg, wert) and not eigenes_urteil(weg)]
+    assert ganz or not falsch, falsch
+
+
+# ---------------------------------------------------------------- Kanten und Fenster kommen auf beiden Wegen an
+def _durch_beide_wege(tmp_path, monkeypatch, weg, bild, bericht=None):
+    monkeypatch.setattr("aiimaging.bauteilsuche.suche", lambda *a, **k: GANZ)
+    if weg == "bestellung":
+        (haus,) = vertrag(bestellung(tmp_path, [bild], bericht=bericht)[0])["geometrie"]
+        return haus["bestanden"], haus["funde"]
+    (eintrag,) = eintraege(mappe(tmp_path, monkeypatch, bild, bericht=bericht))
+    return eintrag["geometrie_bestanden"], eintrag["herkunft"]["geometrie"]["funde"]
+
+
+@pytest.mark.parametrize("weg", ["bestellung", "mappe"])
+def test_kanten_unter_der_schwelle_lassen_das_bild_auf_beiden_wegen_durchfallen(tmp_path, monkeypatch, weg):
+    """Die Bauteile sind als heil gemeldet; die Kanten misst der echte Weg an echten Bildern (0,2084)."""
+    bestanden, funde = _durch_beide_wege(tmp_path, monkeypatch, weg, FENSTER)
+    assert bestanden is False and "Kanten am Haus 0,20, Schwelle 0,25" in funde
+
+
+@pytest.mark.parametrize("weg", ["bestellung", "mappe"])
+def test_verlorene_fenster_lassen_das_bild_auf_beiden_wegen_durchfallen(tmp_path, monkeypatch, weg):
+    """Bauteile heil, Kanten echt gemessen und gut; nur die Glasmessung meldet 0,20."""
+    monkeypatch.setattr("aiimaging.varianten.fenster_aus_bildern",
+                        lambda *a, **k: {"anteil": 0.2, "gehalten": False, "schwelle": 0.5})
+    glas = paesse(material_id_tabelle=[{"name": "Glas", "farbe_srgb_8bit": [1, 2, 3]}])
+    bestanden, funde = _durch_beide_wege(tmp_path, monkeypatch, weg, HEIL, glas)
+    assert bestanden is False and funde == ["Fenster: nur 0,20 der Glasfläche gehalten, Schwelle 0,50"]
