@@ -244,6 +244,16 @@ def test_eine_andere_kamera_ohne_maske_zaehlt_nicht_als_durchgefallen(tmp_path):
     assert not tore["reason"].startswith("NICHT BESTANDEN wegen")
 
 
+def test_neben_einer_durchgefallenen_kamera_heisst_die_ohne_maske_nicht_durchgefallen(tmp_path):
+    """Hier gehört der Block der Eingangskamera, weil sie an der Tiefe durchfällt. Nur dann rechnet er die Übersicht
+    als ANDERE Kamera ein, und erst dann könnte ihr nicht gemessenes Tor als durchgefallen gezählt werden."""
+    erg = _vertragsdatei(tmp_path, eingang=dict(SAUBER, score=0.40, bestanden=False), uebersicht=MASKENLOS)
+
+    tore = erg["geometry_gates"]
+    assert tore["camera"] == "Eingang" and tore["passed"] is False
+    assert "kamera_nicht_bestanden:Uebersicht" not in tore["fail_reasons"], tore
+
+
 def test_der_widerspruch_der_schlechtesten_kamera_steht_genau_einmal(tmp_path):
     """Traegt die SCHLECHTESTE Kamera den Widerspruch, spricht der Gesamtsatz fuer sie —
     und der Satz je Kamera nennt sie nicht ein zweites Mal."""
