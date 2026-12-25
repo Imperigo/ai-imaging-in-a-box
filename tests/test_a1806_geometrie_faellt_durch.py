@@ -327,3 +327,22 @@ def test_glas_ohne_messung_heisst_offen_ausser_es_ist_kaum_glas_im_bild(grund, b
     haus = qa.geometrieurteil(GUT, bauteile=GANZ, kanten={"kanten_iou": 0.7, "schwelle": 0.25},
                                         fenster={"anteil": None, "gehalten": None, "grund": grund})
     assert haus["bestanden"] is bestanden
+
+
+def test_aeltere_leser_der_vertragsdatei_finden_jedes_feld_wie_bisher():
+    """Neu sind nur zusätzliche Felder; kein bisheriges verschwindet oder wechselt seine Art."""
+    alt = {**GUT, "geom_iou": 0.9, "spearman": 0.95}
+    haus = qa.geometrieurteil(alt, bauteile={"gemessen": True, "bestanden": None, "ungeklaert": ["Tuer"],
+                                             "vorbehalt": "Satz."}, kanten={"kanten_iou": 0.7, "schwelle": 0.25})
+
+    def datei(urteil):
+        return json.loads(json.dumps(kosmo_szene.als_ergebnis("x", [], geometrie_urteil=urteil)))
+
+    def arten(wert, weg=""):
+        yield weg, bool if isinstance(wert, bool) else type(wert)
+        for k, v in wert.items() if isinstance(wert, dict) else ():
+            yield from arten(v, f"{weg}/{k}")
+
+    vorher, nachher = dict(arten(datei(alt))), dict(arten(datei({**alt, "geometrie": haus, "bestanden": None})))
+    assert {k: nachher.get(k) for k in vorher} == vorher
+    assert {k.split("/")[1] for k in nachher.keys() - vorher.keys() if k.count("/") == 1} == {"geometrie", "bildqualitaet"}
