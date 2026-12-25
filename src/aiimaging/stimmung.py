@@ -361,6 +361,31 @@ def vorlage_aus_licht(licht) -> str:
     return "leer" if VORLAGE_VERMERK in str((licht or {}).get("herkunft_licht") or "") else "heute"
 
 
+#: Der Dunst der Vorlage: Die letzten Grade unter dem Horizont liefen in die Horizontfarbe des Himmels
+#: (:data:`BODEN_DUNST_GRAD`), bei blauem Himmel stand dort ein Streifen wie ein See (Runde 2). Jetzt bleibt die
+#: Wiese bis zum Horizont Wiese, mit einem Hauch Ferne.
+VORLAGE_DUNST_GRAD = 2.0
+VORLAGE_DUNST_ANTEIL = 0.25
+
+
+def boden_ohne_streifen(boden) -> dict | None:
+    """Der Boden der Welt (:func:`boden_bis_horizont`) fuer die Vorlage ``leer``: bis zum Horizont in der Farbe des
+    Bodens, davon hoechstens :data:`VORLAGE_DUNST_ANTEIL` Himmel. Nur Kamerastrahlen, also weder Tiefe noch ID."""
+    if not boden:
+        return boden
+    a = VORLAGE_DUNST_ANTEIL
+    return dict(boden, dunst_grad=VORLAGE_DUNST_GRAD,
+                dunst=[(1.0 - a) * float(b) + a * float(d) for b, d in zip(boden["boden"], boden["dunst"])])
+
+
+def farbe_mit_kraft(farbe, kraft: float) -> tuple:
+    """Dieselbe Leuchtdichte, ``kraft``-mal so weit vom Grau; kein Kanal unter null oder ueber eins."""
+    grau = leuchtdichte(farbe)
+    ab = [float(c) - grau for c in farbe]
+    grenze = min([kraft] + [(grau / -d if d < 0 else (1.0 - grau) / d) for d in ab if abs(d) > 1e-9])
+    return tuple(grau + max(grenze, min(1.0, kraft)) * d for d in ab)
+
+
 #: Ruhige Bodenzonen ohne einzelne Halme: Albedo (linear), Schwankung der Helligkeit, Koernung in Metern.
 BODENZONEN = {
     "wiese": {"farbe": (0.125, 0.152, 0.070), "schwankung": 0.16, "koernung_m": 0.35, "relief_m": 0.02},
@@ -384,29 +409,36 @@ def bodenzone(name) -> str:
 #: die Helligkeit von Stueck zu Stueck, ``fugenton`` die Helligkeit der Fuge. Die Farbe bleibt die des Modells.
 STOFFE = {
     "holz": {"breite_m": 4.0, "hoehe_m": 0.14, "fuge_m": 0.006, "versatz": 0.37, "relief_m": 0.004,
-             "schwankung": 0.14, "fugenton": 0.45, "maserung_m": 0.02},
+             "schwankung": 0.14, "fugenton": 0.45, "maserung_m": 0.02, "farbkraft": 1.34},
     "ziegel": {"breite_m": 0.30, "hoehe_m": 0.36, "fuge_m": 0.012, "versatz": 0.5, "relief_m": 0.010,
-               "schwankung": 0.09, "fugenton": 0.55},
+               "schwankung": 0.09, "fugenton": 0.55, "farbkraft": 1.15},
     "backstein": {"breite_m": 0.26, "hoehe_m": 0.075, "fuge_m": 0.010, "versatz": 0.5, "relief_m": 0.003,
                   "schwankung": 0.18, "fugenton": 0.80},
     "stein": {"breite_m": 0.60, "hoehe_m": 0.30, "fuge_m": 0.008, "versatz": 0.5, "relief_m": 0.004,
               "schwankung": 0.14, "fugenton": 0.70},
-    "beton": {"breite_m": 2.50, "hoehe_m": 1.25, "fuge_m": 0.008, "versatz": 0.0, "relief_m": 0.002,
-              "schwankung": 0.05, "fugenton": 0.80, "wolken_m": 0.8},
+    "sichtbeton": {"breite_m": 2.50, "hoehe_m": 1.25, "fuge_m": 0.008, "versatz": 0.0, "relief_m": 0.002,
+                   "schwankung": 0.05, "fugenton": 0.80, "wolken_m": 0.8},
+    "beton": {"relief_m": 0.0015, "schwankung": 0.04, "koernung_m": 0.006, "wolken_m": 0.8},
     "blech": {"breite_m": 6.0, "hoehe_m": 0.50, "fuge_m": 0.020, "versatz": 0.0, "relief_m": 0.010,
               "schwankung": 0.03, "fugenton": 0.85, "laengs": True},
     "putz": {"relief_m": 0.0015, "schwankung": 0.04, "koernung_m": 0.004, "wolken_m": 1.2},
     "kies": {"relief_m": 0.006, "schwankung": 0.25, "koernung_m": 0.03, "wolken_m": 1.5},
 }
-#: Wortteile je Oberflaeche, der Reihe nach geprueft (Kies vor Weg, Backstein vor Stein).
+#: ``farbkraft`` (Runde 2): Die Tonwertkurve bleicht helle Flaechen aus (Holz in der Sonne: Saettigung 0,46 bei
+#: -2,2 EV, 0,22 bei -0,6 EV). Der Stoff bekommt darum so viel mehr Farbe bei gleicher Leuchtdichte.
+#: Wortteile je Oberflaeche, der Reihe nach geprueft (Kies vor Weg, Backstein vor Stein). Putz geht vor allem,
+#: was darunter liegt: Auf verputztem Beton oder Backstein waeren Fugen erfunden. Tafeln nur, wo der Name
+#: Sichtbeton oder Platten nennt; «Beton» allein bleibt ohne Fugen.
 _STOFFWOERTER = (
+    ("putz", ("putz", "plaster", "stucco")),
     ("kies", ("kies", "schotter", "gravel")),
     ("backstein", ("backstein", "klinker", "brick", "sichtstein")),
     ("ziegel", ("ziegel", "dachstein", "rooftile", "roof_tile")),
     ("stein", ("naturstein", "sandstein", "granit", "kalkstein", "steinplatte", "travertin")),
+    ("sichtbeton", ("sichtbeton", "betonplatte", "betontafel", "betonelement", "schalungsglatt", "exposed_concrete",
+                    "exposed concrete", "fairfaced", "fair_faced", "precast")),
     ("beton", ("beton", "concrete")),
     ("holz", ("holz", "laerche", "lärche", "fichte", "eiche", "wood", "timber", "schalung", "lattung")),
-    ("putz", ("putz", "plaster", "stucco")),
     ("blech", ("blech", "stehfalz")))
 #: Was nie eine Oberflaeche bekommt: Scheiben und schmale Profile, dort waere ein Brettmuster falsch.
 _STOFF_NIE = ("glas", "glass", "fenster", "rahmen", "window", "tuer", "türe", "door")

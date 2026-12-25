@@ -107,11 +107,33 @@ def test_die_bodenfarben_sind_ruhig_und_die_wiese_ist_gruen():
     assert g > r > b
 
 
+def test_kein_blauer_streifen_unter_dem_horizont():
+    """Die drei Tafelhaeuser: blauer Himmel, gruene Wiese; dazwischen stand ein Streifen wie ein See."""
+    himmel, wiese = [0.308, 0.434, 0.614], [0.221, 0.275, 0.133]
+    boden = stimmung.boden_bis_horizont(himmel, [0.12, 0.18, 0.305], albedo=[0.125, 0.152, 0.07])
+    alt = dict(boden, boden=wiese, dunst=himmel)
+    neu = stimmung.boden_ohne_streifen(alt)
+    r, g, b = neu["dunst"]
+    assert g > b and g > r, "der Horizont ist Wiese, kein Wasser"
+    assert neu["boden"] == wiese and neu["dunst_grad"] < stimmung.BODEN_DUNST_GRAD == 6.0
+    assert alt["dunst"] == himmel and stimmung.boden_ohne_streifen(None) is None
+
+
+def test_farbkraft_haelt_die_leuchtdichte_und_bleibt_eine_farbe():
+    holz = (0.55, 0.36, 0.20)
+    kraeftig = stimmung.farbe_mit_kraft(holz, 1.45)
+    assert stimmung.leuchtdichte(kraeftig) == pytest.approx(stimmung.leuchtdichte(holz))
+    assert kraeftig[2] < holz[2] and kraeftig[0] > holz[0]
+    assert all(0.0 <= c <= 1.0 for c in stimmung.farbe_mit_kraft((0.9, 0.1, 0.0), 1.45))
+    assert stimmung.farbe_mit_kraft((0.3, 0.3, 0.3), 1.45) == pytest.approx((0.3, 0.3, 0.3))
+
+
 # ============================================================ Oberflaechen in Metern
 
 @pytest.mark.parametrize("name,art", [
     ("Fassade_Holz", "holz"), ("Terrasse_Holzdeck", "holz"), ("Holz_Laerche", "holz"),
-    ("Ziegel_Rot", "ziegel"), ("Putz_Hell", "putz"), ("Fassade_Sichtbeton", "beton"), ("Sockel_Beton", "beton"),
+    ("Ziegel_Rot", "ziegel"), ("Putz_Hell", "putz"), ("Fassade_Sichtbeton", "sichtbeton"), ("Sockel_Beton", "beton"),
+    ("Beton_verputzt", "putz"), ("Backstein_Putz_Weiss", "putz"), ("Betonplatte_grau", "sichtbeton"),
     ("Weg_Kies", "kies"), ("Kies_Weg", "kies"), ("Naturstein_Sockel", "stein"), ("Klinker_Rot", "backstein"),
     ("Dach_Blech", "blech"), ("Metall_Dunkel", None), ("Fensterrahmen_Metall", None), ("Glas_Klar", None),
     ("Fenster_Holz_Glas", None), ("Material.001", None), ("", None)])
@@ -126,7 +148,8 @@ def test_die_masse_sind_die_vom_bau():
     assert 0.20 <= o["ziegel"]["breite_m"] <= 0.33 and 0.30 <= o["ziegel"]["hoehe_m"] <= 0.42, "Dachziegel"
     assert o["backstein"]["breite_m"] == pytest.approx(0.26, abs=0.02)
     assert o["backstein"]["hoehe_m"] == pytest.approx(0.075, abs=0.01), "Stein 65 mm und Fuge 10 mm"
-    assert o["beton"]["breite_m"] >= 2.0 and o["beton"]["hoehe_m"] >= 1.0, "Schalungstafel"
+    assert o["sichtbeton"]["breite_m"] >= 2.0 and o["sichtbeton"]["hoehe_m"] >= 1.0, "Schalungstafel"
+    assert not o["beton"].get("fuge_m") and not o["putz"].get("fuge_m"), "Tafeln nur am Sichtbeton"
     for art, e in o.items():
         assert e["relief_m"] <= 0.01, f"{art}: Relief im Licht, nie eine Verschiebung"
         assert e.get("fuge_m", 0) <= 0.02, art
@@ -379,6 +402,7 @@ def laeufe(tmp_path_factory):
     def lauf(name):
         licht = stimmung.licht_der_stimmung("weiss" if name == "weiss" else "mittag",
                                             vorlage="heute" if name == "heute" else "leer")
+        licht.update(himmel_sichtbar=True, boden_bis_horizont=True)
         return seams.glb_zu_multipass(
             str(modell), str(ordner / name), up_axis="Y", aufloesung=160, hoehe=100, samples=1,
             auge=KAMERA["auge"], blick_auf=KAMERA["blick_auf"], brennweite=KAMERA["brennweite_mm"],
@@ -418,3 +442,9 @@ def test_echt_das_haus_steht_punkt_fuer_punkt_gleich(laeufe):
 def test_echt_die_bretter_liegen_am_haus_und_das_weissmodell_bleibt_weiss(laeufe):
     assert laeufe["leer"]["umgebung"]["stoffe"]["materialien"] == {"Wand_Holz": "holz"}
     assert "stoffe" not in laeufe["weiss"]["umgebung"] and "weggelassen" not in laeufe["weiss"]
+
+
+@echt
+def test_echt_der_boden_reicht_ohne_streifen_bis_zum_horizont_und_nur_in_der_neuen_vorlage(laeufe):
+    grad = {k: laeufe[k]["umgebung"]["hintergrund"]["boden"]["dunst_grad"] for k in laeufe}
+    assert grad == {"heute": 6.0, "leer": stimmung.VORLAGE_DUNST_GRAD, "weiss": 6.0}

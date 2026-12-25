@@ -2555,7 +2555,7 @@ def _boden_der_welt(farben: dict, toenung, licht, staerke: float = 1.0) -> dict 
 
 
 def _welt_setzen(farbe, staerke: float, *, hdr=None, drehung_grad: float | None = 0.0,
-                 toenung=None, licht=None, kamera_azimut=None):
+                 toenung=None, licht=None, kamera_azimut=None, vorlage_leer: bool = False):
     """Umgebungslicht als Welt setzen — gleichmässig, oder aus einem Himmelsbild.
 
     `read_factory_settings(use_empty=True)` löscht auch die Welt. Ohne sie rendert Cycles
@@ -2635,6 +2635,8 @@ def _welt_setzen(farbe, staerke: float, *, hdr=None, drehung_grad: float | None 
     himmel_sichtbar = bool(licht and licht.get("himmel_sichtbar") is True)
     # BODEN BIS ZUM HORIZONT (Ergebnis 334): nur mit sichtbarem Himmel und dem Lichtdatum.
     boden = _boden_der_welt(farben, toenung, licht, staerke) if himmel_sichtbar else None
+    if boden is not None and vorlage_leer and not licht.get("schnee"):
+        boden = _stimmung_modul().boden_ohne_streifen(boden)
     _ruhiger_hintergrund(welt, hintergrund.outputs["Background"], staerke * fuell, farben,
                          toenung, himmel_farbe=farbausgang if himmel_sichtbar else None,
                          boden=boden)
@@ -3607,6 +3609,8 @@ def _zusammen(baum, x, y):
 def _stoff_bauen(baum, bsdf, mass: dict, achse_grad: float) -> None:
     """Fugen, Schwankung und Relief einer Oberfläche auf die Farbe des Modells legen (``STOFFE``)."""
     farbe = tuple(bsdf.inputs["Base Color"].default_value)[:3]
+    if mass.get("farbkraft"):
+        farbe = _stimmung_modul().farbe_mit_kraft(farbe, mass["farbkraft"])
     u, v, ort = _flaechenmass(baum, achse_grad)
     if mass.get("laengs"):
         u, v = v, u
@@ -6335,7 +6339,7 @@ def main() -> int:
             hdr=a.umgebung_hdr,
             # `None` = nicht bestellt: mit Lichtdaten zur Kamera gedreht (294, B1), sonst 0.
             drehung_grad=None if a.umgebung_drehung is None else float(a.umgebung_drehung),
-            toenung=toenung, licht=licht, kamera_azimut=kamera_azimut)
+            toenung=toenung, licht=licht, vorlage_leer=vorlage_leer, kamera_azimut=kamera_azimut)
         # TONWERTE MIT HIMMELSBILD (auf-20261020-292, B1): AgX bzw. Filmic und die
         # Belichtung der Stimmung — nur fuer das Schoenbild, der ID-Pass stellt zurueck.
         # Seit auf-20261020-293 (Punkt 4) mit dem kontrastreicheren Look der Stimmung.
