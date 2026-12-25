@@ -2870,6 +2870,20 @@ _STAMMWOERTER = ("stamm", "trunk")
 _PFLANZENSTOFFE = frozenset(("rinde", "bark", "stamm", "trunk", "laub", "blatt", "blaetter", "leaf", "leaves",
                              "nadel", "nadeln", "ast", "aeste", "krone"))
 PFLANZEN = ("laubbaum", "nadelbaum", "hecke", "strauch")
+#: Wörter, die über das Ding nichts Fremdes sagen: Lage, Grösse, Farbe, Zählung, Allerweltsnamen eines Exports.
+#: «am», «bei», «Familie» fehlen mit Absicht: Dort steht das Teil neben dem Baum oder heisst nur so.
+_FUELLWOERTER = frozenset((
+    "nord", "sued", "ost", "west", "nordost", "nordwest", "suedost", "suedwest", "links", "rechts", "vorne", "hinten",
+    "mitte", "north", "south", "east", "left", "right", "front", "back", "gross", "klein", "mittel", "big", "small",
+    "large", "nr", "typ", "type", "variante", "kopie", "copy", "garten", "mesh", "netz", "object", "objekt", "kegel",
+    "cone", "kugel", "sphere", "icosphere", "ifcfurniture", "ifcfurnishingelement", "ifcgeographicelement",
+    "ifcbuildingelementproxy", "material", "farbe", "color", "colour", "standard", "default", "lack", "stoff"))
+_FARBE = re.compile(r"(hell|dunkel|light|dark)?(gruen|braun|rot|blau|gelb|grau|weiss|schwarz|beige|orange|green|brown|"
+                    r"red|blue|yellow|grey|gray|white|black)|hell|dunkel|light|dark")
+_ZAHL = re.compile(r"\d+([.,]\d+)?(mm|cm|m)?|[a-z]|k\d+")
+#: Namen, die ein Programm von selbst vergibt. Sie zählen nicht, wenn ein anderer Name des Teils die Sache nennt.
+_VORGABENAMEN = frozenset(("cube", "wuerfel", "box", "plane", "circle", "cylinder", "zylinder", "node", "geometry",
+                           "shape", "group", "gruppe", "mesh", "netz", "object", "objekt"))
 _ART_WORTE = {"laubbaum": ("Laubbaum", "Laubbäume", "deciduous tree", "deciduous trees"),
               "nadelbaum": ("Nadelbaum", "Nadelbäume", "conifer", "conifers"),
               "hecke": ("Hecke", "Hecken", "hedge", "hedges"),
@@ -2900,6 +2914,77 @@ def _bauteilwort(namen) -> str | None:
             if w.startswith("ifc") and not w.startswith(_IFC_KEIN_BAUTEIL):
                 return w
     return None
+
+
+def _bekannte_woerter() -> frozenset:
+    from .maske import UMFELD_WOERTER
+    dinge = [w for _a, liste, _l, _h in _STELLVERTRETER_DINGE for w in liste]
+    return _FUELLWOERTER | _PFLANZENSTOFFE | {_schlicht(w) for w in (
+        *UMFELD_WOERTER, *dinge, *_NADELWOERTER, *_HECKENWOERTER, *_STRAUCHWOERTER, *_STAMMWOERTER)}
+
+
+def _fremdes_wort(namen, stoffe, stamm: bool) -> str | None:
+    """Das erste Wort, das weder Pflanze, Mensch, Auto, Möbel noch Zahl oder Füllwort ist (Runde 4).
+
+    Gefragt wird umgekehrt: Einer Liste der Bauteile fehlt immer ein Wort («Wohnhaus Baum»), und Baum und Busch
+    sind auch Familiennamen. Ein unbekanntes Wort heisst darum: Das Teil bleibt stehen.
+    """
+    bekannt = _bekannte_woerter()
+
+    def fremd(name) -> str | None:
+        return next((w for w in _wortweise(_schlicht(name)) if not (
+            w in bekannt or w.rstrip("0123456789") in bekannt or _ZAHL.fullmatch(w) or _FARBE.fullmatch(w)
+            or (stamm and w in ("holz", "wood")))), None)
+
+    def vorgabe(name) -> bool:
+        return all(w.rstrip("0123456789") in _VORGABENAMEN or w.isdigit() for w in _wortweise(_schlicht(name)))
+
+    def nennt_es(name) -> bool:
+        return fremd(name) is None and any(w in bekannt - _FUELLWOERTER for w in _wortweise(_schlicht(name)))
+    benannt = any(nennt_es(n) for n in namen)
+    return next((w for n in [*(n for n in namen if not (benannt and vorgabe(n))), *stoffe]
+                 for w in [fremd(n)] if w), None)
+
+
+#: Eine ebene, senkrechte Fläche über diesem Mass ist eine Wand, kein Baum und kein Auto.
+WAND_AB_M = 2.0
+
+
+def ebene_wand(ecken, flaechen) -> bool:
+    """Ob ein Netz eine ebene, senkrechte Fläche hat, die breiter UND höher als :data:`WAND_AB_M` ist (Runde 4).
+
+    Das zweite Netz, unabhängig vom Namen. ``ecken`` in Metern, Z oben; ``flaechen`` als Eckennummern. Flächen in
+    derselben Ebene zählen zusammen: Eine Fassade um ihre Fenster herum ist eine Wand.
+    """
+    if not ecken:
+        return False
+    mx, my = (sum(e[i] for e in ecken) / len(ecken) for i in (0, 1))
+    ebenen: dict[int, list] = {}
+    for f in flaechen:
+        p = [(ecken[i][0] - mx, ecken[i][1] - my, ecken[i][2]) for i in f]
+        nx = ny = nz = 0.0
+        for a, b in zip(p, p[1:] + p[:1]):
+            nx += (a[1] - b[1]) * (a[2] + b[2])
+            ny += (a[2] - b[2]) * (a[0] + b[0])
+            nz += (a[0] - b[0]) * (a[1] + b[1])
+        lang = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if lang < 1e-9 or abs(nz) > 0.05 * lang:           # bis 3 Grad schief gilt als senkrecht
+            continue
+        w = math.atan2(ny, nx) % math.pi                   # Vorder- und Rückseite derselben Ebene
+        nx, ny = math.cos(w), math.sin(w)
+        d, grad = nx * p[0][0] + ny * p[0][1], int(math.degrees(w))
+        quer = [ny * q[0] - nx * q[1] for q in p]
+        neu = [w, d, min(quer), max(quer), min(q[2] for q in p), max(q[2] for q in p)]
+        for e in (e for g in (grad, grad - 1, grad + 1) for e in ebenen.get(g, ())):
+            if abs(e[0] - w) < 0.02 and abs(e[1] - d) < 0.05:
+                e[2:] = [min(e[2], neu[2]), max(e[3], neu[3]), min(e[4], neu[4]), max(e[5], neu[5])]
+                neu = e
+                break
+        else:
+            ebenen.setdefault(grad, []).append(neu)
+        if neu[3] - neu[2] > WAND_AB_M and neu[5] - neu[4] > WAND_AB_M:
+            return True
+    return False
 
 
 def _pflanzenstoff(name) -> bool:
@@ -2950,6 +3035,8 @@ def _urteil(namen, masse, dreiecke, stoffe) -> tuple[str | None, str | None]:
     wort = _bauteilwort(alle)
     if wort:
         zweifel = f"der Name nennt ein Bauteil («{wort}»)"
+    elif fremd_wort := _fremdes_wort(namen, stoffe, stamm):
+        zweifel = f"das Wort «{fremd_wort}» ist unbekannt"
     elif int(dreiecke) > STELLVERTRETER_DREIECKE_HOECHSTENS:
         zweifel = "zu fein modelliert für einen Stellvertreter"
     return art, zweifel
@@ -3010,10 +3097,11 @@ def _ein_baum(s, t) -> bool:
 def waehle_stellvertreter(teile, *, boden=None, nah=None, abstand=None) -> list[dict]:
     """Welche Teile sicher freistehende Stellvertreter sind; im Zweifel bleibt ein Teil stehen (Runde 3).
 
-    ``teile`` ist ``[{name, namen (Objekt, Netz), stoffe (Materialien), lo, hi, dreiecke}, ...]`` OHNE Gelände.
+    ``teile`` ist ``[{name, namen (Objekt, Netz), stoffe (Materialien), lo, hi, dreiecke, wand}, ...]`` OHNE
+    Gelände; ``wand`` nach :func:`ebene_wand`.
     ``boden(x, y)`` nennt die Geländehöhe, sonst gilt die Unterkante des tiefsten Teils. ``nah(i, j)`` sagt an den
-    echten Netzen, ob sich zwei Teile berühren; ohne es entscheiden die Boxen, also öfter für «stehen lassen». ``abstand(i, j, bis)`` misst an den Netzen den
-    Abstand zum Haus, wo die Boxen näher als :data:`NAH_AM_HAUS_M` liegen (``None``: weiter als ``bis``).
+    echten Netzen, ob sich zwei Teile berühren; ohne es entscheiden die Boxen, also öfter für «stehen lassen».
+    ``abstand(i, j, bis)`` misst an den Netzen den Abstand zum Haus, wo die Boxen näher als :data:`NAH_AM_HAUS_M` liegen (``None``: weiter als ``bis``).
 
     Returns:
         Je Teil ``{art, weg, grund, bodenplatte, haus, abstand_haus_m, naechstes}``. ``art`` ist ``None`` bei allem,
@@ -3024,6 +3112,8 @@ def waehle_stellvertreter(teile, *, boden=None, nah=None, abstand=None) -> list[
     for t in teile:
         art, zweifel = _urteil(t["namen"], [t["hi"][i] - t["lo"][i] for i in range(3)], t.get("dreiecke") or 0,
                                t.get("stoffe") or ())
+        if art is not None and not zweifel and t.get("wand"):
+            zweifel = "es hat ebene Wände"
         aus.append({"art": art, "weg": art is not None and not zweifel, "grund": zweifel, "bodenplatte": False,
                     "haus": art is None or bool(zweifel), "abstand_haus_m": None, "naechstes": None})
     tiefstes = min((t["lo"][2] for t in teile), default=0.0)
@@ -3239,7 +3329,7 @@ def baeume_und_haus(pfad, *, up_axis: str = "Y", gelaende_namen=(), boden=None) 
     """
     from . import glbbox
     from .maske import ist_gelaende
-    js = glbbox.lies_gltf_json(pfad)
+    js, binaer = _glb_teile(pfad)
     netze, stoffe, zugriffe = (js.get(k) or [] for k in ("meshes", "materials", "accessors"))
     je_knoten: dict[str, dict] = {}
     for k in js.get("nodes") or ():
@@ -3262,6 +3352,15 @@ def baeume_und_haus(pfad, *, up_axis: str = "Y", gelaende_namen=(), boden=None) 
             continue
         lo, hi = (list(lo), list(hi)) if z_oben else map(list, glbbox.nach_welt(lo, hi, up_axis=up_axis))
         teile.append({"name": str(name), "namen": namen, "stoffe": mats, "lo": lo, "hi": hi, "dreiecke": e["dreiecke"]})
+    # Dieselbe Wandprobe wie im Runner. Ein unlesbares Netz gilt als Wand: Dort steht lieber kein Baum.
+    fraglich = {t["name"] for t in teile if stellvertreter_art(
+        t["namen"], [t["hi"][i] - t["lo"][i] for i in range(3)], t["dreiecke"], t["stoffe"])}
+    formen = _dreiecke_je_knoten(js, binaer, fraglich, up_axis=up_axis) if fraglich and binaer is not None else {}
+    for t in teile:
+        if t["name"] in fraglich:
+            d = formen.get(t["name"])
+            t["wand"] = d is None or ebene_wand([e for f in d for e in f],
+                                                [(k, k + 1, k + 2) for k in range(0, 3 * len(d), 3)])
     urteile = waehle_stellvertreter(teile, boden=boden)
     haus = [(t["lo"], t["hi"]) for t, u in zip(teile, urteile) if not u["weg"] and not u["bodenplatte"]]
     baeume = [dict(t, art=u["art"]) for t, u in zip(teile, urteile) if u["weg"] and u["art"] in ("laubbaum", "nadelbaum")]

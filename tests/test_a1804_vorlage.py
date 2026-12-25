@@ -222,13 +222,79 @@ def test_kein_bauteil_verschwindet_wegen_seines_namens(name, stoffe, masse):
     assert _weg(teil) == []
 
 
+#: Freistehende Bauten aus dem Gegenlesen der Runde 3: Kein Verbotswort traf sie (messwerte.md, Abschnitt Runde 3).
+BAUTEN = ("Wohnhaus Baum", "Einfamilienhaus Baum", "Nachbarhaus beim Baum", "Gartenhaus am Baum", "Baumhaus am Baum",
+          "Doppelhaus Familie Busch", "Pavillon am Baum", "Schuppen bei Hecke", "Scheune Tree", "Geräteschopf Hecke",
+          "Kiosk am Baum", "Volumen Baum", "Neubau Busch", "Projekt Baum", "Anbau Baum", "Brunnen am Baum", "Turm Baum",
+          "Shed Tree", "Aussenkueche Tisch", "Auto-Box Rückseite", "Auto Schiebetor", "Wood_Tree_Bark_Cladding",
+          "Aufbau Mensch-Mass", "Qwertz Baum")
+
+
+@pytest.mark.parametrize("name", BAUTEN)
+@pytest.mark.parametrize("stoffe", [(), ("Weiss",)])
+def test_ein_einziges_unbekanntes_wort_und_das_teil_bleibt(name, stoffe):
+    klein = _teil(name, [20, 20, 0], [21.8, 21.6, 1.7], *stoffe)
+    assert _weg(klein) == []
+    liste = umfeld.liste_der_stellvertreter([WAND, klein], umfeld.waehle_stellvertreter([WAND, klein]))
+    assert [t["name"] for t in liste["stehen_geblieben"]] == [name] and liste["stehen_geblieben"][0]["grund"]
+
+
+@pytest.mark.parametrize("name", ["Baum", "Tree_01", "Baum_Nord_gross", "Hecke", "Baum.001", "Baum 12 links",
+                                  "Tanne_Baum_3", "Baum_A", "IfcGeographicElement_Baum_4"])
+@pytest.mark.parametrize("stoffe", [(), ("Weiss",), ("Baum_Laub_Dunkelgrün",)])
+def test_bekannte_woerter_gehen_weiter_weg(name, stoffe):
+    assert _weg(_teil(name, [20, 20, 0], [23, 23, 6], *stoffe)) == [name]
+
+
+def test_der_name_des_netzes_zaehlt_mit_ausser_er_sagt_nichts():
+    def geht(objekt, netz, *stoffe):
+        return _weg(dict(_teil(objekt, [20, 20, 0], [23, 23, 6], *stoffe), namen=[objekt, netz])) == [objekt]
+    assert geht("Baum_1", "Cylinder.001") and geht("Baum_1", "Cube.004") and geht("Kegel 1", "Mesh.003", "Baum_Laub")
+    assert not geht("Baum_1", "Wohnhaus") and not geht("Cube", "Mesh.003", "Baum_Laub"), "ein Wuerfel ohne Pflanzennamen"
+    assert not geht("Baum_1", "Mesh", "Lattenrost")
+
+
+def test_ebene_waende_bleiben_stehen_gleich_wie_das_teil_heisst():
+    def kasten(b, t, h):
+        e = [(x, y, z) for x in (0, b) for y in (0, t) for z in (0, h)]
+        return e, [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    def kegel(r, h, n=12):
+        return ([(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n), 0) for i in range(n)]
+                + [(0, 0, h)], [(i, (i + 1) % n, n) for i in range(n)])
+    assert umfeld.ebene_wand(*kasten(10, 10, 7)) and umfeld.ebene_wand(*kasten(8, .3, 2.5))
+    assert not umfeld.ebene_wand(*kasten(8, .6, 1.6)) and not umfeld.ebene_wand(*kasten(1.9, 1.9, 6))
+    assert not umfeld.ebene_wand(*kegel(3, 8))
+    e, f = kasten(10, 10, 7)
+    w = math.radians(33)                                  # gedreht, weit weg vom Ursprung, in Dreiecke zerlegt
+    e = [(500 + x * math.cos(w) - y * math.sin(w), 900 + x * math.sin(w) + y * math.cos(w), z) for x, y, z in e]
+    assert umfeld.ebene_wand(e, [d for a, b, c, g in f for d in ((a, b, c), (a, c, g))])
+    # Eine Fassade aus schmalen Tafeln, jede 1,5 m breit, ist zusammen eine Wand.
+    e = [(1.5 * i, 0, z) for i in range(5) for z in (0, 3)]
+    assert umfeld.ebene_wand(e, [(2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1) for i in range(4)])
+    haus = _teil("Baum", [20, 20, 0], [23, 23, 6])
+    assert _weg(haus) == ["Baum"] and _weg(dict(haus, wand=True)) == []
+
+
+def test_die_alten_netze_halten_auch_bei_lauter_bekannten_woertern():
+    def grund(*a, **k):
+        t = [WAND, _teil(*a, **k)]
+        return umfeld.waehle_stellvertreter(t)[1]["grund"]
+    assert "keine Pflanze" in grund("Baum_5", [20, 20, 0], [32, 30, .2]), "eine Platte"
+    assert "Weiss" in grund("Baum_6", [20, 20, 0], [23, 23, 6], "Baum_Laub", "Weiss"), "gemischte Materialien"
+    assert "nennt ein Bauteil" in grund("Baum-Stütze", [20, 20, 0], [20.3, 20.3, 4]), "der Satz nennt den Grund"
+
+
+def test_ein_feines_modell_bleibt_auch_mit_bekanntem_namen():
+    assert _weg(_teil("Baum_3", [20, 20, 0], [23, 23, 6], dreiecke=90000)) == []
+
+
 def test_was_ein_bauteil_beruehrt_oder_traegt_bleibt_stehen_auch_als_baum():
     dach = _teil("Teil 9", [5, -9, 2.6], [12, -4, 2.8], "Metall_Dunkel")
     assert _weg(dach, _teil("Baum_1", [11, -8.2, 0], [11.2, -8, 2.6])) == [], "traegt das Vordach"
     assert _weg(dach, _teil("Baum_1", [11, -8.2, 0], [11.2, -8, 2.3])) == [], "endet knapp darunter"
     assert _weg(_teil("Baum_2", [5, 0, 0], [8, 3, 6])) == [], "steht an der Wand"
     # Drei Pfosten «Baum» unter einem Dach «Baum», das am Haus haengt: nichts davon ist ein Baum.
-    assert _weg(_teil("Baum_Oben", [5, -9, 2.6], [8, -3.9, 4.6]), _teil("Baum_7", [7.5, -8.8, 0], [7.7, -8.6, 2.6])) == []
+    assert _weg(_teil("Baum_8", [5, -9, 2.6], [8, -3.9, 4.6]), _teil("Baum_7", [7.5, -8.8, 0], [7.7, -8.6, 2.6])) == []
 
 
 def test_das_echte_netz_entscheidet_wo_sich_nur_die_boxen_beruehren():
@@ -449,7 +515,12 @@ def _glb(ziel, stuecke):
     import struct
     knoten, netze, zugriffe, sichten, roh = [], [], [], [], b""
     for name, (lo, hi) in stuecke.items():
+        # Kronen als vierseitige Pyramide: Ein Quader hat ebene Waende und bleibt seit Runde 4 stehen.
+        spitz = "Laub" in name
         ecken = [(x, z, -y) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+        if spitz:
+            m = ((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2)
+            ecken = [(m[0], y, -m[1]) if y == hi[2] else (x, y, z) for x, y, z in ecken]
         blatt = [ecken[i] for i in (0, 1, 2, 1, 3, 2, 4, 5, 6, 5, 7, 6, 1, 5, 3, 5, 7, 3,
                                        0, 1, 4, 1, 5, 4, 2, 3, 6, 3, 7, 6, 0, 2, 4, 2, 6, 4)]
         teil = b"".join(struct.pack("<3f", *p) for p in blatt)
@@ -481,6 +552,11 @@ def test_an_einer_echten_datei_misst_das_haus_ohne_seine_baeume(tmp_path):
     wunsch, _ = umfeld.lies_wunsch({"kategorien": ["baeume"], "standort": "modell"})
     plan = umfeld.plane_fuer_glb(datei, wunsch=wunsch, kameras=[KAMERA])
     assert [(p["x"], p["y"]) for p in plan["platzierungen"]] == [(-12.0, 6.0)]
+    # Ein Kasten mit ebenen Waenden bleibt stehen, auch als «Baum»: Dort steht kein gestellter.
+    kasten = _glb(tmp_path / "k.glb", {
+        "Gelaende": ([-40, -40, -0.3], [40, 40, 0]), "Wand": ([-5, -4, 0], [5, 4, 7]),
+        "Baum_1": ([-14, 4, 0], [-10, 8, 8])})
+    assert umfeld.plane_fuer_glb(kasten, wunsch=wunsch, kameras=[KAMERA])["platzierungen"] == []
     # Auch ohne mitgesandte Kamera nie ein Baum an einem erfundenen Ort.
     ohne = umfeld.plane_fuer_glb(datei, wunsch=wunsch)
     assert {(p["x"], p["y"]) for p in ohne["platzierungen"]} <= {(-12.0, 6.0)}
@@ -495,7 +571,9 @@ HOF = {"Gelaende": ([-40, -40, -0.3], [40, 40, 0]), "Wand_Holz": ([-5, -4, 0], [
        "Baum_Stamm_1": ([-12.2, 5.8, 0], [-11.8, 6.2, 3]), "Baum_Laub_1": ([-14, 4, 2], [-10, 8, 8]),
        # Drei Bauteile mit falschen Namen, wie beim Gegenlesen: Sie muessen im Bild stehen bleiben.
        "Pergola am Baum": ([5, -7, 2.6], [9, -3, 2.8]), "Baum-Stütze": ([8.6, -6.9, 0], [8.8, -6.7, 2.6]),
-       "Auto Pfosten": ([5.4, -6.9, 0], [5.6, -6.7, 2.6]), "Baum_7": ([7, -6.9, 0], [7.2, -6.7, 2.6])}
+       "Auto Pfosten": ([5.4, -6.9, 0], [5.6, -6.7, 2.6]), "Baum_7": ([7, -6.9, 0], [7.2, -6.7, 2.6]),
+       # Zwei freistehende Bauten (Runde 4): der eine traegt ein fremdes Wort, der andere nur seine Waende.
+       "Wohnhaus Baum": ([-4.5, 14, 0], [-.5, 20, 16]), "Baum_9": ([.5, 14, 0], [4.5, 20, 16])}
 
 
 def _himmel(ziel):
@@ -538,12 +616,13 @@ def _flaechen(bericht):
 def test_echt_der_baum_ist_weg_und_steht_mit_seite_in_den_worten(laeufe):
     vorher, nachher = _flaechen(laeufe["heute"])[0], _flaechen(laeufe["leer"])[0]
     assert "Baum_Laub_1" in vorher and "Baum_Laub_1" not in nachher and "Baum_Stamm_1" not in nachher
-    for bauteil in ("Pergola am Baum", "Baum-Stütze", "Auto Pfosten", "Baum_7"):
+    for bauteil in ("Pergola am Baum", "Baum-Stütze", "Auto Pfosten", "Baum_7", "Wohnhaus Baum", "Baum_9"):
         assert bauteil in vorher and nachher.count(bauteil) >= vorher.count(bauteil), bauteil
     weg = laeufe["leer"]["weggelassen"]
     assert {t["name"] for t in weg["teile"]} == {"Baum_Stamm_1", "Baum_Laub_1"}
     assert all(t["abstand_haus_m"] > 4 and t["grund"] for t in weg["teile"])
-    assert {t["name"] for t in weg["stehen_geblieben"]} == {"Pergola am Baum", "Baum-Stütze", "Auto Pfosten", "Baum_7"}
+    assert {t["name"] for t in weg["stehen_geblieben"]} == {
+        "Pergola am Baum", "Baum-Stütze", "Auto Pfosten", "Baum_7", "Wohnhaus Baum", "Baum_9"}
     assert "weggelassen" not in laeufe["heute"]
     assert "ein Laubbaum links vom Haus, etwa 8 m hoch" in laeufe["leer"]["weggelassen"]["worte"]
 

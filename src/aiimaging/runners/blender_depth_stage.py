@@ -3733,6 +3733,8 @@ def _stellvertreter_weglassen(kamera_herkunft, gelaende_namen, a, *, am_modell: 
         objekte.append(o)
         teile.append({"name": o.name, "namen": namen, "stoffe": stoffe, "lo": list(lo), "hi": list(hi),
                       "dreiecke": len(o.data.loops) - 2 * len(o.data.polygons)})
+        if umfeld.stellvertreter_art(namen, [hi[k] - lo[k] for k in range(3)], teile[-1]["dreiecke"], stoffe):
+            teile[-1]["wand"] = _hat_wand(umfeld, o)
     oben = max((h for _o, h in boden_objekte), default=0.0) + 1.0
 
     def boden(x, y):
@@ -3766,6 +3768,12 @@ def _stellvertreter_weglassen(kamera_herkunft, gelaende_namen, a, *, am_modell: 
     befund = worte or {"anzahl": {}, "stuecke": [], "worte": [], "prompt_en": "", "satz": ""}
     return dict(befund, satz=" ".join(filter(None, (befund["satz"], liste["satz"]))),
                 teile=liste["teile"], stehen_geblieben=liste["stehen_geblieben"])
+
+
+def _hat_wand(umfeld, obj) -> bool:
+    """:func:`aiimaging.umfeld.ebene_wand` am Netz eines Objekts, in Weltmetern."""
+    return umfeld.ebene_wand([obj.matrix_world @ e.co for e in obj.data.vertices],
+                             [tuple(f.vertices) for f in obj.data.polygons])
 
 
 def _netzabstand(objekte):
