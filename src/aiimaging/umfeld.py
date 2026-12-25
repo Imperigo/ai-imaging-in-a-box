@@ -2846,13 +2846,29 @@ _STELLVERTRETER_DINGE = (
                 "sitzbank", "parkbank", "sonnenschirm", "furniture", "chair", "table"), 4.0, 3.0),
     ("gras", ("grasbueschel", "grasbüschel", "grashalm", "grashalme", "halme"), 60.0, 1.5))
 _STELLVERTRETER_IFC = ("ifcfurniture", "ifcfurnishingelement")
-#: Steht eines davon im Namen, ist es ein Bauteil: der Unterstand, nicht das Auto.
-_STELLVERTRETER_NIE = ("unterstand", "halle", "garage", "einstellhalle", "abstellplatz", "parkplatz", "carport",
-                       "lift", "aufzug", "tor", "wand", "mauer", "stuetze", "stütze", "dach", "platte", "decke")
+#: Steht eines davon im Namen von Objekt, Netz oder Material, ist es ein Bauteil: der Unterstand, nicht das Auto; die
+#: Stütze, nicht der Baum. Wortteile, Umlaute aufgelöst. Lieber ein Kegel zu viel im Bild als ein Vordach zu wenig.
+_BAUTEIL_TEILE = (
+    "unterstand", "garage", "abstellplatz", "parkplatz", "carport", "aufzug", "wand", "mauer", "stuetze", "saeule",
+    "pfosten", "pfeiler", "traeger", "traege", "balken", "sparren", "rampe", "treppe", "fenster", "gelaender",
+    "bruestung", "balkon", "terrasse", "pergola", "laubengang", "loggia", "fassade", "sockel", "fundament", "dach",
+    "platte", "decke", "markise", "geruest", "schleuse", "relief", "podest", "schrank", "geschoss", "gebaeude",
+    "gaube", "kamin", "attika", "tragwerk", "konstruktion", "verkleidung", "schalung", "paneel", "lamelle", "zaun",
+    "bruecke", "halle", "column", "pillar", "facade", "railing", "canopy", "stair", "window", "building", "ceiling",
+    "balcony", "bridge", "stahl", "steel", "beton", "concrete")
+#: Zu kurz für Wortteile («outdoor», «Hausbaum»): nur als ganzes Wort.
+_BAUTEIL_GANZ = frozenset((
+    "tor", "tuer", "lift", "haus", "efh", "mfh", "bau", "steg", "laube", "roof", "wall", "slab", "floor", "beam",
+    "post", "door", "gate", "ramp", "fence", "house", "truss", "panel", "rahmen", "frame", "glas", "glass", "rohr"))
+#: IFC-Klassen, die Pflanze, Möbel oder «irgendein Ding» sind. Jede andere Klasse ist ein Bauteil.
+_IFC_KEIN_BAUTEIL = ("ifcfurniture", "ifcfurnishingelement", "ifcgeographicelement", "ifcbuildingelementproxy")
 _NADELWOERTER = ("tanne", "fichte", "foehre", "föhre", "kiefer", "nadelbaum", "nadel", "conifer", "pine", "spruce")
 _HECKENWOERTER = ("hecke", "hedge")
 _STRAUCHWOERTER = ("strauch", "straeucher", "sträucher", "busch", "bush", "shrub")
 _STAMMWOERTER = ("stamm", "trunk")
+#: Stoffe eines Baums, die für sich allein kein Vegetationswort sind.
+_PFLANZENSTOFFE = frozenset(("rinde", "bark", "stamm", "trunk", "laub", "blatt", "blaetter", "leaf", "leaves",
+                             "nadel", "nadeln", "ast", "aeste", "krone"))
 PFLANZEN = ("laubbaum", "nadelbaum", "hecke", "strauch")
 _ART_WORTE = {"laubbaum": ("Laubbaum", "Laubbäume", "deciduous tree", "deciduous trees"),
               "nadelbaum": ("Nadelbaum", "Nadelbäume", "conifer", "conifers"),
@@ -2868,50 +2884,271 @@ _ZAHLWORT = {1: ("ein", "one"), 2: ("zwei", "two"), 3: ("drei", "three"), 4: ("v
              6: ("sechs", "six")}
 
 
-def stellvertreter_art(namen, masse, dreiecke) -> str | None:
-    """Welcher Stellvertreter ein Netz ist (``laubbaum``, ``hecke``, ``mensch`` ...), ``None`` für alles andere.
+def _schlicht(name) -> str:
+    n = str(name or "").lower()
+    for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        n = n.replace(a, b)
+    return n
 
-    ``namen``: Objekt, Netz und Materialien (wie :func:`aiimaging.maske.ist_modellbaum`, dieselbe Regel für
-    Pflanzen). ``masse``: Kantenlängen der Box in Metern. Gelände geht immer vor.
-    """
-    from .maske import ist_gelaende, ist_modellbaum
-    namen = [str(n) for n in namen if n]
-    if int(dreiecke) > STELLVERTRETER_DREIECKE_HOECHSTENS or any(ist_gelaende(n) for n in namen):
-        return None
-    worte = {w for n in namen for w in _wortweise(n)}
-    if ist_modellbaum(namen):
-        for art, liste in (("hecke", _HECKENWOERTER), ("strauch", _STRAUCHWOERTER), ("nadelbaum", _NADELWOERTER)):
-            if worte & set(liste):
-                return art
-        return "laubbaum"
-    if worte & set(_STELLVERTRETER_NIE):
-        return None
-    ifc = any(n.lower().startswith(_STELLVERTRETER_IFC) for n in namen)
-    for art, liste, laenge, hoehe in _STELLVERTRETER_DINGE:
-        if (worte & set(liste) or (ifc and art == "moebel")) and max(masse[0], masse[1]) <= laenge \
-                and masse[2] <= hoehe:
-            return art
+
+def _bauteilwort(namen) -> str | None:
+    """Das erste Wort, das ein Bauteil nennt, sonst ``None``."""
+    for n in namen:
+        for w in _wortweise(_schlicht(n)):
+            if w in _BAUTEIL_GANZ or any(b in w for b in _BAUTEIL_TEILE):
+                return w
+            if w.startswith("ifc") and not w.startswith(_IFC_KEIN_BAUTEIL):
+                return w
     return None
 
 
+def _pflanzenstoff(name) -> bool:
+    from .maske import ist_vegetation
+    return ist_vegetation(name) or bool(set(_wortweise(_schlicht(name))) & _PFLANZENSTOFFE)
+
+
+def _pflanzenform(art: str, masse) -> bool:
+    """Ob die Kantenlängen zu dieser Pflanze passen; eine Platte ist kein Baum."""
+    lang, schmal, hoch = max(masse[0], masse[1]), min(masse[0], masse[1]), masse[2]
+    if art == "hecke":
+        return hoch >= 0.3 and schmal <= 4.0 and hoch <= 6.0
+    return hoch >= 0.3 * lang and lang <= 30.0 and hoch <= 45.0
+
+
+def _urteil(namen, masse, dreiecke, stoffe) -> tuple[str | None, str | None]:
+    """``(Art, Zweifel)`` aus Name, Stoff und Form. Art mit Zweifel: Es heisst so, bleibt aber stehen."""
+    from .maske import ist_gelaende, ist_modellbaum
+    namen, stoffe = [str(n) for n in namen if n], [str(m) for m in stoffe if m]
+    alle = namen + stoffe
+    if any(ist_gelaende(n) for n in alle):
+        return None, None
+    worte = {w for n in alle for w in _wortweise(n)}
+    stamm = bool({w for n in namen for w in _wortweise(n)} & set(_STAMMWOERTER))
+    art, zweifel = None, None
+    if ist_modellbaum(alle) or stamm:
+        art = next((a for a, liste in (("hecke", _HECKENWOERTER), ("strauch", _STRAUCHWOERTER),
+                                       ("nadelbaum", _NADELWOERTER)) if worte & set(liste)), "laubbaum")
+        # Ein Material allein macht nichts zum Baum, das noch anderes trägt: das Dach mit einer Schicht Grün.
+        fremd = [m for m in stoffe if not _pflanzenstoff(m)]
+        if fremd and (len(stoffe) > 1 or _bauteilstoff(fremd[0], stamm) or not (ist_modellbaum(namen) or stamm)):
+            zweifel = f"das Material «{fremd[0]}» ist keine Pflanze"
+        elif not worte & set(_STAMMWOERTER) and not _pflanzenform(art, masse):
+            zweifel = "die Form ist keine Pflanze"
+    else:
+        dinge = {w for n in namen for w in _wortweise(n)}
+        ifc = any(n.lower().startswith(_STELLVERTRETER_IFC) for n in namen)
+        for a, liste, laenge, hoehe in _STELLVERTRETER_DINGE:
+            if dinge & set(liste) or (ifc and a == "moebel"):
+                art = a
+                if max(masse[0], masse[1]) > laenge or masse[2] > hoehe:
+                    zweifel = "zu gross dafür"
+                elif len(set(stoffe)) > 1:
+                    zweifel = "mehrere Materialien in einem Teil"
+                break
+    if art is None:
+        return None, None
+    wort = _bauteilwort(alle)
+    if wort:
+        zweifel = f"der Name nennt ein Bauteil («{wort}»)"
+    elif int(dreiecke) > STELLVERTRETER_DREIECKE_HOECHSTENS:
+        zweifel = "zu fein modelliert für einen Stellvertreter"
+    return art, zweifel
+
+
+def _bauteilstoff(name, stamm: bool) -> bool:
+    """Putz, Ziegel, Beton, Stein, Blech: nie eine Pflanze. Holz nur am Stamm."""
+    from .stimmung import stoff_fuer
+    stoff = stoff_fuer(name)
+    return stoff is not None and not (stamm and stoff["art"] == "holz")
+
+
+def stellvertreter_art(namen, masse, dreiecke, stoffe=()) -> str | None:
+    """Welcher Stellvertreter ein Netz nach Name, Stoff und Form sein KANN (``laubbaum``, ``mensch`` ...).
+
+    Das allein lässt nie etwas weg: Ob es freisteht, sagt erst :func:`waehle_stellvertreter`. ``masse``:
+    Kantenlängen der Box in Metern. Gelände geht immer vor.
+    """
+    art, zweifel = _urteil(namen, masse, dreiecke, stoffe)
+    return None if zweifel else art
+
+
+#: Näher als das ist berührt: Eine Stütze endet im Modell oft knapp unter ihrem Dach.
+BERUEHRT_M = 0.15
+#: Bis zu diesem Abstand wird am echten Netz gemessen; was darüber liegt, steht mit höchstens diesem Wert da.
+NAH_AM_HAUS_M = 2.0
+#: Liegt so knapp darüber ein Bauteil, trägt das Teil es vielleicht.
+TRAEGT_M = 0.5
+#: Eine Platte bis zu dieser Dicke, nah am Boden, ist Weg oder Vorplatz: Darauf steht man frei.
+BODENPLATTE_DICK_M, BODENPLATTE_HOCH_M = 0.6, 1.0
+
+
+def _box_abstand(a, b) -> float:
+    return math.sqrt(sum(max(b["lo"][i] - a["hi"][i], a["lo"][i] - b["hi"][i], 0.0) ** 2 for i in range(3)))
+
+
+def _im_grundriss(a, b) -> bool:
+    return all(a["lo"][i] < b["hi"][i] and b["lo"][i] < a["hi"][i] for i in (0, 1))
+
+
+def _hat_stammwort(t) -> bool:
+    return any(w in _STAMMWOERTER for n in [*(t.get("namen") or ()), *(t.get("stoffe") or ())] for w in _wortweise(n))
+
+
+_BAUMARTEN = ("laubbaum", "nadelbaum", "strauch")
+
+
+def _ein_baum(s, t) -> bool:
+    """Stamm und Krone, oder zwei Kegel übereinander: Ihre Mitten liegen im Grundriss ineinander."""
+    if s["art"] not in _BAUMARTEN or t["art"] not in _BAUMARTEN:
+        return False
+    weit = math.hypot(*((s["lo"][i] + s["hi"][i] - t["lo"][i] - t["hi"][i]) / 2 for i in (0, 1)))
+    breit = max(q["hi"][i] - q["lo"][i] for q in (s, t) for i in (0, 1))
+    luecke = max(s["lo"][2] - t["hi"][2], t["lo"][2] - s["hi"][2])
+    return luecke <= TRAEGT_M and weit <= breit * (0.5 if _hat_stammwort(s) != _hat_stammwort(t) else 0.25)
+
+
+def waehle_stellvertreter(teile, *, boden=None, nah=None, abstand=None) -> list[dict]:
+    """Welche Teile sicher freistehende Stellvertreter sind; im Zweifel bleibt ein Teil stehen (Runde 3).
+
+    ``teile`` ist ``[{name, namen (Objekt, Netz), stoffe (Materialien), lo, hi, dreiecke}, ...]`` OHNE Gelände.
+    ``boden(x, y)`` nennt die Geländehöhe, sonst gilt die Unterkante des tiefsten Teils. ``nah(i, j)`` sagt an den
+    echten Netzen, ob sich zwei Teile berühren; ohne es entscheiden die Boxen, also öfter für «stehen lassen». ``abstand(i, j, bis)`` misst an den Netzen den
+    Abstand zum Haus, wo die Boxen näher als :data:`NAH_AM_HAUS_M` liegen (``None``: weiter als ``bis``).
+
+    Returns:
+        Je Teil ``{art, weg, grund, bodenplatte, haus, abstand_haus_m, naechstes}``. ``art`` ist ``None`` bei allem,
+        was nicht einmal so heisst. ``haus``: ob es als Bauteil zählt.
+    """
+    n = len(teile)
+    aus = []
+    for t in teile:
+        art, zweifel = _urteil(t["namen"], [t["hi"][i] - t["lo"][i] for i in range(3)], t.get("dreiecke") or 0,
+                               t.get("stoffe") or ())
+        aus.append({"art": art, "weg": art is not None and not zweifel, "grund": zweifel, "bodenplatte": False,
+                    "haus": art is None or bool(zweifel), "abstand_haus_m": None, "naechstes": None})
+    tiefstes = min((t["lo"][2] for t in teile), default=0.0)
+    for t, u in zip(teile, aus):
+        dick, schmal = t["hi"][2] - t["lo"][2], min(t["hi"][i] - t["lo"][i] for i in (0, 1))
+        if u["art"] is None and dick <= min(BODENPLATTE_DICK_M, 0.5 * schmal):
+            z = boden((t["lo"][0] + t["hi"][0]) / 2, (t["lo"][1] + t["hi"][1]) / 2) if boden else None
+            u["bodenplatte"] = t["hi"][2] <= (tiefstes if z is None else z) + BODENPLATTE_HOCH_M
+    mit_art = [dict(t, art=u["art"]) for t, u in zip(teile, aus)]
+    gruppe = list(range(n))
+
+    def wurzel(i):
+        while gruppe[i] != i:
+            i = gruppe[i]
+        return i
+    kand = [i for i in range(n) if aus[i]["weg"]]
+    for k, i in enumerate(kand):
+        for j in kand[k + 1:]:
+            gleich = aus[i]["art"] == aus[j]["art"] and aus[i]["art"] not in PFLANZEN \
+                and _box_abstand(teile[i], teile[j]) <= BERUEHRT_M
+            if gleich or _ein_baum(mit_art[i], mit_art[j]):
+                gruppe[wurzel(j)] = wurzel(i)
+    ganze: dict[int, list[int]] = {}
+    for i in kand:
+        ganze.setdefault(wurzel(i), []).append(i)
+
+    def beruehrt(i, j) -> str | None:
+        a, b = teile[i], teile[j]
+        steht_darauf = aus[j]["bodenplatte"] and a["hi"][2] > b["hi"][2] and a["lo"][2] >= b["lo"][2] - BERUEHRT_M
+        if not steht_darauf and _box_abstand(a, b) <= BERUEHRT_M and (nah is None or nah(i, j)):
+            return "berührt"
+        if _im_grundriss(a, b) and 0.0 <= b["lo"][2] - a["hi"][2] <= TRAEGT_M:
+            return "trägt vielleicht"
+        return None
+
+    def behalten(g, grund, haus):
+        for i in ganze.pop(g):
+            aus[i].update(weg=False, grund=grund, haus=haus)
+
+    for g in list(ganze):
+        # EIN STAMM ALLEIN ohne Pflanzenwort daneben kann eine Stütze sein.
+        if all(_hat_stammwort(teile[i]) and not _vegetation_ausser_stamm(teile[i]) for i in ganze[g]):
+            behalten(g, "ein Stamm ohne Krone kann eine Stütze sein", True)
+
+    def uebereinander(i, j) -> bool:
+        a, b = teile[i], teile[j]
+        return _im_grundriss(a, b) and (a["hi"][2] <= b["lo"][2] + BERUEHRT_M or b["hi"][2] <= a["lo"][2] + BERUEHRT_M)
+
+    # Zuerst gegen die Bauteile. Danach gegen das eben Behaltene, dort nur, was darunter oder darüber liegt: Zwei
+    # Bäume, deren Kronen sich streifen, bleiben zwei Bäume; ein Pfosten «Baum» unter einem Dach «Baum» trägt es.
+    gegen, nur_stapel = [j for j in range(n) if aus[j]["haus"]], False
+    while gegen:
+        behaltene: list[int] = []
+        for g in list(ganze):
+            treffer = next(((wie, j) for i in ganze[g] for j in gegen if not nur_stapel or uebereinander(i, j)
+                            for wie in [beruehrt(i, j)] if wie), None)
+            if treffer:
+                behaltene += ganze[g]
+                behalten(g, f"es {treffer[0]} «{teile[treffer[1]]['name']}»", True)
+        gegen, nur_stapel = behaltene, True
+    bau = [j for j in range(n) if aus[j]["haus"] and not aus[j]["bodenplatte"]]
+    for i in range(n):
+        if aus[i]["art"] is None or not bau:
+            continue
+        paare = sorted((_box_abstand(teile[i], teile[j]), j) for j in bau if j != i)
+        weit, j = paare[0] if paare else (None, None)
+        if j is not None and aus[i]["weg"] and abstand is not None and weit < NAH_AM_HAUS_M:
+            # Die Box ist nie weiter weg als das Netz: Wer mit der Box schon weiter liegt, muss nicht gemessen werden.
+            netz, wer = NAH_AM_HAUS_M, j
+            for box, k in paare:
+                if box >= netz:
+                    break
+                d = abstand(i, k, netz)
+                if d is not None and d < netz:
+                    netz, wer = d, k
+            weit, j = netz, wer
+        if j is not None:
+            aus[i].update(abstand_haus_m=round(weit, 2), naechstes=str(teile[j]["name"]))
+    for u in aus:
+        if u["weg"]:
+            u["grund"] = f"{_ART_WORTE[u['art']][0]} nach Name, Material und Form, freistehend"
+    return aus
+
+
+def _vegetation_ausser_stamm(t) -> bool:
+    from .maske import ist_vegetation
+    for n in [*(t.get("namen") or ()), *(t.get("stoffe") or ())]:
+        rest = [w for w in _wortweise(n) if w not in _STAMMWOERTER]
+        if ist_vegetation(" ".join(rest)) or set(rest) & set(_NADELWOERTER):
+            return True
+    return False
+
+
+def liste_der_stellvertreter(teile, urteile) -> dict:
+    """Für den Blender-Bericht: jedes weggelassene Teil mit Name, Grund und Abstand, und jeder Zweifelsfall."""
+    def eintrag(t, u):
+        return {"name": str(t["name"]), "art": u["art"], "grund": u["grund"], "abstand_haus_m": u["abstand_haus_m"],
+                "naechstes_bauteil": u["naechstes"]}
+    paare = [(t, u) for t, u in zip(teile, urteile) if u["art"] is not None]
+    bleibt = [eintrag(t, u) for t, u in paare if not u["weg"]]
+    satz = ""
+    if bleibt:
+        namen = ", ".join(f"«{b['name']}» ({b['grund']})" for b in bleibt[:3])
+        mehr = f" und {len(bleibt) - 3} weitere" if len(bleibt) > 3 else ""
+        satz = f"Im Zweifel stehen geblieben: {namen}{mehr}."
+    return {"teile": [eintrag(t, u) for t, u in paare if u["weg"]], "stehen_geblieben": bleibt, "satz": satz}
+
+
 def _stuecke_vereinen(teile) -> list[dict]:
-    """Stamm und Krone sind EIN Baum: Teile gleicher Art, deren Mitten im Grundriss ineinander liegen."""
+    """Stamm und Krone sind EIN Baum (:func:`_ein_baum`), auch wenn nur die Krone «Tanne» heisst."""
     aus: list[dict] = []
     # Die breiten Teile (Kronen) zuerst; ein Stamm fällt danach in seine Krone.
     for t in sorted(teile, key=lambda t: -(t["hi"][0] - t["lo"][0])):
-        mx, my = (t["lo"][0] + t["hi"][0]) / 2, (t["lo"][1] + t["hi"][1]) / 2
-        stamm = any(w in _STAMMWOERTER for n in t.get("namen") or () for w in _wortweise(n))
         for s in aus:
-            if s["art"] != t["art"] or t["art"] not in ("laubbaum", "nadelbaum", "strauch"):
-                continue
-            weit = math.hypot(mx - (s["lo"][0] + s["hi"][0]) / 2, my - (s["lo"][1] + s["hi"][1]) / 2)
-            breit = max(s["hi"][0] - s["lo"][0], s["hi"][1] - s["lo"][1])
-            if weit <= breit * (0.5 if stamm else 0.25):
+            if _ein_baum(s, t):
                 s["lo"] = [min(a, b) for a, b in zip(s["lo"], t["lo"])]
                 s["hi"] = [max(a, b) for a, b in zip(s["hi"], t["hi"])]
+                if t["art"] == "nadelbaum":
+                    s["art"] = "nadelbaum"
                 break
         else:
-            aus.append({"art": t["art"], "lo": [float(v) for v in t["lo"]], "hi": [float(v) for v in t["hi"]]})
+            aus.append({"art": t["art"], "namen": list(t.get("namen") or ()), "lo": [float(v) for v in t["lo"]],
+                        "hi": [float(v) for v in t["hi"]]})
+    for s in aus:
+        del s["namen"]
     return aus
 
 
@@ -2990,38 +3227,46 @@ def stellvertreter_in_worten(teile, kamera: dict, haus_box, *, seitenverhaeltnis
 
 # ============================================================ «hochwertig»: gescannte Bäume am Ort des Architekten
 
-#: Was niedriger ist, ist Weg, Platz oder Sockel und bestimmt nicht, wo das Haus beginnt (wie im Runner).
+#: Was niedriger ist, bestimmt nicht, wo «links vom Haus» beginnt (wie im Runner). Abstand halten die Bäume auch davon.
 HAUS_TEIL_AB_M = 1.5
 
 
-def baeume_und_haus(pfad, *, up_axis: str = "Y", gelaende_namen=()) -> tuple[list[dict], list]:
-    """``(Bäume [{x, y, hoehe_m, art}, ...], Boxen der stehenden Bauteile)`` in Weltkoordinaten (Z oben).
+def baeume_und_haus(pfad, *, up_axis: str = "Y", gelaende_namen=(), boden=None) -> tuple[list[dict], list]:
+    """``(Bäume [{x, y, hoehe_m, art}, ...], Boxen aller Teile, die stehen)`` in Weltkoordinaten (Z oben).
 
-    Die Bauwerksbox des Laufs schliesst die Bäume des Modells ein; an ihr gemessen stünde jeder Baum im Haus.
+    Die Bauwerksbox des Laufs schliesst die Bäume des Modells ein; an ihr gemessen stünde jeder Baum im Haus. Zu den
+    Boxen gehören auch Dachplatte und Balkon, nur Wege und Vorplätze nicht (:func:`waehle_stellvertreter`).
     """
     from . import glbbox
+    from .maske import ist_gelaende
     js = glbbox.lies_gltf_json(pfad)
-    netze, stoffe = js.get("meshes") or [], js.get("materials") or []
-    namen_je_knoten: dict[str, set] = {}
+    netze, stoffe, zugriffe = (js.get(k) or [] for k in ("meshes", "materials", "accessors"))
+    je_knoten: dict[str, dict] = {}
     for k in js.get("nodes") or ():
         if isinstance(k.get("mesh"), int) and k["mesh"] < len(netze):
             netz = netze[k["mesh"]]
-            namen_je_knoten.setdefault(str(k.get("name")), set()).update(
-                filter(None, [k.get("name"), netz.get("name")] + [
-                    stoffe[p["material"]].get("name") for p in netz.get("primitives") or ()
-                    if isinstance(p.get("material"), int) and p["material"] < len(stoffe)]))
+            e = je_knoten.setdefault(str(k.get("name")), {"namen": set(), "stoffe": set(), "dreiecke": 0})
+            e["namen"].update(filter(None, [k.get("name"), netz.get("name")]))
+            for p in netz.get("primitives") or ():
+                if isinstance(p.get("material"), int) and p["material"] < len(stoffe):
+                    e["stoffe"].add(stoffe[p["material"]].get("name"))
+                z = p.get("indices", (p.get("attributes") or {}).get("POSITION"))
+                if isinstance(z, int) and z < len(zugriffe):
+                    e["dreiecke"] += int(zugriffe[z].get("count") or 0) // 3
     z_oben = str(up_axis).strip().upper() == "Z"
-    teile, haus = [], []
+    teile = []
     for name, lo, hi in glbbox.knotenboxen(js)["knoten"]:
-        namen = sorted(namen_je_knoten.get(str(name)) or {str(name)})
-        lo, hi = (list(lo), list(hi)) if z_oben else glbbox.nach_welt(lo, hi, up_axis=up_axis)
-        art = stellvertreter_art(namen, [hi[i] - lo[i] for i in range(3)], 0)
-        if art in ("laubbaum", "nadelbaum"):
-            teile.append({"art": art, "namen": namen, "lo": lo, "hi": hi})
-        elif art is None and name not in gelaende_namen and hi[2] - lo[2] >= HAUS_TEIL_AB_M:
-            haus.append((list(lo), list(hi)))
+        e = je_knoten.get(str(name)) or {"namen": {str(name)}, "stoffe": set(), "dreiecke": 0}
+        namen, mats = sorted(e["namen"]), sorted(filter(None, e["stoffe"]))
+        if name in gelaende_namen or any(ist_gelaende(n) for n in namen + mats):
+            continue
+        lo, hi = (list(lo), list(hi)) if z_oben else map(list, glbbox.nach_welt(lo, hi, up_axis=up_axis))
+        teile.append({"name": str(name), "namen": namen, "stoffe": mats, "lo": lo, "hi": hi, "dreiecke": e["dreiecke"]})
+    urteile = waehle_stellvertreter(teile, boden=boden)
+    haus = [(t["lo"], t["hi"]) for t, u in zip(teile, urteile) if not u["weg"] and not u["bodenplatte"]]
+    baeume = [dict(t, art=u["art"]) for t, u in zip(teile, urteile) if u["weg"] and u["art"] in ("laubbaum", "nadelbaum")]
     return [{"x": round((s["lo"][0] + s["hi"][0]) / 2, 3), "y": round((s["lo"][1] + s["hi"][1]) / 2, 3),
-             "hoehe_m": round(s["hi"][2] - s["lo"][2], 2), "art": s["art"]} for s in _stuecke_vereinen(teile)], haus
+             "hoehe_m": round(s["hi"][2] - s["lo"][2], 2), "art": s["art"]} for s in _stuecke_vereinen(baeume)], haus
 
 
 def plane_baeume_am_modell(baeume, *, gelaende, haupt_box, bauwerk_boxen, kameras, seed: int = 0,
@@ -3034,7 +3279,9 @@ def plane_baeume_am_modell(baeume, *, gelaende, haupt_box, bauwerk_boxen, kamera
     plan = {"schema": PLAN_SCHEMA, "seed": int(seed), "dichte": DICHTE_VORGABE, "kategorien": ["baeume"],
             "standort": STANDORT_MODELL, "platzierungen": [], "strasse": None, "wiese": None, "zaehlung": {},
             "ziel": {"baeume": min(len(baeume), HOCHWERTIG_HOECHSTENS)}, "sichtkegel": [], "saetze": [],
-            "gruende": {}, "abstand_haus_m": ABSTAND_HAUS_M, "situation": False, "modellbaeume_ausblenden": True}
+            "gruende": {}, "abstand_haus_m": ABSTAND_HAUS_M, "situation": False,
+            # Welche Kegel gehen, entscheidet der Runner Teil für Teil (waehle_stellvertreter), nie der Name allein.
+            "modellbaeume_ausblenden": False}
     if not baeume:
         plan["saetze"].append("Das Modell hat keinen Baum: ohne Ort des Architekten stellt Visbox keinen.")
         return plan
@@ -3063,7 +3310,8 @@ def plane_baeume_am_modell(baeume, *, gelaende, haupt_box, bauwerk_boxen, kamera
             grund = "die Krone ragte ins Haus"
         elif any(math.hypot(b["x"] - x, b["y"] - y) < 0.7 * (r + rr) for x, y, rr in belegt):
             grund = "zu nah am nächsten Baum"
-        elif not rahmen or any(_deckt_haus(k, b["x"], b["y"], z, r, hoehe, haupt_box) for k in rahmen):
+        elif not rahmen or any(_deckt_haus(k, b["x"], b["y"], z, r, hoehe, box)
+                               for k in rahmen for box in (haupt_box, *bauwerk_boxen)):
             grund = "er stünde vor dem Haus"
         if grund:
             gruende[grund] = gruende.get(grund, 0) + 1
@@ -3090,6 +3338,8 @@ def _deckt_haus(rahmen, x, y, z, r, hoehe, haus) -> bool:
     if tiefe((x, y, z)) - r > max(tiefe(e) for e in ecken):
         return False
     rand = r + SICHT_RAND_M
+    if max(tiefe(e) for e in ecken) <= 0.05:
+        return False
     baum = [_projiziere(rahmen, (x + s * rand * rahmen["rechts"][0], y + s * rand * rahmen["rechts"][1], z + h))
             for s in (-1, 1) for h in (0.0, hoehe)]
     bild = [_projiziere(rahmen, e) for e in ecken]
@@ -3155,9 +3405,13 @@ def plane_fuer_glb(pfad, *, wunsch: dict, kameras=None, richtungen=("s", "sSE", 
                         "shift_mm": k.get("shift_mm")} for k in satz["kameras"]]
     if wunsch.get("standort") == STANDORT_MODELL:
         # A1804 «hochwertig»: die Orte kommen aus dem Modell, nicht aus einem Plan.
-        baeume, haus = baeume_und_haus(pfad, up_axis=up_axis, gelaende_namen=gelesen["gelaende_namen"])
-        haus_box = ([min(b[0][i] for b in haus) for i in range(3)],
-                    [max(b[1][i] for b in haus) for i in range(3)]) if haus else haupt
+        flaeche = gelesen["gelaende"]
+        baeume, haus = baeume_und_haus(
+            pfad, up_axis=up_axis, gelaende_namen=gelesen["gelaende_namen"],
+            boden=flaeche.hoehe if flaeche is not None and not flaeche.leer else None)
+        hoch = [b for b in haus if b[1][2] - b[0][2] >= HAUS_TEIL_AB_M]
+        haus_box = ([min(b[0][i] for b in hoch) for i in range(3)],
+                    [max(b[1][i] for b in hoch) for i in range(3)]) if hoch else haupt
         plan = plane_baeume_am_modell(baeume, gelaende=gelesen["gelaende"], haupt_box=haus_box, bauwerk_boxen=haus,
                                       kameras=kameras, seed=wunsch.get("seed", 0), seitenverhaeltnis=sv)
         return dict(plan, gelaende_namen=gelesen["gelaende_namen"], hoehe_aus=gelesen["hoehe_aus"],

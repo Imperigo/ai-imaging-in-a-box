@@ -3706,41 +3706,127 @@ def _stellvertreter_weglassen(kamera_herkunft, gelaende_namen, a, *, am_modell: 
     Ausgeblendet, nie entfernt, und erst NACH Hüllbox und Kamera: Standpunkt, Rahmung und Material-IDs der übrigen
     Bauteile sind mit und ohne dieselben. Im Raum bleiben die Möbel; dort sind sie der Inhalt des Bilds.
 
-    ``am_modell`` («hochwertig»): Gescannte Bäume stehen an Orten des Modells und haben dessen Kegel schon
-    ausgeblendet. Ein Kegel ohne Nachfolger (er stünde vor dem Haus) bleibt weg und reist weiter als Wort.
+    **Nie nach dem Namen allein** (Runde 3): ``umfeld.waehle_stellvertreter`` nimmt nur, was nach Name, Material
+    und Form ein Stellvertreter ist und kein Bauteil berührt, gemessen an den echten Netzen. Alles andere bleibt
+    stehen und wird genannt.
+
+    ``am_modell`` («hochwertig»): Gescannte Bäume stehen an Orten des Modells. Ein Kegel ohne Nachfolger (er stünde
+    vor dem Haus) geht trotzdem weg und reist weiter als Wort.
     """
     umfeld, maske = _umfeld_modul(), _maske_modul()
     if umfeld is None or not hasattr(umfeld, "stellvertreter_art"):
         return None
-    innen = None
-    teile, haus = [], []
+    objekte, teile, boden_objekte = [], [], []
     for o in bpy.data.objects:
-        if o.type != "MESH" or (o.hide_render and not am_modell) or _ist_kontext(o) or _ist_umfeld_objekt(o) \
-                or _ist_gelaende_objekt(o, maske, set(gelaende_namen)):
+        if o.type != "MESH" or o.hide_render or _ist_kontext(o) or _ist_umfeld_objekt(o):
             continue
         lo, hi = _weltbox([o])
         if lo is None:
             continue
-        namen = _namen_fuer_maske(o)
-        art = umfeld.stellvertreter_art(namen, [hi[i] - lo[i] for i in range(3)],
-                                        len(o.data.loops) - 2 * len(o.data.polygons))
-        if art == "moebel":
-            if innen is None:
-                innen = _innenraum_pruefen(kamera_herkunft, gelaende_namen).get("lage") == "innen"
-            if innen:
-                continue
-        if art is not None:
+        if _ist_gelaende_objekt(o, maske, set(gelaende_namen)):
+            boden_objekte.append((o, hi[2]))
+            continue
+        namen, stoffe = [o.name, o.data.name], _namen_fuer_maske(o)[2:]
+        # Eine dem Bauteil zugewiesene Schicht Grün zählt als fremder Stoff: Das Teil ist keine Pflanze (A1384).
+        stoffe += ["Bauteilschicht"] * sum(1 for m in o.material_slots
+                                           if m.material is not None and _traegt(m.material, ZUGEWIESEN_MARKE))
+        objekte.append(o)
+        teile.append({"name": o.name, "namen": namen, "stoffe": stoffe, "lo": list(lo), "hi": list(hi),
+                      "dreiecke": len(o.data.loops) - 2 * len(o.data.polygons)})
+    oben = max((h for _o, h in boden_objekte), default=0.0) + 1.0
+
+    def boden(x, y):
+        return _hoehe_auf([o for o, _h in boden_objekte], x, y, oben) if boden_objekte else None
+
+    abstand = _netzabstand(objekte)
+    urteile = umfeld.waehle_stellvertreter(
+        teile, boden=boden, abstand=abstand, nah=lambda i, j: abstand(i, j, umfeld.BERUEHRT_M) is not None)
+    if any(u["weg"] and u["art"] == "moebel" for u in urteile) \
+            and _innenraum_pruefen(kamera_herkunft, gelaende_namen).get("lage") == "innen":
+        for u in urteile:
+            if u["art"] == "moebel":
+                u.update(art=None, weg=False)
+    weg, haus = [], []
+    for o, t, u in zip(objekte, teile, urteile):
+        if u["weg"]:
             o.hide_render = True
-            teile.append({"art": art, "namen": namen, "lo": lo, "hi": hi})
-        elif hi[2] - lo[2] >= umfeld.HAUS_TEIL_AB_M:
+            weg.append(dict(t, art=u["art"]))
+        elif u["haus"] and t["hi"][2] - t["lo"][2] >= umfeld.HAUS_TEIL_AB_M:
             haus.append(o)
     # Das Haus sind die stehenden Bauteile, die bleiben: Die Bauwerksbox des Laufs schliesst Bäume und Vorplatz
     # ein, und «links vom Haus» wäre dann mitten im Haus.
-    haus_box = _weltbox(haus) if haus else None
-    return umfeld.stellvertreter_in_worten(
-        teile, kamera_herkunft, haus_box, seitenverhaeltnis=a.aufloesung / float(a.hoehe or a.aufloesung),
+    worte = umfeld.stellvertreter_in_worten(
+        weg, kamera_herkunft, _weltbox(haus) if haus else None,
+        seitenverhaeltnis=a.aufloesung / float(a.hoehe or a.aufloesung),
         ersetzt=[tuple(o.location)[:2] for o in bpy.data.objects
                  if am_modell and o.type == "EMPTY" and _ist_umfeld_objekt(o)])
+    liste = umfeld.liste_der_stellvertreter(teile, urteile)
+    if not liste["teile"] and not liste["stehen_geblieben"]:
+        return None
+    befund = worte or {"anzahl": {}, "stuecke": [], "worte": [], "prompt_en": "", "satz": ""}
+    return dict(befund, satz=" ".join(filter(None, (befund["satz"], liste["satz"]))),
+                teile=liste["teile"], stehen_geblieben=liste["stehen_geblieben"])
+
+
+def _netzabstand(objekte):
+    """``f(i, j, bis)``: der Abstand der echten Netze zweier Objekte in Metern, ``None`` ab ``bis``, 0 bei Schnitt.
+
+    Die Hüllbox eines schrägen Dachs oder einer runden Krone reicht weiter als das Teil selbst. Gemessen wird von
+    Punkten auf allen Kanten zur Fläche des anderen, alle 5 cm: Zwei gekreuzte Stäbe sind sich nah, ihre Ecken nicht.
+    """
+    from mathutils.bvhtree import BVHTree
+    schritt = 0.05
+    netze: dict[int, tuple] = {}
+
+    def netz(i):
+        if i not in netze:
+            o = objekte[i]
+            ecken = [o.matrix_world @ e.co for e in o.data.vertices]
+            netze[i] = (ecken, [(ecken[k.vertices[0]], ecken[k.vertices[1]]) for k in o.data.edges],
+                        BVHTree.FromPolygons(ecken, [tuple(f.vertices) for f in o.data.polygons]))
+        return netze[i]
+
+    def abstand(i, j, bis):
+        (ea, ka, ba), (eb, kb, bb) = netz(i), netz(j)
+        # EIN TEIL GANZ IM ANDEREN schneidet keine Fläche: eine Stütze, die im Dach endet, zählt trotzdem.
+        if ba.overlap(bb) or any(_im_netz(p[0], b) for p, b in ((ea, bb), (eb, ba)) if p):
+            return 0.0
+        nah = None
+        for kanten, andere, ziel in ((ka, bb, eb), (kb, ba, ea)):
+            lo = [min(e[k] for e in ziel) - bis for k in range(3)]
+            hi = [max(e[k] for e in ziel) + bis for k in range(3)]
+            for p, q in kanten:
+                # Nur das Stück der Kante, das überhaupt in Reichweite liegt.
+                t0, t1 = 0.0, 1.0
+                for k in range(3):
+                    d = q[k] - p[k]
+                    if abs(d) < 1e-9:
+                        if not lo[k] <= p[k] <= hi[k]:
+                            t0, t1 = 1.0, 0.0
+                        continue
+                    a, b = (lo[k] - p[k]) / d, (hi[k] - p[k]) / d
+                    t0, t1 = max(t0, min(a, b)), min(t1, max(a, b))
+                if t0 > t1:
+                    continue
+                n = max(1, math.ceil((q - p).length * (t1 - t0) / schritt))
+                for m in range(n + 1):
+                    d = andere.find_nearest(p.lerp(q, t0 + (t1 - t0) * m / n), bis if nah is None else nah)[3]
+                    if d is not None and (nah is None or d < nah):
+                        nah = d
+        return nah
+    return abstand
+
+
+def _im_netz(punkt, baum) -> bool:
+    """Ob ein Punkt in einem geschlossenen Netz liegt (Strahl nach oben, ungerade Zahl von Treffern)."""
+    from mathutils import Vector
+    ort, n = Vector(punkt), 0
+    for _ in range(64):
+        treffer = baum.ray_cast(ort, Vector((0.0, 0.0, 1.0)))[0]
+        if treffer is None:
+            return n % 2 == 1
+        ort, n = treffer + Vector((0.0, 0.0, 1e-4)), n + 1
+    return True
 
 
 def _bodenfarbe_der_vorlage(gelaende_namen) -> list:
@@ -6313,10 +6399,11 @@ def main() -> int:
     # DIE VORLAGE «WIE FOTOGRAFIERT» (A1804): nur mit ihrem Vermerk in den Lichtdaten.
     vorlage_leer = _vorlage_leer(a, licht)
     weggelassen = None
-    if vorlage_leer:
+    am_modell = bool((umfeld_befund or {}).get("standort"))
+    if vorlage_leer or (am_modell and umfeld_befund["gestellt"].get("baeume")):
         weggelassen = _stellvertreter_weglassen(
-            kamera_herkunft, bau_form.get("gelaende_namen") or (), a,
-            am_modell=bool((umfeld_befund or {}).get("standort")))
+            kamera_herkunft, bau_form.get("gelaende_namen") or (), a, am_modell=am_modell)
+    if vorlage_leer:
         if licht.get("gelaende_grau") and not licht.get("schnee"):
             licht = dict(licht, gelaende_grau=_bodenfarbe_der_vorlage(bau_form.get("gelaende_namen") or ()))
     # DIE BLICKRICHTUNG DIESER KAMERA (auf-20261020-294, B1): Je Kamera ein eigener

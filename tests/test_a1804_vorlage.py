@@ -188,6 +188,96 @@ def test_was_ein_stellvertreter_ist(namen, masse, dreiecke, art):
     assert umfeld.stellvertreter_art(namen, masse, dreiecke) == art
 
 
+# ------------------------------------------------ nie nach dem Namen allein (Runde 3)
+
+def _teil(name, lo, hi, *stoffe, dreiecke=12):
+    return {"name": name, "namen": [name], "stoffe": list(stoffe), "lo": lo, "hi": hi, "dreiecke": dreiecke}
+
+
+WAND = _teil("Wand_Sued", [-5, -4, 0], [5, 4, 7], "Putz_Hell")
+
+
+def _weg(*teile, **kw):
+    alle = [WAND, *teile]
+    return [t["name"] for t, u in zip(alle, umfeld.waehle_stellvertreter(alle, **kw)) if u["weg"]]
+
+
+#: Die Namensliste des Gegenlesens (anhang/20261224-G-A1804/messwerte.md): Jedes davon verschwand, FREI stehend.
+@pytest.mark.parametrize("name,stoffe,masse", [
+    ("Pergola am Baum", (), (4, 3, 2.6)), ("Baum-Stütze", (), (.3, .3, 4)), ("Baum_Stuetze_01", (), (.3, .3, 4)),
+    ("Tree Column", (), (.3, .3, 4)), ("Steel tree column", (), (.3, .3, 4)), ("Mauer am Baum", (), (6, .3, 2)),
+    ("Terrasse Baum", (), (5, 4, .2)), ("IfcWall/Aussenwand Baum", (), (6, .3, 3)), ("IfcMember Baum", (), (.2, .2, 3)),
+    ("EFH Baum", ("Putz",), (10, 10, 7)), ("Gruendach", ("Vegetation",), (12, 10, .2)),
+    ("Platte 7", ("Dach_Kies", "Dachbegruenung_Vegetation"), (12, 10, .3)),
+    ("Koerper 7", ("Metall", "Dachbegruenung_Vegetation"), (12, 10, 4)),
+    ("Koerper 8", ("Vegetation",), (12, 10, .2)), ("Rankgeruest Pflanze", (), (3, .2, 3)),
+    ("Fassade Baum", ("Holz",), (8, .3, 5)), ("Mauer bei Hecke", (), (6, .3, 2)),
+    ("Hecke Sichtschutzwand", (), (6, .3, 2)), ("Haus Busch", (), (8, 8, 6)), ("Auto Pfosten", (), (.2, .2, 1)),
+    ("Auto Dachträger", (), (4, .2, .2)), ("Auto Rampe", (), (6, 3, 1)), ("Fenster", ("Car Paint",), (1, .1, 1)),
+    ("Brüstung", ("Auto grau",), (4, .2, 1)), ("Einbauschrank", ("Tisch Eiche",), (2, .6, 2)),
+    ("Geländer", ("Stuhl",), (3, .1, 1)), ("Personen Schleuse", (), (2, 2, 2.2)),
+    ("Figur Relief Fassade", (), (2, .2, 2)), ("Baum_3", ("Putz_Hell",), (3, 3, 6)), ("Baum_4", ("Stahl_Traeger",), (3, 3, 6))])
+def test_kein_bauteil_verschwindet_wegen_seines_namens(name, stoffe, masse):
+    teil = _teil(name, [20, 20, 0], [20 + masse[0], 20 + masse[1], masse[2]], *stoffe)
+    assert _weg(teil) == []
+
+
+def test_was_ein_bauteil_beruehrt_oder_traegt_bleibt_stehen_auch_als_baum():
+    dach = _teil("Teil 9", [5, -9, 2.6], [12, -4, 2.8], "Metall_Dunkel")
+    assert _weg(dach, _teil("Baum_1", [11, -8.2, 0], [11.2, -8, 2.6])) == [], "traegt das Vordach"
+    assert _weg(dach, _teil("Baum_1", [11, -8.2, 0], [11.2, -8, 2.3])) == [], "endet knapp darunter"
+    assert _weg(_teil("Baum_2", [5, 0, 0], [8, 3, 6])) == [], "steht an der Wand"
+    # Drei Pfosten «Baum» unter einem Dach «Baum», das am Haus haengt: nichts davon ist ein Baum.
+    assert _weg(_teil("Baum_Oben", [5, -9, 2.6], [8, -3.9, 4.6]), _teil("Baum_7", [7.5, -8.8, 0], [7.7, -8.6, 2.6])) == []
+
+
+def test_das_echte_netz_entscheidet_wo_sich_nur_die_boxen_beruehren():
+    nah_am_haus = _teil("Baum_2", [4.9, 0, 0], [8, 3, 6])
+    assert _weg(nah_am_haus) == [] and _weg(nah_am_haus, nah=lambda i, j: False) == ["Baum_2"]
+
+
+def test_der_abstand_zum_haus_kommt_vom_echten_netz_wo_die_boxen_nah_sind():
+    """Die Box einer runden Krone reicht weiter als die Krone: Sonst waere jeder Gartenbaum «offen» (A1817)."""
+    teile = [WAND, _teil("Baum_1", [5.4, 0, 0], [8, 3, 6])]
+    assert umfeld.waehle_stellvertreter(teile)[1]["abstand_haus_m"] == 0.4
+    genau = umfeld.waehle_stellvertreter(teile, nah=lambda i, j: False, abstand=lambda i, j, bis: 1.3)
+    assert genau[1]["weg"] and genau[1]["abstand_haus_m"] == 1.3
+
+
+def test_kegel_mit_stamm_ist_ein_ganzes_und_geht_oder_bleibt_ganz():
+    stamm = _teil("Stamm_1", [-12.2, 5.8, 0], [-11.8, 6.2, 3], "Holz_Braun")
+    krone = _teil("Tanne_Krone_1", [-14, 4, 2], [-10, 8, 8], "Baum_Laub")
+    assert _weg(stamm, krone) == ["Stamm_1", "Tanne_Krone_1"]
+    assert _weg(stamm) == [], "ein Stamm allein kann eine Stuetze sein"
+    # Beruehrt der Stamm ein Bauteil, bleibt auch die Krone: nie ein halber Baum.
+    assert _weg(_teil("Bank", [-13, 5, 0], [-11, 6, .9], "Beton"), stamm, krone) == []
+    teile = [WAND, stamm, krone]
+    urteil = umfeld.waehle_stellvertreter(teile)
+    aus = umfeld.stellvertreter_in_worten([dict(t, art=u["art"]) for t, u in zip(teile, urteil) if u["weg"]],
+                                          KAMERA, HAUS)
+    assert aus["anzahl"] == {"nadelbaum": 1}
+
+
+def test_auf_dem_vorplatz_steht_man_frei_auf_dem_balkon_nicht():
+    vorplatz = _teil("Vorplatz", [6, -20, 0], [20, 0, .15], "Kies")
+    balkon = _teil("Teil 4", [5, -4, 3], [9, 0, 3.2], "Beton")
+    auto = _teil("Auto_1", [9, -12, .15], [13.5, -10, 1.6])
+    assert _weg(vorplatz, auto) == ["Auto_1"]
+    assert _weg(balkon, _teil("Baum_9", [7, -3, 3.2], [8, -2, 5])) == []
+    # Ein Auto mit Raedern als eigene Teile ohne das Wort: ganz stehen lassen statt halbiert.
+    assert _weg(vorplatz, auto, _teil("Rad_1", [9.5, -12, .1], [10.1, -11.8, .7])) == []
+
+
+def test_jedes_weggelassene_teil_steht_mit_grund_und_abstand_da_und_der_zweifel_auch():
+    teile = [WAND, _teil("Baum_1", [5.6, 0, 0], [8, 3, 6]), _teil("Pergola am Baum", [20, 20, 0], [24, 23, 2.6])]
+    liste = umfeld.liste_der_stellvertreter(teile, umfeld.waehle_stellvertreter(teile))
+    (weg,), (bleibt,) = liste["teile"], liste["stehen_geblieben"]
+    assert weg["name"] == "Baum_1" and weg["abstand_haus_m"] == 0.6 and weg["naechstes_bauteil"] == "Wand_Sued"
+    assert weg["art"] == "laubbaum" and "freistehend" in weg["grund"]
+    assert bleibt["name"] == "Pergola am Baum" and "pergola" in bleibt["grund"].lower()
+    assert "Pergola am Baum" in liste["satz"] and "stehen geblieben" in liste["satz"]
+
+
 KAMERA = {"auge": [0.0, -30.0, 1.7], "blick_auf": [0.0, 0.0, 3.0], "brennweite_mm": 24.0}
 HAUS = [[-5.0, -4.0, 0.0], [5.0, 4.0, 7.0]]
 
@@ -276,7 +366,7 @@ def test_hoechstens_fuenf_und_nur_am_ort_des_architekten():
     assert 1 <= len(gestellt) <= 5 == umfeld.HOCHWERTIG_HOECHSTENS
     assert set(gestellt) <= set(orte)
     assert all(umfeld.asset(p["asset"])["lizenz"] == "CC0-1.0" for p in plan["platzierungen"])
-    assert plan["modellbaeume_ausblenden"] is True
+    assert plan["modellbaeume_ausblenden"] is False, "das entscheidet waehle_stellvertreter, nie der Name allein"
 
 
 def test_nie_vor_dem_haus_und_nie_ohne_grund_verworfen():
@@ -289,6 +379,28 @@ def test_nie_vor_dem_haus_und_nie_ohne_grund_verworfen():
 def test_ohne_baum_im_modell_steht_keiner():
     plan = _plan([])
     assert plan["platzierungen"] == [] and any("keinen Baum" in s for s in plan["saetze"])
+
+
+def test_dachplatte_und_balkon_halten_den_baum_auch_fern(tmp_path):
+    """Mangel 3 des Gegenlesens: Teile unter 1,5 m Hoehe zaehlten nicht, Kronen standen im Dachueberstand."""
+    import random
+    zufall, gestellt = random.Random(4), 0
+    teile = {"Gelaende": ([-40, -40, -.3], [40, 40, 0]), "Wand": ([-5, -4, 0], [5, 4, 3]),
+             "Flachdach": ([-7, -6, 3], [7, 6, 3.3]), "Balkon": ([5, -2, 2.6], [9.5, 2, 2.8]),
+             "Vorplatz": ([-20, -12, 0], [20, -8, .1])}
+    boxen = [teile[n] for n in ("Wand", "Flachdach", "Balkon")]
+    for i in range(60):
+        x, y = zufall.uniform(-16, 16), zufall.uniform(-14, 14)
+        w = zufall.uniform(0, 2 * math.pi)
+        kam = {"auge": [30 * math.cos(w), 30 * math.sin(w), 1.6], "blick_auf": [0, 0, 2], "brennweite_mm": 24.0}
+        datei = _glb(tmp_path / f"{i}.glb", {**teile, "Baum_1": ([x - .5, y - .5, 0], [x + .5, y + .5, 6])})
+        wunsch, _ = umfeld.lies_wunsch({"kategorien": ["baeume"], "standort": "modell"})
+        for p in umfeld.plane_fuer_glb(datei, wunsch=wunsch, kameras=[kam])["platzierungen"]:
+            gestellt += 1
+            assert all(umfeld._abstand_box(p["x"], p["y"], umfeld._box2(b)) >= p["radius_m"] for b in boxen)
+            r = umfeld.kamera_rahmen(kam)
+            assert not any(umfeld._deckt_haus(r, p["x"], p["y"], 0.0, p["radius_m"], p["hoehe_m"], b) for b in boxen)
+    assert gestellt >= 5
 
 
 # ============================================================ der Runner
@@ -380,7 +492,10 @@ from test_a1596_augenhoehe import _mit_blender  # noqa: E402
 
 echt = pytest.mark.skipif(not _mit_blender(), reason="kein Blender in dieser Umgebung")
 HOF = {"Gelaende": ([-40, -40, -0.3], [40, 40, 0]), "Wand_Holz": ([-5, -4, 0], [5, 4, 7]),
-       "Baum_Stamm_1": ([-12.2, 5.8, 0], [-11.8, 6.2, 3]), "Baum_Laub_1": ([-14, 4, 2], [-10, 8, 8])}
+       "Baum_Stamm_1": ([-12.2, 5.8, 0], [-11.8, 6.2, 3]), "Baum_Laub_1": ([-14, 4, 2], [-10, 8, 8]),
+       # Drei Bauteile mit falschen Namen, wie beim Gegenlesen: Sie muessen im Bild stehen bleiben.
+       "Pergola am Baum": ([5, -7, 2.6], [9, -3, 2.8]), "Baum-Stütze": ([8.6, -6.9, 0], [8.8, -6.7, 2.6]),
+       "Auto Pfosten": ([5.4, -6.9, 0], [5.6, -6.7, 2.6]), "Baum_7": ([7, -6.9, 0], [7.2, -6.7, 2.6])}
 
 
 def _himmel(ziel):
@@ -423,8 +538,41 @@ def _flaechen(bericht):
 def test_echt_der_baum_ist_weg_und_steht_mit_seite_in_den_worten(laeufe):
     vorher, nachher = _flaechen(laeufe["heute"])[0], _flaechen(laeufe["leer"])[0]
     assert "Baum_Laub_1" in vorher and "Baum_Laub_1" not in nachher and "Baum_Stamm_1" not in nachher
+    for bauteil in ("Pergola am Baum", "Baum-Stütze", "Auto Pfosten", "Baum_7"):
+        assert bauteil in vorher and nachher.count(bauteil) >= vorher.count(bauteil), bauteil
+    weg = laeufe["leer"]["weggelassen"]
+    assert {t["name"] for t in weg["teile"]} == {"Baum_Stamm_1", "Baum_Laub_1"}
+    assert all(t["abstand_haus_m"] > 4 and t["grund"] for t in weg["teile"])
+    assert {t["name"] for t in weg["stehen_geblieben"]} == {"Pergola am Baum", "Baum-Stütze", "Auto Pfosten", "Baum_7"}
     assert "weggelassen" not in laeufe["heute"]
     assert "ein Laubbaum links vom Haus, etwa 8 m hoch" in laeufe["leer"]["weggelassen"]["worte"]
+
+
+@echt
+def test_echt_der_netzabstand_sieht_auch_gekreuzte_staebe(tmp_path):
+    """Zwei Staebe kreuzen sich mit 8 cm Luft: Keine Ecke liegt nah, die Kanten schon."""
+    import subprocess
+
+    from aiimaging import seams
+    skript = tmp_path / "s.py"
+    skript.write_text("""
+import sys, bpy
+sys.path.insert(0, %r)
+import blender_depth_stage as b
+def quader(name, lo, hi):
+    bpy.ops.mesh.primitive_cube_add(size=1, location=[(p + q) / 2 for p, q in zip(lo, hi)])
+    o = bpy.context.object; o.name = name; o.scale = [q - p for p, q in zip(lo, hi)]
+    bpy.context.view_layer.update(); return o
+a = quader("a", (-3, -.05, 0), (3, .05, .1))
+c = quader("c", (-.05, -3, .18), (.05, 3, .28))
+d = quader("d", (5, 5, 0), (6, 6, 1))
+e = quader("e", (5.4, 5.4, .4), (5.6, 5.6, .6))
+f = b._netzabstand([a, c, d, e])
+print("MASS", round(f(0, 1, .5), 2), f(0, 2, .5), f(2, 3, .5))
+""" % str(WURZEL / "src/aiimaging/runners"), encoding="utf-8")
+    aus = subprocess.run([seams.finde_blender(), "-b", "--factory-startup", "--python", str(skript)],
+                         capture_output=True, text=True, timeout=120).stdout
+    assert "MASS 0.08 None 0.0" in aus, aus[-1500:]
 
 
 @echt
